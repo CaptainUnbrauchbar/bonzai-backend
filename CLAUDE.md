@@ -1,8 +1,9 @@
 # Bonzai Backend (printer bridge)
 
 Bridge between the web app (`../printing-queue-app`; `../inventory-app` is being merged into it) and a Bambu Lab
-P2S with AMS. It runs on a Raspberry Pi 3 today and on a small x86-64 home server soon. Part of the main project
-in the parent folder (`../`, repo `bye-bye-bambu`), included there as a submodule.
+P2S with AMS. Target setup: the core on a fanless x86-64 home server, and a Raspberry Pi 3 at the printer as a
+satellite (NFC reader, Bluetooth, touch display); until the server exists, everything on the Pi. Part of the main
+project in the parent folder (`../`, repo `bye-bye-bambu`), included there as a submodule.
 
 > **Status (2026-12-13):** toolchain skeleton only: `GET /api/health`, one test file, Dependabot. The CI workflow
 > exists but is switched off on GitHub while the repo is private, so run the checks locally. No printer or NFC
@@ -43,9 +44,12 @@ in the parent folder (`../`, repo `bye-bye-bambu`), included there as a submodul
 - `src/app.ts` builds the Hono app without starting a server, so tests call it with `app.request()`.
   `src/index.ts` starts the server; it listens on loopback by default because there is no authentication yet.
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
-  switched by `MOCK_HARDWARE=true` (not built yet). The NFC reader and Bluetooth must be near the printer; if the
-  server is not, a small process on the Pi serves them over the network, so keep those interfaces
-  transport-neutral.
+  switched by `MOCK_HARDWARE=true` (not built yet).
+- One codebase, three roles chosen by configuration: `core` (server: printer connection, queue, database, API),
+  `satellite` (the Pi at the printer: NFC reader, Bluetooth plug, served to the core over the LAN with a token)
+  and `all` (everything on one machine). Keep the hardware interfaces transport-neutral for that.
+- The bridge also serves a small touch-panel page for the display on the Pi (kiosk mode): local, bilingual, with
+  a token of its own that cannot upload files, send G-code or change settings.
 
 ## Commands
 
