@@ -1,5 +1,5 @@
-# Einheitlich LF im Repo und im Arbeitsverzeichnis (passt zu Prettier), unabhängig von core.autocrlf.
+# LF everywhere in the repo and the working tree (matches Prettier), independent of core.autocrlf.
 * text=auto eol=lf
 
-# Erzeugte Dateien: im Diff/GitHub einklappen
+# Generated files: collapsed in diffs and on GitHub
 package-lock.json linguist-generated=true

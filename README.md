@@ -1,32 +1,56 @@
-# Bonzai Backend (Drucker-Bridge)
+# Bonzai Backend (printer bridge)
 
-Lokale Bridge zwischen den Web-Apps und einem Bambu Lab P2S mit AMS. Sie läuft auf einem Raspberry Pi im Heimnetz,
-spricht MQTT und FTPS mit dem Drucker, liest die NFC-Tags der Filamentspulen und stellt den Apps eine REST- und
-WebSocket-Schnittstelle bereit – ohne Bambu Cloud und ohne die Bambu-Handy-App.
+Local bridge between the web apps and a Bambu Lab P2S with AMS. It runs on a Raspberry Pi in the home network,
+talks MQTT and FTPS to the printer, reads the NFC tags on the filament spools and offers the apps a REST and
+WebSocket API – without Bambu Cloud and without the Bambu phone app.
 
-> **Status:** Planung, noch kein Code. Der Scope steht in [docs/PROJECT_SCOPE.md](docs/PROJECT_SCOPE.md); die Prüfung
-> dazu, die Zielarchitektur und die Arbeitspakete liegen im Hauptprojekt
-> [bye-bye-bambu](https://github.com/CaptainUnbrauchbar/bye-bye-bambu) unter `docs/`.
+> **Status:** toolchain skeleton only (a health endpoint, tests, CI). The features are planned as work packages in
+> the main project [bye-bye-bambu](https://github.com/CaptainUnbrauchbar/bye-bye-bambu); the review of the scope,
+> the decisions and the target architecture are in its `docs/` folder.
 
-## Einordnung
+## Where it fits
 
-Dieses Repository ist das Backend des Projekts **bye-bye-bambu** und dort als Git-Submodul eingebunden. Die
-Oberflächen sind zwei eigene Apps:
+This repository is the backend of **bye-bye-bambu** and is included there as a Git submodule. The user interfaces
+are separate apps:
 
-- [printing-queue-app](https://github.com/CaptainUnbrauchbar/printing-queue-app) – Druckaufträge und (geplant) die
-  Druckeransicht
-- [inventory-app](https://github.com/CaptainUnbrauchbar/inventory-app) – Inventar mit den Filamentspulen
+- [printing-queue-app](https://github.com/CaptainUnbrauchbar/printing-queue-app) – print requests and (planned) the
+  printer view
+- [inventory-app](https://github.com/CaptainUnbrauchbar/inventory-app) – inventory with the filament spools
 
-## Was hierher gehört
+## What belongs here
 
-- Verbindung zum Drucker (MQTT, FTPS), Zustandsmodell, Steuerbefehle
-- Maschinen-Warteschlange mit Plattenfreigabe, Auswertung von `.gcode.3mf`, AMS-Zuordnung
-- NFC-Leser am Pi, Zuordnung Tag → Spule, Schreiben der Filamentdaten ins AMS
-- Upload-Endpunkt für OrcaSlicer, Konfiguration für den Kamera-Proxy (go2rtc)
-- Einrichtung und Betrieb auf dem Pi
+- Connection to the printer (MQTT, FTPS), state model, control commands
+- Machine queue with plate clearance, parsing of `.gcode.3mf`, AMS mapping
+- NFC reader on the Pi, tag → spool mapping, writing filament data to the AMS
+- Upload endpoint for OrcaSlicer, configuration of the camera proxy (go2rtc)
+- Installation and operation on the Pi
 
-Nicht hierher: Oberflächen, Spulen-Stammdaten (Inventar-App) und Aufträge von Freunden (Druckwarteschlange).
+Not here: user interfaces, spool master data and print requests from friends.
 
-## Lizenz
+## Run locally
+
+Requires Node.js 24 or newer.
+
+```bash
+npm install
+npm run dev        # http://127.0.0.1:8787/api/health
+```
+
+| Command | |
+| --- | --- |
+| `npm run dev` | Run from source with reload on change |
+| `npm run typecheck` | TypeScript for source and tests |
+| `npm run test` | Unit tests (Vitest) |
+| `npm run format` / `format:check` | Apply or check Prettier |
+| `npm run build` / `npm start` | Compile to `dist/` and run the compiled server |
+
+`HOST` and `PORT` change the listen address. The default is loopback only, because the API has no authentication
+yet.
+
+## Stack
+
+Node.js · TypeScript (strict) · [Hono](https://hono.dev) · Vitest – the same conventions as the two apps.
+
+## License
 
 [MIT](LICENSE) © 2026 Florian Frankreiter

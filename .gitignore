@@ -3,21 +3,21 @@ dist
 coverage
 *.log
 
-# Zugangsdaten des Druckers und lokale Konfiguration: nie ins Repo
+# Printer credentials and local configuration: never in the repo
 .env
 .env.*
 !.env.example
 *.local
 .secrets
 
-# Laufzeitdaten der Bridge (Datenbank, hochgeladene Druckdateien, Vorschaubilder)
+# Runtime data of the bridge (database, uploaded print files, thumbnails)
 data/
 *.sqlite
 *.sqlite-*
 
-# Persönliche Claude-Code-Einstellungen
+# Personal Claude Code settings
 .claude/settings.local.json
 
-# Betriebssystem
+# Operating system
 .DS_Store
 Thumbs.db
