@@ -1,17 +1,18 @@
 # Bonzai Backend (printer bridge)
 
-Bridge on a Raspberry Pi 3 between the web apps (`../printing-queue-app`, `../inventory-app`) and a Bambu Lab P2S
-with AMS. Part of the main project in the parent folder (`../`, repo `bye-bye-bambu`), included there as a
-submodule.
+Bridge between the web app (`../printing-queue-app`; `../inventory-app` is being merged into it) and a Bambu Lab
+P2S with AMS. It runs on a Raspberry Pi 3 today and on a small x86-64 home server soon. Part of the main project
+in the parent folder (`../`, repo `bye-bye-bambu`), included there as a submodule.
 
-> **Status (2026-12-13):** toolchain skeleton only: `GET /api/health`, one test file, CI and Dependabot. No printer
-> or NFC code yet. Next step is phase 0 (hardware spikes), see the issues of the main repo.
+> **Status (2026-12-13):** toolchain skeleton only: `GET /api/health`, one test file, Dependabot. The CI workflow
+> exists but is switched off on GitHub while the repo is private, so run the checks locally. No printer or NFC
+> code yet. Next step is phase 0 (hardware spikes), see the issues of the main repo.
 
 ## Where things are
 
 - `docs/PROJECT_SCOPE.md` – original scope (German): vision, hardware and protocol constraints, modules, phases.
 - `../docs/SCOPE_REVIEW.md` – review of the scope: corrections and gaps. Read it together with the scope.
-- `../docs/DECISIONS.md` – decisions taken (stack, connectivity, licence, NFC reader) and what is still open.
+- `../docs/DECISIONS.md` – decisions taken (stack, connectivity, licence, NFC reader, home server, smart plug).
 - `../docs/ARCHITECTURE.md` – what belongs in which repo, data ownership, connections.
 - `../docs/OPEN_SOURCE.md` – work packages and the existing open-source building blocks for each.
 - Work packages as issues: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/issues
@@ -20,8 +21,9 @@ submodule.
 
 - Working language is English: code, comments, docs, commit messages. The maintainer usually writes in German;
   answer in the language they use.
-- Development machine: Windows 11. Target: Raspberry Pi OS (64-bit). Scripts must run on both – Node scripts in
-  `scripts/`, no shell syntax in `package.json`.
+- Development machine: Windows 11. Target: Debian-family Linux on arm64 (Pi) and amd64 (home server); nothing
+  Pi-specific such as GPIO. Scripts must run everywhere – Node scripts in `scripts/`, no shell syntax in
+  `package.json`.
 - Before finishing a change: `npm run format:check`, `npm run typecheck`, `npm run test`, `npm run build`.
 - Existing open-source building blocks come before writing our own; the licence rule is in
   `../docs/OPEN_SOURCE.md` (no code from AGPL/GPL projects or from projects without a licence while this repo is
@@ -40,8 +42,10 @@ submodule.
   extensions and emits JavaScript to `dist/`.
 - `src/app.ts` builds the Hono app without starting a server, so tests call it with `app.request()`.
   `src/index.ts` starts the server; it listens on loopback by default because there is no authentication yet.
-- Hardware access (printer, NFC reader) goes behind interfaces with a mock implementation, switched by
-  `MOCK_HARDWARE=true` (not built yet).
+- Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
+  switched by `MOCK_HARDWARE=true` (not built yet). The NFC reader and Bluetooth must be near the printer; if the
+  server is not, a small process on the Pi serves them over the network, so keep those interfaces
+  transport-neutral.
 
 ## Commands
 

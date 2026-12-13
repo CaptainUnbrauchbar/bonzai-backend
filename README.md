@@ -1,10 +1,12 @@
 # Bonzai Backend (printer bridge)
 
-Local bridge between the web apps and a Bambu Lab P2S with AMS. It runs on a Raspberry Pi in the home network,
+Local bridge between the web app and a Bambu Lab P2S with AMS. It runs on a small Linux machine in the home
+network (a Raspberry Pi 3 today, an x86-64 home server soon),
 talks MQTT and FTPS to the printer, reads the NFC tags on the filament spools and offers the apps a REST and
 WebSocket API – without Bambu Cloud and without the Bambu phone app.
 
-> **Status:** toolchain skeleton only (a health endpoint, tests, CI). The features are planned as work packages in
+> **Status:** toolchain skeleton only (a health endpoint and tests; the CI workflow is switched off while the repo
+> is private). The features are planned as work packages in
 > the main project [bye-bye-bambu](https://github.com/CaptainUnbrauchbar/bye-bye-bambu); the review of the scope,
 > the decisions and the target architecture are in its `docs/` folder.
 
@@ -21,9 +23,10 @@ are separate apps:
 
 - Connection to the printer (MQTT, FTPS), state model, control commands
 - Machine queue with plate clearance, parsing of `.gcode.3mf`, AMS mapping
-- NFC reader on the Pi, tag → spool mapping, writing filament data to the AMS
+- NFC reader, tag → spool mapping, writing filament data to the AMS
+- Bluetooth smart plug (Voltcraft SEM6000): switching the printer, energy per print
 - Upload endpoint for OrcaSlicer, configuration of the camera proxy (go2rtc)
-- Installation and operation on the Pi
+- Installation and operation on the server
 
 Not here: user interfaces, spool master data and print requests from friends.
 
