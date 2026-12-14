@@ -157,7 +157,9 @@ On 20: the bridge cannot read which plate lies on the bed. The P2S checks the pl
 its chamber camera reads a marker on the newer plates – and warns on a mismatch, but the protocol references name
 no report field for the plate it saw, and owners report plates it does not recognise. So a person sets the plate
 at the panel and the printer's check stays a second net. What a mismatch looks like in the reports is recorded in
-the spike (`spikes/README.md`, step 10). Where the value lives is choice B16 in section 5.
+the spike (`spikes/README.md`, step 10). Where the value lives is choice B16 in section 5. Setting another
+plate leaves the plate state as it is: it never confirms a plate, and a plate that was `clear` stays `clear`,
+because a plate that was just laid on the bed is empty (the owner, 2026-12-14).
 
 Declined on the same day: a second order for the automatic slot detection of AP-33 (insert first, scan
 afterwards). One order stays: scan the spool, then push it in.
@@ -550,16 +552,14 @@ specification the display is owed 500 mA on a USB port, less than the 750 mA it 
 ## 9. Open questions for the owner
 
 1. **Server base in phase 0** (step 0.1), and the display check in step 0.5: agreed?
-2. **After the plate on the bed was changed** (addition 20): does a plate that was `clear` have to be confirmed
-   again? Recommended: yes. Changing the plate is handling the plate, and the earlier confirmation was about the
-   one that came off. Setting the plate never confirms anything either way.
 
 Answered on 2026-12-14: the display is the 8DP-CAPLCD, the reader an ACR1552U-M1, the plug stands within a metre
 of the server, the server is on a network cable, and the firmware versions are in section 2.2; the AMS is an
 AMS 2 Pro with its own power supply; which additions are taken and which come later, and the list of push events
 (section 3.2); steps 1.1 to 1.6 may start before the spikes; `server/` and `docs/HARDWARE.md` belong in the main
 repository; one pull request per step, opened without merging; the plate on the bed is set on the touch panel
-(addition 20), and the slot detection keeps its one order.
+(addition 20), and the slot detection keeps its one order; after another plate was set, a plate that was
+`clear` does not have to be confirmed again.
 
 [main]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu
 [scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md

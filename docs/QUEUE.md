@@ -103,8 +103,9 @@ happens next. A confirmation of a plate that is already `clear` changes nothing.
 
 **Which plate lies on the bed** – textured PEI, smooth PEI and so on – is a second fact about the plate and not
 part of this state. The owner sets it on the touch panel when the plate changes, because the bridge cannot read
-it from the printer; the pre-flight check compares the plate type of a file with it. Setting it never leads to
-`clear`. It is not built yet (see below).
+it from the printer; the pre-flight check compares the plate type of a file with it. Setting it leaves the state
+above as it is: it never leads to `clear`, and a plate that was `clear` stays `clear` – a plate that was just
+laid on the bed is empty (decided by the owner on 2026-12-14). It is not built yet (see below).
 
 **Out of sight.** While the bridge has no connection to the printer, somebody can start a print at its screen.
 When the connection comes back and the printer is printing, the plate is `occupied`. When it is not printing,
@@ -196,8 +197,8 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 - Stopping the printer after a cancel: the service only notes the cancel; sending the stop command is the
   printer adapter's (AP-24).
 - The plate on the bed: a column of the `plate` row in a new migration, empty until somebody sets it, kept over
-  a start of the bridge, written by the admin's and the panel's token. Open, a question to the owner in the
-  development plan: whether a plate that was `clear` becomes `unknown` when another plate is set.
+  a start of the bridge, written by the admin's and the panel's token. Writing it does not touch the plate
+  state.
 - The pre-flight check (AP-23), the upload (AP-21) and the start command (AP-24).
 - Reading the printer's reports (AP-11): this page only says what a look at the printer means once there is one.
 
