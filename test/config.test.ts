@@ -25,6 +25,7 @@ describe('loadConfig', () => {
       mockHardware: false,
       printer: { host: 'printer.example', serial: '00X00A000000000', accessCode: '12345678' },
       dataDir: './data',
+      defaultLanguage: 'en',
     });
   });
 
@@ -37,6 +38,7 @@ describe('loadConfig', () => {
     const config = loadConfig({ ...PRINTER, HOST: '0.0.0.0', PORT: '9000', DATA_DIR: '/var/lib/bridge' });
 
     expect(config).toMatchObject({ host: '0.0.0.0', port: 9000, dataDir: '/var/lib/bridge' });
+    expect(loadConfig({ ...PRINTER, DEFAULT_LANGUAGE: 'de' }).defaultLanguage).toBe('de');
   });
 
   it('names every printer variable that is missing', () => {
@@ -59,6 +61,7 @@ describe('loadConfig', () => {
     ['PORT', '70000', 'PORT: must be a whole number between 1 and 65535'],
     ['PORT', '80.5', 'PORT: must be a whole number between 1 and 65535'],
     ['MOCK_HARDWARE', 'yes', 'MOCK_HARDWARE: must be true or false'],
+    ['DEFAULT_LANGUAGE', 'fr', 'DEFAULT_LANGUAGE: must be one of: en, de'],
     [
       'HOST',
       'http://127.0.0.1',
