@@ -66,6 +66,12 @@ there as a submodule.
   neither in `APP_ORIGINS` nor the bridge's own loopback address (the touch panel). Requests without the header
   (scripts, the slicer) pass and need a token like all others. A WebSocket is not covered by CORS: its handshake
   must check `Origin` itself.
+- Database: SQLite through the built-in `node:sqlite`. `src/db/database.ts` is the only file that knows the driver;
+  everything else uses its `Database` interface (`run`, `get`, `all`, `exec`, `transaction`). SQL stands in the
+  services, always with bound parameters. The schema is numbered SQL files in `migrations/` (rules in its README):
+  a change is a new file, a released migration is never edited – `src/db/migrate.ts` keeps checksums and refuses
+  to start on a changed file or on a database from a newer version. The file is `bridge.sqlite` in `DATA_DIR`;
+  tests use `openDatabase(':memory:')`. Timestamps: ISO 8601 UTC to the second, from `isoNow()`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in
