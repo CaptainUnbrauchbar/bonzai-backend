@@ -1,0 +1,24 @@
+{
+  "name": "bonzai-backend-spikes",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Throw-away phase 0 spike scripts (OrcaSlicer upload, printer MQTT/FTPS, NFC). Never imported by src/.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test \"orca-upload/*.test.ts\" \"printer/*.test.ts\" \"nfc/*.test.ts\""
+  },
+  "dependencies": {
+    "basic-ftp": "^6.2.6",
+    "mqtt": "^5.17.0",
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/yauzl": "^3.4.0",
+    "aedes": "^2.1.0"
+  }
+}

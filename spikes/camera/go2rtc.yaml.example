@@ -1,0 +1,18 @@
+# go2rtc configuration for the P2S camera (spike AP-01; later AP-15).
+# Copy to go2rtc.yaml next to the go2rtc binary (never commit the filled copy) and replace
+# ACCESS_CODE and PRINTER_IP. Needs "LAN Only Liveview" on the printer, otherwise port 322 is closed.
+#
+# Stream URL: RTSPS on port 322, path /streaming/live/1, user bblp, password = access code
+# (as used by BambuLab-P2S-Automation's go2rtc.yaml, MIT, and in the Bambu Lab forum).
+# rtspx:// = RTSPS without certificate check (go2rtc pkg/xnet/dial.go; go2rtc also skips the check
+# for rtsps:// to an IP address). Go sends no SNI to an IP address.
+# No ffmpeg source and no transcoding: the stream is passed through as WebRTC or MSE.
+
+api:
+  listen: ':1984' # web UI and API, no authentication - for the spike in the LAN only
+
+webrtc:
+  listen: ':8555' # WebRTC media, TCP and UDP
+
+streams:
+  p2s: rtspx://bblp:ACCESS_CODE@PRINTER_IP:322/streaming/live/1
