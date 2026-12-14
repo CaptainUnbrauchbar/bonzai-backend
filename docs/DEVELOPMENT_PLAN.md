@@ -1,0 +1,530 @@
+# Development plan
+
+As of 2026-12-14. How the bridge gets built: the target, the decisions that bind it, the planned structure, the
+order of work, and the way of working in this repository.
+
+The project scope and the decisions are kept in the main repository [bye-bye-bambu][main] and stay the authority:
+[PROJECT_SCOPE.md][scope], [DECISIONS.md][decisions], [ARCHITECTURE.md][architecture] and
+[OPEN_SOURCE.md][opensource]. This plan repeats from them only what someone working here needs at hand. Where the
+two disagree, the main repository is right and this file gets corrected. The work packages (AP-xx) are the
+[issues of the main repository][issues].
+
+**Nothing in this plan has been tested on the owner's hardware.** Section 2.3 lists what was looked up for it,
+and where.
+
+## Status
+
+| Phase | Content | State |
+| --- | --- | --- |
+| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Not started |
+| 1 – Read | Skeleton, printer state, live API, operation on the server, camera | AP-10 in part: toolchain, `GET /api/health`, tests |
+| 2 – Print | File parsing, upload, machine queue with plate clearance, slicer upload, touch panel | Not started |
+| 3 – Filament | NFC reader, OpenSpool tags, slot assignment, usage per spool | Not started |
+| 4 – Comfort | Push events, skip objects, extended control, HMS texts, smart plug and energy | Not started |
+
+Update this table at the end of every step of section 6.
+
+## 1. Target
+
+Together with [printing-queue-app][app], the bridge reaches a feature level comparable to
+[Bambuddy](https://github.com/maziggy/bambuddy) for one Bambu Lab P2S with AMS – cut to what the owner needs, not
+a copy of it. Section 3 says what "comparable" means, feature by feature.
+
+Three qualities rank above any single feature:
+
+- **Small enough for one maintainer.** One printer, two at most. Every feature has to earn its upkeep.
+- **Safe at the machine.** The plate clearance and the other invariants of section 4.6 hold in every state,
+  including restarts and lost connections.
+- **Ready to be published.** MIT, no secrets or identifiers in the history, documentation that matches the code,
+  a setup a stranger can repeat.
+
+## 2. What binds the backend
+
+### 2.1 Decisions
+
+| Topic | Decision | Source |
+| --- | --- | --- |
+| Core | Our own lightweight bridge. Bambuddy is neither the engine nor a fork, and none of its code is used (AGPL). It is a reference for behaviour only | Decisions E1 |
+| Stack | Node.js LTS (24 or newer), TypeScript strict, Hono, zod, SQLite with migrations, Vitest – the conventions of the app | Decisions E2, scope 3 |
+| Reaching the bridge | The admin's browser calls the bridge directly over the VPN (Tailscale Serve, HTTPS with a valid certificate). The bridge reports to the app outbound, with an API token of the app. OrcaSlicer uploads inside the home network. No open ports | Decisions E3 |
+| Data ownership | The app owns requests, users, push subscriptions and spools. The bridge owns machine jobs, the plate state, the AMS assignment, the print history, a read-only copy of the spools and the outbox. Only the bridge deducts filament | Decisions E4, scope 6 |
+| Licence | MIT. No code from AGPL/GPL projects or from projects without a licence. Private for now | Decisions E5, open source |
+| NFC | ACR1552U over PC/SC and nothing else. NTAG215 stickers; the UID identifies the spool, the OpenSpool data is also on the tag; tags are never locked | Decisions E6, scope 4.8 |
+| Host | One fanless x86-64 server at the printer, minimal Debian stable, amd64 only. One host, one process setup | Decisions, hardware |
+| Operation | Bridge and go2rtc as plain systemd services, no containers. Provisioning with an Ansible playbook in this repository, run on the server itself | Decisions, hardware |
+| Camera | go2rtc, unmodified. Passthrough as WebRTC with MSE as the fallback, no transcoding | Scope 4.6 |
+| Touch panel | `cage` with Chromium shows a page the bridge serves over loopback. A token of its own without file upload, G-code or settings. No text input | Decisions, scope module 6 |
+| Smart plug | Voltcraft SEM6000 over Bluetooth LE from the server. Never switched off while a print runs or the nozzle is hot | Decisions, scope 4.9 |
+| Plate clearance | A plate state per printer: `clear`, `occupied`, `unknown`. `unknown` after every start of the bridge. Only a person's deliberate confirmation sets `clear`. Nothing bypasses it | Scope 4.7 |
+| Scale | One printer, two at most. No print-farm features | Decisions |
+| Languages | Working language English. Everything the bridge produces for people – API errors, HMS texts, push texts, the panel – in English and German | Decisions |
+| Secrets | Printer address, serial number, access code and all tokens come from `.env` only | Scope 9 |
+| Firmware | The printer is updated only after the new firmware has been tested with the bridge. The tested firmware is recorded in scope 4.1 | Scope 4.1 |
+| Layers | `routes/` → `services/` → hardware adapters and SQLite. Services do not import from Hono. Hardware sits behind interfaces with mocks, switched by `MOCK_HARDWARE=true` | Scope 9 |
+| CI | The workflow exists and is switched off while the repository is private. The checks run locally before every push | Decisions |
+
+The protocol rules for MQTT, FTPS, the print start, the AMS and the camera are in [scope section 4][scope]. Read
+them before touching anything that talks to the printer.
+
+### 2.2 Hardware
+
+| Device | What is recorded | Not known yet |
+| --- | --- | --- |
+| Printer | Bambu Lab P2S with an AMS 2 Pro, Wi-Fi only, a USB stick inserted. The AMS 2 Pro has its own power supply, so it can dry while a print runs | Firmware version of printer and AMS |
+| Server | MINIX Z150-0dB, fanless: Intel N150, 16 GB RAM, 512 GB NVMe; ships with Windows 11 Pro | Wi-Fi/Bluetooth chip and Ethernet chip (they decide the firmware packages); whether the firmware setup offers "power on after power loss" |
+| Touch display | Waveshare 8-inch capacitive touch display: 1280 × 800, IPS, 10-point, toughened glass; HDMI for the picture, USB-C for touch and power | The exact model – the description matches Waveshare's 8DP-CAPLCD, to be confirmed by the owner; orientation and touch mapping under `cage`; blanking; whether a USB port of the server can power it |
+| NFC reader | ACR1552U, USB, PC/SC | Whether it runs with the Debian packages as they are; which library talks to it |
+| Smart plug | Voltcraft SEM6000, Bluetooth LE with an energy meter | Whether the server's Bluetooth reaches it reliably from where it stands |
+
+### 2.3 Looked up for this plan
+
+Read on 2026-12-14 from public pages, not tried on the hardware.
+
+- **Debian 13 "trixie" is the current stable** (Debian package archive). It carries: kernel 6.12 (7.3 in
+  backports), `pcscd` 2.3.3, `libacsccid1` 1.1.12, `pcsc-tools` 1.7.3, `python3-pyscard` 2.2.2, `bluez` 5.82,
+  `cage` 0.2.0, `labwc` 0.8.3, `swayidle` 1.8.0, `wlopm` 0.1.0, `ddcutil` 2.2.0, `chromium` (kept current by
+  security updates), `ansible` 12, `ansible-lint`, `gitleaks` 8.16.
+- **Debian's `nodejs` is 20.19**, too old for the bridge. Node 24 and 26 are both LTS lines (nodejs.org). Node has
+  to come from somewhere else (section 5).
+- **go2rtc and Tailscale are not Debian packages.** go2rtc comes as an upstream release binary, Tailscale from
+  its own package source.
+- **ACR1552U:** the reader list of the ACS driver names the ACR1552U variants, and its release notes add them in
+  1.1.11. Debian 13 has 1.1.12 ([acsccid](https://github.com/acshk/acsccid)).
+- **`node:sqlite`** is still marked "release candidate" in the Node 26 documentation, not "stable".
+- **Display, if it is the 8DP-CAPLCD** ([Waveshare wiki](https://www.waveshare.com/wiki/8DP-CAPLCD)): standard
+  HDMI socket; 5 V over USB-C, 4 W, at least 750 mA – more than a USB 2.0 port has to deliver, within what a USB 3
+  port does; the wiki names flicker as the sign of too little power and a 5 V / 1 A supply as the cure.
+  Brightness can be set from Linux over DDC/CI (`ddcutil setvcp 10 <0–100>`). The wiki says nothing about touch
+  on a Linux PC, about rotation, or about what the panel does when the signal is switched off.
+- **Bambuddy's feature list:** its README on that day, the base of section 3.
+
+## 3. Feature target: comparable to Bambuddy, tailored
+
+Bambuddy is the yardstick for what a complete local control for a Bambu printer does. Only its described
+behaviour is used; its code is not read for this (licence rule). The comparison has three parts: what the planned
+work packages already cover, what was missing and what the owner decided about it, and what is left out on
+purpose.
+
+### 3.1 Covered by the planned work packages
+
+| Bambuddy | Here | Package |
+| --- | --- | --- |
+| Real-time printer status over WebSocket | The same, plus whether the bridge reaches the printer and since when not | AP-11, AP-12, AP-14 |
+| Camera: one connection to the printer, fanned out to all viewers | go2rtc, passed through without transcoding | AP-15 |
+| Stop, pause, resume, light, print speed | The same | AP-24 |
+| Temperatures, fans, jogging, homing | The same, and a free G-code line for the admin only | AP-42 |
+| Skip objects in a running print | The same | AP-41 |
+| HMS errors as readable text | A catalogue in English and German | AP-43 |
+| Print queue with a clear-plate confirmation (can be switched off) | The confirmation is mandatory and survives restarts | AP-22 |
+| Multi-plate files: plate selection, thumbnails | The same | AP-20 |
+| Filament validation and AMS mapping before a start | Pre-flight: printer model, nozzle, plate type, material; a proposed mapping | AP-23 |
+| Print options: bed levelling, flow calibration, timelapse | Per job | AP-24 |
+| Sending from the slicer (virtual printer) | An OctoPrint-compatible upload endpoint. A virtual printer only if AP-03 shows that the upload loses too much | AP-03, AP-25 |
+| Print log: date, status, duration, filament, cost | A print record per job: duration, result, grams per spool, energy | AP-27 |
+| Spool inventory: remaining weight, cost, locations, labels, low stock | Exists in the app's inventory | done in the app |
+| AMS slot assignment that is read back; K profile; a lost K profile is selected again | The same | AP-33 |
+| Usage from the slicer's estimate, scaled after a cancelled print | The same; only the bridge deducts, exactly once | AP-34 |
+| Smart plug: switching, energy per print | Voltcraft SEM6000 over Bluetooth LE | AP-44 |
+| Notifications: finished, paused, HMS errors | Web Push through the app, in the recipient's language | AP-40 |
+| API keys and a browsable API description | Tokens by purpose and an OpenAPI document | AP-10 |
+| Scheduled local backups | A backup of the bridge database; the app backs up its own data | AP-13 |
+| A view for a kiosk | A touch panel that also acts: plate clearance, pause, spool loading | AP-45 |
+
+### 3.2 Additions decided by the owner
+
+Compared with Bambuddy, these were in no work package. The owner decided on 2026-12-14 which to take; the
+numbers are kept so that notes and issues can refer to them.
+
+**Taken.** Each one is built with the package it attaches to.
+
+| # | Addition | Attaches to |
+| --- | --- | --- |
+| 1 | **Electricity cost per print:** energy × a price per kWh, next to the filament cost | AP-44 |
+| 2 | USB stick present and door open/closed in the state model; no stick blocks the start in the pre-flight | AP-11, AP-23 |
+| 3 | Firmware guard: show the firmware of printer and AMS, warn when it differs from the tested one | AP-11 |
+| 4 | Print outcome ("came out well" / "failed") asked together with the plate clearance | AP-22, AP-27 |
+| 5 | Load and unload a slot from the app | AP-42 |
+| 6 | Airduct mode of the P2S (cooling / heating) | AP-42 |
+| 7 | Push events that can be switched on and off per event in the app (list below) | AP-40 |
+| 9 | HMS actions (resume, retry, ignore) from the app, and a history of HMS messages | AP-43 |
+| 10 | AMS drying: start, stop, state, humidity warning. The owner's AMS 2 Pro has its own power supply and can dry while a print runs | New package, phase 4 |
+| 19 | **Live progress for the owner of a request.** Not the publishing to Home Assistant or Prometheus that Bambuddy means: a friend sees the live state of their own print in the app – progress, current layer, remaining time and expected end, state. Everything else stays in the admin's printer view | New package with AP-27 |
+
+On 19: friends never reach the bridge. So the bridge sends a small progress snapshot of the running job to the app
+at a modest rate, the app keeps the latest one for the linked request, and the owner of that request reads it
+there. The camera, the controls and the AMS stay behind the VPN (choice B15 in section 5).
+
+On 10: Bambuddy's notes name firmware 01.02.00.00 as the first P2S version that can dry during a print. To be
+checked in AP-01 together with the firmware of the owner's printer.
+
+**Push events (7): the proposed list.** One switch per event in the app; the owner confirms or changes the list.
+
+| Event | For | On by default |
+| --- | --- | --- |
+| Print finished – with the request to clear the plate | Admin | Yes |
+| Print failed or was cancelled | Admin | Yes |
+| Print paused by the printer: filament ran out, filament change, an error | Admin | Yes |
+| HMS error | Admin | Yes |
+| A queued job cannot start: the pre-flight blocks it, or the plate was not confirmed for a set time | Admin | Yes |
+| Print started with a slot that has no spool assigned (its usage cannot be booked) | Admin | Yes |
+| Print started | Admin | No |
+| First layer finished | Admin | No |
+| Bed cooled down – the part can be taken off | Admin | No |
+| AMS: humidity above the limit; drying finished | Admin | No |
+| The bridge has not reached the printer for a set time | Admin | No |
+| Your print has started | Owner of the request | Yes |
+| Your print is finished | Owner of the request | Yes |
+
+**Later.** Noted, not planned into a phase yet.
+
+| # | Todo | Attaches to | Size |
+| --- | --- | --- | --- |
+| 8 | Switching on before a queued print and off after the cool-down; stays inside the rule "never while printing or hot" | AP-44 | S–M |
+| 11 | Statistics: success rate, filament and energy over time, CSV export | AP-27 | M |
+| 12 | Printing again from the history; a small library of sliced files | AP-22, AP-27 | M |
+| 13 | Files on the printer's stick, timelapse videos included: list, download, delete | AP-21 | M |
+| 14 | Diagnostics: connection check, log download, a support bundle with identifiers removed | AP-13 | M |
+| 15 | AMS filament backup (automatic refill): show and switch; re-read of the RFID tag | AP-42 | S |
+| 16 | Heat soak before a queued print; start at a set time | AP-22 | M |
+| 17 | Temperature and humidity history as charts | New | M |
+| 18 | Maintenance reminders by print hours | AP-27 | S–M |
+
+### 3.3 Left out on purpose
+
+| Bambuddy | Why not here |
+| --- | --- |
+| Several printers: dispatch by model, bulk actions, camera wall, staggered starts, batch orders, shortest job first | One printer, two at most (scope 8) |
+| Users, groups, permissions, SSO, LDAP, two-factor sign-in in the bridge | The app has the accounts; the bridge only knows tokens by purpose |
+| Billing and cost centres | Print-farm feature |
+| Bambu Cloud profiles, MakerWorld import, cloud accounts | No Bambu Cloud (scope 8) |
+| Slicing on the server, slicer pipelines | No slicing on the bridge (scope 8) |
+| Remote printing through a relay (proxy mode) | The VPN does this; the bridge is never exposed |
+| Telegram, Discord, e-mail, ntfy and other channels | Web Push of the app is the one channel |
+| Spoolman sync | The app's inventory owns the spools; no second owner |
+| State published over MQTT for Home Assistant, Prometheus metrics | Not asked for: the owner wants the state in the app, not in a third system (2026-12-14) |
+| Camera analysis: plate-empty detection, failure detection, external cameras, timelapse editing | Needs decoding or re-encoding, against low power draw; the plate gate is a person's confirmation by rule |
+| G-code injection for automatic plate clearing | Contradicts the plate clearance |
+| Projects, archive comparison, tags, streaming overlay | Not needed for a workshop with one printer |
+| 16 languages | English and German |
+
+### 3.4 What this project adds for the owner's setup
+
+- Third-party spools are identified at a USB NFC reader on the server and carry their data as OpenSpool tags;
+  pushing a scanned spool into a slot assigns it by itself.
+- Friends' print requests in the app follow the machine jobs.
+- A touch panel at the printer that works without internet.
+- A Bluetooth plug without a home-automation system in between.
+
+## 4. Structure of the bridge
+
+### 4.1 One process
+
+```text
+ HTTP / WebSocket (Hono)                      routes/     validation with zod, tokens, languages
+        │
+        ▼
+ services/   printer state · queue and plate · pre-flight · slots · usage · history · outbox
+        │
+        ├──► adapters/printer   MQTT (state, commands), FTPS (upload)      mock: replays recordings
+        ├──► adapters/nfc       PC/SC reader                               mock
+        ├──► adapters/power     Bluetooth plug                             mock
+        ├──► adapters/app       HTTPS client for printing-queue-app        mock
+        └──► db/                SQLite: jobs, plate state, AMS assignment, print records, spool copy, outbox
+```
+
+- Routes know HTTP, services know the rules, adapters know one device or one outside system. Services do not
+  import from Hono, so they stay usable in tests and outside HTTP.
+- The printer state lives in memory only. Everything that must survive a restart is in SQLite.
+- Services talk to each other through plain function calls and one in-process event emitter for state changes
+  (the WebSocket, the outbox and the queue listen). No message broker.
+- go2rtc is a second process; the bridge only knows its address and hands it to the app.
+
+### 4.2 Planned layout
+
+Folders are created when the first file needs them, not in advance.
+
+```text
+src/
+  index.ts          start: configuration, database, adapters, services, server
+  app.ts            builds the Hono app without listening; tests call it directly
+  config.ts         .env → checked configuration
+  routes/           one file per area: health, printer, jobs, plate, slots, nfc, power, slicer, panel
+  services/         logic, no Hono imports
+  adapters/         printer/ (mqtt, ftps, mock), nfc/, power/, app/
+  db/               connection, migration runner
+  lib/              errors, tokens, language, logging, OpenAPI helpers
+  shared/           zod schemas (single source for validation, types and OpenAPI), catalogs en + de
+  panel/            the touch-panel page
+migrations/         numbered .sql files; never changed once released
+test/               follows src/; fixtures/ holds recordings and sample files
+spikes/             phase 0 scripts; not built, not shipped
+deploy/ansible/     playbook and roles for the server
+docs/               this plan, later the API notes
+```
+
+### 4.3 Conventions taken from the app
+
+So that both repositories read alike (details in the app's `CLAUDE.md`):
+
+- `@hono/zod-openapi`: the zod schemas are the single source for validation, types and `GET /api/openapi.json`.
+- Errors: services throw an `AppError` with a code and a function on the message catalog; `app.onError` answers
+  `{ "error": { "code", "message", "details"? } }` in the language of `Accept-Language`, otherwise the default.
+- Catalogs: `en.ts` is the source, `de.ts` has the same shape through `satisfies`, so a missing key is a type
+  error. Texts for people never stand in the code.
+- JSON in snake_case; timestamps ISO 8601 UTC as text; SQL only in one layer and always with bound parameters;
+  schema changes only as a new migration file.
+- Scripts run on Windows and Debian alike: Node scripts in `scripts/`, no shell syntax in `package.json`.
+- Source runs directly in Node (type stripping): relative imports carry `.ts`, only erasable syntax.
+
+### 4.4 Access
+
+- Three tokens by purpose, all from `.env`: **admin** (the app in the admin's browser), **panel** (no file
+  upload, no G-code, no settings), **slicer** (upload only).
+- Every route needs a token; the scope makes no exception, so the health check needs one too. A test takes every
+  route from the OpenAPI document and expects a refusal without a token and with the wrong kind of token – the
+  way the app tests its admin routes.
+- CORS admits the app's origins only. A WebSocket is not covered by CORS, so its handshake checks `Origin` itself.
+- A browser cannot send an `Authorization` header with a WebSocket. How the token travels there is an open choice
+  (section 5).
+- The bridge listens on loopback by default, and Tailscale Serve publishes it in the tailnet. The scope also
+  lets the home network reach the bridge, over plain HTTP. Proposed: that listener serves the slicer upload
+  only, so the admin token never travels unencrypted.
+
+### 4.5 Configuration
+
+Everything comes from `.env`, checked at the start; a missing or malformed value stops the bridge with a message
+that names the variable. `.env.example` lists every variable without real values. Planned groups (names are fixed
+in AP-10): the printer (address, serial number, access code), `MOCK_HARDWARE`, the listen address, the data
+folder, the three tokens, the app's origins, the app's address and API token, the address of go2rtc.
+
+### 4.6 Invariants that need a test each
+
+1. The queue never starts a job unless the plate is `clear`, the printer is ready and the pre-flight passed.
+2. After a start of the bridge the plate is `unknown` and the queue is locked.
+3. A print the bridge did not start (touchscreen, slicer) occupies the plate as well.
+4. A failed print is never repeated automatically.
+5. A slicer upload becomes a job and never starts by itself, whatever the slicer asks for.
+6. A slot with an original Bambu spool is never overwritten.
+7. The plug is never switched off while a print runs or the nozzle is hot.
+8. A command counts as done only when a report shows the new state; otherwise it ends in a timeout with a message.
+9. The panel token cannot upload, send G-code or change settings; only the admin token sends a G-code line.
+10. A usage booking and an event reach the app exactly once, also after an internet outage.
+
+## 5. Open technical choices
+
+This table is the decision log of the backend. When a choice is made, the row gets the result, the date and the
+pull request; nothing is deleted.
+
+| # | Choice | Options | Recommendation | Decided in |
+| --- | --- | --- | --- | --- |
+| B1 | SQLite driver | `node:sqlite` (built in, no native module, marked "release candidate") · `better-sqlite3` (native module) | `node:sqlite` behind one `db/` module, so a change touches one place | AP-10 |
+| B2 | Migrations | Numbered `.sql` files with a small runner of our own · a library | Our own runner, as close to the app's D1 migrations as possible | AP-10 |
+| B3 | Logging | A small logger of our own writing JSON lines to stdout · `pino` | Stdout into the systemd journal, which also rotates; start with our own | AP-10 |
+| B4 | WebSocket on Node | What `@hono/node-server` offers · `@hono/node-ws` · `ws` directly | Check the current Hono first | AP-12 |
+| B5 | Token on a WebSocket | In `Sec-WebSocket-Protocol` · a short-lived ticket fetched over REST | The ticket: the token stays out of logs and URLs | AP-12 |
+| B6 | Where the browser gets the bridge's address and admin token | Typed in once per device · stored in the app and handed to signed-in admins | To be discussed with AP-14; the second is comfortable but puts a bridge token into the app's database | AP-14 |
+| B7 | ZIP reader for `.gcode.3mf` | `yauzl` · `@zip.js/zip.js` | Whichever reads single entries without loading the file; try on real files | AP-20 |
+| B8 | NFC from Node | `nfc-pcsc` (native module, no commit since 2024) · a small Python service with `pyscard` | Open until the spike; decide together with B9 – one Python helper could serve both | AP-02, AP-30 |
+| B9 | Bluetooth LE to the plug | Our own client over BlueZ's D-Bus interface · `sem6000` (Python) as a helper service | Open until the spike | AP-44 |
+| B10 | Node on the server | The NodeSource package source, pinned to an LTS line · the official archive with a pinned checksum | The package source: security updates arrive with `unattended-upgrades` | AP-13 |
+| B11 | How the bridge gets onto the server and is updated | A checkout of a tag, built by the playbook · a release archive built by CI | The checkout while CI is off; the archive once the repository is public | AP-13 |
+| B12 | The panel page | Plain TypeScript and CSS without a framework · a small framework | Without a framework as long as it stays one screen | AP-45 |
+| B13 | Where the price per kWh lives, and whether a print record keeps the price it was computed with | `.env` · a setting in the app | Keep the price with every record, so a later change does not rewrite history | AP-44 |
+| B14 | Contract of the bridge → app channel | The app's existing admin API with an admin token (the spool list and `adjust` exist) · new endpoints for events and usage | New endpoints with an idempotency key; today's `adjust` cannot refuse a repeated booking | AP-27, AP-34 |
+| B15 | How the owner of a request gets live progress (addition 19) | The bridge posts a snapshot to the app every few seconds while a job runs and the app serves the latest one · a relay of the bridge's WebSocket through the app | The snapshot: it needs no open connection on Cloudflare and a lost one costs nothing. Rate and fields are fixed with the contract of B14 | AP-27 |
+
+## 6. Order of work
+
+The phases and their acceptance criteria are those of [scope section 7][scope]. Inside a phase the work is cut
+into steps; **one step is one branch and one pull request**. A step is done when its checks pass, the
+documentation says what is true now, and the status table above is current.
+
+### Step 0 – housekeeping
+
+Small corrections of statements that are no longer true: `CLAUDE.md` still says that `inventory-app` "is being
+merged"; the description in `package.json` and a comment in `scripts/clean.mjs` still name the Raspberry Pi.
+
+### Phase 0 – Clarify (no production code)
+
+Spike scripts live in `spikes/` and are never imported by `src/`.
+
+| Step | Package | What | Runs on | Needs |
+| --- | --- | --- | --- | --- |
+| 0.1 | AP-13, pulled forward | Debian 13 on the server: installer, SSH, firmware; what is in the machine written down (section 8) | Server | The owner at the server |
+| 0.2 | AP-03 | A test endpoint that answers `GET /api/version` and stores what `POST /api/files/local` receives; a copy of the P2S profile in OrcaSlicer with `bbl_use_printhost` and `use_3mf` | Development machine | OrcaSlicer |
+| 0.3 | AP-01 | Printer spike: record `report` messages (one JSON line per message with its time), `pushall`, FTPS upload, `project_file` with the AMS and with the external spool, `ams_filament_setting`, `extrusion_cali_sel`; the camera through go2rtc | Development machine or server | Printer in LAN-only and developer mode, a stick, the owner at the printer |
+| 0.4 | AP-02 | NFC spike: `pcscd`, `libacsccid1`, `pcsc_scan`; read a UID; write OpenSpool data and read it back with a phone; does `nfc-pcsc` build with the server's Node; unplug and replug | Server | 0.1, reader, tags, a phone |
+| 0.5 | AP-45, its open points only | Display: power from a USB port, orientation, touch under `cage`, brightness over DDC/CI, blanking | Server | 0.1, the display |
+| 0.6 | AP-01 to AP-03 | Findings written back into scope section 4 (tested firmware, deviations); B8 decided; recordings cleaned and stored as fixtures | – | – |
+
+Notes:
+
+- **0.1 is pulled forward** from phase 1 because AP-02 needs Debian on the server. Only the base moves; the rest
+  of AP-13 stays in phase 1.
+- **0.3 uses the libraries planned for the bridge** (`mqtt`, `basic-ftp`) in throw-away Node scripts, with
+  `mosquitto_sub` as the cross-check. The spike then also answers whether these libraries cope with the P2S (TLS
+  session reuse, no SNI, JSON without whitespace).
+- **Recordings are cleaned before they enter the repository.** Reports and topics carry the serial number and
+  can carry addresses and names of the network. A script replaces them with fixed placeholders; the raw files
+  stay outside the repository. The same check applies to sample `.gcode.3mf` files, which carry profile names.
+- **0.5 is cheap once Debian runs** and settles the unknowns about the display before the panel is designed.
+
+### Phase 1 – Read
+
+| Step | Package | What | Hardware |
+| --- | --- | --- | --- |
+| 1.1 | AP-10 | Configuration from `.env`, `.env.example`, `MOCK_HARDWARE`, a start that fails with a clear message | – |
+| 1.2 | AP-10 | Errors and the two message catalogs; the language of a request | – |
+| 1.3 | AP-10 | `GET /api/openapi.json` from the zod schemas | – |
+| 1.4 | AP-10 | Tokens by purpose, CORS, the refusal test over all routes of the OpenAPI document | – |
+| 1.5 | AP-10 | SQLite, the migration runner, the data folder (B1, B2) | – |
+| 1.6 | AP-10 | Logging, a clean shutdown, one command that runs all checks | – |
+| 1.7 | AP-11 | The typed state model and the merge of partial reports, as pure functions tested against the recordings; with the USB stick, the door and the firmware versions (additions 2 and 3) | Recordings of 0.3 |
+| 1.8 | AP-11 | The MQTT adapter: connect, `pushall`, reconnect with a growing delay, "reachable since / unreachable since" | Printer, to confirm |
+| 1.9 | AP-11 | The mock printer that replays recordings | – |
+| 1.10 | AP-12 | Snapshot over REST, changes over WebSocket, throttled (B4, B5) | – |
+| 1.11 | AP-13 | Ansible roles for Node, the bridge service, Tailscale Serve, backup and logs; `docs/SETUP.md` in the main repository | Server |
+| 1.12 | AP-15 | go2rtc: role, configuration, the stream address for the app | Server, printer |
+
+AP-14, the printer view, is work in the app and follows the API of 1.10.
+
+Steps 1.1 to 1.6 depend on no spike result. The owner agreed on 2026-12-14 that they are built while the spikes
+wait for time at the printer, although the scope puts phase 1 after phase 0. From 1.7 on the recordings are
+needed.
+
+### Phase 2 – Print
+
+In this order: **AP-20** parser (on the files of 0.2) → **AP-22** queue and plate state as a pure state machine
+with a test for every transition → **AP-23** pre-flight and mapping → **AP-21** FTPS upload → **AP-24** print
+start and basic control → **AP-25** slicer upload → **AP-27** print records, the outbox to the app (B14) and the progress snapshots for
+the owner of a request (addition 19, B15) → **AP-45** touch panel. The status parts of the panel can come as soon as 1.10 exists. AP-20, AP-22 and AP-23 need
+no hardware; AP-21 and AP-24 are confirmed at the printer. The plate confirmation of AP-22 also asks how the
+print came out (addition 4), and the pre-flight of AP-23 refuses a start without a stick (addition 2).
+
+### Phase 3 – Filament
+
+**AP-30** NFC adapter and mock (B8) → **AP-31** OpenSpool read and write → **AP-33** slot assignment, K profile,
+automatic slot detection → **AP-34** usage per spool. AP-32, AP-35 and AP-36 are work in the app; AP-33 needs
+the spool fields of AP-32. The phase can run alongside phase 2; only AP-34 needs its jobs.
+
+### Phase 4 – Comfort
+
+**AP-43** HMS catalogue (data only, can come any time after 1.7), then the HMS actions and the history
+(addition 9) → **AP-41** skip objects → **AP-42** extended control, with loading and unloading a slot and the
+airduct mode (additions 5 and 6) → **AMS drying** (addition 10, a new package) → **AP-44** smart plug →
+**AP-40** push events with a switch per event (addition 7).
+
+AP-44 in steps: a spike (does the server's Bluetooth reach the plug, sign-in, one reading; B9) → switching with
+the refusal while printing or hot → live power → energy per print in the print record → electricity cost per
+print (addition 1, B13). The spike needs only the server and the plug, so it can be done early if that helps a
+decision.
+
+### After phase 4
+
+The todos under "Later" in section 3.2, in an order the owner sets then.
+
+## 7. Working in this repository
+
+### Branches, commits, pull requests
+
+So far this repository was committed to directly on `main`. From the first step of section 6 on, the following
+is proposed (question 8 in section 9):
+
+- One branch per step: `feat/…`, `fix/…`, `docs/…`, `chore/…`, `spike/…`. `main` always passes the checks.
+- [Conventional Commits](https://www.conventionalcommits.org), as the history already does (`docs:`, `chore:`,
+  `chore(deps):`). The body says why; a footer names the work package:
+  `Refs CaptainUnbrauchbar/bye-bye-bambu#7`.
+- One pull request per step, small enough to read in one sitting. Its description lists the checks that were run,
+  because CI does not run while the repository is private.
+- Push, pull request and merge only after asking the owner. GitHub offers no branch protection for a private
+  repository on this account, so this is a convention until the repository is public; then `main` gets the same
+  protection as the app.
+- Before finishing a change: `npm run format:check`, `npm run typecheck`, `npm run test`, `npm run build`.
+- After a merge the main repository moves its submodule pointer and runs its two check scripts.
+
+### Versions and releases
+
+- Semantic versioning below 1.0: a finished phase is a minor version (phase 1 → `0.1.0`), fixes and
+  documentation are patches. Small steps; `1.0.0` only on the owner's word.
+- Annotated tags `vX.Y.Z`; `CHANGELOG.md` in the style of [Keep a Changelog](https://keepachangelog.com) from the
+  first release on.
+
+### Documentation that stays true
+
+- `README.md`: what the bridge does today and how to run it. `CLAUDE.md`: architecture and conventions.
+  This plan: order and status. The OpenAPI document is the contract with the app; a change of the API updates
+  the notes for the app in the same pull request.
+- A decision about the inside of the backend goes into section 5. A decision that concerns the app or the
+  hardware goes into `docs/DECISIONS.md` of the main repository.
+- A finding at the hardware that contradicts the scope is written back into scope section 4.
+
+### Never in the repository
+
+`.env`, the `data/` folder, raw recordings, serial numbers, access codes, addresses and names of the home network
+or the tailnet, personal names, local paths.
+
+### Before the repository becomes public
+
+- [ ] The history scanned for secrets and identifiers (`gitleaks`); fixtures and recordings read once more
+- [ ] `CONTRIBUTING.md`, `SECURITY.md`, templates for issues and pull requests
+- [ ] `THIRD_PARTY_NOTICES.md` for code and data taken from MIT or Apache-2.0 projects (the HMS catalogue from
+      ha-bambulab, anything from BambuLab-P2S-Automation or OpenSpoolMan)
+- [ ] A note that the project is not affiliated with Bambu Lab
+- [ ] CI switched on again (`gh workflow enable ci.yml`), secret scanning with push protection, code scanning,
+      protection for `main`
+- [ ] `README.md` checked by setting up from it on a clean machine with `MOCK_HARDWARE=true`
+
+## 8. The server: operating system and drivers
+
+### Where it lives
+
+| Layer | Content | Home | Why there |
+| --- | --- | --- | --- |
+| Guide | `docs/SETUP.md`: firmware setup of the server, installing Debian, printer settings, router, VPN | Main repository | AP-13 asks for it there; it concerns every part |
+| Hardware record | `docs/HARDWARE.md`: what is in the server (`lspci -nnk`, `lsusb`), which package each device needs, the findings on display, reader and plug | Main repository (new file, agreed on 2026-12-14) | Hardware facts are shared; today they are spread over the decisions and scope 4.10 |
+| Installer answers | `server/preseed.cfg` with a short README: an unattended Debian install – disk, user, SSH key, minimal package set, firmware | Main repository (new folder, agreed on 2026-12-14) | It is needed before anything can be cloned onto the server; it is configuration, not runtime code |
+| Drivers and services | `deploy/ansible/`: one role each for the base system, NFC, Bluetooth, Node, the bridge, go2rtc, Tailscale, the kiosk, backup | This repository | Decided; the packages follow what the code needs, and whoever takes the bridge gets its installation with it |
+
+The hand-over between the two: the installer leaves a Debian that is reachable over SSH and has `git` and
+`ansible`. Everything after that is `ansible-playbook` on the server itself, from a checkout of this repository.
+
+### Devices and what Debian 13 brings for them
+
+| Device | Debian 13 | State |
+| --- | --- | --- |
+| Intel N150: processor, graphics | Kernel 6.12; `intel-microcode`, `firmware-intel-graphics`. The installer picks firmware by itself since Debian 12 | Expected to work; if not, the backports kernel |
+| Ethernet 2.5 GbE | In the kernel; the chip decides whether `firmware-realtek` is needed | Chip not known |
+| Wi-Fi 6 and Bluetooth 5.2 | Firmware by chip (`firmware-iwlwifi`, `firmware-realtek` or another) | Chip not known. Bluetooth is needed for the plug; Wi-Fi is not needed if the server is wired |
+| ACR1552U | `pcscd`, `libacsccid1` 1.1.12, `pcsc-tools` | Listed by the driver; AP-02 tries it, also whether a kernel NFC module claims the reader first |
+| Touch display | HDMI as a normal monitor; touch as a USB input device; `ddcutil` with the `i2c-dev` module for brightness | Touch on Linux is not documented by the maker; step 0.5 tries it |
+| Smart plug | `bluez` 5.82 | The spike of AP-44 |
+| Kiosk | `cage` 0.2.0, `chromium`; `labwc`, `swayidle`, `wlopm` if blanking needs them | AP-45 |
+| Node | Not from Debian (20.19 is too old) | B10 |
+| go2rtc, Tailscale | Not from Debian: release binary with a pinned checksum; Tailscale's package source | AP-13, AP-15 |
+
+### What can be prepared before the hardware is touched
+
+1. A draft of `docs/SETUP.md` and the installer answers in the main repository.
+2. The roles for the base system and for NFC here – enough for step 0.4 – checked with `ansible-lint` and run
+   once in a throw-away Debian 13 (WSL or a virtual machine). USB devices cannot be tried there.
+3. The list of commands that record the hardware on first boot, so that `docs/HARDWARE.md` is filled in one go.
+
+## 9. Open questions for the owner
+
+1. **Display:** is it the Waveshare 8DP-CAPLCD?
+2. **Push events:** is the list in section 3.2 the right one?
+3. **Server base in phase 0** (step 0.1), and the display check in step 0.5: agreed?
+4. **Network:** is the server wired, or on Wi-Fi like the printer?
+5. **Pull requests in this repository:** one per step from now on, as in the app?
+
+Answered on 2026-12-14: the AMS is an AMS 2 Pro with its own power supply; which additions are taken and which
+come later (section 3.2); steps 1.1 to 1.6 may start before the spikes; `server/` and `docs/HARDWARE.md` belong
+in the main repository.
+
+[main]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu
+[scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md
+[decisions]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/DECISIONS.md
+[architecture]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/ARCHITECTURE.md
+[opensource]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/OPEN_SOURCE.md
+[issues]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/issues
+[app]: https://github.com/CaptainUnbrauchbar/printing-queue-app
