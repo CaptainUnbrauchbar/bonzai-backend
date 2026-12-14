@@ -370,6 +370,23 @@ Notes:
   stay outside the repository. The same check applies to sample `.gcode.3mf` files, which carry profile names.
 - **0.5 is cheap once Debian runs** and settles the unknowns about the display before the panel is designed.
 
+**The scripts exist** (2026-12-14, `spikes/`, with `spikes/README.md` as the lab notebook). They were tried
+against a fake MQTT broker and a fake FTPS server, never against the printer or the reader. A print start needs
+`--plate-clear` as well as `--yes`.
+
+Writing them turned up points where what other people captured on a P2S differs from scope section 4. None is
+settled before AP-01; they are listed under "To verify" in `spikes/README.md` with their sources:
+
+- A P2S on firmware 01.03 was seen sending full reports about once a second, not partial ones.
+- `project_file` carries more than the scope lists: `ams_mapping2`, bed levelling and flow calibration as three
+  states (off, on, auto), and the `md5` of the plate. The `ams_mapping` that worked has one entry per filament,
+  not the five-element form of the protocol reference.
+- `extrusion_cali_sel` addresses the external spool as `tray_id` 255, where `ams_filament_setting` uses 254. The
+  list of K profiles (`extrusion_cali_get`) is not in the protocol reference at all.
+- In P2S reports the external spool appears as `vir_slot`, not `vt_tray`.
+- The ACR1552U-M1 appears as two PC/SC readers; both variants of the NFC script pick the contactless one.
+- `mosquitto_sub` checks the certificate chain, so the cross-check needs the printer's CA file.
+
 ### Phase 1 – Read
 
 | Step | Package | What | Hardware |
