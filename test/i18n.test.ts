@@ -26,10 +26,27 @@ describe('pickLanguage', () => {
 
 describe('catalogs', () => {
   // The shape is checked by the compiler (`satisfies ApiMessages`); this guards against empty texts.
-  it.each(LANGUAGES)('%s has a text for every error', (lang) => {
-    for (const [key, entry] of Object.entries(API_MESSAGES[lang].errors)) {
-      const text = typeof entry === 'function' ? (entry as (...args: string[]) => string)('A', 'B') : entry;
-      expect(text, `${lang}.errors.${key}`).not.toBe('');
-    }
+  function texts(node: unknown, path: string): [string, string][] {
+    if (typeof node === 'string') return [[path, node]];
+    if (typeof node === 'function')
+      return [[path, String((node as (...args: unknown[]) => unknown)('A', 'B'))]];
+    if (typeof node !== 'object' || node === null) return [];
+    return Object.entries(node).flatMap(([key, value]) => texts(value, `${path}.${key}`));
+  }
+
+  it.each(LANGUAGES)('%s has a text for every entry', (lang) => {
+    const all = texts(API_MESSAGES[lang], lang);
+
+    expect(all.length).toBeGreaterThan(10);
+    for (const [path, text] of all) expect(text.trim(), path).not.toBe('');
+  });
+
+  it('has the same entries in every language', () => {
+    const paths = (lang: (typeof LANGUAGES)[number]) =>
+      texts(API_MESSAGES[lang], '')
+        .map(([path]) => path)
+        .sort();
+
+    expect(paths('de')).toEqual(paths('en'));
   });
 });

@@ -1,0 +1,181 @@
+// The queue in the database: the SQL for `jobs` and `plate`, and the mapping between rows and records.
+// No rules here – they are in machine.ts, and service.ts applies them.
+
+import type { Database, SqlValue } from '../../db/database.ts';
+import type { FailureReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
+
+export const PRINT_OUTCOMES = ['good', 'bad'] as const;
+/** What a person said about a print when confirming the plate. */
+export type PrintOutcome = (typeof PRINT_OUTCOMES)[number];
+
+export type JobRecord = QueueJob & {
+  id: number;
+  requestId: number | null;
+  filename: string;
+  /** Where the uploaded file lies, relative to the data folder. Never leaves the bridge. */
+  filePath: string;
+  plate: number;
+  /** Place among the queued jobs, from 1; `null` for a job that is not queued. */
+  queuePosition: number | null;
+  outcome: PrintOutcome | null;
+  requeuedFrom: number | null;
+  createdAt: string;
+  updatedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+};
+
+export type PlateRecord = {
+  state: PlateState;
+  since: string;
+  /** The job whose print is on the plate or was the last one on it; `null` for a print the queue did not start. */
+  lastJobId: number | null;
+};
+
+type JobRow = {
+  id: number;
+  request_id: number | null;
+  filename: string;
+  file_path: string;
+  plate: number;
+  status: JobStatus;
+  queue_position: number | null;
+  on_hold: number;
+  preflight: Preflight;
+  print_ref: string | null;
+  cancel_requested: number;
+  failure_reason: FailureReason | null;
+  outcome: PrintOutcome | null;
+  requeued_from: number | null;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+};
+
+type PlateRow = { state: PlateState; since: string; last_job_id: number | null };
+
+function toRecord(row: JobRow): JobRecord {
+  return {
+    id: row.id,
+    requestId: row.request_id,
+    filename: row.filename,
+    filePath: row.file_path,
+    plate: row.plate,
+    status: row.status,
+    queuePosition: row.queue_position,
+    onHold: row.on_hold === 1,
+    preflight: row.preflight,
+    printRef: row.print_ref,
+    cancelRequested: row.cancel_requested === 1,
+    failureReason: row.failure_reason,
+    outcome: row.outcome,
+    requeuedFrom: row.requeued_from,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+  };
+}
+
+const ACTIVE = "('UPLOADING', 'STARTING', 'PRINTING', 'PAUSED')";
+
+export type NewJobFields = Pick<JobRecord, 'filename' | 'filePath' | 'plate' | 'requestId' | 'requeuedFrom'>;
+
+/** Adds a job at the end of the queue: queued, on hold, pre-flight pending. */
+export function insertJob(db: Database, fields: NewJobFields, now: string): JobRecord {
+  const { lastInsertRowid } = db.run(
+    `INSERT INTO jobs (request_id, filename, file_path, plate, status, queue_position, requeued_from,
+                       created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'QUEUED', (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs), ?, ?, ?)`,
+    fields.requestId,
+    fields.filename,
+    fields.filePath,
+    fields.plate,
+    fields.requeuedFrom,
+    now,
+    now,
+  );
+  return findJob(db, lastInsertRowid) as JobRecord;
+}
+
+export function findJob(db: Database, id: number): JobRecord | undefined {
+  const row = db.get<JobRow>('SELECT * FROM jobs WHERE id = ?', id);
+  return row && toRecord(row);
+}
+
+/** The job that is being uploaded, started or printed. The schema allows at most one. */
+export function findActiveJob(db: Database): JobRecord | undefined {
+  const row = db.get<JobRow>(`SELECT * FROM jobs WHERE status IN ${ACTIVE}`);
+  return row && toRecord(row);
+}
+
+/** The waiting jobs in the order of the queue. */
+export function listQueuedJobs(db: Database): JobRecord[] {
+  return db.all<JobRow>("SELECT * FROM jobs WHERE status = 'QUEUED' ORDER BY queue_position").map(toRecord);
+}
+
+/** All jobs: the active one, then the queue in its order, then the ended ones, the latest first. */
+export function listJobs(db: Database): JobRecord[] {
+  return db
+    .all<JobRow>(
+      `SELECT * FROM jobs
+       ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 WHEN status = 'QUEUED' THEN 1 ELSE 2 END,
+                queue_position, finished_at DESC, id DESC`,
+    )
+    .map(toRecord);
+}
+
+/** Writes the fields the queue changes. The row keeps everything else. */
+export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
+  db.run(
+    `UPDATE jobs
+     SET status = ?, queue_position = ?, on_hold = ?, preflight = ?, print_ref = ?, cancel_requested = ?,
+         failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?
+     WHERE id = ?`,
+    job.status,
+    job.queuePosition,
+    job.onHold ? 1 : 0,
+    job.preflight,
+    job.printRef,
+    job.cancelRequested ? 1 : 0,
+    job.failureReason,
+    job.outcome,
+    job.startedAt,
+    job.finishedAt,
+    now,
+    job.id,
+  );
+  return findJob(db, job.id) as JobRecord;
+}
+
+export function deleteJob(db: Database, id: number): void {
+  db.run('DELETE FROM jobs WHERE id = ?', id);
+}
+
+/**
+ * Gives the queued jobs the places 1, 2, 3 … in the order of `ids`. Two steps, because the places are unique:
+ * first out of the way, then into place.
+ */
+export function setQueueOrder(db: Database, ids: readonly number[]): void {
+  const params: SqlValue[] = [...ids];
+  if (ids.length === 0) return;
+  const marks = ids.map(() => '?').join(', ');
+  db.run(`UPDATE jobs SET queue_position = queue_position + 1000000 WHERE id IN (${marks})`, ...params);
+  ids.forEach((id, index) => db.run('UPDATE jobs SET queue_position = ? WHERE id = ?', index + 1, id));
+}
+
+export function readPlate(db: Database): PlateRecord {
+  const row = db.get<PlateRow>('SELECT state, since, last_job_id FROM plate WHERE id = 1');
+  if (!row) throw new Error('The plate row is missing: the database was not migrated');
+  return { state: row.state, since: row.since, lastJobId: row.last_job_id };
+}
+
+export function savePlate(db: Database, plate: PlateRecord): void {
+  db.run(
+    'UPDATE plate SET state = ?, since = ?, last_job_id = ? WHERE id = 1',
+    plate.state,
+    plate.since,
+    plate.lastJobId,
+  );
+}

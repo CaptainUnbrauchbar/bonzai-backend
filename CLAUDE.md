@@ -95,6 +95,11 @@ there as a submodule.
   `confirmPlate`; `decide` is the only way to a start and starts nothing unless the plate is `clear`; a job that
   has ended never starts again. Never build a path around these two functions, not for a slicer upload, not for
   a test, not for convenience. Names that come from the printer are looked up in a `Map`, never in an object.
+  `service.ts` next to it applies these rules to the database (`store.ts` has the SQL; tables `jobs` and `plate`
+  from migration 0001) – one transaction per change. Creating the service *is* a start of the bridge: the plate
+  becomes `unknown` and a cut-off upload has failed. A refusal towards a person is an `AppError` (409) with a
+  text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
+  repeats the rules that must never break (one active job, one plate); keep it that way in later migrations.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in

@@ -1,0 +1,580 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openDatabase, type Database } from '../../src/db/database.ts';
+import { migrate } from '../../src/db/migrate.ts';
+import { AppError } from '../../src/lib/errors.ts';
+import { silentLogger } from '../../src/lib/log.ts';
+import { MAX_UNSEEN_MS } from '../../src/services/queue/machine.ts';
+import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
+import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
+import { capturingLogger } from '../helpers.ts';
+
+let db: Database;
+let queue: QueueService;
+let clock: number;
+let seconds: number;
+
+/** A wall clock that moves a second with every reading, so that the order of times can be seen. */
+const now = () => `2026-12-14T10:00:${String(seconds++).padStart(2, '0')}Z`;
+
+function open(): QueueService {
+  return createQueueService({ db, log: silentLogger, now });
+}
+
+beforeEach(() => {
+  db = openDatabase(':memory:');
+  migrate(db);
+  clock = 0;
+  seconds = 0;
+  queue = open();
+});
+
+afterEach(() => {
+  db.close();
+});
+
+const file = (name: string) => ({
+  filename: `${name}.gcode.3mf`,
+  filePath: `files/${name}.gcode.3mf`,
+  plate: 1,
+});
+
+/** The printer reports a state, one second after the last report. */
+function report(gcodeState: string, printRef: string | null = null): void {
+  clock += 1000;
+  queue.printerObserved({ at: clock, connected: true, gcodeState, printRef });
+}
+
+/** A job that may start: added, pre-flight passed, released. */
+function ready(name: string) {
+  const job = queue.add(file(name));
+  queue.setPreflight(job.id, 'passed');
+  return queue.release(job.id);
+}
+
+/** Starts the next job up to the sent start command and returns it. */
+function start(printRef: string | null = 'ref') {
+  const begun = queue.beginStart();
+  if (!('started' in begun)) throw new Error(`nothing started: ${begun.waiting.reason}`);
+  return queue.startSent(begun.started.id, printRef);
+}
+
+function refusalOf(action: () => unknown): { status: number; code: string; message: string } {
+  try {
+    action();
+  } catch (error) {
+    if (error instanceof AppError) {
+      return { status: error.status, code: error.code, message: error.toBody(API_MESSAGES.en).error.message };
+    }
+    throw error;
+  }
+  throw new Error('the action was not refused');
+}
+
+const statuses = () => queue.jobs().map((job) => `${job.filename.replace('.gcode.3mf', '')}:${job.status}`);
+const order = () =>
+  queue
+    .jobs()
+    .filter((job) => job.status === 'QUEUED')
+    .map((job) => `${job.queuePosition}:${job.filename.replace('.gcode.3mf', '')}`);
+
+// ---------------------------------------------------------------------------------------------------------
+
+describe('adding a job', () => {
+  it('puts it at the end of the queue, on hold, with its pre-flight pending', () => {
+    const first = queue.add(file('a'));
+    const second = queue.add({ ...file('b'), plate: 2, requestId: 17 });
+
+    expect(first).toMatchObject({
+      id: 1,
+      filename: 'a.gcode.3mf',
+      filePath: 'files/a.gcode.3mf',
+      plate: 1,
+      requestId: null,
+      status: 'QUEUED',
+      queuePosition: 1,
+      onHold: true,
+      preflight: 'pending',
+      outcome: null,
+      requeuedFrom: null,
+      startedAt: null,
+      finishedAt: null,
+    });
+    expect(second).toMatchObject({ id: 2, plate: 2, requestId: 17, queuePosition: 2 });
+    expect(first.createdAt).toBe(first.updatedAt);
+  });
+
+  it('does not let it start: nobody has released it', () => {
+    report('IDLE');
+    queue.confirmPlate();
+    queue.add(file('a'));
+
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'nothing_released' });
+    expect(queue.beginStart()).toEqual({ waiting: { action: 'wait', reason: 'nothing_released' } });
+  });
+});
+
+describe('what a person may do', () => {
+  it('releases a job only after its pre-flight passed', () => {
+    const job = queue.add(file('a'));
+
+    expect(refusalOf(() => queue.release(job.id))).toEqual({
+      status: 409,
+      code: 'conflict',
+      message: 'A job can only be released once its pre-flight check has passed.',
+    });
+
+    queue.setPreflight(job.id, 'passed');
+    expect(queue.release(job.id)).toMatchObject({ onHold: false, preflight: 'passed' });
+    expect(queue.hold(job.id)).toMatchObject({ onHold: true });
+  });
+
+  it('puts a released job back on hold when its pre-flight no longer passes', () => {
+    const job = ready('a');
+
+    expect(queue.setPreflight(job.id, 'blocked')).toMatchObject({ onHold: true, preflight: 'blocked' });
+  });
+
+  it('answers 404 for a job that does not exist', () => {
+    for (const action of [
+      () => queue.job(99),
+      () => queue.release(99),
+      () => queue.hold(99),
+      () => queue.move(99, 'top'),
+      () => queue.remove(99),
+      () => queue.requeue(99),
+      () => queue.cancel(99),
+    ]) {
+      expect(refusalOf(action)).toEqual({ status: 404, code: 'not_found', message: 'There is no job 99.' });
+    }
+  });
+
+  it('moves a job within the queue and keeps the places without gaps', () => {
+    for (const name of ['a', 'b', 'c', 'd']) queue.add(file(name));
+    expect(order()).toEqual(['1:a', '2:b', '3:c', '4:d']);
+
+    queue.move(4, 'top');
+    expect(order()).toEqual(['1:d', '2:a', '3:b', '4:c']);
+    queue.move(4, 'down');
+    expect(order()).toEqual(['1:a', '2:d', '3:b', '4:c']);
+    queue.move(3, 'up');
+    expect(order()).toEqual(['1:a', '2:d', '3:c', '4:b']);
+    queue.move(1, 'bottom');
+    expect(order()).toEqual(['1:d', '2:c', '3:b', '4:a']);
+    queue.move(4, 'up');
+    queue.move(1, 'down');
+    expect(order()).toEqual(['1:d', '2:c', '3:b', '4:a']);
+  });
+
+  it('closes the gap when a queued job is deleted or starts', () => {
+    for (const name of ['a', 'b', 'c']) ready(name);
+    report('IDLE');
+    queue.confirmPlate();
+
+    queue.remove(2);
+    expect(order()).toEqual(['1:a', '2:c']);
+    start();
+    expect(order()).toEqual(['1:c']);
+    expect(queue.job(1).queuePosition).toBeNull();
+  });
+
+  it('does not move, hold or release a job that is no longer waiting', () => {
+    ready('a');
+    report('IDLE');
+    queue.confirmPlate();
+    start();
+
+    for (const action of [() => queue.move(1, 'top'), () => queue.hold(1), () => queue.release(1)]) {
+      expect(refusalOf(action).message).toBe('This job is no longer waiting in the queue.');
+    }
+  });
+
+  it('deletes a waiting or an ended job, but not the active one', () => {
+    ready('a');
+    queue.add(file('b'));
+    report('IDLE');
+    queue.confirmPlate();
+    start();
+
+    expect(refusalOf(() => queue.remove(1)).message).toBe(
+      'This job is being started or printed. Cancel it first.',
+    );
+    queue.remove(2);
+    report('RUNNING', 'ref');
+    report('FINISH', 'ref');
+    queue.remove(1);
+
+    expect(queue.jobs()).toEqual([]);
+  });
+
+  it('cancels only the active job', () => {
+    ready('a');
+
+    expect(refusalOf(() => queue.cancel(1)).message).toBe(
+      'Only a job that is being started or printed can be cancelled.',
+    );
+  });
+
+  it('queues an ended job again as a new job on hold, and leaves the old one alone', () => {
+    const first = queue.add({ ...file('a'), plate: 3, requestId: 5 });
+    queue.setPreflight(first.id, 'passed');
+    queue.release(first.id);
+    report('IDLE');
+    queue.confirmPlate();
+    start();
+    report('RUNNING', 'ref');
+    report('FAILED', 'ref');
+
+    const again = queue.requeue(first.id);
+
+    expect(again).toMatchObject({
+      id: 2,
+      filename: 'a.gcode.3mf',
+      filePath: 'files/a.gcode.3mf',
+      plate: 3,
+      requestId: 5,
+      requeuedFrom: 1,
+      status: 'QUEUED',
+      queuePosition: 1,
+      onHold: true,
+      preflight: 'pending',
+      printRef: null,
+      failureReason: null,
+    });
+    expect(queue.job(1)).toMatchObject({ status: 'FAILED', failureReason: 'print_failed' });
+    expect(refusalOf(() => queue.requeue(2)).message).toBe('Only a job that has ended can be queued again.');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+
+describe('the plate', () => {
+  it('is unknown when the queue opens, and the queue is locked', () => {
+    ready('a');
+
+    expect(queue.plate()).toMatchObject({ state: 'unknown', lastJobId: null });
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+    report('IDLE');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_unknown' });
+  });
+
+  it('cannot be confirmed before the printer was seen', () => {
+    expect(refusalOf(() => queue.confirmPlate())).toEqual({
+      status: 409,
+      code: 'conflict',
+      message: 'The bridge does not see the state of the printer, so the plate cannot be confirmed now.',
+    });
+  });
+
+  it('becomes clear by a confirmation and keeps the time of the change', () => {
+    report('IDLE');
+
+    const confirmed = queue.confirmPlate();
+    const again = queue.confirmPlate();
+
+    expect(confirmed.state).toBe('clear');
+    expect(again).toEqual(confirmed);
+  });
+
+  it('cannot be confirmed while the printer prints or a job is on its way', () => {
+    ready('a');
+    report('IDLE');
+    queue.confirmPlate();
+    queue.beginStart();
+
+    expect(refusalOf(() => queue.confirmPlate()).message).toBe(
+      'A job is being started or printed. The plate cannot be confirmed now.',
+    );
+  });
+
+  it('is occupied by a print that was started at the printer', () => {
+    report('IDLE');
+    queue.confirmPlate();
+
+    report('RUNNING', 'from-the-touchscreen');
+
+    expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: null });
+    expect(refusalOf(() => queue.confirmPlate()).message).toBe(
+      'The printer is printing. The plate cannot be confirmed now.',
+    );
+    report('FINISH', 'from-the-touchscreen');
+    expect(queue.plate().state).toBe('occupied');
+  });
+
+  it('is unknown again after the printer was out of sight for long', () => {
+    report('IDLE');
+    queue.confirmPlate();
+
+    queue.printerObserved({ at: clock + 1, connected: false, gcodeState: null, printRef: null });
+    expect(queue.plate().state).toBe('clear');
+    clock += MAX_UNSEEN_MS + 5000;
+    queue.printerObserved({ at: clock, connected: true, gcodeState: 'IDLE', printRef: null });
+
+    expect(queue.plate().state).toBe('unknown');
+  });
+
+  it('takes the outcome for the job whose print was on it, once', () => {
+    ready('a');
+    ready('b');
+    report('IDLE');
+    queue.confirmPlate();
+    start('ref-a');
+    expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: 1 });
+    report('RUNNING', 'ref-a');
+    report('FINISH', 'ref-a');
+
+    queue.confirmPlate('bad');
+
+    expect(queue.job(1)).toMatchObject({ status: 'COMPLETED', outcome: 'bad' });
+    expect(queue.plate()).toMatchObject({ state: 'clear', lastJobId: null });
+    queue.confirmPlate('good');
+    expect(queue.job(1).outcome).toBe('bad');
+    expect(queue.job(2).outcome).toBeNull();
+  });
+
+  it('does not pin a print that was started at the printer on the last job of the queue', () => {
+    ready('a');
+    report('IDLE');
+    queue.confirmPlate();
+    start('ref-a');
+    report('RUNNING', 'ref-a');
+    report('FINISH', 'ref-a');
+    expect(queue.plate().lastJobId).toBe(1);
+
+    // Somebody takes the part off and starts another print at the printer without confirming in between.
+    report('RUNNING', 'from-the-touchscreen');
+    report('FINISH', 'from-the-touchscreen');
+    queue.confirmPlate('good');
+
+    expect(queue.plate().lastJobId).toBeNull();
+    expect(queue.job(1).outcome).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+
+describe('a job on its way', () => {
+  beforeEach(() => {
+    ready('a');
+    ready('b');
+    report('IDLE');
+    queue.confirmPlate();
+  });
+
+  it('goes from the queue through the upload and the start to the print, with its times', () => {
+    const begun = queue.beginStart();
+    expect(begun).toMatchObject({ started: { id: 1, status: 'UPLOADING', queuePosition: null } });
+    expect(queue.plate().state).toBe('clear');
+
+    const sent = queue.startSent(1, 'task-1');
+    expect(sent).toMatchObject({ status: 'STARTING', printRef: 'task-1', startedAt: null });
+    expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: 1 });
+
+    report('PREPARE', 'task-1');
+    const printing = queue.job(1);
+    expect(printing).toMatchObject({ status: 'PRINTING', finishedAt: null });
+    expect(printing.startedAt).not.toBeNull();
+
+    report('PAUSE', 'task-1');
+    expect(queue.job(1).status).toBe('PAUSED');
+    report('RUNNING', 'task-1');
+    report('FINISH', 'task-1');
+
+    const done = queue.job(1);
+    expect(done).toMatchObject({ status: 'COMPLETED', failureReason: null, startedAt: printing.startedAt });
+    expect(done.finishedAt).not.toBeNull();
+    expect((done.finishedAt as string) > (done.startedAt as string)).toBe(true);
+  });
+
+  it('blocks every other start while it is active', () => {
+    queue.beginStart();
+
+    expect(queue.beginStart()).toEqual({ waiting: { action: 'wait', reason: 'job_active' } });
+    expect(statuses()).toEqual(['a:UPLOADING', 'b:QUEUED']);
+  });
+
+  it('fails when the upload fails, and leaves the plate clear: nothing was started', () => {
+    queue.beginStart();
+
+    expect(queue.uploadFailed(1)).toMatchObject({ status: 'FAILED', failureReason: 'upload_failed' });
+    expect(queue.plate().state).toBe('clear');
+    // The failed job is not tried again; the next released one may start.
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 2 });
+  });
+
+  it('fails when the start is not seen in time, and the plate stays occupied: it may have begun', () => {
+    start();
+
+    expect(queue.startTimedOut(1)).toMatchObject({ status: 'FAILED', failureReason: 'start_timeout' });
+    expect(queue.plate().state).toBe('occupied');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_occupied' });
+  });
+
+  it('is cancelled at once during the upload, and only noted once the start is out', () => {
+    queue.beginStart();
+    expect(queue.cancel(1)).toMatchObject({ status: 'CANCELLED', cancelRequested: false });
+
+    start('ref-b');
+    report('RUNNING', 'ref-b');
+    expect(queue.cancel(2)).toMatchObject({ status: 'PRINTING', cancelRequested: true });
+    report('FAILED', 'ref-b');
+
+    expect(queue.job(2)).toMatchObject({ status: 'CANCELLED', failureReason: null });
+    expect(queue.job(2).finishedAt).not.toBeNull();
+  });
+
+  it('refuses an event of the bridge that does not fit, as a mistake in the caller', () => {
+    expect(() => queue.startSent(1, 'ref')).toThrow('Job 1 is QUEUED and cannot take the event start_sent');
+    expect(() => queue.uploadFailed(2)).toThrow(/cannot take the event upload_failed/);
+    queue.beginStart();
+    expect(() => queue.setPreflight(1, 'passed')).toThrow(/a pre-flight result is for a queued job/);
+    expect(statuses()).toEqual(['a:UPLOADING', 'b:QUEUED']);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+
+describe('a start of the bridge', () => {
+  beforeEach(() => {
+    ready('a');
+    ready('b');
+    report('IDLE');
+    queue.confirmPlate();
+  });
+
+  it('keeps the queue and makes the plate unknown', () => {
+    queue = open();
+
+    expect(order()).toEqual(['1:a', '2:b']);
+    expect(queue.job(1)).toMatchObject({ onHold: false, preflight: 'passed' });
+    expect(queue.plate().state).toBe('unknown');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+    report('IDLE');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_unknown' });
+  });
+
+  it('fails a job whose upload was cut off, and does not try it again', () => {
+    queue.beginStart();
+
+    queue = open();
+
+    expect(queue.job(1)).toMatchObject({ status: 'FAILED', failureReason: 'bridge_restarted' });
+    report('IDLE');
+    queue.confirmPlate();
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 2 });
+  });
+
+  it('keeps a job that is printing and follows it again', () => {
+    start('ref-a');
+    report('RUNNING', 'ref-a');
+
+    queue = open();
+    expect(queue.job(1).status).toBe('PRINTING');
+    expect(queue.plate().state).toBe('unknown');
+
+    report('RUNNING', 'ref-a');
+    expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: 1 });
+    report('FINISH', 'ref-a');
+    expect(queue.job(1).status).toBe('COMPLETED');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_occupied' });
+
+    queue.confirmPlate('good');
+    expect(queue.job(1).outcome).toBe('good');
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 2 });
+  });
+
+  it('learns from the first report what became of a job that was printing', () => {
+    start('ref-a');
+    report('RUNNING', 'ref-a');
+
+    queue = open();
+    report('IDLE');
+
+    expect(queue.job(1)).toMatchObject({ status: 'FAILED', failureReason: 'printer_lost_print' });
+    expect(queue.plate().state).toBe('unknown');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_unknown' });
+  });
+
+  it('says in the log what it found', () => {
+    queue.beginStart();
+    const { log, lines } = capturingLogger();
+
+    createQueueService({ db, log, now });
+
+    expect(lines.map((line) => [line.msg, line.from, line.to])).toEqual([
+      ['Plate changed', 'clear', 'unknown'],
+      ['Job changed', 'UPLOADING', 'FAILED'],
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+
+describe('the database', () => {
+  it('refuses a second active job even if the code asked for one', () => {
+    ready('a');
+    ready('b');
+    report('IDLE');
+    queue.confirmPlate();
+    queue.beginStart();
+
+    expect(() => db.run("UPDATE jobs SET status = 'PRINTING', queue_position = NULL WHERE id = 2")).toThrow(
+      /UNIQUE constraint failed/,
+    );
+  });
+
+  it.each([
+    ["UPDATE jobs SET status = 'COMPLETED' WHERE id = 1", 'an ended job with a place in the queue'],
+    [
+      "UPDATE jobs SET status = 'FAILED', queue_position = NULL WHERE id = 1",
+      'a failed job without a reason',
+    ],
+    ['UPDATE jobs SET queue_position = 2 WHERE id = 1', 'two jobs at the same place'],
+    ["UPDATE jobs SET status = 'DONE' WHERE id = 1", 'a status that does not exist'],
+    ["UPDATE jobs SET outcome = 'fine' WHERE id = 1", 'an outcome that does not exist'],
+    ["UPDATE plate SET state = 'empty'", 'a plate state that does not exist'],
+    ["INSERT INTO plate (id, state, since) VALUES (2, 'clear', 'x')", 'a second plate'],
+  ])('refuses %s (%s)', (sql) => {
+    queue.add(file('a'));
+    queue.add(file('b'));
+
+    expect(() => db.run(sql)).toThrow(/constraint failed/);
+  });
+
+  it('rolls a change back as a whole when a part of it fails', () => {
+    ready('a');
+    report('IDLE');
+    queue.confirmPlate();
+    queue.beginStart();
+    // Make the second step of `startSent` fail: the plate row is gone.
+    db.exec('DELETE FROM plate');
+
+    expect(() => queue.startSent(1, 'ref')).toThrow(/plate row is missing/);
+    expect(queue.job(1).status).toBe('UPLOADING');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+
+describe('two jobs in a row', () => {
+  it('the second starts only after the plate is confirmed clear – the acceptance case of phase 2', () => {
+    ready('a');
+    ready('b');
+    report('IDLE');
+    expect(queue.beginStart()).toEqual({ waiting: { action: 'wait', reason: 'plate_unknown' } });
+
+    queue.confirmPlate();
+    start('ref-a');
+    report('PREPARE', 'ref-a');
+    report('RUNNING', 'ref-a');
+    report('FINISH', 'ref-a');
+    expect(statuses()).toEqual(['b:QUEUED', 'a:COMPLETED']);
+
+    for (let i = 0; i < 5; i++) {
+      report('FINISH', 'ref-a');
+      expect(queue.beginStart()).toEqual({ waiting: { action: 'wait', reason: 'plate_occupied' } });
+    }
+
+    queue.confirmPlate('good');
+    expect(start('ref-b')).toMatchObject({ id: 2, status: 'STARTING' });
+  });
+});

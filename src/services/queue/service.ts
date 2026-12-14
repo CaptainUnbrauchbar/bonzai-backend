@@ -1,0 +1,340 @@
+// The machine queue as a service: it keeps jobs and plate in the database and applies the rules of machine.ts
+// to them. Every change is one transaction. What the printer was last seen doing is kept in memory only – after a
+// restart nothing is known of it, and the plate is `unknown` for the same reason.
+//
+// This service does not talk to the printer. Uploading a file, sending the start or the stop command and reading
+// reports is the work of the printer adapter; it calls `beginStart`, `startSent`, `printerObserved` and the
+// others, and it must act on a cancel that `cancel` only notes.
+
+import type { Database } from '../../db/database.ts';
+import { conflict, notFound } from '../../lib/errors.ts';
+import type { Logger } from '../../lib/log.ts';
+import { isoNow } from '../../lib/time.ts';
+import type { ApiMessages } from '../../shared/i18n/api/index.ts';
+import {
+  canDelete,
+  canMove,
+  confirmPlate as confirmPlateRule,
+  decide,
+  hold as holdRule,
+  isActive,
+  isFinal,
+  observe,
+  PLATE_AFTER_BRIDGE_START,
+  PLATE_AFTER_START_SENT,
+  release as releaseRule,
+  requeue as requeueRule,
+  setPreflight as setPreflightRule,
+  transition,
+  type Decision,
+  type JobEvent,
+  type Outcome,
+  type PlateState,
+  type Preflight,
+  type PrinterObservation,
+  type PrinterView,
+  type QueueJob,
+  type Refusal,
+} from './machine.ts';
+import {
+  deleteJob,
+  findActiveJob,
+  findJob,
+  insertJob,
+  listJobs,
+  listQueuedJobs,
+  readPlate,
+  saveJob,
+  savePlate,
+  setQueueOrder,
+  type JobRecord,
+  type PlateRecord,
+  type PrintOutcome,
+} from './store.ts';
+
+export const MOVES = ['top', 'up', 'down', 'bottom'] as const;
+export type Move = (typeof MOVES)[number];
+
+export type NewJob = { filename: string; filePath: string; plate: number; requestId?: number | null };
+
+export type QueueService = {
+  // What is there
+  jobs(): JobRecord[];
+  job(id: number): JobRecord;
+  plate(): PlateRecord;
+  /** Whether a job may start now, and which – or why not. */
+  decision(): Decision<number>;
+
+  // What a person does. A refusal is an `AppError`.
+  add(job: NewJob): JobRecord;
+  release(id: number): JobRecord;
+  hold(id: number): JobRecord;
+  move(id: number, to: Move): JobRecord;
+  remove(id: number): void;
+  /** Queues an ended job again: as a new job, on hold. */
+  requeue(id: number): JobRecord;
+  /** Cancels the active job. A job that is printing ends when the printer has stopped; stopping it is the adapter's. */
+  cancel(id: number): JobRecord;
+  /** A person says that the plate is empty, and optionally how the last print came out. */
+  confirmPlate(outcome?: PrintOutcome): PlateRecord;
+
+  // What the bridge does. Misuse is a programming error and throws a plain `Error`.
+  setPreflight(id: number, preflight: Preflight): JobRecord;
+  /** One look at the printer. */
+  printerObserved(observation: PrinterObservation): void;
+  /** Takes the job that may start, if any, and marks it as being uploaded. */
+  beginStart(): { started: JobRecord } | { waiting: Decision<number> & { action: 'wait' } };
+  uploadFailed(id: number): JobRecord;
+  /** The file is on the printer and the start command is out. From now on the plate is occupied. */
+  startSent(id: number, printRef: string | null): JobRecord;
+  startTimedOut(id: number): JobRecord;
+};
+
+export type QueueDeps = { db: Database; log: Logger; now?: () => string };
+
+const refusalText =
+  (refusal: Refusal) =>
+  (m: ApiMessages): string =>
+    m.queue.refusals[refusal];
+
+/** The fields of a record that the state machine looks at. */
+function core(job: JobRecord): QueueJob {
+  return {
+    status: job.status,
+    onHold: job.onHold,
+    preflight: job.preflight,
+    printRef: job.printRef,
+    cancelRequested: job.cancelRequested,
+    failureReason: job.failureReason,
+  };
+}
+
+/**
+ * Opens the queue. This is a start of the bridge, so it does what the rules say for one: the plate is `unknown`,
+ * and a job whose upload was cut off has failed. There is no way to a queue without this.
+ */
+export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueService {
+  /** What the printer was last seen doing. Not stored: after a restart nothing is known. */
+  let view: PrinterView | null = null;
+
+  const mustFind = (id: number): JobRecord => {
+    const job = findJob(db, id);
+    if (!job) throw notFound((m) => m.queue.jobNotFound(id));
+    return job;
+  };
+
+  const allowed = <T>(outcome: Outcome<T>): T => {
+    if (!outcome.ok) throw conflict(refusalText(outcome.refusal));
+    return outcome.value;
+  };
+
+  /** Stores what the state machine made of a job, with the times and the place in the queue that follow. */
+  const store = (before: JobRecord, after: QueueJob): JobRecord => {
+    const at = now();
+    const leavesQueue = before.status === 'QUEUED' && after.status !== 'QUEUED';
+    const saved = saveJob(
+      db,
+      {
+        ...before,
+        ...after,
+        queuePosition: leavesQueue ? null : before.queuePosition,
+        startedAt: before.startedAt ?? (after.status === 'PRINTING' || after.status === 'PAUSED' ? at : null),
+        finishedAt: before.finishedAt ?? (isFinal(after.status) ? at : null),
+      },
+      at,
+    );
+    if (leavesQueue) closeRanks();
+    if (before.status !== saved.status) {
+      log.info('Job changed', {
+        job: saved.id,
+        from: before.status,
+        to: saved.status,
+        reason: saved.failureReason,
+      });
+    }
+    return saved;
+  };
+
+  /** Lets the queued jobs move up so that their places count from 1 without gaps. */
+  const closeRanks = (): void => {
+    setQueueOrder(
+      db,
+      listQueuedJobs(db).map((job) => job.id),
+    );
+  };
+
+  /** Applies an event that the bridge itself raised. An event the job cannot take is a mistake in the caller. */
+  const apply = (job: JobRecord, event: JobEvent): JobRecord => {
+    const after = transition(core(job), event);
+    if (!after) throw new Error(`Job ${job.id} is ${job.status} and cannot take the event ${event.type}`);
+    return store(job, after);
+  };
+
+  const setPlate = (state: PlateState, lastJobId?: number | null): PlateRecord => {
+    const before = readPlate(db);
+    const after: PlateRecord = {
+      state,
+      since: before.state === state ? before.since : now(),
+      lastJobId: lastJobId === undefined ? before.lastJobId : lastJobId,
+    };
+    if (after.state !== before.state || after.lastJobId !== before.lastJobId) savePlate(db, after);
+    if (after.state !== before.state) log.info('Plate changed', { from: before.state, to: after.state });
+    return after;
+  };
+
+  const currentDecision = (): Decision<number> =>
+    decide({
+      jobs: listJobs(db)
+        .filter((job) => !isFinal(job.status))
+        .map((job) => ({ id: job.id, job: core(job) })),
+      plate: readPlate(db).state,
+      view,
+    });
+
+  // A start of the bridge.
+  db.transaction(() => {
+    setPlate(PLATE_AFTER_BRIDGE_START);
+    const active = findActiveJob(db);
+    if (active) apply(active, { type: 'bridge_restarted' });
+  });
+
+  return {
+    jobs: () => listJobs(db),
+    job: mustFind,
+    plate: () => readPlate(db),
+    decision: currentDecision,
+
+    add: (job) =>
+      db.transaction(() =>
+        insertJob(
+          db,
+          {
+            filename: job.filename,
+            filePath: job.filePath,
+            plate: job.plate,
+            requestId: job.requestId ?? null,
+            requeuedFrom: null,
+          },
+          now(),
+        ),
+      ),
+
+    release: (id) =>
+      db.transaction(() => {
+        const job = mustFind(id);
+        return store(job, allowed(releaseRule(core(job))));
+      }),
+
+    hold: (id) =>
+      db.transaction(() => {
+        const job = mustFind(id);
+        return store(job, allowed(holdRule(core(job))));
+      }),
+
+    move: (id, to) =>
+      db.transaction(() => {
+        const job = mustFind(id);
+        allowed(canMove(core(job)));
+        const order = listQueuedJobs(db).map((queued) => queued.id);
+        const from = order.indexOf(id);
+        const target = { top: 0, up: from - 1, down: from + 1, bottom: order.length - 1 }[to];
+        const index = Math.max(0, Math.min(order.length - 1, target));
+        order.splice(from, 1);
+        order.splice(index, 0, id);
+        setQueueOrder(db, order);
+        return mustFind(id);
+      }),
+
+    remove: (id) =>
+      db.transaction(() => {
+        const job = mustFind(id);
+        allowed(canDelete(core(job)));
+        deleteJob(db, id);
+        if (job.status === 'QUEUED') closeRanks();
+        log.info('Job deleted', { job: id, status: job.status });
+      }),
+
+    requeue: (id) =>
+      db.transaction(() => {
+        const job = mustFind(id);
+        // The rule answers with a new job in its first state; the store creates exactly that.
+        allowed(requeueRule(core(job)));
+        return insertJob(
+          db,
+          {
+            filename: job.filename,
+            filePath: job.filePath,
+            plate: job.plate,
+            requestId: job.requestId,
+            requeuedFrom: job.id,
+          },
+          now(),
+        );
+      }),
+
+    cancel: (id) =>
+      db.transaction(() => {
+        const job = mustFind(id);
+        if (!isActive(job.status)) throw conflict((m) => m.queue.notCancellable);
+        return apply(job, { type: 'cancel' });
+      }),
+
+    confirmPlate: (outcome) =>
+      db.transaction(() => {
+        const active = findActiveJob(db);
+        const result = confirmPlateRule(view, active ? core(active) : null);
+        if (!result.ok)
+          throw conflict((m: ApiMessages) => m.queue.plateRefusals[result.refusal as PlateRefusal]);
+
+        // The outcome belongs to the job whose print was on the plate. It is asked once.
+        const before = readPlate(db);
+        const last = before.lastJobId === null ? undefined : findJob(db, before.lastJobId);
+        if (outcome && last && isFinal(last.status)) saveJob(db, { ...last, outcome }, now());
+        return setPlate(result.value, null);
+      }),
+
+    setPreflight: (id, preflight) =>
+      db.transaction(() => {
+        const job = mustFind(id);
+        const result = setPreflightRule(core(job), preflight);
+        if (!result.ok)
+          throw new Error(`Job ${id} is ${job.status}: a pre-flight result is for a queued job`);
+        return store(job, result.value);
+      }),
+
+    printerObserved: (observation) =>
+      db.transaction(() => {
+        const active = findActiveJob(db);
+        const plate = readPlate(db);
+        const observed = observe(view, observation, plate.state, active ? core(active) : null);
+        view = observed.view;
+
+        // A print that no job of the queue started: the plate is occupied, and no job is asked about later.
+        const printing = view.connected && (view.activity === 'printing' || view.activity === 'paused');
+        const foreign = printing && (!active || active.status === 'UPLOADING');
+        setPlate(observed.plate, foreign ? null : undefined);
+
+        if (active && observed.jobEvent) apply(active, observed.jobEvent);
+      }),
+
+    beginStart: () =>
+      db.transaction(() => {
+        const decision = currentDecision();
+        if (decision.action === 'wait') return { waiting: decision };
+        return { started: apply(mustFind(decision.jobId), { type: 'begin_start' }) };
+      }),
+
+    uploadFailed: (id) => db.transaction(() => apply(mustFind(id), { type: 'upload_failed' })),
+
+    startSent: (id, printRef) =>
+      db.transaction(() => {
+        const job = apply(mustFind(id), { type: 'start_sent', printRef });
+        setPlate(PLATE_AFTER_START_SENT, job.id);
+        return job;
+      }),
+
+    startTimedOut: (id) => db.transaction(() => apply(mustFind(id), { type: 'start_timed_out' })),
+  };
+}
+
+type PlateRefusal = keyof ApiMessages['queue']['plateRefusals'];
