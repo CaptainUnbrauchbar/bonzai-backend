@@ -9,7 +9,8 @@ API – without Bambu Cloud and without the Bambu phone app.
 > is private). The features are planned as work packages in
 > the main project [bye-bye-bambu](https://github.com/CaptainUnbrauchbar/bye-bye-bambu). The
 > [project scope](https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md), the
-> decisions and the target architecture are in its `docs/` folder.
+> decisions and the target architecture are in its `docs/` folder. The order of work for this repository is in
+> [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md).
 
 ## Where it fits
 

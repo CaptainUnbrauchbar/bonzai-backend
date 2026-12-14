@@ -11,6 +11,9 @@ reader, Bluetooth and a touch display attached. Part of the main project in the 
 
 ## Where things are
 
+- `docs/DEVELOPMENT_PLAN.md` – the development plan of this repo: the feature target, the decisions that bind the
+  backend, the planned structure, open technical choices, the order of work, the Git workflow, the server setup.
+  Update its status table at the end of every step.
 - `../docs/PROJECT_SCOPE.md` – the project scope (version 2): vision, hardware and protocol constraints, modules,
   phases with acceptance criteria. Online:
   https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md
