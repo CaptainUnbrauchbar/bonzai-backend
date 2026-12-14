@@ -52,8 +52,8 @@ reader, Bluetooth and a touch display attached. Part of the main project in the 
   (kiosk) over loopback: bilingual, without text input (`cage` has no on-screen keyboard), with a token of its own
   that cannot upload files, send G-code or change settings.
 - Deployment: the server is provisioned with an Ansible playbook in this repo (not written yet), run on the server
-  itself – Windows cannot be an Ansible control node. Whether the bridge and go2rtc run as systemd services or in
-  containers is still open (`../docs/DECISIONS.md`).
+  itself – Windows cannot be an Ansible control node. The bridge and go2rtc run as plain systemd services, without
+  containers (`../docs/DECISIONS.md`).
 
 ## Commands
 
