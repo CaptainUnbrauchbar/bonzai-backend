@@ -83,7 +83,7 @@ Read on 2026-12-14 from public pages, not tried on the hardware.
 - **Debian 13 "trixie" is the current stable** (Debian package archive). It carries: kernel 6.12 (7.3 in
   backports), `pcscd` 2.3.3, `libacsccid1` 1.1.12, `pcsc-tools` 1.7.3, `python3-pyscard` 2.2.2, `bluez` 5.82,
   `cage` 0.2.0, `labwc` 0.8.3, `swayidle` 1.8.0, `wlopm` 0.1.0, `ddcutil` 2.2.0, `chromium` (kept current by
-  security updates), `ansible` 12, `ansible-lint`, `gitleaks` 8.16.
+  security updates), `ansible-core` 2.19, `ansible-lint`, `gitleaks` 8.16.
 - **Debian's `nodejs` is 20.19**, too old for the bridge. Node 24 and 26 are both LTS lines (nodejs.org). Node has
   to come from somewhere else (section 5).
 - **go2rtc and Tailscale are not Debian packages.** go2rtc comes as an upstream release binary, Tailscale from
@@ -483,32 +483,39 @@ or the tailnet, personal names, local paths.
 | --- | --- | --- | --- |
 | Guide | `docs/SETUP.md`: firmware setup of the server, installing Debian, printer settings, router, VPN | Main repository | AP-13 asks for it there; it concerns every part |
 | Hardware record | `docs/HARDWARE.md`: what is in the server (`lspci -nnk`, `lsusb`), which package each device needs, the findings on display, reader and plug | Main repository (new file, agreed on 2026-12-14) | Hardware facts are shared; today they are spread over the decisions and scope 4.10 |
-| Installer answers | `server/preseed.cfg` with a short README: an unattended Debian install – disk, user, SSH key, minimal package set, firmware | Main repository (new folder, agreed on 2026-12-14) | It is needed before anything can be cloned onto the server; it is configuration, not runtime code |
+| Installer answers | `server/preseed.cfg` with a README: answers the impersonal questions of the Debian installer – language, mirror, firmware, package set. Disks, accounts and passwords stay with the person at the keyboard | Main repository (new folder, agreed on 2026-12-14) | It is needed before anything can be cloned onto the server; it is configuration, not runtime code |
 | Drivers and services | `deploy/ansible/`: one role each for the base system, NFC, Bluetooth, Node, the bridge, go2rtc, Tailscale, the kiosk, backup | This repository | Decided; the packages follow what the code needs, and whoever takes the bridge gets its installation with it |
 
 The hand-over between the two: the installer leaves a Debian that is reachable over SSH and has `git` and
-`ansible`. Everything after that is `ansible-playbook` on the server itself, from a checkout of this repository.
+`ansible-core`. Everything after that is `ansible-playbook` on the server itself, from a checkout of this repository.
 
 ### Devices and what Debian 13 brings for them
 
 | Device | Debian 13 | State |
 | --- | --- | --- |
 | Intel N150: processor, graphics | Kernel 6.12; `intel-microcode`, `firmware-intel-graphics`. The installer picks firmware by itself since Debian 12 | Expected to work; if not, the backports kernel |
-| Ethernet 2.5 GbE | In the kernel; the chip decides whether `firmware-realtek` is needed | Chip not known |
-| Wi-Fi 6 and Bluetooth 5.2 | Firmware by chip (`firmware-iwlwifi`, `firmware-realtek` or another) | Chip not known. Bluetooth is needed for the plug; Wi-Fi is not needed if the server is wired |
-| ACR1552U | `pcscd`, `libacsccid1` 1.1.12, `pcsc-tools` | Listed by the driver; AP-02 tries it, also whether a kernel NFC module claims the reader first |
-| Touch display | HDMI as a normal monitor; touch as a USB input device; `ddcutil` with the `i2c-dev` module for brightness | Touch on Linux is not documented by the maker; step 0.5 tries it |
+| Ethernet 2.5 GbE | In the kernel (`r8169` expected); `firmware-realtek` | The spec sheet names a Realtek RTL8125BG; to be confirmed with `lspci` |
+| Wi-Fi 6 and Bluetooth 5.2 | `firmware-iwlwifi`, which also has the Bluetooth firmware of Intel chips | The spec sheet names an Intel AX101 or AX201; the Bluetooth chip is not known. Bluetooth is needed for the plug; Wi-Fi is not needed if the server is wired |
+| ACR1552U-M1 | `pcscd`, `libacsccid1` 1.1.12, `pcsc-tools`; a polkit rule, because Debian admits local sessions only | Listed by the driver, as a reader with two slots; AP-02 tries it, also whether a kernel NFC module claims the reader first |
+| Touch display | HDMI as a normal monitor; touch as a USB input device (`hid-multitouch` expected); `ddcutil` with the `i2c-dev` module for brightness | Touch on Linux is not documented by the maker; step 0.5 tries it, and whether a port of the server can power the display |
 | Smart plug | `bluez` 5.82 | The spike of AP-44 |
 | Kiosk | `cage` 0.2.0, `chromium`; `labwc`, `swayidle`, `wlopm` if blanking needs them | AP-45 |
 | Node | Not from Debian (20.19 is too old) | B10 |
 | go2rtc, Tailscale | Not from Debian: release binary with a pinned checksum; Tailscale's package source | AP-13, AP-15 |
 
-### What can be prepared before the hardware is touched
+### Prepared before the hardware was touched (2026-12-14)
 
-1. A draft of `docs/SETUP.md` and the installer answers in the main repository.
-2. The roles for the base system and for NFC here – enough for step 0.4 – checked with `ansible-lint` and run
-   once in a throw-away Debian 13 (WSL or a virtual machine). USB devices cannot be tried there.
-3. The list of commands that record the hardware on first boot, so that `docs/HARDWARE.md` is filled in one go.
+1. In the main repository: drafts of `docs/SETUP.md` and `docs/HARDWARE.md`, and the installer answers in
+   `server/`. Every step in them is marked as not tried.
+2. Here: the roles `base` and `nfc` in `deploy/ansible/` – enough for step 0.4. They pass
+   `ansible-playbook --syntax-check`, `yamllint` and `ansible-lint`; the playbook has not run anywhere, because
+   the development machine has no Debian 13 to try it in.
+3. The commands that record the hardware on first boot are in `docs/HARDWARE.md`, with what to remove before
+   anything is pasted into a repository.
+
+Found while writing them, to be checked on the machine: the server's USB-C port is for data only, and by the USB
+specification the display is owed 500 mA on a USB port, less than the 750 mA it needs – plan for its own
+5 V / 1 A supply.
 
 ## 9. Open questions for the owner
 
