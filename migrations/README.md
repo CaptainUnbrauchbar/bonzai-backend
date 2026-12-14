@@ -8,6 +8,9 @@ applies the ones a database has not seen yet at every start, in order, each in o
 - A migration that has been released is **never changed**. The runner keeps a checksum of every applied file and
   refuses to start when one differs.
 - Tables are `STRICT`. Timestamps are ISO 8601 in UTC as text (`2026-12-14T19:03:00Z`), columns in snake_case.
+- A rule that must hold whatever the code does is also a constraint in the schema.
 - A migration that deletes data is cleared with the maintainer before it is released.
 
-There is no migration yet: the first tables come with the machine queue (work package AP-22).
+| File | Content |
+| --- | --- |
+| `0001_queue.sql` | The machine queue: `jobs` and `plate` (rules in `docs/QUEUE.md`) |

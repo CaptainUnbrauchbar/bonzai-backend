@@ -14,6 +14,26 @@ export const en = {
     tokenNotAllowed: 'This kind of token may not do that.',
     originNotAllowed: 'Requests from this web page are not accepted.',
   },
+  queue: {
+    jobNotFound: (id: number) => `There is no job ${id}.`,
+    notCancellable: 'Only a job that is being started or printed can be cancelled.',
+    /** Why something a person wanted to do with a job is refused. */
+    refusals: {
+      job_not_queued: 'This job is no longer waiting in the queue.',
+      job_is_active: 'This job is being started or printed. Cancel it first.',
+      job_not_ended: 'Only a job that has ended can be queued again.',
+      preflight_not_passed: 'A job can only be released once its pre-flight check has passed.',
+      printer_unknown: 'The bridge does not see the state of the printer.',
+      printer_printing: 'The printer is printing.',
+    },
+    /** Why the confirmation of the plate is refused. */
+    plateRefusals: {
+      job_is_active: 'A job is being started or printed. The plate cannot be confirmed now.',
+      printer_unknown:
+        'The bridge does not see the state of the printer, so the plate cannot be confirmed now.',
+      printer_printing: 'The printer is printing. The plate cannot be confirmed now.',
+    },
+  },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {},
 };

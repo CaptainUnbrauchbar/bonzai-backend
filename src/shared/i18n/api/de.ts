@@ -15,5 +15,24 @@ export const de = {
     tokenNotAllowed: 'Mit dieser Art von Token geht das nicht.',
     originNotAllowed: 'Anfragen von dieser Webseite werden nicht angenommen.',
   },
+  queue: {
+    jobNotFound: (id: number) => `Den Job ${id} gibt es nicht.`,
+    notCancellable: 'Abbrechen kannst du nur einen Job, der gerade gestartet oder gedruckt wird.',
+    refusals: {
+      job_not_queued: 'Dieser Job wartet nicht mehr in der Warteschlange.',
+      job_is_active: 'Dieser Job wird gerade gestartet oder gedruckt. Brich ihn zuerst ab.',
+      job_not_ended: 'Nur ein beendeter Job kann erneut eingereiht werden.',
+      preflight_not_passed: 'Ein Job kann erst freigegeben werden, wenn seine Vorabprüfung bestanden ist.',
+      printer_unknown: 'Die Bridge sieht den Zustand des Druckers nicht.',
+      printer_printing: 'Der Drucker druckt gerade.',
+    },
+    plateRefusals: {
+      job_is_active:
+        'Ein Job wird gerade gestartet oder gedruckt. Die Platte kann jetzt nicht bestätigt werden.',
+      printer_unknown:
+        'Die Bridge sieht den Zustand des Druckers nicht. Die Platte kann deshalb jetzt nicht bestätigt werden.',
+      printer_printing: 'Der Drucker druckt gerade. Die Platte kann jetzt nicht bestätigt werden.',
+    },
+  },
   validation: {},
 } satisfies ApiMessages;

@@ -3,11 +3,12 @@
 As of 2026-12-14. How jobs move through the queue, when the plate counts as clear, and when the next job may
 start. The rules come from the [project scope][scope], section 4 item 7; this page says how the bridge keeps them.
 
-The code is `src/services/queue/machine.ts`: pure functions without I/O, clock or database. Its tests
+The rules are `src/services/queue/machine.ts`: pure functions without I/O, clock or database. Its tests
 (`test/queue/machine.test.ts`) try every pair of status and event and every rule on this page. **A change here
-is a change there, and the other way round.**
+is a change there, and the other way round.** `src/services/queue/service.ts` applies the rules to the jobs and
+the plate in the database (section "How it is stored").
 
-What exists today is this state machine. Storing the queue, the API, the pre-flight check and the actual start at
+What exists today is the state machine and its storage. The API, the pre-flight check and the actual start at
 the printer follow (section "Not built yet").
 
 ## Three things that always hold
@@ -141,6 +142,22 @@ start (AP-23); if it fails then, the job goes back on hold and the queue goes on
 So after a print: the plate stays `occupied`; a person takes the part off and confirms; the next released job
 starts. A job that nobody released never starts, whatever the state of plate and printer.
 
+## How it is stored
+
+Two tables (`migrations/0001_queue.sql`): `jobs`, and `plate` with its one row. The service changes them in
+transactions: a step that fails half-way leaves nothing behind.
+
+- **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate
+  becomes `unknown`, and a job whose upload was cut off has failed. A job that was printing keeps its status
+  and follows the first report again.
+- **What the printer was last seen doing is not stored.** After a restart nothing is known of it – which is why
+  the plate cannot be confirmed before the first report has arrived.
+- **The schema repeats the rules that must hold whatever the code does:** at most one active job, a place in the
+  queue for queued jobs only and each place once, a reason for every failed job, and one plate.
+- **The outcome of a print** ("came out well" / "failed") can be given with the confirmation of the plate. It is
+  kept with the job whose print was on the plate; a print that was started at the printer has no job.
+- **Places in the queue** count from 1 without gaps. A job that starts or is deleted lets the others move up.
+
 ## Decisions taken here
 
 Read from the scope, and worth knowing because they shape how the queue feels. Each can be changed.
@@ -169,8 +186,10 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 
 ## Not built yet
 
-- Storing jobs and the plate in the database, and what happens at a start of the bridge.
-- The API for the app and the touch panel, with the outcome of a print asked together with the confirmation.
+- The API for the app and the touch panel. Until it exists, nothing outside the bridge can add a job or confirm
+  the plate.
+- Stopping the printer after a cancel: the service only notes the cancel; sending the stop command is the
+  printer adapter's (AP-24).
 - The pre-flight check (AP-23), the upload (AP-21) and the start command (AP-24).
 - Reading the printer's reports (AP-11): this page only says what a look at the printer means once there is one.
 

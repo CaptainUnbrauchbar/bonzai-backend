@@ -11,6 +11,7 @@ import { openBridgeDatabase } from './db/index.ts';
 import { MigrationError } from './db/migrate.ts';
 import { createLogger, type Logger } from './lib/log.ts';
 import { createShutdown } from './lib/shutdown.ts';
+import { createQueueService } from './services/queue/service.ts';
 import { VERSION } from './version.ts';
 
 /** How long stopping may take before the process exits anyway. systemd waits 90 s by default. */
@@ -71,6 +72,9 @@ process.on('unhandledRejection', (err) => {
 if (config.defaultLanguage === 'de') z.config(de());
 
 const db = openDatabase(config.dataDir, log);
+// Opening the queue is what the rules ask for at a start: the plate is unknown until a person confirms it.
+const queue = createQueueService({ db, log });
+log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
 const app = createApp(config, { log });
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
