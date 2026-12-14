@@ -7,17 +7,16 @@ WebSocket API – without Bambu Cloud and without the Bambu phone app.
 
 > **Status:** toolchain skeleton only (a health endpoint and tests; the CI workflow is switched off while the repo
 > is private). The features are planned as work packages in
-> the main project [bye-bye-bambu](https://github.com/CaptainUnbrauchbar/bye-bye-bambu); the review of the scope,
-> the decisions and the target architecture are in its `docs/` folder.
+> the main project [bye-bye-bambu](https://github.com/CaptainUnbrauchbar/bye-bye-bambu). The
+> [project scope](https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md), the
+> decisions and the target architecture are in its `docs/` folder.
 
 ## Where it fits
 
-This repository is the backend of **bye-bye-bambu** and is included there as a Git submodule. The user interfaces
-are separate apps:
-
-- [printing-queue-app](https://github.com/CaptainUnbrauchbar/printing-queue-app) – print requests and (planned) the
-  printer view
-- [inventory-app](https://github.com/CaptainUnbrauchbar/inventory-app) – inventory with the filament spools
+This repository is the backend of **bye-bye-bambu** and is included there as a Git submodule. The user interface
+is a separate app: [printing-queue-app](https://github.com/CaptainUnbrauchbar/printing-queue-app) – print requests,
+the inventory with the filament spools (which was a separate app, `inventory-app`, until it was merged in) and,
+planned, the printer view.
 
 ## What belongs here
 

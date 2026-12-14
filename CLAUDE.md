@@ -11,8 +11,10 @@ project in the parent folder (`../`, repo `bye-bye-bambu`), included there as a 
 
 ## Where things are
 
-- `docs/PROJECT_SCOPE.md` – original scope (German): vision, hardware and protocol constraints, modules, phases.
-- `../docs/SCOPE_REVIEW.md` – review of the scope: corrections and gaps. Read it together with the scope.
+- `../docs/PROJECT_SCOPE.md` – the project scope (version 2): vision, hardware and protocol constraints, modules,
+  phases with acceptance criteria. Online:
+  https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md
+- `../docs/SCOPE_REVIEW.md` – review of the original scope (history; its corrections are applied in the scope).
 - `../docs/DECISIONS.md` – decisions taken (stack, connectivity, licence, NFC reader, home server, smart plug).
 - `../docs/ARCHITECTURE.md` – what belongs in which repo, data ownership, connections.
 - `../docs/OPEN_SOURCE.md` – work packages and the existing open-source building blocks for each.
@@ -30,8 +32,8 @@ project in the parent folder (`../`, repo `bye-bye-bambu`), included there as a 
   `../docs/OPEN_SOURCE.md` (no code from AGPL/GPL projects or from projects without a licence while this repo is
   MIT).
 - Printer credentials (IP, serial number, access code) only via `.env`, never in the repo.
-- Binding hardware and protocol constraints: `docs/PROJECT_SCOPE.md` section 4, with the corrections from
-  `../docs/SCOPE_REVIEW.md`. The plate clearance between two prints must never be bypassed.
+- Binding hardware and protocol constraints: `../docs/PROJECT_SCOPE.md` section 4. The plate clearance between two
+  prints must never be bypassed.
 
 ## Architecture
 
