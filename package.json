@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "env:init": "node scripts/init-env.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

@@ -2,6 +2,7 @@
 
 import { createRoute } from '@hono/zod-openapi';
 import type { Config } from '../config.ts';
+import { allow } from '../lib/auth.ts';
 import { createRouter, jsonContent } from '../lib/openapi.ts';
 import { HealthSchema } from '../shared/schemas.ts';
 import { VERSION } from '../version.ts';
@@ -13,6 +14,7 @@ export function healthRoutes(config: Config) {
     createRoute({
       method: 'get',
       path: '/api/health',
+      ...allow('admin', 'panel', 'slicer'),
       tags: ['Bridge'],
       summary: 'Health check',
       description: 'Answers as soon as the bridge accepts requests. Says nothing about the printer.',

@@ -3,7 +3,7 @@ import { createApp } from '../src/app.ts';
 import { AppError, conflict, notFound, validationError } from '../src/lib/errors.ts';
 import { API_MESSAGES } from '../src/shared/i18n/api/index.ts';
 import { ErrorResponseSchema, type ErrorResponse } from '../src/shared/schemas.ts';
-import { testConfig } from './helpers.ts';
+import { as, testConfig } from './helpers.ts';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -43,7 +43,7 @@ describe('AppError', () => {
 
 describe('error responses', () => {
   it('answers an unknown path with 404 in the uniform shape', async () => {
-    const res = await createApp(testConfig()).request('/api/does-not-exist');
+    const res = await createApp(testConfig()).request('/api/does-not-exist', { headers: as() });
     const body = await res.json();
 
     expect(res.status).toBe(404);
@@ -53,7 +53,7 @@ describe('error responses', () => {
 
   it('answers in the language of Accept-Language', async () => {
     const res = await createApp(testConfig()).request('/api/does-not-exist', {
-      headers: { 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8' },
+      headers: as('admin', { 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8' }),
     });
 
     expect(await res.json()).toEqual({
@@ -64,8 +64,10 @@ describe('error responses', () => {
   it('falls back to the default language of the instance', async () => {
     const app = createApp(testConfig({ defaultLanguage: 'de' }));
 
-    const withoutHeader = await app.request('/api/does-not-exist');
-    const unsupported = await app.request('/api/does-not-exist', { headers: { 'Accept-Language': 'fr' } });
+    const withoutHeader = await app.request('/api/does-not-exist', { headers: as() });
+    const unsupported = await app.request('/api/does-not-exist', {
+      headers: as('admin', { 'Accept-Language': 'fr' }),
+    });
 
     expect(await messageOf(withoutHeader)).toBe('GET /api/does-not-exist gibt es nicht.');
     expect(await messageOf(unsupported)).toBe('GET /api/does-not-exist gibt es nicht.');
@@ -77,7 +79,9 @@ describe('error responses', () => {
       throw conflict((m) => m.errors.requestFailed);
     });
 
-    const res = await app.request('/api/test/conflict', { headers: { 'Accept-Language': 'de' } });
+    const res = await app.request('/api/test/conflict', {
+      headers: as('admin', { 'Accept-Language': 'de' }),
+    });
 
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
@@ -93,7 +97,7 @@ describe('error responses', () => {
       throw cause;
     });
 
-    const res = await app.request('/api/test/boom');
+    const res = await app.request('/api/test/boom', { headers: as() });
     const text = await res.text();
 
     expect(res.status).toBe(500);

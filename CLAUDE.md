@@ -46,7 +46,7 @@ there as a submodule.
   only erasable TypeScript syntax is allowed (no enums, no parameter properties). `npm run build` rewrites the
   extensions and emits JavaScript to `dist/`.
 - `src/app.ts` builds the Hono app without starting a server, so tests call it with `app.request()`.
-  `src/index.ts` starts the server; it listens on loopback by default because there is no authentication yet.
+  `src/index.ts` starts the server; it listens on loopback by default.
 - Configuration: `src/config.ts` is the only module that reads the environment. `loadConfig(env)` checks it with
   zod and returns a plain `Config`, or throws a `ConfigError` that names every variable that is missing or
   malformed; `src/index.ts` loads `.env` first, prints the error and exits. A new variable goes into
@@ -55,6 +55,17 @@ there as a submodule.
   `createRouter()` (`src/lib/openapi.ts`); `src/app.ts` mounts them. Every route is declared with `createRoute`
   from `@hono/zod-openapi`, with a tag and a summary, so that `GET /api/openapi.json` – the contract with the
   app – is complete. Invalid input becomes a `validation_error` with the fields concerned. JSON is snake_case.
+- Access: every request under `/api/` needs `Authorization: Bearer <token>`. There are three kinds of token
+  (`src/shared/roles.ts`: `admin`, `panel`, `slicer`), all from `.env`. `authenticate` (`src/lib/auth.ts`) answers
+  401 without a valid one. **Every route spreads `...allow('admin', …)` into its `createRoute`**: that refuses the
+  other kinds with 403 and writes `x-roles` into the OpenAPI document. `test/access.test.ts` walks the document:
+  a route without `x-roles`, or one that lets a kind in that it does not name, fails the test; so does a route
+  that is missing from the document. Give a new route the fewest kinds it needs – the panel never gets file
+  upload, G-code or settings.
+- Origins: `src/lib/origin.ts` answers CORS preflights and refuses any request with an `Origin` header that is
+  neither in `APP_ORIGINS` nor the bridge's own loopback address (the touch panel). Requests without the header
+  (scripts, the slicer) pass and need a token like all others. A WebSocket is not covered by CORS: its handshake
+  must check `Origin` itself.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in
@@ -78,6 +89,7 @@ there as a submodule.
 ## Commands
 
 ```
+npm run env:init     Create .env from .env.example with random tokens (never overwrites one)
 npm run dev          Run from source with reload (http://127.0.0.1:8787)
 npm run typecheck    tsc for src, test and vitest.config.ts
 npm run test         Vitest

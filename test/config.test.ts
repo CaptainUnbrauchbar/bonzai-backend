@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../src/config.ts';
 
+const TOKENS = {
+  ADMIN_TOKEN: 'admin-token-0123456789abcdefghijklmn',
+  PANEL_TOKEN: 'panel-token-0123456789abcdefghijklmn',
+  SLICER_TOKEN: 'slicer-token-0123456789abcdefghijklm',
+};
+
 const PRINTER = {
+  ...TOKENS,
   PRINTER_HOST: 'printer.example',
   PRINTER_SERIAL: '00X00A000000000',
   PRINTER_ACCESS_CODE: '12345678',
@@ -26,11 +33,17 @@ describe('loadConfig', () => {
       printer: { host: 'printer.example', serial: '00X00A000000000', accessCode: '12345678' },
       dataDir: './data',
       defaultLanguage: 'en',
+      tokens: {
+        admin: TOKENS.ADMIN_TOKEN,
+        panel: TOKENS.PANEL_TOKEN,
+        slicer: TOKENS.SLICER_TOKEN,
+      },
+      appOrigins: [],
     });
   });
 
   it('needs no printer with MOCK_HARDWARE=true and does not read one', () => {
-    expect(loadConfig({ MOCK_HARDWARE: 'true' }).printer).toBeNull();
+    expect(loadConfig({ ...TOKENS, MOCK_HARDWARE: 'true' }).printer).toBeNull();
     expect(loadConfig({ MOCK_HARDWARE: 'true', ...PRINTER }).printer).toBeNull();
   });
 
@@ -42,7 +55,7 @@ describe('loadConfig', () => {
   });
 
   it('names every printer variable that is missing', () => {
-    expect(problemsOf({})).toEqual([
+    expect(problemsOf(TOKENS)).toEqual([
       'PRINTER_HOST: is required unless MOCK_HARDWARE=true',
       'PRINTER_SERIAL: is required unless MOCK_HARDWARE=true',
       'PRINTER_ACCESS_CODE: is required unless MOCK_HARDWARE=true',
@@ -76,7 +89,7 @@ describe('loadConfig', () => {
   it('reports all problems at once, in a message that is ready to print', () => {
     const error = (() => {
       try {
-        loadConfig({ PORT: 'abc' });
+        loadConfig({ ...TOKENS, PORT: 'abc' });
       } catch (caught) {
         return caught;
       }
@@ -94,4 +107,44 @@ describe('loadConfig', () => {
       ].join('\n'),
     );
   });
+});
+
+describe('loadConfig: tokens', () => {
+  it('requires all three', () => {
+    expect(problemsOf({ MOCK_HARDWARE: 'true' })).toEqual([
+      'ADMIN_TOKEN: is required',
+      'PANEL_TOKEN: is required',
+      'SLICER_TOKEN: is required',
+    ]);
+  });
+
+  it.each(['short', 'with a space in it, but long enough otherwise'])('rejects "%s"', (value) => {
+    expect(problemsOf({ ...PRINTER, PANEL_TOKEN: value })).toEqual([
+      'PANEL_TOKEN: must have at least 32 characters and no spaces',
+    ]);
+  });
+
+  it('rejects the same token for two kinds of caller', () => {
+    expect(problemsOf({ ...PRINTER, SLICER_TOKEN: TOKENS.ADMIN_TOKEN })).toEqual([
+      'SLICER_TOKEN: must differ from ADMIN_TOKEN',
+    ]);
+  });
+});
+
+describe('loadConfig: origins of the app', () => {
+  it('reads a comma-separated list and normalises each origin', () => {
+    const config = loadConfig({ ...PRINTER, APP_ORIGINS: ' https://App.example/ , http://localhost:5174' });
+
+    expect(config.appOrigins).toEqual(['https://app.example', 'http://localhost:5174']);
+  });
+
+  it.each(['app.example', 'https://app.example/app', 'ftp://app.example', 'https://app.example, nonsense'])(
+    'rejects "%s"',
+    (value) => {
+      expect(problemsOf({ ...PRINTER, APP_ORIGINS: value })).toEqual([
+        'APP_ORIGINS: must be a comma-separated list of origins such as https://app.example or ' +
+          'http://localhost:5174, without a path',
+      ]);
+    },
+  );
 });

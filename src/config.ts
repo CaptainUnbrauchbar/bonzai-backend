@@ -2,6 +2,7 @@
 // once at the start and handed on as a plain object. No other module reads `process.env`.
 import { z } from 'zod';
 import { LANGUAGES, type Language } from './shared/i18n/core.ts';
+import { ROLES, type Role } from './shared/roles.ts';
 
 export type PrinterConfig = {
   host: string;
@@ -22,6 +23,10 @@ export type Config = {
   dataDir: string;
   /** Language of answers to requests without `Accept-Language`. */
   defaultLanguage: Language;
+  /** One token per kind of caller. Secrets: never log them. */
+  tokens: Record<Role, string>;
+  /** Origins of the app: the only web pages whose requests are accepted. */
+  appOrigins: string[];
 };
 
 /** Thrown by `loadConfig`; `problems` has one line per variable, `message` is ready to print. */
@@ -40,8 +45,36 @@ const HOST_FORM = 'must be a host name or an IP address, without a scheme, a pat
 // The serial number becomes part of an MQTT topic, so it must not contain `/`, `+` or `#`.
 const SERIAL_FORM = 'must consist of letters and digits only';
 const ACCESS_CODE_FORM = 'must not contain spaces';
+const TOKEN_MIN_LENGTH = 32;
+const TOKEN_FORM = `must have at least ${TOKEN_MIN_LENGTH} characters and no spaces`;
+const ORIGINS_FORM =
+  'must be a comma-separated list of origins such as https://app.example or http://localhost:5174, without a path';
 
 const hostName = () => z.string().regex(/^[^\s/]+$/, { error: HOST_FORM });
+const token = () =>
+  z.string({ error: 'is required' }).regex(new RegExp(`^\\S{${TOKEN_MIN_LENGTH},}$`), { error: TOKEN_FORM });
+
+/** `https://app.example/` and `https://app.example` are the same origin; anything with a path is a mistake. */
+function isOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const web = url.protocol === 'https:' || url.protocol === 'http:';
+    return web && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+const origins = z
+  .string()
+  .transform((list) =>
+    list
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean),
+  )
+  .refine((list) => list.every(isOrigin), { error: ORIGINS_FORM })
+  .transform((list) => list.map((entry) => new URL(entry).origin));
 
 const EnvSchema = z.object({
   HOST: hostName().default('127.0.0.1'),
@@ -55,11 +88,20 @@ const EnvSchema = z.object({
   PRINTER_ACCESS_CODE: z.string().regex(/^\S+$/, { error: ACCESS_CODE_FORM }).optional(),
   DATA_DIR: z.string().default('./data'),
   DEFAULT_LANGUAGE: z.enum(LANGUAGES, { error: `must be one of: ${LANGUAGES.join(', ')}` }).default('en'),
+  ADMIN_TOKEN: token(),
+  PANEL_TOKEN: token(),
+  SLICER_TOKEN: token(),
+  APP_ORIGINS: origins.default([]),
 });
 
 type EnvKey = keyof z.infer<typeof EnvSchema>;
 const ENV_KEYS = Object.keys(EnvSchema.shape) as EnvKey[];
 const PRINTER_KEYS = ['PRINTER_HOST', 'PRINTER_SERIAL', 'PRINTER_ACCESS_CODE'] as const;
+const TOKEN_KEYS = {
+  admin: 'ADMIN_TOKEN',
+  panel: 'PANEL_TOKEN',
+  slicer: 'SLICER_TOKEN',
+} as const satisfies Record<Role, EnvKey>;
 
 /**
  * Checks the environment and returns the configuration, or throws a `ConfigError` that names every variable that
@@ -84,6 +126,13 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     }
   }
 
+  // A token names its kind of caller. Two kinds with the same token would give the weaker one the stronger rights.
+  const tokenKeys = ROLES.map((role) => TOKEN_KEYS[role]);
+  for (const [index, key] of tokenKeys.entries()) {
+    const twin = tokenKeys.slice(0, index).find((other) => given[other] && given[other] === given[key]);
+    if (twin) problems.push(`${key}: must differ from ${twin}`);
+  }
+
   if (!parsed.success || problems.length > 0) throw new ConfigError(problems);
 
   const { data } = parsed;
@@ -101,5 +150,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
         },
     dataDir: data.DATA_DIR,
     defaultLanguage: data.DEFAULT_LANGUAGE,
+    tokens: { admin: data.ADMIN_TOKEN, panel: data.PANEL_TOKEN, slicer: data.SLICER_TOKEN },
+    appOrigins: data.APP_ORIGINS,
   };
 }

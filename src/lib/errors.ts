@@ -35,3 +35,5 @@ export const notFound = (text: Msg) => new AppError('not_found', 404, text);
 export const validationError = (text: Msg, details?: ErrorDetail[]) =>
   new AppError('validation_error', 400, text, details);
 export const conflict = (text: Msg) => new AppError('conflict', 409, text);
+export const unauthorized = (text: Msg) => new AppError('unauthorized', 401, text);
+export const forbidden = (text: Msg) => new AppError('forbidden', 403, text);
