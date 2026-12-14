@@ -1,9 +1,9 @@
 # Bonzai Backend (printer bridge)
 
-Bridge between the web app (`../printing-queue-app`; `../inventory-app` is being merged into it) and a Bambu Lab
-P2S with AMS. Target setup: everything on one fanless x86-64 home server that stands at the printer, with the NFC
-reader, Bluetooth and a touch display attached. Part of the main project in the parent folder (`../`, repo
-`bye-bye-bambu`), included there as a submodule.
+Bridge between the web app (`../printing-queue-app`) and a Bambu Lab P2S with an AMS 2 Pro. Target setup:
+everything on one fanless x86-64 home server that stands at the printer, with the NFC reader, Bluetooth and a
+touch display attached. Part of the main project in the parent folder (`../`, repo `bye-bye-bambu`), included
+there as a submodule.
 
 > **Status (2026-12-13):** toolchain skeleton only: `GET /api/health`, one test file, Dependabot. The CI workflow
 > exists but is switched off on GitHub while the repo is private, so run the checks locally. No printer or NFC
