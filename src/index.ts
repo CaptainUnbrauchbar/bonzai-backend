@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs';
 import { serve } from '@hono/node-server';
+import { z } from 'zod';
+import { de } from 'zod/locales';
 import { createApp } from './app.ts';
 import { ConfigError, loadConfig, type Config } from './config.ts';
 
@@ -16,6 +18,10 @@ function readConfig(): Config {
 }
 
 const config = readConfig();
+
+// zod's built-in messages in the default language of the instance (zod itself is English). The schemas' own
+// messages are translated per request (src/lib/openapi.ts).
+if (config.defaultLanguage === 'de') z.config(de());
 
 serve({ fetch: createApp(config).fetch, hostname: config.host, port: config.port }, (info) => {
   const mode = config.mockHardware ? ' (mock hardware)' : '';

@@ -1,10 +1,13 @@
-import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Config } from './config.ts';
 import { AppError } from './lib/errors.ts';
 import { requestMessages } from './lib/language.ts';
+import { createRouter } from './lib/openapi.ts';
+import { healthRoutes } from './routes/health.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
+import { VERSION } from './version.ts';
 
 function errorJson(code: ErrorCode, message: string): ErrorResponse {
   return { error: { code, message } };
@@ -17,11 +20,24 @@ const HTTP_ERROR_CODES: Partial<Record<number, ErrorCode>> = {
 };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
-export function createApp(config: Config): Hono {
-  const app = new Hono();
-  const messages = (c: Parameters<typeof requestMessages>[0]) => requestMessages(c, config.defaultLanguage);
+export function createApp(config: Config) {
+  const app = createRouter();
+  const messages = (c: Context) => requestMessages(c, config.defaultLanguage);
 
-  app.get('/api/health', (c) => c.json({ status: 'ok' }));
+  app.route('/', healthRoutes(config));
+
+  // The contract with the app. Generated from the zod schemas of the routes, in English.
+  app.doc31('/api/openapi.json', {
+    openapi: '3.1.0',
+    info: {
+      title: 'Bonzai Backend API',
+      version: VERSION,
+      description:
+        'Bridge to a Bambu Lab printer in the home network. JSON in snake_case, timestamps as ISO 8601 in UTC. ' +
+        'Errors as `{ "error": { "code", "message", "details"? } }`, the message in the language of ' +
+        '`Accept-Language` (English or German), otherwise in the default language of the instance.',
+    },
+  });
 
   app.notFound((c) =>
     c.json(errorJson('not_found', messages(c).errors.unknownPath(c.req.method, c.req.path)), 404),
@@ -34,7 +50,7 @@ export function createApp(config: Config): Hono {
       return c.json(err.toBody(m), err.status);
     }
     if (err instanceof HTTPException) {
-      // Errors from Hono itself, for example from a validator.
+      // Errors from Hono itself, for example a body that is not JSON.
       const status = err.status as ContentfulStatusCode;
       if (status === 400) return c.json(errorJson('validation_error', m.errors.invalidJson), 400);
       if (status === 415) return c.json(errorJson('validation_error', m.errors.unsupportedContentType), 415);
