@@ -47,8 +47,13 @@ there as a submodule.
   extensions and emits JavaScript to `dist/`.
 - `src/app.ts` builds the Hono app without starting a server, so tests call it with `app.request()`.
   `src/index.ts` starts the server; it listens on loopback by default because there is no authentication yet.
+- Configuration: `src/config.ts` is the only module that reads the environment. `loadConfig(env)` checks it with
+  zod and returns a plain `Config`, or throws a `ConfigError` that names every variable that is missing or
+  malformed; `src/index.ts` loads `.env` first, prints the error and exits. A new variable goes into
+  `src/config.ts`, `.env.example` and `test/config.test.ts` together. `Config` holds secrets: never log it whole.
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
-  switched by `MOCK_HARDWARE=true` (not built yet).
+  switched by `MOCK_HARDWARE=true`. The switch exists in the configuration; the adapters and their mocks arrive
+  with their work packages.
 - One host, one process setup: printer connection, queue, database, API and the local hardware all run on the
   home server.
 - The bridge also serves a small touch-panel page for the display on the server, shown by Chromium in `cage`

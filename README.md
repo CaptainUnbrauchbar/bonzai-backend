@@ -35,6 +35,8 @@ Not here: user interfaces, spool master data and print requests from friends.
 
 Requires Node.js 24 or newer.
 
+Copy `.env.example` to `.env` first. As it comes, it switches on `MOCK_HARDWARE`, so no printer is needed.
+
 ```bash
 npm install
 npm run dev        # http://127.0.0.1:8787/api/health
@@ -48,8 +50,8 @@ npm run dev        # http://127.0.0.1:8787/api/health
 | `npm run format` / `format:check` | Apply or check Prettier |
 | `npm run build` / `npm start` | Compile to `dist/` and run the compiled server |
 
-`HOST` and `PORT` change the listen address. The default is loopback only, because the API has no authentication
-yet.
+All settings come from `.env`; `.env.example` explains each one. The bridge checks them at the start and names
+what is missing or malformed. It listens on loopback only by default, because the API has no authentication yet.
 
 ## Stack
 
