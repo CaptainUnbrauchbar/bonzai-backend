@@ -1,0 +1,10 @@
+---
+# Provisions the home server. Run on the server itself, see README.md.
+- name: Provision the home server
+  hosts: server
+  become: true
+  roles:
+    - role: base
+      tags: [base]
+    - role: nfc
+      tags: [nfc]

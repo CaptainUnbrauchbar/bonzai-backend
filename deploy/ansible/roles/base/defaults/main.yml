@@ -1,0 +1,22 @@
+---
+# Seconds an apt cache refresh stays valid; within this time the task reports no change.
+base_apt_cache_valid_time: 3600
+
+# Packages every server gets. nano (not vim-tiny) is the editor: it shows its key
+# help on screen, which suits someone at a console who does not use vi every day.
+base_packages:
+  - ca-certificates
+  - curl
+  - git
+  - less
+  - nano
+  - pciutils
+  - systemd-timesyncd
+  - unattended-upgrades
+  - usbutils
+
+# Allow unattended-upgrades to reboot by itself. Off: a reboot during a print would be bad.
+base_unattended_reboot: false
+
+# Upper limit for the persistent systemd journal (the project's log rotation).
+base_journal_max_use: 200M
