@@ -5,8 +5,9 @@ x86-64 server that stands at the printer, with the NFC reader, Bluetooth and a t
 MQTT and FTPS to the printer, reads the NFC tags on the filament spools and offers the apps a REST and WebSocket
 API – without Bambu Cloud and without the Bambu phone app.
 
-> **Status:** toolchain skeleton only (a health endpoint and tests; the CI workflow is switched off while the repo
-> is private). The features are planned as work packages in
+> **Status:** the skeleton is in place – configuration, errors in English and German, an OpenAPI document, tokens,
+> SQLite with migrations, logging – but nothing talks to a printer yet. The CI workflow is switched off while the
+> repo is private. The features are planned as work packages in
 > the main project [bye-bye-bambu](https://github.com/CaptainUnbrauchbar/bye-bye-bambu). The
 > [project scope](https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md), the
 > decisions and the target architecture are in its `docs/` folder. The order of work for this repository is in
@@ -57,6 +58,7 @@ curl -H "Authorization: Bearer <ADMIN_TOKEN>" http://127.0.0.1:8787/api/health
 | `npm run test` | Unit tests (Vitest) |
 | `npm run format` / `format:check` | Apply or check Prettier |
 | `npm run build` / `npm start` | Compile to `dist/` and run the compiled server |
+| `npm run check` | Format check, types, tests and build in one go |
 
 All settings come from `.env`; `.env.example` explains each one. The bridge checks them at the start and names
 what is missing or malformed. It listens on loopback only by default.

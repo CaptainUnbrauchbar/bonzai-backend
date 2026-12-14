@@ -39,6 +39,7 @@ describe('loadConfig', () => {
         slicer: TOKENS.SLICER_TOKEN,
       },
       appOrigins: [],
+      logLevel: 'info',
     });
   });
 
@@ -75,6 +76,7 @@ describe('loadConfig', () => {
     ['PORT', '80.5', 'PORT: must be a whole number between 1 and 65535'],
     ['MOCK_HARDWARE', 'yes', 'MOCK_HARDWARE: must be true or false'],
     ['DEFAULT_LANGUAGE', 'fr', 'DEFAULT_LANGUAGE: must be one of: en, de'],
+    ['LOG_LEVEL', 'verbose', 'LOG_LEVEL: must be one of: debug, info, warn, error'],
     [
       'HOST',
       'http://127.0.0.1',

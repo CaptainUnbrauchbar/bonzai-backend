@@ -2,6 +2,7 @@
 // once at the start and handed on as a plain object. No other module reads `process.env`.
 import { z } from 'zod';
 import { LANGUAGES, type Language } from './shared/i18n/core.ts';
+import { LOG_LEVELS, type LogLevel } from './lib/log.ts';
 import { ROLES, type Role } from './shared/roles.ts';
 
 export type PrinterConfig = {
@@ -27,6 +28,7 @@ export type Config = {
   tokens: Record<Role, string>;
   /** Origins of the app: the only web pages whose requests are accepted. */
   appOrigins: string[];
+  logLevel: LogLevel;
 };
 
 /** Thrown by `loadConfig`; `problems` has one line per variable, `message` is ready to print. */
@@ -92,6 +94,7 @@ const EnvSchema = z.object({
   PANEL_TOKEN: token(),
   SLICER_TOKEN: token(),
   APP_ORIGINS: origins.default([]),
+  LOG_LEVEL: z.enum(LOG_LEVELS, { error: `must be one of: ${LOG_LEVELS.join(', ')}` }).default('info'),
 });
 
 type EnvKey = keyof z.infer<typeof EnvSchema>;
@@ -152,5 +155,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     defaultLanguage: data.DEFAULT_LANGUAGE,
     tokens: { admin: data.ADMIN_TOKEN, panel: data.PANEL_TOKEN, slicer: data.SLICER_TOKEN },
     appOrigins: data.APP_ORIGINS,
+    logLevel: data.LOG_LEVEL,
   };
 }

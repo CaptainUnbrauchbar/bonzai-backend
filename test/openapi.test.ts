@@ -1,10 +1,9 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import { describe, expect, it } from 'vitest';
-import { createApp } from '../src/app.ts';
 import { createRouter, errorResponses, jsonContent } from '../src/lib/openapi.ts';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
 import { VERSION } from '../src/version.ts';
-import { as, testConfig } from './helpers.ts';
+import { as, testApp } from './helpers.ts';
 
 type OpenApiDocument = {
   openapi: string;
@@ -15,7 +14,7 @@ type OpenApiDocument = {
 
 describe('GET /api/openapi.json', () => {
   it('describes the API from the schemas of the routes', async () => {
-    const res = await createApp(testConfig()).request('/api/openapi.json', { headers: as() });
+    const res = await testApp().request('/api/openapi.json', { headers: as() });
     const doc = (await res.json()) as OpenApiDocument;
 
     expect(res.status).toBe(200);
@@ -26,7 +25,7 @@ describe('GET /api/openapi.json', () => {
   });
 
   it('gives every operation a summary and a tag', async () => {
-    const res = await createApp(testConfig()).request('/api/openapi.json', { headers: as() });
+    const res = await testApp().request('/api/openapi.json', { headers: as() });
     const doc = (await res.json()) as OpenApiDocument;
 
     for (const [path, operations] of Object.entries(doc.paths)) {
@@ -56,7 +55,7 @@ describe('validation of a request', () => {
       }),
       (c) => c.json({ plate: c.req.valid('param').plate }, 200),
     );
-    const app = createApp(testConfig());
+    const app = testApp();
     app.route('/', router);
     return app;
   }
