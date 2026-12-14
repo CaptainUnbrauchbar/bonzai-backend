@@ -1,0 +1,4 @@
+---
+# System account the bridge service will run as. The base role does not create it
+# (the later bridge role will); the nfc role only needs the name.
+bridge_user: bonzai

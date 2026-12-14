@@ -1,0 +1,13 @@
+// Managed by Ansible (role nfc).
+// Debian builds pcsc-lite with polkit, and its policy admits active local sessions only
+// (allow_any and allow_inactive are "no"). Members of the group below may use pcscd and the
+// cards in the readers without such a session: systemd services, logins over SSH.
+polkit.addRule(function (action, subject) {
+  if (
+    (action.id == "org.debian.pcsc-lite.access_pcsc" ||
+      action.id == "org.debian.pcsc-lite.access_card") &&
+    subject.isInGroup("{{ nfc_access_group }}")
+  ) {
+    return polkit.Result.YES;
+  }
+});

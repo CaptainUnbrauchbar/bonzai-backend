@@ -1,0 +1,22 @@
+---
+# Packages for the PC/SC daemon, the ACS driver (lists the ACR1552U) and test tools (pcsc_scan).
+# polkitd is named explicitly because the access rule below needs it.
+nfc_packages:
+  - pcscd
+  - libacsccid1
+  - pcsc-tools
+  - polkitd
+
+# System group whose members may talk to pcscd (polkit rule below).
+nfc_access_group: pcsc-access
+
+# Extra login names to add to that group, e.g. the owner's login for the hardware spike.
+# Each must exist already, otherwise the play stops with a message. The service account
+# (bridge_user) is not added here; the later bridge role does that.
+nfc_access_users: []
+
+# Name of the polkit rules file. polkit reads rules in file-name order.
+nfc_polkit_rule_file: 49-pcsc-access.rules
+
+# Seconds an apt cache refresh stays valid (same meaning as base_apt_cache_valid_time).
+nfc_apt_cache_valid_time: 3600

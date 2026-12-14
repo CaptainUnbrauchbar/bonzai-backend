@@ -1,0 +1,52 @@
+---
+- name: Install the NFC reader packages
+  ansible.builtin.apt:
+    name: '{{ nfc_packages }}'
+    state: present
+    update_cache: true
+    cache_valid_time: '{{ nfc_apt_cache_valid_time }}'
+
+# Debian ships /usr/lib/systemd/system/pcscd.socket and pcscd.service (pcscd file list
+# of the trixie package); pcscd is meant to be started on demand through the socket.
+- name: Enable and start the pcscd socket
+  ansible.builtin.systemd:
+    name: pcscd.socket
+    enabled: true
+    state: started
+
+- name: Create the group that may use the card reader
+  ansible.builtin.group:
+    name: '{{ nfc_access_group }}'
+    system: true
+    state: present
+
+# polkit watches /etc/polkit-1/rules.d and reloads rules by itself, so no handler is needed.
+- name: Install the polkit rule for the reader access group
+  ansible.builtin.template:
+    src: pcsc-access.rules.j2
+    dest: '/etc/polkit-1/rules.d/{{ nfc_polkit_rule_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Read the list of local accounts
+  ansible.builtin.getent:
+    database: passwd
+  when: nfc_access_users | length > 0
+
+- name: Check that every user in nfc_access_users exists
+  ansible.builtin.assert:
+    that:
+      - item in getent_passwd
+    fail_msg: "nfc_access_users lists '{{ item }}', but no such account exists on this machine."
+    quiet: true
+  loop: '{{ nfc_access_users }}'
+
+# In --check mode the group may not exist yet, which makes the user module fail.
+- name: Add the listed users to the reader access group
+  ansible.builtin.user:
+    name: '{{ item }}'
+    groups: '{{ nfc_access_group }}'
+    append: true
+  loop: '{{ nfc_access_users }}'
+  ignore_errors: '{{ ansible_check_mode }}'
