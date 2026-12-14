@@ -18,7 +18,7 @@ and where.
 | --- | --- | --- |
 | 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. Nothing run at the hardware yet |
 | 1 – Read | Skeleton, printer state, live API, operation on the server, camera | Steps 1.1 to 1.6 done (2026-12-14): AP-10 complete. 1.7 onwards wait for the recordings of step 0.3 |
-| 2 – Print | File parsing, upload, machine queue with plate clearance, slicer upload, touch panel | Not started |
+| 2 – Print | File parsing, upload, machine queue with plate clearance, slicer upload, touch panel | AP-22 in part (2026-12-14): the queue and the plate as a pure state machine with its tables in `docs/QUEUE.md`. Storing it, the API and everything that touches the printer are open |
 | 3 – Filament | NFC reader, OpenSpool tags, slot assignment, usage per spool | Not started |
 | 4 – Comfort | Push events, skip objects, extended control, HMS texts, smart plug and energy | Not started |
 

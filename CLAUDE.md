@@ -13,6 +13,8 @@ there as a submodule.
 
 ## Where things are
 
+- `docs/QUEUE.md` – the machine queue and the plate: statuses, every transition, when the plate counts as clear,
+  when the next job may start, and the decisions taken on the way.
 - `docs/DEVELOPMENT_PLAN.md` – the development plan of this repo: the feature target, the decisions that bind the
   backend, the planned structure, open technical choices, the order of work, the Git workflow, the server setup.
   Update its status table at the end of every step.
@@ -86,6 +88,13 @@ there as a submodule.
   `createShutdown` (`src/lib/shutdown.ts`) stops them in reverse on SIGINT and SIGTERM, with a time limit. A new
   long-lived resource (the printer connection, the reader) gets a step there. An uncaught fault is logged and
   ends the process; systemd starts a fresh one.
+- Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
+  clock or database: the transitions of a job as one table, the rules of the plate, and `decide`, which says
+  whether the next job may start. `docs/QUEUE.md` explains them with the same tables – **change code, tests and
+  that page together.** Three things must hold whatever is added: the plate becomes `clear` only through
+  `confirmPlate`; `decide` is the only way to a start and starts nothing unless the plate is `clear`; a job that
+  has ended never starts again. Never build a path around these two functions, not for a slicer upload, not for
+  a test, not for convenience. Names that come from the printer are looked up in a `Map`, never in an object.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in
