@@ -35,15 +35,23 @@ Not here: user interfaces, spool master data and print requests from friends.
 
 Requires Node.js 24 or newer.
 
-Copy `.env.example` to `.env` first. As it comes, it switches on `MOCK_HARDWARE`, so no printer is needed.
-
 ```bash
 npm install
-npm run dev        # http://127.0.0.1:8787/api/health
+npm run env:init   # creates .env: mock hardware, three random tokens
+npm run dev        # http://127.0.0.1:8787
 ```
+
+Every request needs one of the tokens from `.env`:
+
+```bash
+curl -H "Authorization: Bearer <ADMIN_TOKEN>" http://127.0.0.1:8787/api/health
+```
+
+`GET /api/openapi.json` describes the API.
 
 | Command | |
 | --- | --- |
+| `npm run env:init` | Create `.env` from `.env.example` with random tokens (never overwrites one) |
 | `npm run dev` | Run from source with reload on change |
 | `npm run typecheck` | TypeScript for source and tests |
 | `npm run test` | Unit tests (Vitest) |
@@ -51,7 +59,11 @@ npm run dev        # http://127.0.0.1:8787/api/health
 | `npm run build` / `npm start` | Compile to `dist/` and run the compiled server |
 
 All settings come from `.env`; `.env.example` explains each one. The bridge checks them at the start and names
-what is missing or malformed. It listens on loopback only by default, because the API has no authentication yet.
+what is missing or malformed. It listens on loopback only by default.
+
+There are three kinds of token: `admin` (the app, everything), `panel` (the touch panel: no file upload, no G-code,
+no settings) and `slicer` (the upload from OrcaSlicer only). A browser is only served when the page comes from
+one of the origins in `APP_ORIGINS`.
 
 ## Stack
 

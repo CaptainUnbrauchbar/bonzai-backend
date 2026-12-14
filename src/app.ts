@@ -2,9 +2,11 @@ import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Config } from './config.ts';
+import { authenticate, SECURITY_SCHEME } from './lib/auth.ts';
 import { AppError } from './lib/errors.ts';
 import { requestMessages } from './lib/language.ts';
 import { createRouter } from './lib/openapi.ts';
+import { originRules } from './lib/origin.ts';
 import { healthRoutes } from './routes/health.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
 import { VERSION } from './version.ts';
@@ -24,7 +26,22 @@ export function createApp(config: Config) {
   const app = createRouter();
   const messages = (c: Context) => requestMessages(c, config.defaultLanguage);
 
+  // Register before all routes: Hono runs middleware in the order of registration. The preflight of a browser
+  // carries no token, so the CORS answer comes first.
+  const origin = originRules(config);
+  app.use('/api/*', origin.cors);
+  app.use('/api/*', origin.guard);
+  app.use('/api/*', authenticate(config.tokens));
+
   app.route('/', healthRoutes(config));
+
+  app.openAPIRegistry.registerComponent('securitySchemes', SECURITY_SCHEME, {
+    type: 'http',
+    scheme: 'bearer',
+    description:
+      'One of three tokens from the configuration of the bridge: admin, panel or slicer. `x-roles` of an ' +
+      'operation names the kinds it accepts.',
+  });
 
   // The contract with the app. Generated from the zod schemas of the routes, in English.
   app.doc31('/api/openapi.json', {
@@ -33,7 +50,9 @@ export function createApp(config: Config) {
       title: 'Bonzai Backend API',
       version: VERSION,
       description:
-        'Bridge to a Bambu Lab printer in the home network. JSON in snake_case, timestamps as ISO 8601 in UTC. ' +
+        'Bridge to a Bambu Lab printer in the home network. Every request needs `Authorization: Bearer <token>`; ' +
+        'a token is of the kind admin, panel or slicer, and `x-roles` of an operation names the kinds it accepts ' +
+        '(401 without a valid token, 403 for the wrong kind). JSON in snake_case, timestamps as ISO 8601 in UTC. ' +
         'Errors as `{ "error": { "code", "message", "details"? } }`, the message in the language of ' +
         '`Accept-Language` (English or German), otherwise in the default language of the instance.',
     },
@@ -47,6 +66,7 @@ export function createApp(config: Config) {
   app.onError((err, c) => {
     const m = messages(c);
     if (err instanceof AppError) {
+      if (err.status === 401) c.header('WWW-Authenticate', 'Bearer');
       return c.json(err.toBody(m), err.status);
     }
     if (err instanceof HTTPException) {

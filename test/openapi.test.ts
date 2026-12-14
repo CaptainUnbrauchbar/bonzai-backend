@@ -4,7 +4,7 @@ import { createApp } from '../src/app.ts';
 import { createRouter, errorResponses, jsonContent } from '../src/lib/openapi.ts';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
 import { VERSION } from '../src/version.ts';
-import { testConfig } from './helpers.ts';
+import { as, testConfig } from './helpers.ts';
 
 type OpenApiDocument = {
   openapi: string;
@@ -15,7 +15,7 @@ type OpenApiDocument = {
 
 describe('GET /api/openapi.json', () => {
   it('describes the API from the schemas of the routes', async () => {
-    const res = await createApp(testConfig()).request('/api/openapi.json');
+    const res = await createApp(testConfig()).request('/api/openapi.json', { headers: as() });
     const doc = (await res.json()) as OpenApiDocument;
 
     expect(res.status).toBe(200);
@@ -26,7 +26,7 @@ describe('GET /api/openapi.json', () => {
   });
 
   it('gives every operation a summary and a tag', async () => {
-    const res = await createApp(testConfig()).request('/api/openapi.json');
+    const res = await createApp(testConfig()).request('/api/openapi.json', { headers: as() });
     const doc = (await res.json()) as OpenApiDocument;
 
     for (const [path, operations] of Object.entries(doc.paths)) {
@@ -62,7 +62,7 @@ describe('validation of a request', () => {
   }
 
   it('passes valid input on, converted', async () => {
-    const res = await appWithPlateRoute().request('/api/test/plates/2');
+    const res = await appWithPlateRoute().request('/api/test/plates/2', { headers: as() });
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ plate: 2 });
@@ -70,7 +70,7 @@ describe('validation of a request', () => {
 
   it('answers invalid input with 400 and the field concerned', async () => {
     const res = await appWithPlateRoute().request('/api/test/plates/0', {
-      headers: { 'Accept-Language': 'de' },
+      headers: as('admin', { 'Accept-Language': 'de' }),
     });
     const { error } = (await res.json()) as ErrorResponse;
 

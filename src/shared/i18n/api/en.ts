@@ -9,6 +9,10 @@ export const en = {
     unsupportedContentType: 'The request needs the header Content-Type: application/json.',
     requestFailed: 'The request failed.',
     internal: 'Something went wrong in the bridge. Its log has the details.',
+    tokenRequired: 'This request needs a token: Authorization: Bearer <token>.',
+    invalidToken: 'The token is not valid.',
+    tokenNotAllowed: 'This kind of token may not do that.',
+    originNotAllowed: 'Requests from this web page are not accepted.',
   },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {},
