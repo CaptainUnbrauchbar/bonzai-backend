@@ -195,11 +195,26 @@ node printer/record.ts --label session            # Ctrl+C to stop; survives dro
    `stop --yes`.
 8. **Filament change in the AMS**, recorder `--label filament-change`: a print that switches slots, or a load /
    unload from the printer's screen. Note what you did and when.
-9. **What a slicer sends** (optional): `record.ts --with-requests --label slicer-start`, then start a print
-   from OrcaSlicer's device tab in LAN mode – if the printer lets us read the request topic, the slicer's own
-   `project_file` lands in the recording.
-10. **Camera**: see below.
-11. **Scrub** the recordings that should become fixtures:
+9. **A spool pushed into a slot** (the automatic slot detection of AP-33 depends on it), recorder
+   `--label slot-insert`, printer idle. Note the time of every action:
+   1. pull a third-party spool out of its slot, wait ten seconds, push it back in;
+   2. the same with a spool that carries one of our NFC tags on its flange – does the AMS report anything
+      different from a spool without a tag?
+   3. the same with an original Bambu spool.
+
+   Look at `tray_exist_bits`, `tray_reading_bits`, `tray_read_done_bits`, `tray_is_bbl_bits` and at the tray's
+   `tag_uid`, `remain`, `tray_info_idx` before, during and after, and at what is left of the slot's settings
+   from step 4. If a print runs anyway (steps 5 and 6), repeat item 1 during it.
+10. **Plate check of the printer** (optional), recorder `--label plate-check`: note `xcam` from `pushall` and
+    what the printer's screen offers for the detection of the build plate. With it switched on, start the test
+    print once with the `--bed-type` of the plate on the bed (for example `textured_plate`) and once with one
+    that does not match. Note what the screen says and which `print_error` / `hms` entries the reports carry.
+    The plate must be clear for both starts, as always.
+11. **What a slicer sends** (optional): `record.ts --with-requests --label slicer-start`, then start a print
+    from OrcaSlicer's device tab in LAN mode – if the printer lets us read the request topic, the slicer's own
+    `project_file` lands in the recording.
+12. **Camera**: see below.
+13. **Scrub** the recordings that should become fixtures:
     ```
     node printer/scrub.ts printer/raw/<file>.ndjson [more files] --out-dir printer/fixtures
     node printer/scrub.ts --check printer/fixtures/*.ndjson
@@ -238,6 +253,9 @@ certificate chain, so it needs the printer's CA file (`--cafile`) – not prepar
 | AMS 2 Pro ids | first AMS = `ams_id 0`, trays 0–3 | a P2S report with an AMS 2 Pro (bambu-mcp fixture) shows `id "0"`, module `n3f/0`. AMS HT would have ids from 128 |
 | AMS 2 Pro report fields | only recorded | it reports drying and humidity fields (`dry_time`, `humidity_raw`, `info`); no drying commands here |
 | External spool in reports | `vir_slot` (id `"255"`) | P2S reports carry `vir_slot`, older printers `vt_tray` |
+| Slot occupancy in reports | only recorded (step 9) | `tray_exist_bits`, `tray_reading_bits`, `tray_read_done_bits`, `tray_is_bbl_bits`: neither OpenBambuAPI nor bambu-printer-manager says what they mean; "one bit per slot, bit 0 = slot 0" is our reading of one example |
+| Spool without a Bambu tag in reports | only recorded (step 9) | community captures show `tag_uid` all zeros and `remain: -1` (one report says `0`). No value is known that tells "a tag that is not Bambu's" from "no tag" |
+| Plate detection | not switched by the scripts; `--bed-type` is passed on | OpenBambuAPI lists `xcam.buildplate_marker_detector` and `xcam_control_set` (from X1 captures). No report field for the plate the printer saw is known, nor the error code of a mismatch |
 | Temperatures | `nozzle_temper`/`bed_temper`; fallback decodes `device.extruder.info[0].temp` as target<<16 \| current (marked `*`) | decoding inferred from one sample only |
 | Partial reports | merged anyway | bambu-mcp saw only full reports (~1/s) on a P2S; scope assumes partial ones |
 | Camera path | `/streaming/live/1` on 322 | BambuLab-P2S-Automation `go2rtc.yaml`; forum |
@@ -260,6 +278,10 @@ certificate chain, so it needs the printer's CA file (`--cafile`) – not prepar
 - [ ] `extrusion_cali_get`: answered? number of profiles: ______; `extrusion_cali_sel`: answer, `cali_idx`
       in the report afterwards: ______
 - [ ] Pause / resume / stop: states seen: ______
+- [ ] Spool pushed into a slot: fields that change and their order ______; seconds from pushing in to the last
+      change ______; with our NFC tag on the spool, any difference ______; during a print ______
+- [ ] Plate check: `xcam.buildplate_marker_detector` in `pushall` ______; mismatch: screen text ______,
+      `print_error` / `hms` ______; does the bridge see which plate lies on the bed? ______
 - [ ] Camera in the browser through go2rtc (WebRTC / MSE), codec shown in go2rtc: ______; CPU load idle /
       1 viewer / 2 viewers: ______
 - [ ] Deviations from scope section 4 (write them back there in step 0.6): ______
