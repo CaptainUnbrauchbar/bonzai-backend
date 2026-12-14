@@ -27,3 +27,14 @@ export const ErrorResponseSchema = z
   })
   .meta({ id: 'Error' });
 export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;
+
+export const HealthSchema = z
+  .object({
+    status: z.literal('ok'),
+    version: z.string().meta({ description: 'Version of the bridge', example: '0.1.0' }),
+    mock_hardware: z
+      .boolean()
+      .meta({ description: 'Mocks replace printer, reader and plug (`MOCK_HARDWARE`)' }),
+  })
+  .meta({ id: 'Health' });
+export type Health = z.infer<typeof HealthSchema>;

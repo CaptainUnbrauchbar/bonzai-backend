@@ -51,6 +51,10 @@ there as a submodule.
   zod and returns a plain `Config`, or throws a `ConfigError` that names every variable that is missing or
   malformed; `src/index.ts` loads `.env` first, prints the error and exits. A new variable goes into
   `src/config.ts`, `.env.example` and `test/config.test.ts` together. `Config` holds secrets: never log it whole.
+- Routes: one file per area in `src/routes/`, each a function that takes what it needs and returns a router from
+  `createRouter()` (`src/lib/openapi.ts`); `src/app.ts` mounts them. Every route is declared with `createRoute`
+  from `@hono/zod-openapi`, with a tag and a summary, so that `GET /api/openapi.json` – the contract with the
+  app – is complete. Invalid input becomes a `validation_error` with the fields concerned. JSON is snake_case.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in
