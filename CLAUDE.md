@@ -1,9 +1,9 @@
 # Bonzai Backend (printer bridge)
 
 Bridge between the web app (`../printing-queue-app`; `../inventory-app` is being merged into it) and a Bambu Lab
-P2S with AMS. Target setup: the core on a fanless x86-64 home server, and a Raspberry Pi 3 at the printer as a
-satellite (NFC reader, Bluetooth, touch display); until the server exists, everything on the Pi. Part of the main
-project in the parent folder (`../`, repo `bye-bye-bambu`), included there as a submodule.
+P2S with AMS. Target setup: everything on one fanless x86-64 home server that stands at the printer, with the NFC
+reader, Bluetooth and a touch display attached. Part of the main project in the parent folder (`../`, repo
+`bye-bye-bambu`), included there as a submodule.
 
 > **Status (2026-12-13):** toolchain skeleton only: `GET /api/health`, one test file, Dependabot. The CI workflow
 > exists but is switched off on GitHub while the repo is private, so run the checks locally. No printer or NFC
@@ -24,9 +24,8 @@ project in the parent folder (`../`, repo `bye-bye-bambu`), included there as a 
 
 - Working language is English: code, comments, docs, commit messages. The maintainer usually writes in German;
   answer in the language they use.
-- Development machine: Windows 11. Target: Debian-family Linux on arm64 (Pi) and amd64 (home server); nothing
-  Pi-specific such as GPIO. Scripts must run everywhere – Node scripts in `scripts/`, no shell syntax in
-  `package.json`.
+- Development machine: Windows 11. Target: minimal Debian (current stable) on amd64, on the home server. Scripts
+  must run on both – Node scripts in `scripts/`, no shell syntax in `package.json`.
 - Before finishing a change: `npm run format:check`, `npm run typecheck`, `npm run test`, `npm run build`.
 - Existing open-source building blocks come before writing our own; the licence rule is in
   `../docs/OPEN_SOURCE.md` (no code from AGPL/GPL projects or from projects without a licence while this repo is
@@ -47,11 +46,14 @@ project in the parent folder (`../`, repo `bye-bye-bambu`), included there as a 
   `src/index.ts` starts the server; it listens on loopback by default because there is no authentication yet.
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
   switched by `MOCK_HARDWARE=true` (not built yet).
-- One codebase, three roles chosen by configuration: `core` (server: printer connection, queue, database, API),
-  `satellite` (the Pi at the printer: NFC reader, Bluetooth plug, served to the core over the LAN with a token)
-  and `all` (everything on one machine). Keep the hardware interfaces transport-neutral for that.
-- The bridge also serves a small touch-panel page for the display on the Pi (kiosk mode): local, bilingual, with
-  a token of its own that cannot upload files, send G-code or change settings.
+- One host, one process setup: printer connection, queue, database, API and the local hardware all run on the
+  home server.
+- The bridge also serves a small touch-panel page for the display on the server, shown by Chromium in `cage`
+  (kiosk) over loopback: bilingual, without text input (`cage` has no on-screen keyboard), with a token of its own
+  that cannot upload files, send G-code or change settings.
+- Deployment: the server is provisioned with an Ansible playbook in this repo (not written yet), run on the server
+  itself – Windows cannot be an Ansible control node. Whether the bridge and go2rtc run as systemd services or in
+  containers is still open (`../docs/DECISIONS.md`).
 
 ## Commands
 
