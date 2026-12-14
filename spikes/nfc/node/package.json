@@ -1,0 +1,14 @@
+{
+  "name": "bonzai-backend-spike-nfc-node",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "NFC spike (AP-02), Node variant with nfc-pcsc. Own package because its native dependency may not build.",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "nfc-pcsc": "^0.8.1"
+  }
+}

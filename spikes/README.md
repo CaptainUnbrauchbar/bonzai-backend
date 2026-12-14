@@ -1,0 +1,394 @@
+# Phase 0 spikes
+
+Throw-away scripts that check the protocol assumptions of the
+[scope, section 4](https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md) on the
+real hardware ([development plan](../docs/DEVELOPMENT_PLAN.md), phase 0, steps 0.2–0.4). They are never imported by `src/`, are not part
+of the build and have their own `package.json`, so the bridge's dependencies stay clean.
+
+Rules for the session at the machine:
+
+- Anything that starts a print, moves, heats or writes filament settings only prints the exact JSON unless
+  `--yes` is given. Reading is always allowed.
+- A print start also needs `--plate-clear`. Look at the plate first, every time: the rule that nothing starts a
+  print on a plate nobody has confirmed as empty holds for the spikes too.
+- Raw data stays out of git: `printer/raw/`, `orca-upload/received/` and `.env` are ignored. Recordings enter the
+  repository only after `printer/scrub.ts` and a look by a person.
+- Never paste values from `.env`, the serial number or IP addresses into an issue. The scripts do not print the
+  serial number; `get-version` hides module serials.
+
+## Setup
+
+Node.js 24 or newer (runs the TypeScript directly). From the repository root:
+
+```
+cd spikes
+npm install
+cp .env.example .env        # then fill in PRINTER_HOST (the IP), PRINTER_SERIAL, PRINTER_ACCESS_CODE
+npm test                    # optional: unit and smoke tests, no hardware needed
+```
+
+All commands below are run from `spikes/`. Every script prints one line starting with `error:` when something
+is wrong (`SPIKE_DEBUG=1` shows the stack trace).
+
+| Path | What |
+| --- | --- |
+| `orca-upload/server.ts` | OctoPrint look-alike for OrcaSlicer (spike A) |
+| `orca-upload/make-test-3mf.ts` | writes a fake `.gcode.3mf` for a test without a slicer |
+| `printer/record.ts` | records every MQTT message to `printer/raw/*.ndjson` (spike B) |
+| `printer/send.ts` | publishes one command, shows the answer |
+| `printer/upload.ts` | FTPS to the USB stick: `list`, `info`, `put`, `rm` |
+| `printer/scrub.ts` | turns raw recordings into fixtures, `--check` checks them |
+| `camera/go2rtc.yaml.example` | go2rtc configuration for the camera |
+| `nfc/py/openspool.py` | NFC with `pyscard` (spike C) |
+| `nfc/node/openspool.ts` | NFC with `nfc-pcsc`, own package (spike C) |
+
+---
+
+## Spike A – OrcaSlicer upload (AP-03)
+
+Runs on the development machine, no printer needed.
+
+**Goal:** a copy of the P2S profile in OrcaSlicer uploads a `.gcode.3mf` to an OctoPrint-style endpoint, and we
+know what the slicer loses that way.
+
+### Steps
+
+1. Optional dry check without a slicer:
+   ```
+   node orca-upload/make-test-3mf.ts test.gcode.3mf --plates 2
+   node orca-upload/server.ts --port 5000 --api-key test123
+   curl -H "X-Api-Key: test123" -F "file=@test.gcode.3mf" -F "print=false" http://127.0.0.1:5000/api/files/local
+   ```
+   (`curl.exe` in PowerShell.) Delete `test.gcode.3mf` afterwards.
+2. Start the endpoint (with a key of your choice, to see how the slicer sends it):
+   ```
+   node orca-upload/server.ts --port 5000 --api-key <any test key>
+   ```
+   It prints the addresses to type into OrcaSlicer. Windows Defender Firewall may ask to allow Node.js on
+   private networks; allow it only if the slicer runs on another machine.
+3. In OrcaSlicer (UI paths from the OrcaSlicer 2.4.0 release notes and the SimplyPrint guide; marked where not
+   confirmed):
+   1. Select the P2S printer preset and open it for editing (the edit icon next to the printer selector).
+   2. Switch on **Advanced** in the settings view.
+   3. *Printer settings → Basic information → Advanced*: tick **Use 3rd-party print host**. (Location confirmed
+      by the SimplyPrint guide for Bambu printers; the config key `bbl_use_printhost` is from the scope, not
+      confirmed by documentation.)
+   4. Same section: tick **Use 3MF instead of G-code** (exists since OrcaSlicer 2.4.0, per its release notes;
+      config key `use_3mf` not confirmed by documentation).
+   5. Save as a **new** preset (e.g. "P2S – bridge test") so the original stays untouched. Exact dialog
+      wording: not confirmed.
+   6. Click the connection (Wi-Fi) icon next to the printer selector – it appears for Bambu presets only after
+      step 3. Set **Host Type** to Octo/Klipper (label: not confirmed; the config default is "OctoPrint"),
+      **Hostname, IP or URL** to an address printed by the server, **API Key / Password** to your test key.
+      Press **Test** if the dialog has it (not confirmed) – the server log should show `GET /api/version`.
+   7. Slice a small model with two plates and use the upload button next to "Slice" (labels such as
+      "Upload"/"Print" not confirmed). Try once "upload only" and once "upload and print".
+4. Stop the server with Ctrl+C. Files are in `orca-upload/received/` (git-ignored). Profile names inside the
+   file may be personal: do not commit received files.
+
+### What to look at
+
+The server log shows per request the method, path, `X-Api-Key`, `Content-Type`, `Content-Length`,
+`User-Agent`, every form field (`print`, `select`, `path`, ...), file name and size, and then the ZIP entries,
+whether `Metadata/slice_info.config` and `Metadata/plate_N.gcode` exist, and the plate numbers. A request that
+answers 404 is one the slicer needs and we do not imitate yet.
+
+### Findings to note
+
+- [ ] OrcaSlicer version: ______
+- [ ] Options found where described (yes/no, actual place): ______
+- [ ] `GET /api/version` answered and accepted by the slicer's test (yes/no, message): ______
+- [ ] How the key arrives (`X-Api-Key` or other header): ______
+- [ ] `POST /api/files/local` received; form fields and values for "upload" and for "print": ______
+- [ ] Received file ends in `.gcode.3mf`: ______; contains `Metadata/slice_info.config`: ______;
+      plates listed: ______
+- [ ] Other requests the slicer made (404s in the log): ______
+- [ ] Lost in the slicer with the print host on: AMS sync (filament list from the printer): ______;
+      device tab (what it shows now): ______; anything else: ______
+- [ ] Verdict: acceptable / too much lost → assess the "virtual printer" alternative (a fake Bambu printer the
+      slicer finds in LAN mode; Bambuddy does this – AGPL, behaviour reference only): ______
+- [ ] yauzl on a real file (how it felt, anything surprising; it is a candidate for the bridge's ZIP reader).
+      Desk impression: the 3.x promise API (`openPromise`, `eachEntry()`, `openReadStreamPromise`) reads
+      entries without loading the whole file; `autoClose: false` is needed to read an entry and keep
+      iterating. ______
+
+---
+
+## Spike B – printer (AP-01)
+
+Runs on the development machine or the server, in the printer's network. Uses the libraries planned for the
+bridge (`mqtt`, `basic-ftp`), so it also answers whether they cope with the printer.
+
+### At the printer first
+
+- LAN Only **on**, developer mode **on**, LAN Only Liveview **on**; a USB stick inserted (FAT32/exFAT – note
+  which).
+- Firmware installed on 2026-12-14 – **installed, not yet tested with the bridge**. Confirm with `get-version`:
+
+  | Module | Expected | Seen |
+  | --- | --- | --- |
+  | P2S (`ota`) | 01.03.00.00 | |
+  | AMS 2 Pro (own power supply) | 05.00.22.22 | |
+  | Filament buffer (`ahb`) | 01.01.16.19 | |
+
+- Note IP (only in `.env`), serial (only in `.env`), access code (only in `.env`). Has the access code changed
+  after switching LAN Only on? ______
+
+### Order of commands
+
+Keep a recorder running in a second terminal for the whole session (one file per topic via `--label`):
+
+```
+node printer/record.ts --label session            # Ctrl+C to stop; survives dropped connections
+```
+
+1. **Read.**
+   ```
+   node printer/send.ts get-version                  # firmware of printer, AMS, buffer
+   node printer/send.ts pushall                      # full state; --full prints it all
+   ```
+   Look at: the status line (`state=… % layer … nozzle … bed …`) and how often reports come.
+2. **Developer mode works** (a harmless write):
+   ```
+   node printer/send.ts light off                    # dry run: prints the JSON
+   node printer/send.ts light off --yes
+   node printer/send.ts light on --yes
+   ```
+3. **FTPS to the stick.**
+   ```
+   node printer/upload.ts info                       # FEAT, SYST, PWD, AVBL (free space?)
+   node printer/upload.ts list
+   node printer/upload.ts put <your sliced file>.gcode.3mf
+   node printer/upload.ts list
+   node printer/upload.ts put <file> --as cache/x.gcode.3mf     # expected to fail: note the FTP code
+   ```
+   Look at: TLS version, "data channel: … TLS session reused: true", the size check, errors verbatim. Add
+   `--verbose` to see the FTP dialogue.
+4. **K profiles and filament settings** on one AMS slot with a third-party spool (never on a Bambu spool):
+   ```
+   node printer/send.ts cali-get                     # lists cali_idx, filament_id, name, k_value
+   node printer/send.ts ams-filament-setting --ams-id 0 --tray-id 1 --tray-info-idx GFL99 --tray-color FFAA00 \
+     --nozzle-temp-min 190 --nozzle-temp-max 220 --tray-type PLA          # dry run first, then add --yes
+   node printer/send.ts cali-sel --ams-id 0 --slot-id 1 --cali-idx <from cali-get> --filament-id GFL99   # then --yes
+   node printer/send.ts pushall                      # read back: tray_info_idx, tray_color, temps, cali_idx
+   ```
+   If `ams-filament-setting` shows no effect, try again with `--with-slot-id` (see "to verify").
+5. **Print start, external spool** (plate clear, small test model on plate 1, file uploaded in step 3).
+   Restart the recorder with `--label print-external`.
+   ```
+   node printer/send.ts project-file <name>.gcode.3mf --plate 1 --external --from-3mf <local copy> \
+     --bed-leveling auto --flow-cali off            # dry run, check the JSON
+   ```
+   Then look at the plate and run it again with `--plate-clear --yes` at the end.
+   `--from-3mf` reads the md5 of the plate from `Metadata/plate_N.gcode.md5` in the local copy. The script
+   refuses to start if the printer is not IDLE/FINISH/FAILED. Let the print run to the end (whole print in
+   one recording).
+6. **Print start with the AMS**, recorder `--label print-ams`:
+   ```
+   node printer/send.ts project-file <name>.gcode.3mf --plate 1 --ams-mapping "1" --from-3mf <local copy> \
+     --plate-clear --yes                             # after taking the first print off the plate
+   ```
+   `--ams-mapping`: one value per filament of the file, in order; value = `ams_id * 4 + slot` (first AMS:
+   0–3), `-1` = not used. If the printer pauses, the mapping is wrong (scope section 4 item 4). If the start
+   is refused, try `--url "ftp://<name>"` (two slashes) and note which form worked.
+7. **Pause / resume / stop** during a test print (optional): `send.ts pause --yes`, `resume --yes`,
+   `stop --yes`.
+8. **Filament change in the AMS**, recorder `--label filament-change`: a print that switches slots, or a load /
+   unload from the printer's screen. Note what you did and when.
+9. **A spool pushed into a slot** (the automatic slot detection of AP-33 depends on it), recorder
+   `--label slot-insert`, printer idle. Note the time of every action:
+   1. pull a third-party spool out of its slot, wait ten seconds, push it back in;
+   2. the same with a spool that carries one of our NFC tags on its flange – does the AMS report anything
+      different from a spool without a tag?
+   3. the same with an original Bambu spool.
+
+   Look at `tray_exist_bits`, `tray_reading_bits`, `tray_read_done_bits`, `tray_is_bbl_bits` and at the tray's
+   `tag_uid`, `remain`, `tray_info_idx` before, during and after, and at what is left of the slot's settings
+   from step 4. If a print runs anyway (steps 5 and 6), repeat item 1 during it.
+10. **Plate check of the printer** (optional), recorder `--label plate-check`: note `xcam` from `pushall` and
+    what the printer's screen offers for the detection of the build plate. With it switched on, start the test
+    print once with the `--bed-type` of the plate on the bed (for example `textured_plate`) and once with one
+    that does not match. Note what the screen says and which `print_error` / `hms` entries the reports carry.
+    The plate must be clear for both starts, as always.
+11. **What a slicer sends** (optional): `record.ts --with-requests --label slicer-start`, then start a print
+    from OrcaSlicer's device tab in LAN mode – if the printer lets us read the request topic, the slicer's own
+    `project_file` lands in the recording.
+12. **Camera**: see below.
+13. **Scrub** the recordings that should become fixtures:
+    ```
+    node printer/scrub.ts printer/raw/<file>.ndjson [more files] --out-dir printer/fixtures
+    node printer/scrub.ts --check printer/fixtures/*.ndjson
+    ```
+    All inputs of one run share one mapping (same serial → same placeholder in every file). `--check` fails
+    on values from `.env`, IPv4 and MAC addresses and integer IPs, and warns about serial-like tokens. Read the
+    output once yourself before committing. Job and file names are replaced too (`--keep-names` keeps them).
+
+Optional cross-check (development plan): `mosquitto_sub` on `8883` with user `bblp`. It verifies the
+certificate chain, so it needs the printer's CA file (`--cafile`) – not prepared here.
+
+### Camera (go2rtc)
+
+1. Download go2rtc (MIT, single binary, amd64) from its GitHub releases.
+2. `cp camera/go2rtc.yaml.example go2rtc.yaml` next to the binary, replace `ACCESS_CODE` and `PRINTER_IP`.
+3. Start `./go2rtc`, open `http://<machine>:1984/` → stream `p2s` → links, or directly
+   `http://<machine>:1984/stream.html?src=p2s&mode=webrtc` and `…&mode=mse`. Do not use `mjpeg` (that would
+   transcode).
+4. CPU load on the home server: `top -p $(pgrep go2rtc)` (or `pidstat -p <pid> 5`), once idle, once with one
+   viewer, once with two viewers.
+
+### To verify (protocol uncertainties)
+
+| Item | Implemented as | Source / alternative |
+| --- | --- | --- |
+| Print start URL for a file on the stick | `ftp:///<name>` | BambuLab-P2S-Automation `main.py`; P2S report of bambu-mcp. Its captured log shows `ftp://<name>` → `--url` |
+| `md5` | from `Metadata/plate_N.gcode.md5`; empty allowed with a warning | bambu-mcp (accepted lower case). Does the P2S check it? |
+| `ams_mapping` form | one entry per filament, global tray index, plus `ams_mapping2` `{ams_id, slot_id}` | bambu-mcp on a P2S; OpenBambuAPI describes a 5-element right-aligned array instead |
+| External spool in `project_file` | `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{255, 0}]` | BambuLab-P2S-Automation capture |
+| Bed levelling, flow calibration | `bed_leveling` (bool) + `auto_bed_leveling` 0/1/2; `flow_cali` + `extrude_cali_flag` 0/1/2 | P2S capture shows 2; meaning 0 off / 1 on / 2 auto is our reading |
+| `nozzle_offset_cali: 2`, `cfg: "0"`, `bed_type` | copied from the P2S capture; `bed_type` default `auto` | capture used `textured_plate`; OpenBambuAPI and ha-bambulab `auto` |
+| `ams_filament_setting` fields | exactly the seven of the scope | ha-bambulab/OpenSpoolMan add `setting_id: ""`; bambu-printer-manager adds `slot_id` (`--with-slot-id`) |
+| `extrusion_cali_get` | `filament_id: ""`, `nozzle_diameter: "0.4"` | spoolbuddy, bambu-mcp (MIT); not in OpenBambuAPI. Does the P2S answer a third-party client? |
+| `extrusion_cali_sel` | `tray_id = ams_id*4 + slot`; external `255/0/255`; plus `filament_id`, `nozzle_diameter` | ha-bambulab; not in OpenBambuAPI |
+| `ledctrl` | `led_mode` on/off, `loop_times 0` | ha-bambulab; BambuLab-P2S-Automation sends `on` for "off" (bug there) |
+| AMS 2 Pro ids | first AMS = `ams_id 0`, trays 0–3 | a P2S report with an AMS 2 Pro (bambu-mcp fixture) shows `id "0"`, module `n3f/0`. AMS HT would have ids from 128 |
+| AMS 2 Pro report fields | only recorded | it reports drying and humidity fields (`dry_time`, `humidity_raw`, `info`); no drying commands here |
+| External spool in reports | `vir_slot` (id `"255"`) | P2S reports carry `vir_slot`, older printers `vt_tray` |
+| Slot occupancy in reports | only recorded (step 9) | `tray_exist_bits`, `tray_reading_bits`, `tray_read_done_bits`, `tray_is_bbl_bits`: neither OpenBambuAPI nor bambu-printer-manager says what they mean; "one bit per slot, bit 0 = slot 0" is our reading of one example |
+| Spool without a Bambu tag in reports | only recorded (step 9) | community captures show `tag_uid` all zeros and `remain: -1` (one report says `0`). No value is known that tells "a tag that is not Bambu's" from "no tag" |
+| Plate detection | not switched by the scripts; `--bed-type` is passed on | OpenBambuAPI lists `xcam.buildplate_marker_detector` and `xcam_control_set` (from X1 captures). No report field for the plate the printer saw is known, nor the error code of a mismatch |
+| Temperatures | `nozzle_temper`/`bed_temper`; fallback decodes `device.extruder.info[0].temp` as target<<16 \| current (marked `*`) | decoding inferred from one sample only |
+| Partial reports | merged anyway | bambu-mcp saw only full reports (~1/s) on a P2S; scope assumes partial ones |
+| Camera path | `/streaming/live/1` on 322 | BambuLab-P2S-Automation `go2rtc.yaml`; forum |
+| Free space on the stick | `upload.ts info` tries `AVBL` | unknown whether the printer supports it |
+| SNI | none (IP host) | Node's `tls.connect()` sends SNI only with `servername`; MQTT.js sets it for host names only |
+
+### Findings to note
+
+- [ ] Printer settings switched on (LAN Only, developer mode, Liveview), stick inserted: ______
+- [ ] Firmware confirmed by `get-version` (table above): ______
+- [ ] `report` messages arrive; rate; full or partial reports: ______
+- [ ] `pushall` returns the full state (number of keys): ______
+- [ ] Recordings saved (file labels): whole print ______, filament change ______
+- [ ] MQTT.js: TLS without verification and no SNI worked; reconnect seen (if the connection dropped): ______
+- [ ] FTPS with basic-ftp: TLS version ______; session reused ______; upload time and speed ______;
+      size check ______; `553` without stick / outside the root ______; `AVBL` ______
+- [ ] `project_file` external spool: accepted (`result`), URL form, md5 needed?, started within ___ s: ______
+- [ ] `project_file` with AMS: mapping used, accepted, started: ______
+- [ ] `ams_filament_setting` on slot ___: answer, read back in `pushall`: ______ (needed `--with-slot-id`?)
+- [ ] `extrusion_cali_get`: answered? number of profiles: ______; `extrusion_cali_sel`: answer, `cali_idx`
+      in the report afterwards: ______
+- [ ] Pause / resume / stop: states seen: ______
+- [ ] Spool pushed into a slot: fields that change and their order ______; seconds from pushing in to the last
+      change ______; with our NFC tag on the spool, any difference ______; during a print ______
+- [ ] Plate check: `xcam.buildplate_marker_detector` in `pushall` ______; mismatch: screen text ______,
+      `print_error` / `hms` ______; does the bridge see which plate lies on the bed? ______
+- [ ] Camera in the browser through go2rtc (WebRTC / MSE), codec shown in go2rtc: ______; CPU load idle /
+      1 viewer / 2 viewers: ______
+- [ ] Deviations from scope section 4 (write them back there in step 0.6): ______
+
+---
+
+## Spike C – NFC reader (AP-02)
+
+Runs on the Debian 13 server with the **ACR1552U-M1** (USB, PC/SC). Debian 13 ships `pcscd` 2.3.3,
+`libacsccid1` 1.1.12, `pcsc-tools` 1.7.3, `python3-pyscard` 2.2.2.
+
+### Command line first
+
+The Ansible role `nfc` (in `deploy/ansible/`) installs `pcscd`, `libacsccid1`, `pcsc-tools` and a polkit rule
+that lets members of the group `pcsc-access` use pcscd over SSH. Run the playbook with
+`-e '{"nfc_access_users": ["<your login>"]}'`, then log in again. Fallback only: `sudo` in front of the commands.
+
+```
+lsusb | grep -i 072f          # ACS vendor id; note the product id
+pcsc_scan                     # Ctrl+C to stop
+```
+
+- A detected reader shows up by name with index; **the M1 appears as TWO readers** (the acsccid 1.1.11 release
+  notes: multi-slot, the second interface is a SAM slot). Note both exact names: ______ / ______
+- With an NTAG215 on the reader, `pcsc_scan` shows "Card inserted" and an ATR like
+  `3B 8F 80 01 80 4F 0C A0 00 00 03 06 03 00 03 00 00 00 00 68` (PC/SC storage card, `00 03` = MIFARE
+  Ultralight family, which NTAG reports as – ACR1552U reference manual 5.3.8). Note the ATR: ______
+- Which driver claimed the reader: `ls /usr/lib/pcsc/drivers/`, and `journalctl -u pcscd -b` or
+  `sudo systemctl stop pcscd.socket pcscd && sudo pcscd -f -d` (foreground debug; Ctrl+C, then
+  `sudo systemctl start pcscd.socket`) – look for `ifd-acsccid.bundle` vs `ifd-ccid.bundle`. ______
+- "Access denied" / "Failed to establish context" over SSH: not in the group `pcsc-access` yet, or not logged in
+  again after the playbook (`id` shows the groups).
+
+### Python variant (`pyscard`)
+
+```
+sudo apt install python3-pyscard          # if the role did not install it
+cd spikes/nfc/py
+python3 -m unittest -v                    # pure tests, no reader needed
+python3 openspool.py readers              # lists readers with index and which one would be used
+python3 openspool.py uid                  # UID, ATR, GET_VERSION (NTAG215 = storage size 11h)
+python3 openspool.py write --type PLA --color FFAA00 --brand Generic --min-temp 190 --max-temp 220
+python3 openspool.py read
+python3 openspool.py dump                 # all pages, for the notes
+python3 openspool.py watch                # tag on/off, reader unplugged/plugged
+```
+
+Reader choice: by default the one reader whose name contains "PICC" or "CL" and not "SAM". If that is not
+exactly one, the script stops and prints the list; then use `--reader <index or part of the name>` (before the
+command, e.g. `python3 openspool.py --reader 0 uid`). If `FF B0`/`FF D6` fail (status word printed), retry with
+`--passthrough` (native NTAG commands through `FF 00 00 00`, needs reader firmware ≥ 1.05.00).
+
+### Node variant (`nfc-pcsc`) – untested
+
+Written against the documented API without a reader; whether it builds and works on Debian with Node 24 is the
+question of the spike.
+
+```
+sudo apt install build-essential python3 libpcsclite-dev
+cd spikes/nfc/node
+npm install                               # builds @pokusew/pcsclite – note errors verbatim
+node openspool.ts readers
+node openspool.ts uid
+node openspool.ts write --type PLA --color FFAA00 --brand Generic --min-temp 190 --max-temp 220
+node openspool.ts read
+node openspool.ts watch
+```
+
+Same reader rules (`--reader <index or part of the name>`); indexes here follow the order in which nfc-pcsc
+reported the readers – prefer the name.
+
+Both variants never write pages 0–3 (UID, lock bytes, capability container) or the lock/configuration pages, and
+refuse tags whose capability container is missing or read-only or that have lock bits set. Content: one NDEF
+record `application/json` with the OpenSpool fields, 148 bytes, pages 4–40 of an NTAG215.
+
+### Results
+
+| | Python (`pyscard`) | Node (`nfc-pcsc`) |
+| --- | --- | --- |
+| Installs / builds (yes/no, error) | | |
+| `readers`: both slots listed, right one chosen | | |
+| UID read | | |
+| Write works | | |
+| Read back works | | |
+| Phone reads it (app, what it shows) | | |
+| Hot-plug: unplug and replug during `watch` | | |
+| Needed `--passthrough`? | | |
+
+### Findings to note
+
+- [ ] Minimal Debian 13 amd64, `pcscd` running (`systemctl status pcscd.socket`): ______
+- [ ] `pcsc_scan` detects the reader; both reader names: ______; driver: ______
+- [ ] UID of an NTAG215 (only the length matters for the notes, e.g. 7 bytes): ______
+- [ ] OpenSpool data written and read back with the phone (app, platform): ______
+- [ ] `nfc-pcsc` builds on Debian with Node ___: ______ – otherwise the Python service with `pyscard`
+- [ ] Unplug and replug: what each variant prints, does it recover without a restart: ______
+- [ ] Anything that contradicts scope section 4 item 8: ______
+
+---
+
+## Tests without hardware
+
+```
+npm test                                  # node:test: scrubber, payloads, NDEF, reader choice, smoke tests
+cd nfc/py && python3 -m unittest -v       # Python NDEF and reader choice
+```
+
+The smoke test runs `record.ts`, `send.ts` and `upload.ts` as child processes against a fake broker (aedes) and
+a fake implicit-FTPS server on 127.0.0.1 that refuses data connections without TLS session reuse; it needs the
+`openssl` CLI for a throw-away certificate and is skipped without it.

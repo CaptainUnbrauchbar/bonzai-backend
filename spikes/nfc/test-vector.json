@@ -1,0 +1,19 @@
+{
+  "comment": "Shared by nfc/ndef.test.ts and nfc/py/test_ndef.py: the same input must give the same tag bytes in both.",
+  "input": { "type": "PLA", "colorHex": "FFAA00", "brand": "Generic", "minTemp": 190, "maxTemp": 220 },
+  "json": "{\"protocol\":\"openspool\",\"version\":\"1.0\",\"type\":\"PLA\",\"color_hex\":\"FFAA00\",\"brand\":\"Generic\",\"min_temp\":\"190\",\"max_temp\":\"220\"}",
+  "tagBytesHex": "0391D2107E6170706C69636174696F6E2F6A736F6E7B2270726F746F636F6C223A226F70656E73706F6F6C222C2276657273696F6E223A22312E30222C2274797065223A22504C41222C22636F6C6F725F686578223A22464641413030222C226272616E64223A2247656E65726963222C226D696E5F74656D70223A22313930222C226D61785F74656D70223A22323230227DFE",
+  "blankNtag215": {
+    "existingHex": "0300FE00000000000000000000000000",
+    "dataAreaBytes": 496,
+    "firstPage": 4,
+    "lastPage": 40,
+    "lastPageHex": "30227DFE"
+  },
+  "lockControlTlv": {
+    "existingHex": "0103A00C340300FE0000000000000000",
+    "dataAreaBytes": 496,
+    "firstPage": 5,
+    "firstPageHex": "340391D2"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  // Type-checks the spike scripts only (npx tsc -p spikes). Not part of the bridge's build.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules", "nfc/node/node_modules"]
+}

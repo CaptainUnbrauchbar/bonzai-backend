@@ -1,0 +1,4 @@
+# Spike output that must never enter the repository
+orca-upload/received/
+printer/raw/
+__pycache__/
