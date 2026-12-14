@@ -1,17 +1,16 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import { describe, expect, it } from 'vitest';
-import { createApp } from '../src/app.ts';
 import { allow } from '../src/lib/auth.ts';
 import { createRouter, jsonContent } from '../src/lib/openapi.ts';
 import { ROLES, type Role } from '../src/shared/roles.ts';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
-import { APP_ORIGIN, as, testConfig } from './helpers.ts';
+import { APP_ORIGIN, as, testApp } from './helpers.ts';
 
 const codeOf = async (res: Response) => ((await res.json()) as ErrorResponse).error.code;
 
 describe('tokens', () => {
   it('refuses a request without a token', async () => {
-    const res = await createApp(testConfig()).request('/api/health');
+    const res = await testApp().request('/api/health');
 
     expect(res.status).toBe(401);
     expect(res.headers.get('WWW-Authenticate')).toBe('Bearer');
@@ -26,27 +25,27 @@ describe('tokens', () => {
     ['another scheme', 'Basic dGVzdDp0ZXN0'],
     ['no token after the scheme', 'Bearer'],
   ])('refuses %s', async (_name, header) => {
-    const res = await createApp(testConfig()).request('/api/health', { headers: { Authorization: header } });
+    const res = await testApp().request('/api/health', { headers: { Authorization: header } });
 
     expect(res.status).toBe(401);
     expect(await codeOf(res)).toBe('unauthorized');
   });
 
   it.each(ROLES)('accepts the %s token', async (role) => {
-    const res = await createApp(testConfig()).request('/api/health', { headers: as(role) });
+    const res = await testApp().request('/api/health', { headers: as(role) });
 
     expect(res.status).toBe(200);
   });
 
   it('does not tell a caller without a token which paths exist', async () => {
-    const app = createApp(testConfig());
+    const app = testApp();
 
     expect((await app.request('/api/does-not-exist')).status).toBe(401);
     expect((await app.request('/api/does-not-exist', { headers: as() })).status).toBe(404);
   });
 
   it('keeps the OpenAPI document behind a token as well', async () => {
-    const app = createApp(testConfig());
+    const app = testApp();
 
     expect((await app.request('/api/openapi.json')).status).toBe(401);
     expect((await app.request('/api/openapi.json', { headers: as('panel') })).status).toBe(200);
@@ -65,7 +64,7 @@ describe('tokens', () => {
       }),
       (c) => c.json({ done: true }, 200),
     );
-    const app = createApp(testConfig());
+    const app = testApp();
     app.route('/', router);
     const call = (role: Role) => app.request('/api/test/admin-only', { method: 'POST', headers: as(role) });
 
@@ -83,13 +82,13 @@ describe('tokens', () => {
 type Operation = { 'x-roles'?: Role[]; security?: Record<string, string[]>[] };
 type OpenApiDocument = { paths: Record<string, Record<string, Operation>> };
 
-async function documentOf(app: ReturnType<typeof createApp>): Promise<OpenApiDocument> {
+async function documentOf(app: ReturnType<typeof testApp>): Promise<OpenApiDocument> {
   return (await (await app.request('/api/openapi.json', { headers: as() })).json()) as OpenApiDocument;
 }
 
 /** Every operation of the document as method, path with sample parameters, and the kinds it accepts. */
 async function operations() {
-  const app = createApp(testConfig());
+  const app = testApp();
   const doc = await documentOf(app);
   return Object.entries(doc.paths).flatMap(([path, methods]) =>
     Object.entries(methods).map(([method, operation]) => ({
@@ -116,13 +115,13 @@ describe('every route of the OpenAPI document', async () => {
   });
 
   it.each(all)('$method $path refuses a request without a token', async ({ method, url }) => {
-    const res = await createApp(testConfig()).request(url, { method });
+    const res = await testApp().request(url, { method });
 
     expect(res.status).toBe(401);
   });
 
   it.each(all)('$method $path refuses every other kind of token', async ({ method, url, roles }) => {
-    const app = createApp(testConfig());
+    const app = testApp();
 
     for (const role of ROLES) {
       const res = await app.request(url, { method, headers: as(role) });
@@ -137,7 +136,7 @@ describe('every route of the OpenAPI document', async () => {
 
 describe('routes outside the OpenAPI document', () => {
   it('do not exist, apart from the document itself', async () => {
-    const app = createApp(testConfig());
+    const app = testApp();
     const documented = new Set((await operations()).map(({ method, path }) => `${method} ${path}`));
 
     const undocumented = app.routes
@@ -151,7 +150,7 @@ describe('routes outside the OpenAPI document', () => {
 
 describe('origins', () => {
   const preflight = (origin: string) =>
-    createApp(testConfig()).request('/api/health', {
+    testApp().request('/api/health', {
       method: 'OPTIONS',
       headers: {
         Origin: origin,
@@ -175,7 +174,7 @@ describe('origins', () => {
   });
 
   it("accepts a request from the app's origin and says so", async () => {
-    const res = await createApp(testConfig()).request('/api/health', {
+    const res = await testApp().request('/api/health', {
       headers: as('admin', { Origin: APP_ORIGIN }),
     });
 
@@ -184,7 +183,7 @@ describe('origins', () => {
   });
 
   it('lets the app read an error answer too', async () => {
-    const res = await createApp(testConfig()).request('/api/health', { headers: { Origin: APP_ORIGIN } });
+    const res = await testApp().request('/api/health', { headers: { Origin: APP_ORIGIN } });
 
     expect(res.status).toBe(401);
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe(APP_ORIGIN);
@@ -193,7 +192,7 @@ describe('origins', () => {
   it.each(['https://evil.example', 'null', 'http://127.0.0.1:9999'])(
     'refuses a request from %s even with a valid token',
     async (origin) => {
-      const res = await createApp(testConfig()).request('/api/health', {
+      const res = await testApp().request('/api/health', {
         headers: as('admin', { Origin: origin }),
       });
 
@@ -206,7 +205,7 @@ describe('origins', () => {
   it.each(['http://127.0.0.1:8787', 'http://localhost:8787'])(
     'accepts the page the bridge itself serves on loopback (%s)',
     async (origin) => {
-      const res = await createApp(testConfig()).request('/api/health', {
+      const res = await testApp().request('/api/health', {
         headers: as('panel', { Origin: origin }),
       });
 
@@ -215,7 +214,7 @@ describe('origins', () => {
   );
 
   it('accepts a request without an Origin header: a script or the slicer', async () => {
-    const res = await createApp(testConfig()).request('/api/health', { headers: as('slicer') });
+    const res = await testApp().request('/api/health', { headers: as('slicer') });
 
     expect(res.status).toBe(200);
   });

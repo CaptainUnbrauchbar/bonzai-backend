@@ -1,5 +1,7 @@
+// Entry point: configuration, logger, database, HTTP server – and stopping them in order.
+
 import { existsSync } from 'node:fs';
-import { serve } from '@hono/node-server';
+import { serve, type ServerType } from '@hono/node-server';
 import { z } from 'zod';
 import { de } from 'zod/locales';
 import { createApp } from './app.ts';
@@ -7,6 +9,12 @@ import { ConfigError, loadConfig, type Config } from './config.ts';
 import type { Database } from './db/database.ts';
 import { openBridgeDatabase } from './db/index.ts';
 import { MigrationError } from './db/migrate.ts';
+import { createLogger, type Logger } from './lib/log.ts';
+import { createShutdown } from './lib/shutdown.ts';
+import { VERSION } from './version.ts';
+
+/** How long stopping may take before the process exits anyway. systemd waits 90 s by default. */
+const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 function readConfig(): Config {
   // A `.env` in the working directory, if there is one. Variables that are already set keep their value.
@@ -15,35 +23,72 @@ function readConfig(): Config {
     return loadConfig(process.env);
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
+    // Before there is a logger, and meant for the person who edits `.env`: plain text.
     console.error(error.message);
     process.exit(1);
   }
 }
 
 /** Opens the database and applies pending migrations. A database that does not fit the files stops the start. */
-function openDatabase(dataDir: string): Database {
+function openDatabase(dataDir: string, log: Logger): Database {
   try {
     const { db, applied } = openBridgeDatabase(dataDir);
     for (const migration of applied) {
-      console.log(`Applied migration ${migration.version} (${migration.name})`);
+      log.info('Applied migration', { version: migration.version, name: migration.name });
     }
     return db;
   } catch (error) {
     if (!(error instanceof MigrationError)) throw error;
-    console.error(error.message);
+    log.error('The database does not fit this version of the bridge', { err: error });
     process.exit(1);
   }
 }
 
+/** Stops accepting connections and resolves when the open requests are answered. */
+function closeServer(server: ServerType): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+    // Connections kept open by a browser without a request under way would hold the server open.
+    if ('closeIdleConnections' in server) server.closeIdleConnections();
+  });
+}
+
 const config = readConfig();
-const db = openDatabase(config.dataDir);
-process.once('exit', () => db.close());
+const log = createLogger({ level: config.logLevel });
+
+// A fault nobody handled leaves the process in an unknown state: log it and let systemd start a fresh one.
+process.on('uncaughtException', (err) => {
+  log.error('Uncaught exception', { err });
+  process.exit(1);
+});
+process.on('unhandledRejection', (err) => {
+  log.error('Unhandled rejection', { err });
+  process.exit(1);
+});
 
 // zod's built-in messages in the default language of the instance (zod itself is English). The schemas' own
 // messages are translated per request (src/lib/openapi.ts).
 if (config.defaultLanguage === 'de') z.config(de());
 
-serve({ fetch: createApp(config).fetch, hostname: config.host, port: config.port }, (info) => {
-  const mode = config.mockHardware ? ' (mock hardware)' : '';
-  console.log(`bonzai-backend listening on http://${info.address}:${info.port}${mode}`);
+const db = openDatabase(config.dataDir, log);
+const app = createApp(config, { log });
+
+const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
+  log.info('Listening', {
+    version: VERSION,
+    address: info.address,
+    port: info.port,
+    mock_hardware: config.mockHardware,
+  });
 });
+
+const shutdown = createShutdown({
+  log,
+  timeoutMs: SHUTDOWN_TIMEOUT_MS,
+  steps: [
+    { name: 'http server', run: () => closeServer(server) },
+    { name: 'database', run: () => db.close() },
+  ],
+});
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));

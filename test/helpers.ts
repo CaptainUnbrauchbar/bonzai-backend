@@ -1,4 +1,6 @@
+import { createApp } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
+import { createLogger, silentLogger, type LogFields, type Logger } from '../src/lib/log.ts';
 import type { Role } from '../src/shared/roles.ts';
 
 export const TEST_TOKENS: Record<Role, string> = {
@@ -21,6 +23,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     defaultLanguage: 'en',
     tokens: TEST_TOKENS,
     appOrigins: [APP_ORIGIN],
+    logLevel: 'info',
     ...overrides,
   };
 }
@@ -28,4 +31,19 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
 /** Request headers with the token of a kind; `admin` unless said otherwise. */
 export function as(role: Role = 'admin', headers: Record<string, string> = {}): Record<string, string> {
   return { Authorization: `Bearer ${TEST_TOKENS[role]}`, ...headers };
+}
+
+/** The app with the test configuration. Logs nothing unless a logger is given. */
+export function testApp(overrides: Partial<Config> = {}, log: Logger = silentLogger) {
+  return createApp(testConfig(overrides), { log });
+}
+
+/** A logger that keeps its lines, parsed, for tests that look at the log. */
+export function capturingLogger(level: Config['logLevel'] = 'debug') {
+  const lines: (LogFields & { level: string; msg: string })[] = [];
+  const log = createLogger({
+    level,
+    write: (line) => lines.push(JSON.parse(line) as (typeof lines)[number]),
+  });
+  return { log, lines };
 }

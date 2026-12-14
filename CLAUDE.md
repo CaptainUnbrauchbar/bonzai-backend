@@ -5,9 +5,11 @@ everything on one fanless x86-64 home server that stands at the printer, with th
 touch display attached. Part of the main project in the parent folder (`../`, repo `bye-bye-bambu`), included
 there as a submodule.
 
-> **Status (2026-12-13):** toolchain skeleton only: `GET /api/health`, one test file, Dependabot. The CI workflow
-> exists but is switched off on GitHub while the repo is private, so run the checks locally. No printer or NFC
-> code yet. Next step is phase 0 (hardware spikes), see the issues of the main repo.
+> **Status (2026-12-14):** the skeleton is complete (work package AP-10): configuration from `.env`, uniform
+> errors in English and German, the OpenAPI document, tokens by purpose with an origin check, SQLite with
+> migrations, logging and an orderly stop. No printer or NFC code yet. The CI workflow exists but is switched off
+> on GitHub while the repo is private, so run `npm run check` locally. Next: phase 0 at the hardware (the spike
+> scripts are in `spikes/`), then the printer connection. Order and state: `docs/DEVELOPMENT_PLAN.md`.
 
 ## Where things are
 
@@ -29,7 +31,11 @@ there as a submodule.
   answer in the language they use.
 - Development machine: Windows 11. Target: minimal Debian (current stable) on amd64, on the home server. Scripts
   must run on both – Node scripts in `scripts/`, no shell syntax in `package.json`.
-- Before finishing a change: `npm run format:check`, `npm run typecheck`, `npm run test`, `npm run build`.
+- Before finishing a change: `npm run check` (format check, types, tests, build – what the CI runs).
+- If `npm run test` fails for every file at once with "Vitest failed to find the runner" or "Cannot read
+  properties of undefined (reading 'config')", it is not the tests: seen on Windows with Vitest 5.1.2, only when
+  started from Git Bash, never from PowerShell, and it goes away by itself; the cause was not found. Run the
+  checks from PowerShell. It never passes wrongly: such a run reports no tests at all.
 - Existing open-source building blocks come before writing our own; the licence rule is in
   `../docs/OPEN_SOURCE.md` (no code from AGPL/GPL projects or from projects without a licence while this repo is
   MIT).
@@ -72,6 +78,14 @@ there as a submodule.
   a change is a new file, a released migration is never edited – `src/db/migrate.ts` keeps checksums and refuses
   to start on a changed file or on a database from a newer version. The file is `bridge.sqlite` in `DATA_DIR`;
   tests use `openDatabase(':memory:')`. Timestamps: ISO 8601 UTC to the second, from `isoNow()`.
+- Logging: `createLogger` (`src/lib/log.ts`) writes one JSON object per line to stdout; on the server the
+  systemd journal stores and rotates them. Use the logger handed in (`AppDeps`), never `console`. Never log the
+  configuration, a token, the access code, a header or a query string; field names that look like a secret are
+  replaced as a second line of defence. `src/lib/requestLog.ts` writes one line per request.
+- Start and stop: `src/index.ts` builds configuration, logger, database and server, in that order, and
+  `createShutdown` (`src/lib/shutdown.ts`) stops them in reverse on SIGINT and SIGTERM, with a time limit. A new
+  long-lived resource (the printer connection, the reader) gets a step there. An uncaught fault is logged and
+  ends the process; systemd starts a fresh one.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in
@@ -102,4 +116,5 @@ npm run test         Vitest
 npm run build        Clean dist/ and compile src/ into it
 npm start            Run the compiled server
 npm run format       Prettier (Markdown is excluded); format:check only checks (CI)
+npm run check        format:check, typecheck, test and build in one go
 ```

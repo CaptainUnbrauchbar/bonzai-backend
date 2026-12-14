@@ -1,13 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app.ts';
+import { describe, expect, it } from 'vitest';
 import { AppError, conflict, notFound, validationError } from '../src/lib/errors.ts';
 import { API_MESSAGES } from '../src/shared/i18n/api/index.ts';
 import { ErrorResponseSchema, type ErrorResponse } from '../src/shared/schemas.ts';
-import { as, testConfig } from './helpers.ts';
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+import { as, capturingLogger, testApp } from './helpers.ts';
 
 const messageOf = async (res: Response) => ((await res.json()) as ErrorResponse).error.message;
 
@@ -43,7 +38,7 @@ describe('AppError', () => {
 
 describe('error responses', () => {
   it('answers an unknown path with 404 in the uniform shape', async () => {
-    const res = await createApp(testConfig()).request('/api/does-not-exist', { headers: as() });
+    const res = await testApp().request('/api/does-not-exist', { headers: as() });
     const body = await res.json();
 
     expect(res.status).toBe(404);
@@ -52,7 +47,7 @@ describe('error responses', () => {
   });
 
   it('answers in the language of Accept-Language', async () => {
-    const res = await createApp(testConfig()).request('/api/does-not-exist', {
+    const res = await testApp().request('/api/does-not-exist', {
       headers: as('admin', { 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8' }),
     });
 
@@ -62,7 +57,7 @@ describe('error responses', () => {
   });
 
   it('falls back to the default language of the instance', async () => {
-    const app = createApp(testConfig({ defaultLanguage: 'de' }));
+    const app = testApp({ defaultLanguage: 'de' });
 
     const withoutHeader = await app.request('/api/does-not-exist', { headers: as() });
     const unsupported = await app.request('/api/does-not-exist', {
@@ -74,7 +69,7 @@ describe('error responses', () => {
   });
 
   it('turns an AppError from a handler into its status and body', async () => {
-    const app = createApp(testConfig());
+    const app = testApp();
     app.get('/api/test/conflict', () => {
       throw conflict((m) => m.errors.requestFailed);
     });
@@ -90,11 +85,10 @@ describe('error responses', () => {
   });
 
   it('hides the cause of an unexpected error from the caller and logs it', async () => {
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const app = createApp(testConfig());
-    const cause = new Error('access code 12345678 rejected');
+    const { log, lines } = capturingLogger();
+    const app = testApp({}, log);
     app.get('/api/test/boom', () => {
-      throw cause;
+      throw new Error('printer said no');
     });
 
     const res = await app.request('/api/test/boom', { headers: as() });
@@ -104,8 +98,13 @@ describe('error responses', () => {
     expect(JSON.parse(text)).toEqual({
       error: { code: 'internal', message: 'Something went wrong in the bridge. Its log has the details.' },
     });
-    expect(text).not.toContain('12345678');
-    expect(logged).toHaveBeenCalledWith('Unexpected error', cause);
+    expect(text).not.toContain('printer said no');
+    expect(lines.find((line) => line.msg === 'Unexpected error')).toMatchObject({
+      level: 'error',
+      method: 'GET',
+      path: '/api/test/boom',
+      err: { name: 'Error', message: 'printer said no' },
+    });
   });
 
   it('is an Error with a name of its own', () => {

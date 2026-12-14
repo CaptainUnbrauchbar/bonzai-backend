@@ -5,8 +5,10 @@ import type { Config } from './config.ts';
 import { authenticate, SECURITY_SCHEME } from './lib/auth.ts';
 import { AppError } from './lib/errors.ts';
 import { requestMessages } from './lib/language.ts';
+import type { Logger } from './lib/log.ts';
 import { createRouter } from './lib/openapi.ts';
 import { originRules } from './lib/origin.ts';
+import { requestLog } from './lib/requestLog.ts';
 import { healthRoutes } from './routes/health.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
 import { VERSION } from './version.ts';
@@ -21,13 +23,17 @@ const HTTP_ERROR_CODES: Partial<Record<number, ErrorCode>> = {
   404: 'not_found',
 };
 
+/** What the app needs besides its configuration. Grows with the services. */
+export type AppDeps = { log: Logger };
+
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
-export function createApp(config: Config) {
+export function createApp(config: Config, { log }: AppDeps) {
   const app = createRouter();
   const messages = (c: Context) => requestMessages(c, config.defaultLanguage);
 
   // Register before all routes: Hono runs middleware in the order of registration. The preflight of a browser
   // carries no token, so the CORS answer comes first.
+  app.use(requestLog(log));
   const origin = originRules(config);
   app.use('/api/*', origin.cors);
   app.use('/api/*', origin.guard);
@@ -78,7 +84,7 @@ export function createApp(config: Config) {
       return c.json(errorJson(code, err.message || m.errors.requestFailed), status);
     }
     // The cause goes to the log, never to the caller.
-    console.error('Unexpected error', err);
+    log.error('Unexpected error', { method: c.req.method, path: c.req.path, err });
     return c.json(errorJson('internal', m.errors.internal), 500);
   });
 

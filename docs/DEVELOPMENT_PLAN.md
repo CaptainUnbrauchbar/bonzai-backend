@@ -16,8 +16,8 @@ and where.
 
 | Phase | Content | State |
 | --- | --- | --- |
-| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Not started |
-| 1 – Read | Skeleton, printer state, live API, operation on the server, camera | AP-10 in part: toolchain, `GET /api/health`, tests |
+| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. Nothing run at the hardware yet |
+| 1 – Read | Skeleton, printer state, live API, operation on the server, camera | Steps 1.1 to 1.6 done (2026-12-14): AP-10 complete. 1.7 onwards wait for the recordings of step 0.3 |
 | 2 – Print | File parsing, upload, machine queue with plate clearance, slicer upload, touch panel | Not started |
 | 3 – Filament | NFC reader, OpenSpool tags, slot assignment, usage per spool | Not started |
 | 4 – Comfort | Push events, skip objects, extended control, HMS texts, smart plug and energy | Not started |
@@ -54,7 +54,7 @@ Three qualities rank above any single feature:
 | Operation | Bridge and go2rtc as plain systemd services, no containers. Provisioning with an Ansible playbook in this repository, run on the server itself | Decisions, hardware |
 | Camera | go2rtc, unmodified. Passthrough as WebRTC with MSE as the fallback, no transcoding | Scope 4.6 |
 | Touch panel | `cage` with Chromium shows a page the bridge serves over loopback. A token of its own without file upload, G-code or settings. No text input | Decisions, scope module 6 |
-| Smart plug | Voltcraft SEM6000 over Bluetooth LE from the server. Never switched off while a print runs or the nozzle is hot | Decisions, scope 4.9 |
+| Smart plug | Voltcraft SEM6000, Bluetooth LE with an energy meter; less than a metre from the server | Sign-in and readings: the spike of AP-44 |
 | Plate clearance | A plate state per printer: `clear`, `occupied`, `unknown`. `unknown` after every start of the bridge. Only a person's deliberate confirmation sets `clear`. Nothing bypasses it | Scope 4.7 |
 | Scale | One printer, two at most. No print-farm features | Decisions |
 | Languages | Working language English. Everything the bridge produces for people – API errors, HMS texts, push texts, the panel – in English and German | Decisions |
@@ -70,10 +70,10 @@ them before touching anything that talks to the printer.
 
 | Device | What is recorded | Not known yet |
 | --- | --- | --- |
-| Printer | Bambu Lab P2S with an AMS 2 Pro, Wi-Fi only, a USB stick inserted. The AMS 2 Pro has its own power supply, so it can dry while a print runs | Firmware version of printer and AMS |
+| Printer | Bambu Lab P2S with an AMS 2 Pro, Wi-Fi only, a USB stick inserted. The AMS 2 Pro has its own power supply, so it can dry while a print runs. Installed on 2026-12-14: printer 01.03.00.00, AMS 05.00.22.22, filament buffer 01.01.16.19 | Whether the bridge works with this firmware: scope 4.1 records a firmware as tested only after AP-01 |
 | Server | MINIX Z150-0dB, fanless: Intel N150, 16 GB RAM, 512 GB NVMe; ships with Windows 11 Pro | Wi-Fi/Bluetooth chip and Ethernet chip (they decide the firmware packages); whether the firmware setup offers "power on after power loss" |
-| Touch display | Waveshare 8-inch capacitive touch display: 1280 × 800, IPS, 10-point, toughened glass; HDMI for the picture, USB-C for touch and power | The exact model – the description matches Waveshare's 8DP-CAPLCD, to be confirmed by the owner; orientation and touch mapping under `cage`; blanking; whether a USB port of the server can power it |
-| NFC reader | ACR1552U, USB, PC/SC | Whether it runs with the Debian packages as they are; which library talks to it |
+| Touch display | Waveshare 8DP-CAPLCD (confirmed by the owner): 8 inches, 1280 × 800, IPS, 10-point, toughened glass; HDMI for the picture, USB-C for touch and power | Orientation and touch mapping under `cage`; blanking; whether a USB port of the server can power it |
+| NFC reader | ACR1552U-M1, USB, PC/SC. The ACS driver treats the M1 as a reader with two slots: the contactless one and a SAM slot | Whether it runs with the Debian packages as they are; which library talks to it; that the code picks the contactless slot |
 | Smart plug | Voltcraft SEM6000, Bluetooth LE with an energy meter | Whether the server's Bluetooth reaches it reliably from where it stands |
 
 ### 2.3 Looked up for this plan
@@ -91,11 +91,12 @@ Read on 2026-12-14 from public pages, not tried on the hardware.
 - **ACR1552U:** the reader list of the ACS driver names the ACR1552U variants, and its release notes add them in
   1.1.11. Debian 13 has 1.1.12 ([acsccid](https://github.com/acshk/acsccid)).
 - **`node:sqlite`** is still marked "release candidate" in the Node 26 documentation, not "stable".
-- **Display, if it is the 8DP-CAPLCD** ([Waveshare wiki](https://www.waveshare.com/wiki/8DP-CAPLCD)): standard
-  HDMI socket; 5 V over USB-C, 4 W, at least 750 mA – more than a USB 2.0 port has to deliver, within what a USB 3
-  port does; the wiki names flicker as the sign of too little power and a 5 V / 1 A supply as the cure.
-  Brightness can be set from Linux over DDC/CI (`ddcutil setvcp 10 <0–100>`). The wiki says nothing about touch
-  on a Linux PC, about rotation, or about what the panel does when the signal is switched off.
+- **Display (8DP-CAPLCD)** ([Waveshare wiki](https://www.waveshare.com/wiki/8DP-CAPLCD)): standard HDMI socket; 5 V over
+  USB-C, 4 W, at least 750 mA. By the USB specification a USB 2.0 device may draw 500 mA, also on a USB 3 port,
+  so a port of the server may not be enough; the wiki names flicker as the sign of too little power and a
+  5 V / 1 A supply as the cure. Brightness can be set from Linux over DDC/CI (`ddcutil setvcp 10 <0–100>`). The
+  wiki says nothing about touch on a Linux PC, about rotation, or about what the panel does when the signal is
+  switched off.
 - **Bambuddy's feature list:** its README on that day, the base of section 3.
 
 ## 3. Feature target: comparable to Bambuddy, tailored
@@ -319,7 +320,7 @@ pull request; nothing is deleted.
 | --- | --- | --- | --- | --- |
 | B1 | SQLite driver | `node:sqlite` (built in, no native module, marked "release candidate") · `better-sqlite3` (native module) | `node:sqlite` behind one `db/` module, so a change touches one place | **Decided 2026-12-14, step 1.5:** `node:sqlite`, behind `src/db/database.ts` |
 | B2 | Migrations | Numbered `.sql` files with a small runner of our own · a library | Our own runner, as close to the app's D1 migrations as possible | **Decided 2026-12-14, step 1.5:** our own runner (`src/db/migrate.ts`) with a checksum per applied file |
-| B3 | Logging | A small logger of our own writing JSON lines to stdout · `pino` | Stdout into the systemd journal, which also rotates; start with our own | AP-10 |
+| B3 | Logging | A small logger of our own writing JSON lines to stdout · `pino` | Stdout into the systemd journal, which also rotates; start with our own | **Decided 2026-12-14, step 1.6:** our own logger (`src/lib/log.ts`), JSON lines on stdout for the journal |
 | B4 | WebSocket on Node | What `@hono/node-server` offers · `@hono/node-ws` · `ws` directly | Check the current Hono first | AP-12 |
 | B5 | Token on a WebSocket | In `Sec-WebSocket-Protocol` · a short-lived ticket fetched over REST | The ticket: the token stays out of logs and URLs | AP-12 |
 | B6 | Where the browser gets the bridge's address and admin token | Typed in once per device · stored in the app and handed to signed-in admins | To be discussed with AP-14; the second is comfortable but puts a bridge token into the app's database | AP-14 |
@@ -511,13 +512,13 @@ The hand-over between the two: the installer leaves a Debian that is reachable o
 
 ## 9. Open questions for the owner
 
-1. **Display:** is it the Waveshare 8DP-CAPLCD?
-2. **Push events:** is the list in section 3.2 the right one?
-3. **Server base in phase 0** (step 0.1), and the display check in step 0.5: agreed?
-4. **Network:** is the server wired, or on Wi-Fi like the printer?
-5. **Pull requests in this repository:** one per step from now on, as in the app?
+1. **Push events:** is the list in section 3.2 the right one?
+2. **Server base in phase 0** (step 0.1), and the display check in step 0.5: agreed?
+3. **Network:** is the server wired, or on Wi-Fi like the printer?
+4. **Pull requests in this repository:** one per step from now on, as in the app?
 
-Answered on 2026-12-14: the AMS is an AMS 2 Pro with its own power supply; which additions are taken and which
+Answered on 2026-12-14: the display is the 8DP-CAPLCD, the reader an ACR1552U-M1, the plug stands within a metre
+of the server, and the firmware versions are in section 2.2; the AMS is an AMS 2 Pro with its own power supply; which additions are taken and which
 come later (section 3.2); steps 1.1 to 1.6 may start before the spikes; `server/` and `docs/HARDWARE.md` belong
 in the main repository.
 

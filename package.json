@@ -16,7 +16,8 @@
     "test": "vitest run",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "env:init": "node scripts/init-env.mjs"
+    "env:init": "node scripts/init-env.mjs",
+    "check": "npm run format:check && npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
