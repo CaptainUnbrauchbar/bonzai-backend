@@ -278,7 +278,7 @@ docs/               this plan, later the API notes
 
 ### 4.3 Conventions taken from the app
 
-So that both repositories read alike (details in the app's `CLAUDE.md`):
+So that both repositories read alike (details in the app's `docs/ARCHITECTURE.md`):
 
 - `@hono/zod-openapi`: the zod schemas are the single source for validation, types and `GET /api/openapi.json`.
 - Errors: services throw an `AppError` with a code and a function on the message catalog; `app.onError` answers
@@ -484,7 +484,7 @@ Until 2026-12-14 this repository was committed to directly on `main`. Since then
 
 ### Documentation that stays true
 
-- `README.md`: what the bridge does today and how to run it. `CLAUDE.md`: architecture and conventions.
+- `README.md`: what the bridge does today and how to run it. `docs/ARCHITECTURE.md`: architecture and conventions; `CLAUDE.md`: the rules for agents.
   This plan: order and status. The OpenAPI document is the contract with the app; a change of the API updates
   the notes for the app in the same pull request.
 - A decision about the inside of the backend goes into section 5. A decision that concerns the app or the
