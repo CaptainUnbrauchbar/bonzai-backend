@@ -151,6 +151,19 @@ numbers are kept so that notes and issues can refer to them.
 | 10 | AMS drying: start, stop, state, humidity warning. The owner's AMS 2 Pro has its own power supply and can dry while a print runs | AP-46, phase 4 |
 | 19 | **Live progress for the owner of a request.** Not the publishing to Home Assistant or Prometheus that Bambuddy means: a friend sees the live state of their own print in the app – progress, current layer, remaining time and expected end, state. Everything else stays in the admin's printer view | AP-47, with AP-27 |
 
+| 20 | **The plate on the bed:** a field on the start screen of the touch panel, always visible, set by the owner when the plate changes. The pre-flight compares the plate type of a file with it. Not from the comparison with Bambuddy: decided on 2026-12-14 after a look at what the P2S can detect itself | AP-23, AP-45 |
+
+On 20: the bridge cannot read which plate lies on the bed. The P2S checks the plate itself when a print starts –
+its chamber camera reads a marker on the newer plates – and warns on a mismatch, but the protocol references name
+no report field for the plate it saw, and owners report plates it does not recognise. So a person sets the plate
+at the panel and the printer's check stays a second net. What a mismatch looks like in the reports is recorded in
+the spike (`spikes/README.md`, step 10). Where the value lives is choice B16 in section 5. Setting another
+plate leaves the plate state as it is: it never confirms a plate, and a plate that was `clear` stays `clear`,
+because a plate that was just laid on the bed is empty (the owner, 2026-12-14).
+
+Declined on the same day: a second order for the automatic slot detection of AP-33 (insert first, scan
+afterwards). One order stays: scan the spool, then push it in.
+
 On 19: friends never reach the bridge. So the bridge sends a small progress snapshot of the running job to the app
 at a modest rate, the app keeps the latest one for the linked request, and the owner of that request reads it
 there. The camera, the controls and the AMS stay behind the VPN (choice B15 in section 5).
@@ -333,6 +346,7 @@ pull request; nothing is deleted.
 | B13 | Where the price per kWh lives, and whether a print record keeps the price it was computed with | `.env` · a setting in the app | Keep the price with every record, so a later change does not rewrite history | AP-44 |
 | B14 | Contract of the bridge → app channel | The app's existing admin API with an admin token (the spool list and `adjust` exist) · new endpoints for events and usage | New endpoints with an idempotency key; today's `adjust` cannot refuse a repeated booking | AP-27, AP-34 |
 | B15 | How the owner of a request gets live progress (addition 19) | The bridge posts a snapshot to the app every few seconds while a job runs and the app serves the latest one · a relay of the bridge's WebSocket through the app | The snapshot: it needs no open connection on Cloudflare and a lost one costs nothing. Rate and fields are fixed with the contract of B14 | AP-47 |
+| B16 | Where the plate on the bed lives (addition 20), and its values | A column of the `plate` row, in a new migration · a general settings table | The column: it is a fact about the plate like its state, written by the panel's token, and it survives a start of the bridge. Empty until set. The values are the plate types the slicer writes into a file, so they are fixed with the parser | AP-20, AP-22 (API) |
 
 ## 6. Order of work
 
@@ -417,7 +431,8 @@ with a test for every transition → **AP-23** pre-flight and mapping → **AP-2
 start and basic control → **AP-25** slicer upload → **AP-27** print records, the outbox to the app (B14) and the progress snapshots for
 the owner of a request (AP-47, B15) → **AP-45** touch panel. The status parts of the panel can come as soon as 1.10 exists. AP-20, AP-22 and AP-23 need
 no hardware; AP-21 and AP-24 are confirmed at the printer. The plate confirmation of AP-22 also asks how the
-print came out (addition 4), and the pre-flight of AP-23 refuses a start without a stick (addition 2).
+print came out (addition 4), and the pre-flight of AP-23 refuses a start without a stick (addition 2) and
+compares the plate type of the file with the plate set on the panel (addition 20).
 
 ### Phase 3 – Filament
 
@@ -542,7 +557,9 @@ Answered on 2026-12-14: the display is the 8DP-CAPLCD, the reader an ACR1552U-M1
 of the server, the server is on a network cable, and the firmware versions are in section 2.2; the AMS is an
 AMS 2 Pro with its own power supply; which additions are taken and which come later, and the list of push events
 (section 3.2); steps 1.1 to 1.6 may start before the spikes; `server/` and `docs/HARDWARE.md` belong in the main
-repository; one pull request per step, opened without merging.
+repository; one pull request per step, opened without merging; the plate on the bed is set on the touch panel
+(addition 20), and the slot detection keeps its one order; after another plate was set, a plate that was
+`clear` does not have to be confirmed again.
 
 [main]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu
 [scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md
