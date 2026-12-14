@@ -317,8 +317,8 @@ pull request; nothing is deleted.
 
 | # | Choice | Options | Recommendation | Decided in |
 | --- | --- | --- | --- | --- |
-| B1 | SQLite driver | `node:sqlite` (built in, no native module, marked "release candidate") · `better-sqlite3` (native module) | `node:sqlite` behind one `db/` module, so a change touches one place | AP-10 |
-| B2 | Migrations | Numbered `.sql` files with a small runner of our own · a library | Our own runner, as close to the app's D1 migrations as possible | AP-10 |
+| B1 | SQLite driver | `node:sqlite` (built in, no native module, marked "release candidate") · `better-sqlite3` (native module) | `node:sqlite` behind one `db/` module, so a change touches one place | **Decided 2026-12-14, step 1.5:** `node:sqlite`, behind `src/db/database.ts` |
+| B2 | Migrations | Numbered `.sql` files with a small runner of our own · a library | Our own runner, as close to the app's D1 migrations as possible | **Decided 2026-12-14, step 1.5:** our own runner (`src/db/migrate.ts`) with a checksum per applied file |
 | B3 | Logging | A small logger of our own writing JSON lines to stdout · `pino` | Stdout into the systemd journal, which also rotates; start with our own | AP-10 |
 | B4 | WebSocket on Node | What `@hono/node-server` offers · `@hono/node-ws` · `ws` directly | Check the current Hono first | AP-12 |
 | B5 | Token on a WebSocket | In `Sec-WebSocket-Protocol` · a short-lived ticket fetched over REST | The ticket: the token stays out of logs and URLs | AP-12 |
