@@ -71,7 +71,7 @@ them before touching anything that talks to the printer.
 | Device | What is recorded | Not known yet |
 | --- | --- | --- |
 | Printer | Bambu Lab P2S with an AMS 2 Pro, Wi-Fi only, a USB stick inserted. The AMS 2 Pro has its own power supply, so it can dry while a print runs. Installed on 2026-12-14: printer 01.03.00.00, AMS 05.00.22.22, filament buffer 01.01.16.19 | Whether the bridge works with this firmware: scope 4.1 records a firmware as tested only after AP-01 |
-| Server | MINIX Z150-0dB, fanless: Intel N150, 16 GB RAM, 512 GB NVMe; ships with Windows 11 Pro | Wi-Fi/Bluetooth chip and Ethernet chip (they decide the firmware packages); whether the firmware setup offers "power on after power loss" |
+| Server | MINIX Z150-0dB, fanless: Intel N150, 16 GB RAM, 512 GB NVMe; ships with Windows 11 Pro. Connected to the home network by cable | The Wi-Fi/Bluetooth chip and the Ethernet chip, to be read on the machine (they decide the firmware packages); whether the firmware setup offers "power on after power loss" |
 | Touch display | Waveshare 8DP-CAPLCD (confirmed by the owner): 8 inches, 1280 × 800, IPS, 10-point, toughened glass; HDMI for the picture, USB-C for touch and power | Orientation and touch mapping under `cage`; blanking; whether a USB port of the server can power it |
 | NFC reader | ACR1552U-M1, USB, PC/SC. The ACS driver treats the M1 as a reader with two slots: the contactless one and a SAM slot | Whether it runs with the Debian packages as they are; which library talks to it; that the code picks the contactless slot |
 | Smart plug | Voltcraft SEM6000, Bluetooth LE with an energy meter | Whether the server's Bluetooth reaches it reliably from where it stands |
@@ -83,7 +83,7 @@ Read on 2026-12-14 from public pages, not tried on the hardware.
 - **Debian 13 "trixie" is the current stable** (Debian package archive). It carries: kernel 6.12 (7.3 in
   backports), `pcscd` 2.3.3, `libacsccid1` 1.1.12, `pcsc-tools` 1.7.3, `python3-pyscard` 2.2.2, `bluez` 5.82,
   `cage` 0.2.0, `labwc` 0.8.3, `swayidle` 1.8.0, `wlopm` 0.1.0, `ddcutil` 2.2.0, `chromium` (kept current by
-  security updates), `ansible` 12, `ansible-lint`, `gitleaks` 8.16.
+  security updates), `ansible-core` 2.19, `ansible-lint`, `gitleaks` 8.16.
 - **Debian's `nodejs` is 20.19**, too old for the bridge. Node 24 and 26 are both LTS lines (nodejs.org). Node has
   to come from somewhere else (section 5).
 - **go2rtc and Tailscale are not Debian packages.** go2rtc comes as an upstream release binary, Tailscale from
@@ -148,8 +148,8 @@ numbers are kept so that notes and issues can refer to them.
 | 6 | Airduct mode of the P2S (cooling / heating) | AP-42 |
 | 7 | Push events that can be switched on and off per event in the app (list below) | AP-40 |
 | 9 | HMS actions (resume, retry, ignore) from the app, and a history of HMS messages | AP-43 |
-| 10 | AMS drying: start, stop, state, humidity warning. The owner's AMS 2 Pro has its own power supply and can dry while a print runs | New package, phase 4 |
-| 19 | **Live progress for the owner of a request.** Not the publishing to Home Assistant or Prometheus that Bambuddy means: a friend sees the live state of their own print in the app – progress, current layer, remaining time and expected end, state. Everything else stays in the admin's printer view | New package with AP-27 |
+| 10 | AMS drying: start, stop, state, humidity warning. The owner's AMS 2 Pro has its own power supply and can dry while a print runs | AP-46, phase 4 |
+| 19 | **Live progress for the owner of a request.** Not the publishing to Home Assistant or Prometheus that Bambuddy means: a friend sees the live state of their own print in the app – progress, current layer, remaining time and expected end, state. Everything else stays in the admin's printer view | AP-47, with AP-27 |
 
 On 19: friends never reach the bridge. So the bridge sends a small progress snapshot of the running job to the app
 at a modest rate, the app keeps the latest one for the linked request, and the owner of that request reads it
@@ -158,7 +158,7 @@ there. The camera, the controls and the AMS stay behind the VPN (choice B15 in s
 On 10: Bambuddy's notes name firmware 01.02.00.00 as the first P2S version that can dry during a print. To be
 checked in AP-01 together with the firmware of the owner's printer.
 
-**Push events (7): the proposed list.** One switch per event in the app; the owner confirms or changes the list.
+**Push events (7).** One switch per event in the app. The owner confirmed this list on 2026-12-14; it is also in AP-40.
 
 | Event | For | On by default |
 | --- | --- | --- |
@@ -332,7 +332,7 @@ pull request; nothing is deleted.
 | B12 | The panel page | Plain TypeScript and CSS without a framework · a small framework | Without a framework as long as it stays one screen | AP-45 |
 | B13 | Where the price per kWh lives, and whether a print record keeps the price it was computed with | `.env` · a setting in the app | Keep the price with every record, so a later change does not rewrite history | AP-44 |
 | B14 | Contract of the bridge → app channel | The app's existing admin API with an admin token (the spool list and `adjust` exist) · new endpoints for events and usage | New endpoints with an idempotency key; today's `adjust` cannot refuse a repeated booking | AP-27, AP-34 |
-| B15 | How the owner of a request gets live progress (addition 19) | The bridge posts a snapshot to the app every few seconds while a job runs and the app serves the latest one · a relay of the bridge's WebSocket through the app | The snapshot: it needs no open connection on Cloudflare and a lost one costs nothing. Rate and fields are fixed with the contract of B14 | AP-27 |
+| B15 | How the owner of a request gets live progress (addition 19) | The bridge posts a snapshot to the app every few seconds while a job runs and the app serves the latest one · a relay of the bridge's WebSocket through the app | The snapshot: it needs no open connection on Cloudflare and a lost one costs nothing. Rate and fields are fixed with the contract of B14 | AP-47 |
 
 ## 6. Order of work
 
@@ -370,6 +370,23 @@ Notes:
   stay outside the repository. The same check applies to sample `.gcode.3mf` files, which carry profile names.
 - **0.5 is cheap once Debian runs** and settles the unknowns about the display before the panel is designed.
 
+**The scripts exist** (2026-12-14, `spikes/`, with `spikes/README.md` as the lab notebook). They were tried
+against a fake MQTT broker and a fake FTPS server, never against the printer or the reader. A print start needs
+`--plate-clear` as well as `--yes`.
+
+Writing them turned up points where what other people captured on a P2S differs from scope section 4. None is
+settled before AP-01; they are listed under "To verify" in `spikes/README.md` with their sources:
+
+- A P2S on firmware 01.03 was seen sending full reports about once a second, not partial ones.
+- `project_file` carries more than the scope lists: `ams_mapping2`, bed levelling and flow calibration as three
+  states (off, on, auto), and the `md5` of the plate. The `ams_mapping` that worked has one entry per filament,
+  not the five-element form of the protocol reference.
+- `extrusion_cali_sel` addresses the external spool as `tray_id` 255, where `ams_filament_setting` uses 254. The
+  list of K profiles (`extrusion_cali_get`) is not in the protocol reference at all.
+- In P2S reports the external spool appears as `vir_slot`, not `vt_tray`.
+- The ACR1552U-M1 appears as two PC/SC readers; both variants of the NFC script pick the contactless one.
+- `mosquitto_sub` checks the certificate chain, so the cross-check needs the printer's CA file.
+
 ### Phase 1 – Read
 
 | Step | Package | What | Hardware |
@@ -398,7 +415,7 @@ needed.
 In this order: **AP-20** parser (on the files of 0.2) → **AP-22** queue and plate state as a pure state machine
 with a test for every transition → **AP-23** pre-flight and mapping → **AP-21** FTPS upload → **AP-24** print
 start and basic control → **AP-25** slicer upload → **AP-27** print records, the outbox to the app (B14) and the progress snapshots for
-the owner of a request (addition 19, B15) → **AP-45** touch panel. The status parts of the panel can come as soon as 1.10 exists. AP-20, AP-22 and AP-23 need
+the owner of a request (AP-47, B15) → **AP-45** touch panel. The status parts of the panel can come as soon as 1.10 exists. AP-20, AP-22 and AP-23 need
 no hardware; AP-21 and AP-24 are confirmed at the printer. The plate confirmation of AP-22 also asks how the
 print came out (addition 4), and the pre-flight of AP-23 refuses a start without a stick (addition 2).
 
@@ -412,7 +429,7 @@ the spool fields of AP-32. The phase can run alongside phase 2; only AP-34 needs
 
 **AP-43** HMS catalogue (data only, can come any time after 1.7), then the HMS actions and the history
 (addition 9) → **AP-41** skip objects → **AP-42** extended control, with loading and unloading a slot and the
-airduct mode (additions 5 and 6) → **AMS drying** (addition 10, a new package) → **AP-44** smart plug →
+airduct mode (additions 5 and 6) → **AP-46** AMS drying → **AP-44** smart plug →
 **AP-40** push events with a switch per event (addition 7).
 
 AP-44 in steps: a spike (does the server's Bluetooth reach the plug, sign-in, one reading; B9) → switching with
@@ -428,8 +445,7 @@ The todos under "Later" in section 3.2, in an order the owner sets then.
 
 ### Branches, commits, pull requests
 
-So far this repository was committed to directly on `main`. From the first step of section 6 on, the following
-is proposed (question 8 in section 9):
+Until 2026-12-14 this repository was committed to directly on `main`. Since then, agreed with the owner:
 
 - One branch per step: `feat/…`, `fix/…`, `docs/…`, `chore/…`, `spike/…`. `main` always passes the checks.
 - [Conventional Commits](https://www.conventionalcommits.org), as the history already does (`docs:`, `chore:`,
@@ -437,7 +453,8 @@ is proposed (question 8 in section 9):
   `Refs CaptainUnbrauchbar/bye-bye-bambu#7`.
 - One pull request per step, small enough to read in one sitting. Its description lists the checks that were run,
   because CI does not run while the repository is private.
-- Push, pull request and merge only after asking the owner. GitHub offers no branch protection for a private
+- The pull requests are opened without merging; the owner merges. Pushing and opening them is agreed for the
+  steps of this plan. GitHub offers no branch protection for a private
   repository on this account, so this is a convention until the repository is public; then `main` gets the same
   protection as the app.
 - Before finishing a change: `npm run format:check`, `npm run typecheck`, `npm run test`, `npm run build`.
@@ -483,44 +500,49 @@ or the tailnet, personal names, local paths.
 | --- | --- | --- | --- |
 | Guide | `docs/SETUP.md`: firmware setup of the server, installing Debian, printer settings, router, VPN | Main repository | AP-13 asks for it there; it concerns every part |
 | Hardware record | `docs/HARDWARE.md`: what is in the server (`lspci -nnk`, `lsusb`), which package each device needs, the findings on display, reader and plug | Main repository (new file, agreed on 2026-12-14) | Hardware facts are shared; today they are spread over the decisions and scope 4.10 |
-| Installer answers | `server/preseed.cfg` with a short README: an unattended Debian install – disk, user, SSH key, minimal package set, firmware | Main repository (new folder, agreed on 2026-12-14) | It is needed before anything can be cloned onto the server; it is configuration, not runtime code |
+| Installer answers | `server/preseed.cfg` with a README: answers the impersonal questions of the Debian installer – language, mirror, firmware, package set. Disks, accounts and passwords stay with the person at the keyboard | Main repository (new folder, agreed on 2026-12-14) | It is needed before anything can be cloned onto the server; it is configuration, not runtime code |
 | Drivers and services | `deploy/ansible/`: one role each for the base system, NFC, Bluetooth, Node, the bridge, go2rtc, Tailscale, the kiosk, backup | This repository | Decided; the packages follow what the code needs, and whoever takes the bridge gets its installation with it |
 
 The hand-over between the two: the installer leaves a Debian that is reachable over SSH and has `git` and
-`ansible`. Everything after that is `ansible-playbook` on the server itself, from a checkout of this repository.
+`ansible-core`. Everything after that is `ansible-playbook` on the server itself, from a checkout of this repository.
 
 ### Devices and what Debian 13 brings for them
 
 | Device | Debian 13 | State |
 | --- | --- | --- |
 | Intel N150: processor, graphics | Kernel 6.12; `intel-microcode`, `firmware-intel-graphics`. The installer picks firmware by itself since Debian 12 | Expected to work; if not, the backports kernel |
-| Ethernet 2.5 GbE | In the kernel; the chip decides whether `firmware-realtek` is needed | Chip not known |
-| Wi-Fi 6 and Bluetooth 5.2 | Firmware by chip (`firmware-iwlwifi`, `firmware-realtek` or another) | Chip not known. Bluetooth is needed for the plug; Wi-Fi is not needed if the server is wired |
-| ACR1552U | `pcscd`, `libacsccid1` 1.1.12, `pcsc-tools` | Listed by the driver; AP-02 tries it, also whether a kernel NFC module claims the reader first |
-| Touch display | HDMI as a normal monitor; touch as a USB input device; `ddcutil` with the `i2c-dev` module for brightness | Touch on Linux is not documented by the maker; step 0.5 tries it |
+| Ethernet 2.5 GbE | In the kernel (`r8169` expected); `firmware-realtek` | The spec sheet names a Realtek RTL8125BG; to be confirmed with `lspci` |
+| Wi-Fi 6 and Bluetooth 5.2 | `firmware-iwlwifi`, which also has the Bluetooth firmware of Intel chips | The spec sheet names an Intel AX101 or AX201; the Bluetooth chip is not known. Bluetooth is needed for the plug; Wi-Fi is not needed if the server is wired |
+| ACR1552U-M1 | `pcscd`, `libacsccid1` 1.1.12, `pcsc-tools`; a polkit rule, because Debian admits local sessions only | Listed by the driver, as a reader with two slots; AP-02 tries it, also whether a kernel NFC module claims the reader first |
+| Touch display | HDMI as a normal monitor; touch as a USB input device (`hid-multitouch` expected); `ddcutil` with the `i2c-dev` module for brightness | Touch on Linux is not documented by the maker; step 0.5 tries it, and whether a port of the server can power the display |
 | Smart plug | `bluez` 5.82 | The spike of AP-44 |
 | Kiosk | `cage` 0.2.0, `chromium`; `labwc`, `swayidle`, `wlopm` if blanking needs them | AP-45 |
 | Node | Not from Debian (20.19 is too old) | B10 |
 | go2rtc, Tailscale | Not from Debian: release binary with a pinned checksum; Tailscale's package source | AP-13, AP-15 |
 
-### What can be prepared before the hardware is touched
+### Prepared before the hardware was touched (2026-12-14)
 
-1. A draft of `docs/SETUP.md` and the installer answers in the main repository.
-2. The roles for the base system and for NFC here – enough for step 0.4 – checked with `ansible-lint` and run
-   once in a throw-away Debian 13 (WSL or a virtual machine). USB devices cannot be tried there.
-3. The list of commands that record the hardware on first boot, so that `docs/HARDWARE.md` is filled in one go.
+1. In the main repository: drafts of `docs/SETUP.md` and `docs/HARDWARE.md`, and the installer answers in
+   `server/`. Every step in them is marked as not tried.
+2. Here: the roles `base` and `nfc` in `deploy/ansible/` – enough for step 0.4. They pass
+   `ansible-playbook --syntax-check`, `yamllint` and `ansible-lint`; the playbook has not run anywhere, because
+   the development machine has no Debian 13 to try it in.
+3. The commands that record the hardware on first boot are in `docs/HARDWARE.md`, with what to remove before
+   anything is pasted into a repository.
+
+Found while writing them, to be checked on the machine: the server's USB-C port is for data only, and by the USB
+specification the display is owed 500 mA on a USB port, less than the 750 mA it needs – plan for its own
+5 V / 1 A supply.
 
 ## 9. Open questions for the owner
 
-1. **Push events:** is the list in section 3.2 the right one?
-2. **Server base in phase 0** (step 0.1), and the display check in step 0.5: agreed?
-3. **Network:** is the server wired, or on Wi-Fi like the printer?
-4. **Pull requests in this repository:** one per step from now on, as in the app?
+1. **Server base in phase 0** (step 0.1), and the display check in step 0.5: agreed?
 
 Answered on 2026-12-14: the display is the 8DP-CAPLCD, the reader an ACR1552U-M1, the plug stands within a metre
-of the server, and the firmware versions are in section 2.2; the AMS is an AMS 2 Pro with its own power supply; which additions are taken and which
-come later (section 3.2); steps 1.1 to 1.6 may start before the spikes; `server/` and `docs/HARDWARE.md` belong
-in the main repository.
+of the server, the server is on a network cable, and the firmware versions are in section 2.2; the AMS is an
+AMS 2 Pro with its own power supply; which additions are taken and which come later, and the list of push events
+(section 3.2); steps 1.1 to 1.6 may start before the spikes; `server/` and `docs/HARDWARE.md` belong in the main
+repository; one pull request per step, opened without merging.
 
 [main]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu
 [scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md
