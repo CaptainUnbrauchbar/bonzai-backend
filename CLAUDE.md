@@ -51,6 +51,14 @@ there as a submodule.
   zod and returns a plain `Config`, or throws a `ConfigError` that names every variable that is missing or
   malformed; `src/index.ts` loads `.env` first, prints the error and exits. A new variable goes into
   `src/config.ts`, `.env.example` and `test/config.test.ts` together. `Config` holds secrets: never log it whole.
+- Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
+  message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
+  unexpected error is logged and leaves as `internal` without its cause. The schema is in
+  `src/shared/schemas.ts`, the single source for validation, types and the OpenAPI document.
+- Languages: English and German, as in the app and without a library. `src/shared/i18n/api/en.ts` is the source
+  catalog, `de.ts` has the same shape through `satisfies` (a missing key is a type error; German in the informal
+  "du"). Texts for people never stand in the code. A request is answered in the language of `Accept-Language`,
+  otherwise in `DEFAULT_LANGUAGE` (`src/lib/language.ts`).
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
   switched by `MOCK_HARDWARE=true`. The switch exists in the configuration; the adapters and their mocks arrive
   with their work packages.

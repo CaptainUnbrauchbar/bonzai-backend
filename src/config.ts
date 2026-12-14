@@ -1,6 +1,7 @@
 // Configuration of the bridge. Everything comes from the environment (a `.env` file on the server), is checked
 // once at the start and handed on as a plain object. No other module reads `process.env`.
 import { z } from 'zod';
+import { LANGUAGES, type Language } from './shared/i18n/core.ts';
 
 export type PrinterConfig = {
   host: string;
@@ -19,6 +20,8 @@ export type Config = {
   printer: PrinterConfig | null;
   /** Folder for the database and uploaded files. */
   dataDir: string;
+  /** Language of answers to requests without `Accept-Language`. */
+  defaultLanguage: Language;
 };
 
 /** Thrown by `loadConfig`; `problems` has one line per variable, `message` is ready to print. */
@@ -51,6 +54,7 @@ const EnvSchema = z.object({
     .optional(),
   PRINTER_ACCESS_CODE: z.string().regex(/^\S+$/, { error: ACCESS_CODE_FORM }).optional(),
   DATA_DIR: z.string().default('./data'),
+  DEFAULT_LANGUAGE: z.enum(LANGUAGES, { error: `must be one of: ${LANGUAGES.join(', ')}` }).default('en'),
 });
 
 type EnvKey = keyof z.infer<typeof EnvSchema>;
@@ -96,5 +100,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
           accessCode: data.PRINTER_ACCESS_CODE as string,
         },
     dataDir: data.DATA_DIR,
+    defaultLanguage: data.DEFAULT_LANGUAGE,
   };
 }

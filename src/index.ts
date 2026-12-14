@@ -17,7 +17,7 @@ function readConfig(): Config {
 
 const config = readConfig();
 
-serve({ fetch: createApp().fetch, hostname: config.host, port: config.port }, (info) => {
+serve({ fetch: createApp(config).fetch, hostname: config.host, port: config.port }, (info) => {
   const mode = config.mockHardware ? ' (mock hardware)' : '';
   console.log(`bonzai-backend listening on http://${info.address}:${info.port}${mode}`);
 });
