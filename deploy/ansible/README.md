@@ -12,10 +12,13 @@ further folders under `roles/` and entries in `site.yml`.
 On a fresh Debian 13:
 
 ```sh
-sudo apt install git ansible
+sudo apt install git ansible-core
 git clone <url of this repository>
 cd <repository>/deploy/ansible
 ```
+
+`ansible-core` is enough: the roles use built-in modules only. The answer file for the Debian installer in the main
+repository installs both packages already.
 
 Look first, change nothing:
 
