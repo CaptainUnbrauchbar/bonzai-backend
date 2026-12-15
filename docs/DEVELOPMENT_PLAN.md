@@ -16,7 +16,7 @@ and where.
 
 | Phase | Content | State |
 | --- | --- | --- |
-| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. Nothing run at the hardware yet. Step 0.7 (AP-05, OrcaSlicer's command line for phase 5) added on 2026-12-15 |
+| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. Nothing run at the hardware yet. Step 0.7 (AP-05, OrcaSlicer's command line for phase 5) added on 2026-12-15; its first half done in WSL the same day (`spikes/README.md`, spike D) |
 | 1 – Read | Skeleton, printer state, live API, operation on the server, camera | Steps 1.1 to 1.6 done (2026-12-14): AP-10 complete. 1.7 onwards wait for the recordings of step 0.3 |
 | 2 – Print | File parsing, upload, machine queue with plate clearance, slicer upload, touch panel | AP-22 in part (2026-12-14): the queue and the plate as a pure state machine with its tables in `docs/QUEUE.md`, and their storage in the database with the behaviour at a start of the bridge. The API and everything that touches the printer are open |
 | 3 – Filament | NFC reader, OpenSpool tags, slot assignment, usage per spool | Not started |
@@ -54,7 +54,7 @@ Three qualities rank above any single feature:
 | Host | One fanless x86-64 server at the printer, minimal Debian stable, amd64 only. One host, one process setup | Decisions, hardware |
 | Operation | Bridge and go2rtc as plain systemd services, no containers. Provisioning with an Ansible playbook in this repository, run on the server itself | Decisions, hardware |
 | Camera | go2rtc, unmodified. Passthrough as WebRTC with MSE as the fallback, no transcoding | Scope 4.6 |
-| Slicing | Only for the app's slicing view (phase 5): one STL, one filament, one plate, the existing profiles, turning only. OrcaSlicer's command line, unmodified and at the desktop's version, as its own confined process (own user, no network, a temporary folder, limits). The owner's profiles come from the desktop by git | Decisions, 2026-12-15; scope module 8 |
+| Slicing | Only for the app's slicing view (phase 5): one STL, one filament, one plate, the existing profiles, turning only. OrcaSlicer's command line, unmodified and at the desktop's version, as its own confined process (own user, no network, a temporary folder, limits). The owner's profiles come from the desktop by git. No fork: what the command line of 2.5.4 lacks is worked around in the bridge – a 3MF with the plate type as input, `--ensure-on-bed`, the printer's model id – and proposed upstream | Decisions, 2026-12-15; scope module 8 |
 | Touch panel | `cage` with Chromium shows a page the bridge serves over loopback. A token of its own without file upload, G-code or settings. No text input | Decisions, scope module 6 |
 | Smart plug | Voltcraft SEM6000, Bluetooth LE with an energy meter; less than a metre from the server | Sign-in and readings: the spike of AP-44 |
 | Plate clearance | A plate state per printer: `clear`, `occupied`, `unknown`. `unknown` after every start of the bridge. Only a person's deliberate confirmation sets `clear`. Nothing bypasses it | Scope 4.7 |
@@ -363,8 +363,8 @@ pull request; nothing is deleted.
 | B15 | How the owner of a request gets live progress (addition 19) | The bridge posts a snapshot to the app every few seconds while a job runs and the app serves the latest one · a relay of the bridge's WebSocket through the app | The snapshot: it needs no open connection on Cloudflare and a lost one costs nothing. Rate and fields are fixed with the contract of B14 | AP-47 |
 | B16 | Where the plate on the bed lives (addition 20), and its values | A column of the `plate` row, in a new migration · a general settings table | The column: it is a fact about the plate like its state, written by the panel's token, and it survives a start of the bridge. Empty until set. The values are the plate types the slicer writes into a file, so they are fixed with the parser | AP-20, AP-22 (API) |
 | B17 | How the owner's OrcaSlicer profiles reach the server (addition 21) | A git repository on the server that the desktop pushes to · copying by hand | Git: a version history without a cloud, and the server's backup covers it | **Decided 2026-12-15 by the owner:** a git repository on the server |
-| B18 | User profiles that inherit from system presets (`inherits`) | OrcaSlicer's command line resolves them itself · the bridge flattens the chain from the system profiles of the same OrcaSlicer version | Open until the spike: the command-line documentation does not say | AP-05 |
-| B19 | The preview for the check step | The thumbnails in the file · the outer walls and the supports taken from the G-code, thinned out and drawn in the app · an image rendered on the server | From the G-code: the thumbnails most likely show no supports and may need a display; an image on the server needs a renderer there | AP-05, AP-60 |
+| B18 | User profiles that inherit from system presets (`inherits`) | OrcaSlicer's command line resolves them itself · the bridge flattens the chain from the system profiles of the same OrcaSlicer version | – | **Answered by spike D in WSL, 2026-12-15:** the command line resolves them itself, so the bridge flattens nothing. The system profiles have to be in the data folder (`system/`), and a user preset must lie in `user/default/{machine,process,filament}` with a `version` field (and a filament preset with `filament_id`). To confirm with the owner's real presets on the server |
+| B19 | The preview for the check step | The thumbnails in the file · the outer walls and the supports taken from the G-code, thinned out and drawn in the app · an image rendered on the server | From the G-code | **Answered by spike D in WSL, 2026-12-15:** the G-code marks every section (`; FEATURE: Outer wall`, `Support`, `Support interface`), so walls and supports can be taken from it. The thumbnails need a virtual display (Xvfb and Mesa, 16 MB) and show the model without its supports – fit for the printer's screen and the job list, not for the check step. Whether to make them: AP-60 |
 | B20 | How OrcaSlicer is confined | A transient systemd unit per slicing (own user, `PrivateNetwork`, `ProtectSystem`, limits on memory, CPU and time) · a long-running service of its own | The unit per slicing: nothing of OrcaSlicer runs between two slicings | AP-60 |
 
 ## 6. Order of work
@@ -406,6 +406,12 @@ Notes:
 - **0.7 holds up nothing before phase 5** (the owner, 2026-12-15). Its first half needs no hardware: WSL with
   Debian 13 shows whether the command line runs without a display – WSLg has to be off, or its display would hide
   the problem. The time is measured on the server, because the development machine is much faster than the N150.
+- **0.7, first half: done in WSL on 2026-12-15** (`spikes/slicer/`, findings in `spikes/README.md`, spike D). The
+  command line of OrcaSlicer 2.5.4 slices without a display and without network; it needs about 730 MB of desktop
+  libraries plus 640 MB for itself. B18 and B19 are answered. Three things AP-60 has to do: hand OrcaSlicer a
+  3MF that carries the plate type (no option or preset sets it), pass `--ensure-on-bed` with every turn (without
+  it a turn silently cuts off what goes below the bed), and supply the printer's model id, which 2.5.4 leaves
+  empty. Open: the time on the N150, the owner's real presets, a start on the printer.
 
 **The scripts exist** (2026-12-14, `spikes/`, with `spikes/README.md` as the lab notebook). They were tried
 against a fake MQTT broker and a fake FTPS server, never against the printer or the reader. A print start needs
@@ -484,7 +490,8 @@ from afar: the printer switched on at "Print now" and off on cancel, the plate c
 
 It builds on the printer state and the live API (AP-11, AP-12), the camera (AP-15), the parser, upload, queue,
 pre-flight and start (AP-20 to AP-24), the spools in the slots (AP-33) and the plug (AP-44). Step 0.7 decides
-whether it is built this way. The camera image in the confirmation dialog also belongs to AP-26 (addition 22),
+whether it is built this way; its first half, in WSL, says yes, with the three workarounds above. Laying the
+model on a tapped face needs no geometry of our own: `--ground-face-point` does it with the point the app sends. The camera image in the confirmation dialog also belongs to AP-26 (addition 22),
 so it comes with phase 2.
 
 ### After phase 4
