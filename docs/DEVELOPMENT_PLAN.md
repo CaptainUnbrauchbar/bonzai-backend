@@ -1,6 +1,6 @@
 # Development plan
 
-As of 2026-12-14. How the bridge gets built: the target, the decisions that bind it, the planned structure, the
+As of 2026-12-15. How the bridge gets built: the target, the decisions that bind it, the planned structure, the
 order of work, and the way of working in this repository.
 
 The project scope and the decisions are kept in the main repository [bye-bye-bambu][main] and stay the authority:
@@ -16,11 +16,12 @@ and where.
 
 | Phase | Content | State |
 | --- | --- | --- |
-| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. Nothing run at the hardware yet |
+| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. Nothing run at the hardware yet. Step 0.7 (AP-05, OrcaSlicer's command line for phase 5) added on 2026-12-15 |
 | 1 – Read | Skeleton, printer state, live API, operation on the server, camera | Steps 1.1 to 1.6 done (2026-12-14): AP-10 complete. 1.7 onwards wait for the recordings of step 0.3 |
 | 2 – Print | File parsing, upload, machine queue with plate clearance, slicer upload, touch panel | AP-22 in part (2026-12-14): the queue and the plate as a pure state machine with its tables in `docs/QUEUE.md`, and their storage in the database with the behaviour at a start of the bridge. The API and everything that touches the printer are open |
 | 3 – Filament | NFC reader, OpenSpool tags, slot assignment, usage per spool | Not started |
 | 4 – Comfort | Push events, skip objects, extended control, HMS texts, smart plug and energy | Not started |
+| 5 – Slice | Slicing an STL on the server from the app's slicing view; starting from afar | Not started; decided on 2026-12-15 |
 
 Update this table at the end of every step of section 6.
 
@@ -53,9 +54,11 @@ Three qualities rank above any single feature:
 | Host | One fanless x86-64 server at the printer, minimal Debian stable, amd64 only. One host, one process setup | Decisions, hardware |
 | Operation | Bridge and go2rtc as plain systemd services, no containers. Provisioning with an Ansible playbook in this repository, run on the server itself | Decisions, hardware |
 | Camera | go2rtc, unmodified. Passthrough as WebRTC with MSE as the fallback, no transcoding | Scope 4.6 |
+| Slicing | Only for the app's slicing view (phase 5): one STL, one filament, one plate, the existing profiles, turning only. OrcaSlicer's command line, unmodified and at the desktop's version, as its own confined process (own user, no network, a temporary folder, limits). The owner's profiles come from the desktop by git | Decisions, 2026-12-15; scope module 8 |
 | Touch panel | `cage` with Chromium shows a page the bridge serves over loopback. A token of its own without file upload, G-code or settings. No text input | Decisions, scope module 6 |
 | Smart plug | Voltcraft SEM6000, Bluetooth LE with an energy meter; less than a metre from the server | Sign-in and readings: the spike of AP-44 |
 | Plate clearance | A plate state per printer: `clear`, `occupied`, `unknown`. `unknown` after every start of the bridge. Only a person's deliberate confirmation sets `clear`. Nothing bypasses it | Scope 4.7 |
+| Confirmation from afar | The admin may confirm the plate in the app wherever they are; the dialog shows the live camera image. The bridge still refuses a confirmation while it cannot see the printer | Decisions, 2026-12-15 |
 | Scale | One printer, two at most. No print-farm features | Decisions |
 | Languages | Working language English. Everything the bridge produces for people – API errors, HMS texts, push texts, the panel – in English and German | Decisions |
 | Secrets | Printer address, serial number, access code and all tokens come from `.env` only | Scope 9 |
@@ -150,8 +153,9 @@ numbers are kept so that notes and issues can refer to them.
 | 9 | HMS actions (resume, retry, ignore) from the app, and a history of HMS messages | AP-43 |
 | 10 | AMS drying: start, stop, state, humidity warning. The owner's AMS 2 Pro has its own power supply and can dry while a print runs | AP-46, phase 4 |
 | 19 | **Live progress for the owner of a request.** Not the publishing to Home Assistant or Prometheus that Bambuddy means: a friend sees the live state of their own print in the app – progress, current layer, remaining time and expected end, state. Everything else stays in the admin's printer view | AP-47, with AP-27 |
-
 | 20 | **The plate on the bed:** a field on the start screen of the touch panel, always visible, set by the owner when the plate changes. The pre-flight compares the plate type of a file with it. Not from the comparison with Bambuddy: decided on 2026-12-14 after a look at what the P2S can detect itself | AP-23, AP-45 |
+| 21 | **Slicing on the server from the phone:** "Print now" on a request with an STL opens a slicing view – turn the model, pick a spool and one of the owner's process profiles, check the sliced model and its supports, start. Decided on 2026-12-15 | Phase 5: AP-60, AP-61, AP-62 |
+| 22 | **Plate confirmation from afar:** the confirmation dialog of the app shows the live camera image. Decided on 2026-12-15 | AP-26, AP-62 |
 
 On 20: the bridge cannot read which plate lies on the bed. The P2S checks the plate itself when a print starts –
 its chamber camera reads a marker on the newer plates – and warns on a mismatch, but the protocol references name
@@ -170,6 +174,16 @@ there. The camera, the controls and the AMS stay behind the VPN (choice B15 in s
 
 On 10: Bambuddy's notes name firmware 01.02.00.00 as the first P2S version that can dry during a print. To be
 checked in AP-01 together with the firmware of the owner's printer.
+
+On 21 and 22 (the owner, 2026-12-15): until then the scope ruled out any slicing on the bridge. Now the bridge
+slices for one case – the owner away with a phone and a model that is not sliced yet. The limits are one STL, one
+filament, one plate, the existing profiles and turning only; anything more stays in OrcaSlicer on the desktop.
+The result is an ordinary job, so the pre-flight and the plate clearance apply unchanged. "Print now" switches
+the printer on at once, so that it boots while the server slices and the AMS state and the camera are there for
+the check step; cancelling switches it off again. The desktop runs OrcaSlicer in stealth mode without any cloud,
+and its user profiles are kept in a git repository on the server (B17). OrcaSlicer is AGPL-3.0 and is used as a
+program only: unmodified, at the desktop's version, a separate process, confined because it reads other people's
+files. Details: [DECISIONS.md][decisions], "Slicing on the server", and scope module 8.
 
 **Push events (7).** One switch per event in the app. The owner confirmed this list on 2026-12-14; it is also in AP-40.
 
@@ -193,7 +207,7 @@ checked in AP-01 together with the firmware of the owner's printer.
 
 | # | Todo | Attaches to | Size |
 | --- | --- | --- | --- |
-| 8 | Switching on before a queued print and off after the cool-down; stays inside the rule "never while printing or hot" | AP-44 | S–M |
+| 8 | Switching on before a queued print and off after the cool-down; stays inside the rule "never while printing or hot". Switching on when the slicing view opens went into AP-62 on 2026-12-15 | AP-44 | S–M |
 | 11 | Statistics: success rate, filament and energy over time, CSV export | AP-27 | M |
 | 12 | Printing again from the history; a small library of sliced files | AP-22, AP-27 | M |
 | 13 | Files on the printer's stick, timelapse videos included: list, download, delete | AP-21 | M |
@@ -211,7 +225,7 @@ checked in AP-01 together with the firmware of the owner's printer.
 | Users, groups, permissions, SSO, LDAP, two-factor sign-in in the bridge | The app has the accounts; the bridge only knows tokens by purpose |
 | Billing and cost centres | Print-farm feature |
 | Bambu Cloud profiles, MakerWorld import, cloud accounts | No Bambu Cloud (scope 8) |
-| Slicing on the server, slicer pipelines | No slicing on the bridge (scope 8) |
+| Slicer pipelines; slicing beyond the slicing view of phase 5 | Scope 8: one STL, one filament, one plate, the existing profiles, turning only; anything more is done in the desktop slicer |
 | Remote printing through a relay (proxy mode) | The VPN does this; the bridge is never exposed |
 | Telegram, Discord, e-mail, ntfy and other channels | Web Push of the app is the one channel |
 | Spoolman sync | The app's inventory owns the spools; no second owner |
@@ -237,11 +251,12 @@ checked in AP-01 together with the firmware of the owner's printer.
  HTTP / WebSocket (Hono)                      routes/     validation with zod, tokens, languages
         │
         ▼
- services/   printer state · queue and plate · pre-flight · slots · usage · history · outbox
+ services/   printer state · queue and plate · pre-flight · slots · usage · history · outbox · slicing
         │
         ├──► adapters/printer   MQTT (state, commands), FTPS (upload)      mock: replays recordings
         ├──► adapters/nfc       PC/SC reader                               mock
         ├──► adapters/power     Bluetooth plug                             mock
+        ├──► adapters/slicer    OrcaSlicer command line (own process)      mock
         ├──► adapters/app       HTTPS client for printing-queue-app        mock
         └──► db/                SQLite: jobs, plate state, AMS assignment, print records, spool copy, outbox
 ```
@@ -262,9 +277,9 @@ src/
   index.ts          start: configuration, database, adapters, services, server
   app.ts            builds the Hono app without listening; tests call it directly
   config.ts         .env → checked configuration
-  routes/           one file per area: health, printer, jobs, plate, slots, nfc, power, slicer, panel
+  routes/           one file per area: health, printer, jobs, plate, slots, nfc, power, slicer, slicing, panel
   services/         logic, no Hono imports
-  adapters/         printer/ (mqtt, ftps, mock), nfc/, power/, app/
+  adapters/         printer/ (mqtt, ftps, mock), nfc/, power/, slicer/, app/
   db/               connection, migration runner
   lib/              errors, tokens, language, logging, OpenAPI helpers
   shared/           zod schemas (single source for validation, types and OpenAPI), catalogs en + de
@@ -347,6 +362,10 @@ pull request; nothing is deleted.
 | B14 | Contract of the bridge → app channel | The app's existing admin API with an admin token (the spool list and `adjust` exist) · new endpoints for events and usage | New endpoints with an idempotency key; today's `adjust` cannot refuse a repeated booking | AP-27, AP-34 |
 | B15 | How the owner of a request gets live progress (addition 19) | The bridge posts a snapshot to the app every few seconds while a job runs and the app serves the latest one · a relay of the bridge's WebSocket through the app | The snapshot: it needs no open connection on Cloudflare and a lost one costs nothing. Rate and fields are fixed with the contract of B14 | AP-47 |
 | B16 | Where the plate on the bed lives (addition 20), and its values | A column of the `plate` row, in a new migration · a general settings table | The column: it is a fact about the plate like its state, written by the panel's token, and it survives a start of the bridge. Empty until set. The values are the plate types the slicer writes into a file, so they are fixed with the parser | AP-20, AP-22 (API) |
+| B17 | How the owner's OrcaSlicer profiles reach the server (addition 21) | A git repository on the server that the desktop pushes to · copying by hand | Git: a version history without a cloud, and the server's backup covers it | **Decided 2026-12-15 by the owner:** a git repository on the server |
+| B18 | User profiles that inherit from system presets (`inherits`) | OrcaSlicer's command line resolves them itself · the bridge flattens the chain from the system profiles of the same OrcaSlicer version | Open until the spike: the command-line documentation does not say | AP-05 |
+| B19 | The preview for the check step | The thumbnails in the file · the outer walls and the supports taken from the G-code, thinned out and drawn in the app · an image rendered on the server | From the G-code: the thumbnails most likely show no supports and may need a display; an image on the server needs a renderer there | AP-05, AP-60 |
+| B20 | How OrcaSlicer is confined | A transient systemd unit per slicing (own user, `PrivateNetwork`, `ProtectSystem`, limits on memory, CPU and time) · a long-running service of its own | The unit per slicing: nothing of OrcaSlicer runs between two slicings | AP-60 |
 
 ## 6. Order of work
 
@@ -371,6 +390,7 @@ Spike scripts live in `spikes/` and are never imported by `src/`.
 | 0.4 | AP-02 | NFC spike: `pcscd`, `libacsccid1`, `pcsc_scan`; read a UID; write OpenSpool data and read it back with a phone; does `nfc-pcsc` build with the server's Node; unplug and replug | Server | 0.1, reader, tags, a phone |
 | 0.5 | AP-45, its open points only | Display: power from a USB port, orientation, touch under `cage`, brightness over DDC/CI, blanking | Server | 0.1, the display |
 | 0.6 | AP-01 to AP-03 | Findings written back into scope section 4 (tested firmware, deviations); B8 decided; recordings cleaned and stored as fixtures | – | – |
+| 0.7 | AP-05 | OrcaSlicer's command line without a display: an STL with the owner's profiles and tree supports; turning compared with the GUI; whether profiles with `inherits` work (B18); what the output offers for a preview (B19); the time on the N150; the output uploaded and started with the scripts of 0.3 | WSL with Debian 13 (WSLg off) first, then the server | The owner's profiles; 0.1 and 0.3 for the second half |
 
 Notes:
 
@@ -383,6 +403,9 @@ Notes:
   can carry addresses and names of the network. A script replaces them with fixed placeholders; the raw files
   stay outside the repository. The same check applies to sample `.gcode.3mf` files, which carry profile names.
 - **0.5 is cheap once Debian runs** and settles the unknowns about the display before the panel is designed.
+- **0.7 holds up nothing before phase 5** (the owner, 2026-12-15). Its first half needs no hardware: WSL with
+  Debian 13 shows whether the command line runs without a display – WSLg has to be off, or its display would hide
+  the problem. The time is measured on the server, because the development machine is much faster than the N150.
 
 **The scripts exist** (2026-12-14, `spikes/`, with `spikes/README.md` as the lab notebook). They were tried
 against a fake MQTT broker and a fake FTPS server, never against the printer or the reader. A print start needs
@@ -452,9 +475,21 @@ the refusal while printing or hot → live power → energy per print in the pri
 print (addition 1, B13). The spike needs only the server and the plug, so it can be done early if that helps a
 decision.
 
+### Phase 5 – Slice
+
+Decided by the owner on 2026-12-15 (section 3.2, additions 21 and 22). **AP-60** slicing in the bridge: the
+Ansible role for OrcaSlicer, the profiles by git (B17, B18), the confined run (B20), the API for profiles,
+slicing, progress and result, the preview data (B19) → **AP-61** the slicing view in the app → **AP-62** starting
+from afar: the printer switched on at "Print now" and off on cancel, the plate confirmed with the camera image.
+
+It builds on the printer state and the live API (AP-11, AP-12), the camera (AP-15), the parser, upload, queue,
+pre-flight and start (AP-20 to AP-24), the spools in the slots (AP-33) and the plug (AP-44). Step 0.7 decides
+whether it is built this way. The camera image in the confirmation dialog also belongs to AP-26 (addition 22),
+so it comes with phase 2.
+
 ### After phase 4
 
-The todos under "Later" in section 3.2, in an order the owner sets then.
+The todos under "Later" in section 3.2, in an order the owner sets then – before, alongside or after phase 5.
 
 ## 7. Working in this repository
 
