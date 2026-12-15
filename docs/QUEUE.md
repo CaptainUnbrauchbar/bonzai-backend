@@ -179,6 +179,9 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   may still have begun.
 - **A confirmation needs a visible printer.** Somebody standing at the machine knows the plate; the bridge cannot
   know whether a print is running that it does not see.
+- **A confirmation can come from afar** (the owner, 2026-12-15). The admin may confirm in the app wherever they
+  are; the app's dialog shows the live camera image. Nothing in this file changes: the bridge refuses the
+  confirmation while it cannot see the printer.
 
 ## Open until the hardware has been seen
 
