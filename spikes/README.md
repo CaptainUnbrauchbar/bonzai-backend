@@ -2,8 +2,9 @@
 
 Throw-away scripts that check the protocol assumptions of the
 [scope, section 4](https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md) on the
-real hardware ([development plan](../docs/DEVELOPMENT_PLAN.md), phase 0, steps 0.2–0.4). They are never imported by `src/`, are not part
-of the build and have their own `package.json`, so the bridge's dependencies stay clean.
+real hardware ([development plan](../docs/DEVELOPMENT_PLAN.md), phase 0, steps 0.2–0.4), and OrcaSlicer's command
+line for phase 5 (step 0.7). They are never imported by `src/`, are not part of the build and have their own
+`package.json`, so the bridge's dependencies stay clean.
 
 Rules for the session at the machine:
 
@@ -41,6 +42,11 @@ is wrong (`SPIKE_DEBUG=1` shows the stack trace).
 | `camera/go2rtc.yaml.example` | go2rtc configuration for the camera |
 | `nfc/py/openspool.py` | NFC with `pyscard` (spike C) |
 | `nfc/node/openspool.ts` | NFC with `nfc-pcsc`, own package (spike C) |
+| `slicer/setup.sh` | OrcaSlicer's command line on Debian 13: packages, OrcaSlicer, data folder (spike D) |
+| `slicer/slice.sh` | slices one model as the bridge would: no display, no network; prints time and result |
+| `slicer/set-bed-type.sh` | sets the plate type in a 3MF, the only way to give it to the command line |
+| `slicer/make-test-models.ts` | writes three STL test models with overhangs |
+| `slicer/profiles/` | presets in the form OrcaSlicer saves the user's own: `inherits` and the differences |
 
 ---
 
@@ -379,6 +385,105 @@ record `application/json` with the OpenSpool fields, 148 bytes, pages 4–40 of 
 - [ ] `nfc-pcsc` builds on Debian with Node ___: ______ – otherwise the Python service with `pyscard`
 - [ ] Unplug and replug: what each variant prints, does it recover without a restart: ______
 - [ ] Anything that contradicts scope section 4 item 8: ______
+
+---
+
+## Spike D – OrcaSlicer's command line (AP-05)
+
+For phase 5, slicing on the server (scope module 8). Runs on Debian 13: first in WSL – done on 2026-12-15, results
+below – then on the server, for the time on the N150 and a start on the printer.
+
+### Steps
+
+In WSL, a Debian of its own that can be thrown away afterwards (`wsl --unregister orca-spike`); other
+distributions stay untouched:
+
+```
+wsl --install Debian --name orca-spike --no-launch --web-download
+wsl -d orca-spike -u root                     # root, no account needed
+```
+
+On the server the same commands with `sudo`. From `spikes/`:
+
+```
+node slicer/make-test-models.ts /tmp/models   # any machine with Node 24; copy the three STLs over
+bash slicer/setup.sh                          # packages, OrcaSlicer 2.5.4 (checksum), data folder
+bash slicer/slice.sh /tmp/models/tee.stl /tmp/out/tee
+bash slicer/slice.sh /tmp/models/tee.stl /tmp/out/x90 --rotate-x 90
+bash slicer/slice.sh /tmp/models/tee.stl /tmp/out/face --ground-face-point 20,0,32.5
+bash slicer/set-bed-type.sh /tmp/out/tee/tee.gcode.3mf "Textured PEI Plate" /tmp/out/tee-pei.3mf
+THUMBNAILS=1 bash slicer/slice.sh /tmp/out/tee-pei.3mf /tmp/out/tee-pei
+bash slicer/slice.sh /tmp/models/bigball.stl /tmp/out/bigball
+```
+
+`slice.sh` runs without network (`unshare -n`, needs root; `NETWORK=1` allows it). The owner's own presets: copy
+the files of `%APPDATA%\OrcaSlicer\user\default\{machine,process,filament}` to the same folders below
+`/var/lib/orca-spike/user/default/` and name them in `MACHINE`, `PROCESS` and `FILAMENT`.
+
+### Findings in WSL (2026-12-15)
+
+Debian 13 in WSL 2, on the development machine (20 threads). OrcaSlicer 2.5.4, released on 2026-12-14 – the
+version on the owner's desktop. Where the behaviour was not documented, `src/OrcaSlicer.cpp` and
+`src/libslic3r/PresetBundle.cpp` of that release were read (AGPL: for behaviour only, nothing copied).
+
+- **No display needed.** Slicing runs in a clean environment without `DISPLAY`, `WAYLAND_DISPLAY` or
+  `XDG_RUNTIME_DIR`, and without any network (`unshare -n`).
+- **But a desktop library stack,** although no window opens: the binary links GTK 3, WebKitGTK 4.1, GStreamer,
+  libsoup 3, libsecret, Wayland, X11 and OpenGL; the AppImage brings only FFmpeg, Python and a few small
+  libraries. 201 Debian packages, about 730 MB, plus 640 MB for the unpacked OrcaSlicer. Xvfb and Mesa for the
+  pictures add 16 MB. The AppImage is unpacked once, so no FUSE.
+- **The command line resolves `inherits` itself (B18)** – the bridge does not have to flatten presets. Conditions:
+  - the system profiles lie in `<data folder>/system`: the `.opc` files from the AppImage, as the GUI copies them
+    there on its first start;
+  - a user preset is found only as a file in `<data folder>/user/default/{machine,process,filament}`, and only
+    with a `version` field. Without it the preset is skipped ("invalid version", in a log file only) and the run
+    ends with the misleading "The input preset file is invalid and can not be parsed" (return code -5);
+  - a filament preset needs `filament_id`, or `tray_info_idx` stays empty in `slice_info.config`.
+
+  So the user folder from the desktop, kept by git (B17), should work as it is – to be confirmed with the owner's
+  real presets.
+- **The printer's model id is missing – a bug in 2.5.4.** The command line looks for it in
+  `resources/profiles/BBL/machine_full/<printer_model>.json`, a file that the packing of the profiles into `.opc`
+  removed, and writes `printer_model_id=""` into `slice_info.config`. `setup.sh` adds that file with `N7` (the
+  P2S); then the id is right. Whether the printer cares is open; the pre-flight (AP-23) reads it. Worth
+  reporting upstream.
+- **The plate type only through a 3MF.** No option sets it (`--curr_bed_type`: "Invalid option"), and a preset
+  cannot carry it. The plate of a 3MF given as input can: `<metadata key="bed_type" value="Textured PEI Plate"/>`
+  in `Metadata/model_settings.config` (`set-bed-type.sh`). It matters: PLA got a bed of 55 °C on the textured PEI
+  plate and 35 °C on the cool plate. So the bridge hands OrcaSlicer a 3MF, not the bare STL.
+- **Turning:** `--rotate-x`, `--rotate-y` and `--rotate` (about Z), in degrees, applied in the order given.
+  **Without `--ensure-on-bed`, what a turn moves below the bed is cut off without a warning:** the tee turned by
+  90° about X came out 5 mm high instead of 10. With it, right.
+- **Laying on a face:** `--ground-face-point X,Y,Z` lays the model on the face of its hull that contains the point
+  (model coordinates) – the "tap a face" of the slicing view. `--inspect-mesh` lists those faces with normal,
+  area and centre as JSON; there are also `--ground-face-normal` and `--ground-largest-face`.
+- **Output:** a `.gcode.3mf` with `Metadata/plate_1.gcode` and its `.md5`, `slice_info.config` (time, grams,
+  filament), `plate_1.json` and `plate_1.statistics.json` (`--export-statistics`); next to it `result.json`
+  (Linux only) with return code, error text and warnings – what the bridge would read. `--strict` makes warnings
+  fail the run, `--mstpp` limits the seconds per plate (never reached here), `--pipe` reports progress.
+- **Preview (B19):** the G-code marks every section (`; FEATURE: Outer wall`, `Support`, `Support interface`,
+  …), so the bridge can take walls and supports from it. Pictures: without a display the 3MF gets none ("OpenGL
+  context unavailable; skip thumbnail generating"); with Xvfb and Mesa (`THUMBNAILS=1`) five, `plate_1.png` among
+  them. They show the model, not its supports. So: pictures for the printer's screen and the job list, the
+  G-code for the check step.
+- **Time and memory** on the development machine – not the N150, whose cores are much slower:
+
+  | Model | Triangles | Print time | All threads | 4 threads | Memory |
+  | --- | --- | --- | --- | --- | --- |
+  | `tee.stl` | 36 | 30 min | 0.7 s | – | 0.34 GB |
+  | `mushroom.stl` | 159,212 | 42 min | 1.9 s | 2.5 s | 0.43 GB |
+  | `bigball.stl` | 808,212 | 2 h 34 min | 7.8 s | 8–11 s | 0.86 GB |
+
+  The G-code of `bigball.stl` is 24 MB (14 MB in the 3MF): the preview has to be thinned out, as planned.
+
+### Still open: on the server and at the printer
+
+- [ ] `setup.sh` on the server; packages and space as above?
+- [ ] The time on the N150 for the three test models and two real models of the owner
+- [ ] The owner's own presets from the desktop, copied or kept by git (B17), slice as they are
+- [ ] A file sliced here, uploaded and started with spike B (`upload.ts put`, `send.ts project-file`): does the
+      printer accept it – with and without pictures, with an empty `printer_model_id` and with `N7`?
+- [ ] Decided: pictures (Xvfb and Mesa, 16 MB) or none
 
 ---
 

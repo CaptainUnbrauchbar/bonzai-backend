@@ -1,0 +1,9 @@
+{
+  "type": "filament",
+  "from": "User",
+  "name": "PLA (spike)",
+  "inherits": "Bambu PLA Basic @BBL P2S",
+  "version": "2.5.4.0",
+  "filament_id": "GFA00",
+  "compatible_printers": ["P2S 0.4 nozzle (spike)", "Bambu Lab P2S 0.4 nozzle"]
+}
