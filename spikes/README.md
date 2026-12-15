@@ -386,6 +386,33 @@ record `application/json` with the OpenSpool fields, 148 bytes, pages 4–40 of 
 - [ ] Unplug and replug: what each variant prints, does it recover without a restart: ______
 - [ ] Anything that contradicts scope section 4 item 8: ______
 
+### Pre-run on Windows 11 (2026-12-15)
+
+Before the server was there: the Python variant on the development machine – Windows 11, Python 3.12,
+`pyscard` 2.3.2 from pip, Windows' own CCID driver ("Microsoft Usbccid-Smartcard-Leser (WUDF)", no ACS driver
+installed), the owner's ACR1552U-M1 and a factory-new NTAG215 sticker. What depends on the reader and the tag holds
+on Debian too; drivers, reader names under `pcscd` and the Node variant are still for the server.
+
+| | Result on Windows |
+| --- | --- |
+| `readers` | Two readers: `ACS ACR1552 1S CL Reader PICC 0` and `ACS ACR1552 1S CL Reader SAM 0`; the default choice took the PICC one |
+| ATR | `3B 8F 80 01 80 4F 0C A0 00 00 03 06 03 00 03 00 00 00 00 68`, as expected above |
+| UID | 7 bytes |
+| `GET_VERSION` through pass-through | `00 04 04 02 01 00 11 03` = NTAG215 – pass-through works on this firmware |
+| New sticker | CC `E1 10 3E 00` (496 bytes, read/write), empty NDEF TLV `03 00 FE`, static and dynamic lock bytes 0 |
+| Write, read back | Works with `FF D6` / `FF B0`, no `--passthrough` needed: 148 bytes on pages 4–40 |
+| Phone | Shows the `application/json` record with the OpenSpool data as expected (NFC Tools) |
+| Hot-plug during `watch` | Unplug reports both readers gone; after replugging both come back and the next tag is read, without a restart |
+
+Found on the way:
+
+- **`pyscard` 2.3.2: the connection of `CardRequest.waitforcard()` did not work** outside the function
+  (`connect()` succeeded, the next `getATR()` raised "Card not connected"). `reader.py` now waits with the
+  request and opens a connection of its own. Debian 13 ships `pyscard` 2.2.2; the fix works either way.
+- **The SAM slot reports a "card" with an empty ATR** whenever the reader is plugged in, and connecting to it fails
+  (`0x80100066`, card not responding). The bridge must watch only the contactless slot, never every reader.
+- `dump` reads one page past the end of an NTAG215 (page 135); the reader returns page 0 again there (roll-over).
+
 ---
 
 ## Spike D – OrcaSlicer's command line (AP-05)

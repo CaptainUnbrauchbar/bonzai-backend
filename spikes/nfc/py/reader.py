@@ -41,11 +41,14 @@ def wait_for_tag(reader, timeout_s):
     """Connects to the next tag on the reader; raises TagError after the timeout."""
     request = CardRequest(timeout=timeout_s, cardType=AnyCardType(), readers=[reader])
     try:
-        service = request.waitforcard()
+        request.waitforcard()
     except Exception as err:
         raise TagError("no tag within %s s on %s (%s)" % (timeout_s, reader, type(err).__name__))
-    service.connection.connect()
-    return service.connection
+    # Open a connection of our own: the one in the returned card service stops working once the request is
+    # gone (pyscard 2.3.2 on Windows: connect() succeeds, the next getATR() raises "Card not connected").
+    conn = reader.createConnection()
+    conn.connect()
+    return conn
 
 
 def transmit(conn, apdu, what):
