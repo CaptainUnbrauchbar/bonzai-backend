@@ -8,11 +8,14 @@
 
 # Debian ships /usr/lib/systemd/system/pcscd.socket and pcscd.service (pcscd file list
 # of the trixie package); pcscd is meant to be started on demand through the socket.
+# In check mode on a fresh system the package is not really installed, so the unit is not there yet:
+# do not count that as a failure (tried on a fresh Debian 13 VM, 2026-12-15).
 - name: Enable and start the pcscd socket
   ansible.builtin.systemd:
     name: pcscd.socket
     enabled: true
     state: started
+  ignore_errors: '{{ ansible_check_mode }}'
 
 - name: Create the group that may use the card reader
   ansible.builtin.group:
