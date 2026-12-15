@@ -1,0 +1,10 @@
+{
+  "type": "process",
+  "from": "User",
+  "name": "0.20mm with tree supports (spike)",
+  "inherits": "0.20mm Standard @BBL P2S",
+  "version": "2.5.4.0",
+  "enable_support": "1",
+  "support_type": "tree(auto)",
+  "compatible_printers": ["P2S 0.4 nozzle (spike)", "Bambu Lab P2S 0.4 nozzle"]
+}

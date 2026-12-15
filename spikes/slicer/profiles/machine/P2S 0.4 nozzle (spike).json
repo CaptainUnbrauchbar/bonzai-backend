@@ -1,0 +1,7 @@
+{
+  "type": "machine",
+  "from": "User",
+  "name": "P2S 0.4 nozzle (spike)",
+  "inherits": "Bambu Lab P2S 0.4 nozzle",
+  "version": "2.5.4.0"
+}
