@@ -26,6 +26,9 @@ Look first, change nothing:
 ansible-playbook site.yml --check --diff
 ```
 
+On a fresh system, check mode cannot see what an earlier task would install: the task that starts
+`pcscd.socket` then shows an error marked `...ignoring`. That is expected; the real run installs the package first.
+
 Full run, then a single role by its tag:
 
 ```sh
