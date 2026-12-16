@@ -1,0 +1,70 @@
+{
+  "print": {
+    "command": "push_status",
+    "gcode_state": "IDLE",
+    "nozzle_temper": 26,
+    "nozzle_target_temper": 0,
+    "bed_temper": 24,
+    "bed_target_temper": 0,
+    "ams": {
+      "ams": [
+        {
+          "id": "0",
+          "humidity_raw": "21",
+          "temp": "23.5",
+          "tray": [
+            {
+              "id": "0",
+              "tray_type": "PCTG",
+              "tray_sub_brands": "",
+              "tray_color": "161616FF",
+              "tray_info_idx": "GFG97",
+              "remain": -1,
+              "tag_uid": "0000000000000000",
+              "nozzle_temp_min": "240",
+              "nozzle_temp_max": "270"
+            },
+            { "id": "1" },
+            {
+              "id": "2",
+              "tray_type": "TPU-AMS",
+              "tray_sub_brands": "",
+              "tray_color": "161616FF",
+              "tray_info_idx": "GFU98",
+              "remain": -1,
+              "tag_uid": "0000000000000000",
+              "nozzle_temp_min": "200",
+              "nozzle_temp_max": "250"
+            },
+            {
+              "id": "3",
+              "tray_type": "PETG",
+              "tray_sub_brands": "PETG HF",
+              "tray_color": "FFFFFFFF",
+              "tray_info_idx": "GFG03",
+              "remain": 74,
+              "tag_uid": "A1B2C3D400000000",
+              "nozzle_temp_min": "230",
+              "nozzle_temp_max": "260"
+            }
+          ]
+        }
+      ],
+      "tray_exist_bits": "d",
+      "tray_now": "255"
+    },
+    "vir_slot": [
+      {
+        "id": "255",
+        "tray_type": "PPA-CF",
+        "tray_sub_brands": "",
+        "tray_color": "161616FF",
+        "tray_info_idx": "GFN97",
+        "remain": -1,
+        "tag_uid": "0000000000000000",
+        "nozzle_temp_min": "280",
+        "nozzle_temp_max": "310"
+      }
+    ]
+  }
+}
