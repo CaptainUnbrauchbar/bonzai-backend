@@ -1,6 +1,6 @@
 # Development plan
 
-As of 2026-12-15. How the bridge gets built: the target, the decisions that bind it, the planned structure, the
+As of 2026-12-16. How the bridge gets built: the target, the decisions that bind it, the planned structure, the
 order of work, and the way of working in this repository.
 
 The project scope and the decisions are kept in the main repository [bye-bye-bambu][main] and stay the authority:
@@ -9,14 +9,15 @@ The project scope and the decisions are kept in the main repository [bye-bye-bam
 two disagree, the main repository is right and this file gets corrected. The work packages (AP-xx) are the
 [issues of the main repository][issues].
 
-**Nothing in this plan has been tested on the owner's hardware.** Section 2.3 lists what was looked up for it,
-and where.
+**Tried on the owner's hardware so far (2026-12-16):** Debian on the server, the roles `base` and `nfc`, the
+NFC reader, the upload from OrcaSlicer and the slicer's command line on the N150 (steps 0.1, 0.2, 0.4 and part
+of 0.7). Nothing has touched the printer or the display yet. Section 2.3 lists what was looked up, and where.
 
 ## Status
 
 | Phase | Content | State |
 | --- | --- | --- |
-| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. Nothing run at the hardware yet. Step 0.7 (AP-05, OrcaSlicer's command line for phase 5) added on 2026-12-15; its first half done in WSL the same day (`spikes/README.md`, spike D) |
+| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. **2026-12-16:** 0.1 done (Debian 13 on the server, the roles `base` and `nfc` applied; findings in `docs/HARDWARE.md` of the main repository), 0.2 done (spike A), 0.4 done (spike C), 0.7 in part (first half in WSL on 2026-12-15; `setup.sh` and the test models on the N150 on 2026-12-16). Open: 0.3 (the printer, spike B), 0.5 (the display arrives at the end of the week), 0.6, and of 0.7 the owner's presets and real models and a start on the printer (`spikes/README.md`) |
 | 1 – Read | Skeleton, printer state, live API, operation on the server, camera | Steps 1.1 to 1.6 done (2026-12-14): AP-10 complete. 1.7 onwards wait for the recordings of step 0.3 |
 | 2 – Print | File parsing, upload, machine queue with plate clearance, slicer upload, touch panel | AP-22 in part (2026-12-14): the queue and the plate as a pure state machine with its tables in `docs/QUEUE.md`, and their storage in the database with the behaviour at a start of the bridge. The API and everything that touches the printer are open |
 | 3 – Filament | NFC reader, OpenSpool tags, slot assignment, usage per spool | Not started |
@@ -74,9 +75,9 @@ them before touching anything that talks to the printer.
 | Device | What is recorded | Not known yet |
 | --- | --- | --- |
 | Printer | Bambu Lab P2S with an AMS 2 Pro, Wi-Fi only, a USB stick inserted. The AMS 2 Pro has its own power supply, so it can dry while a print runs. Installed on 2026-12-14: printer 01.03.00.00, AMS 05.00.22.22, filament buffer 01.01.16.19 | Whether the bridge works with this firmware: scope 4.1 records a firmware as tested only after AP-01 |
-| Server | MINIX Z150-0dB, fanless: Intel N150, 16 GB RAM, 512 GB NVMe; ships with Windows 11 Pro. Connected to the home network by cable | The Wi-Fi/Bluetooth chip and the Ethernet chip, to be read on the machine (they decide the firmware packages); whether the firmware setup offers "power on after power loss" |
+| Server | MINIX Z150-0dB, fanless: Intel N150, 16 GB RAM, 512 GB NVMe; shipped with Windows 11 Pro, now Debian 13. **Connected to the home network over Wi-Fi** (5 GHz, next to the router; the owner's choice, 2026-12-16), the Ethernet port unused. Read on the machine: Wi-Fi Intel CNVi (`iwlwifi`), Bluetooth Intel USB, Ethernet Realtek RTL8125. The firmware setup has a power-loss setting; set to "Power On", the server starts by itself after a power cut, also without screen and keyboard | Details in `docs/HARDWARE.md` of the main repository |
 | Touch display | Waveshare 8DP-CAPLCD (confirmed by the owner): 8 inches, 1280 × 800, IPS, 10-point, toughened glass; HDMI for the picture, USB-C for touch and power | Orientation and touch mapping under `cage`; blanking; whether a USB port of the server can power it |
-| NFC reader | ACR1552U-M1, USB, PC/SC. The ACS driver treats the M1 as a reader with two slots: the contactless one and a SAM slot | Whether it runs with the Debian packages as they are; which library talks to it; that the code picks the contactless slot |
+| NFC reader | ACR1552U-M1, USB, PC/SC. The ACS driver treats the M1 as a reader with two slots: the contactless one and a SAM slot. Runs with the Debian packages as they are (spike C, 2026-12-16); after replugging, the two slots can swap their numbers, so the contactless one is picked by its name | Which library talks to it (B8, AP-30) |
 | Smart plug | Voltcraft SEM6000, Bluetooth LE with an energy meter | Whether the server's Bluetooth reaches it reliably from where it stands |
 
 ### 2.3 Looked up for this plan
@@ -353,7 +354,7 @@ pull request; nothing is deleted.
 | B5 | Token on a WebSocket | In `Sec-WebSocket-Protocol` · a short-lived ticket fetched over REST | The ticket: the token stays out of logs and URLs | AP-12 |
 | B6 | Where the browser gets the bridge's address and admin token | Typed in once per device · stored in the app and handed to signed-in admins | To be discussed with AP-14; the second is comfortable but puts a bridge token into the app's database | AP-14 |
 | B7 | ZIP reader for `.gcode.3mf` | `yauzl` · `@zip.js/zip.js` | Whichever reads single entries without loading the file; try on real files | AP-20 |
-| B8 | NFC from Node | `nfc-pcsc` (native module, no commit since 2024) · a small Python service with `pyscard` | Open until the spike; decide together with B9 – one Python helper could serve both | AP-02, AP-30 |
+| B8 | NFC from Node | `nfc-pcsc` (native module, no commit since 2024) · a small Python service with `pyscard` | Open until the spike; decide together with B9 – one Python helper could serve both | AP-30. Spike C on the server (2026-12-16): both work on Debian 13 – `nfc-pcsc` builds with Node 24 – so the spike rules neither out |
 | B9 | Bluetooth LE to the plug | Our own client over BlueZ's D-Bus interface · `sem6000` (Python) as a helper service | Open until the spike | AP-44 |
 | B10 | Node on the server | The NodeSource package source, pinned to an LTS line · the official archive with a pinned checksum | The package source: security updates arrive with `unattended-upgrades` | AP-13 |
 | B11 | How the bridge gets onto the server and is updated | A checkout of a tag, built by the playbook · a release archive built by CI | The checkout while CI is off; the archive once the repository is public | AP-13 |
@@ -412,6 +413,14 @@ Notes:
   3MF that carries the plate type (no option or preset sets it), pass `--ensure-on-bed` with every turn (without
   it a turn silently cuts off what goes below the bed), and supply the printer's model id, which 2.5.4 leaves
   empty. Open: the time on the N150, the owner's real presets, a start on the printer.
+- **0.7, second half, in part on 2026-12-16:** `setup.sh` on the server (packages 565 MB, OrcaSlicer 642 MB); the
+  test models on the N150 in 0.6 to 13 s with at most 0.76 GB (`spikes/README.md`). Open: the owner's presets
+  and real models, and a start on the printer after 0.3.
+- **0.1, 0.2 and 0.4 done on 2026-12-16.** The server runs Debian 13 with kernel 6.12 and the roles `base` and
+  `nfc`, on Wi-Fi; what is in it is in `docs/HARDWARE.md` of the main repository. OrcaSlicer 2.5.4 uploads to the
+  test endpoint (spike A): one upload carries one plate, named in the form field `plateindex`. The NFC reader
+  works with both libraries (spike C); after replugging, its two slots can swap their numbers, so the bridge
+  picks the contactless slot by its name.
 
 **The scripts exist** (2026-12-14, `spikes/`, with `spikes/README.md` as the lab notebook). They were tried
 against a fake MQTT broker and a fake FTPS server, never against the printer or the reader. A print start needs
@@ -567,23 +576,23 @@ The hand-over between the two: the installer leaves a Debian that is reachable o
 
 | Device | Debian 13 | State |
 | --- | --- | --- |
-| Intel N150: processor, graphics | Kernel 6.12; `intel-microcode`, `firmware-intel-graphics`. The installer picks firmware by itself since Debian 12 | Expected to work; if not, the backports kernel |
-| Ethernet 2.5 GbE | In the kernel (`r8169` expected); `firmware-realtek` | The spec sheet names a Realtek RTL8125BG; to be confirmed with `lspci` |
-| Wi-Fi 6 and Bluetooth 5.2 | `firmware-iwlwifi`, which also has the Bluetooth firmware of Intel chips | The spec sheet names an Intel AX101 or AX201; the Bluetooth chip is not known. Bluetooth is needed for the plug; Wi-Fi is not needed if the server is wired |
-| ACR1552U-M1 | `pcscd`, `libacsccid1` 1.1.12, `pcsc-tools`; a polkit rule, because Debian admits local sessions only | Listed by the driver, as a reader with two slots; AP-02 tries it, also whether a kernel NFC module claims the reader first |
+| Intel N150: processor, graphics | Kernel 6.12; `intel-microcode`, `firmware-intel-graphics`. The installer picks firmware by itself since Debian 12 | Works with kernel 6.12 (2026-12-16); no backports kernel needed |
+| Ethernet 2.5 GbE | In the kernel (`r8169`); `firmware-realtek` | Seen on 2026-12-16: Realtek RTL8125 (`10ec:8125`), driver `r8169`; not used, the server runs on Wi-Fi |
+| Wi-Fi 6 and Bluetooth 5.2 | `firmware-iwlwifi`, which also has the Bluetooth firmware of Intel chips | Seen on 2026-12-16: Wi-Fi Intel CNVi (`8086:54f0`, `iwlwifi`), the server's network connection; Bluetooth Intel USB (`8087:0026`), controller `hci0` present – needed for the plug |
+| ACR1552U-M1 | `pcscd`, `libacsccid1` 1.1.12, `pcsc-tools`; a polkit rule, because Debian admits local sessions only | Works (spike C, 2026-12-16): `ifd-acsccid.bundle`, two readers (PICC and SAM), no kernel NFC module in the way |
 | Touch display | HDMI as a normal monitor; touch as a USB input device (`hid-multitouch` expected); `ddcutil` with the `i2c-dev` module for brightness | Touch on Linux is not documented by the maker; step 0.5 tries it, and whether a port of the server can power the display |
 | Smart plug | `bluez` 5.82 | The spike of AP-44 |
 | Kiosk | `cage` 0.2.0, `chromium`; `labwc`, `swayidle`, `wlopm` if blanking needs them | AP-45 |
-| Node | Not from Debian (20.19 is too old) | B10 |
+| Node | Not from Debian (20.19 is too old) | B10. For the spikes, Node 24 from the nodejs.org archive (checksum checked) in `/opt/node`, provisional until the role of step 1.11 |
 | go2rtc, Tailscale | Not from Debian: release binary with a pinned checksum; Tailscale's package source | AP-13, AP-15 |
 
 ### Prepared before the hardware was touched (2026-12-14)
 
 1. In the main repository: drafts of `docs/SETUP.md` and `docs/HARDWARE.md`, and the installer answers in
-   `server/`. Every step in them is marked as not tried.
+   `server/`. Every step in them was marked as not tried; the steps done on 2026-12-16 are marked as tried.
 2. Here: the roles `base` and `nfc` in `deploy/ansible/` – enough for step 0.4. They pass
-   `ansible-playbook --syntax-check`, `yamllint` and `ansible-lint`; the playbook has not run anywhere, because
-   the development machine has no Debian 13 to try it in.
+   `ansible-playbook --syntax-check`, `yamllint` and `ansible-lint`. On 2026-12-16 they ran on the server: check
+   mode and the real run without failures, a second run with `changed=0`.
 3. The commands that record the hardware on first boot are in `docs/HARDWARE.md`, with what to remove before
    anything is pasted into a repository.
 
@@ -596,7 +605,8 @@ specification the display is owed 500 mA on a USB port, less than the 750 mA it 
 1. **Server base in phase 0** (step 0.1), and the display check in step 0.5: agreed?
 
 Answered on 2026-12-14: the display is the 8DP-CAPLCD, the reader an ACR1552U-M1, the plug stands within a metre
-of the server, the server is on a network cable, and the firmware versions are in section 2.2; the AMS is an
+of the server, the server is on a network cable (changed on 2026-12-16: the server runs on Wi-Fi, the owner's
+choice), and the firmware versions are in section 2.2; the AMS is an
 AMS 2 Pro with its own power supply; which additions are taken and which come later, and the list of push events
 (section 3.2); steps 1.1 to 1.6 may start before the spikes; `server/` and `docs/HARDWARE.md` belong in the main
 repository; one pull request per step, opened without merging; the plate on the bed is set on the touch panel
