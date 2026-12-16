@@ -140,17 +140,17 @@ bridge (`mqtt`, `basic-ftp`), so it also answers whether they cope with the prin
 ### At the printer first
 
 - LAN Only **on**, developer mode **on**, LAN Only Liveview **on**; a USB stick inserted (FAT32/exFAT – note
-  which).
+  which): all three on; the stick is **FAT32**, about 115 GiB, formatted by the printer itself.
 - Firmware installed on 2026-12-14 – **installed, not yet tested with the bridge**. Confirm with `get-version`:
 
   | Module | Expected | Seen |
   | --- | --- | --- |
-  | P2S (`ota`) | 01.03.00.00 | |
-  | AMS 2 Pro (own power supply) | 05.00.22.22 | |
-  | Filament buffer (`ahb`) | 01.01.16.19 | |
+  | P2S (`ota`) | 01.03.00.00 | 01.03.00.00 |
+  | AMS 2 Pro (own power supply) | 05.00.22.22 | 05.00.22.22 (module `n3f/0`) |
+  | Filament buffer (`ahb`) | 01.01.16.19 | 01.01.16.19 |
 
 - Note IP (only in `.env`), serial (only in `.env`), access code (only in `.env`). Has the access code changed
-  after switching LAN Only on? ______
+  after switching LAN Only on? No, it did not change.
 
 ### Order of commands
 
@@ -256,53 +256,76 @@ certificate chain, so it needs the printer's CA file (`--cafile`) – not prepar
 
 ### To verify (protocol uncertainties)
 
-| Item | Implemented as | Source / alternative |
-| --- | --- | --- |
-| Print start URL for a file on the stick | `ftp:///<name>` | BambuLab-P2S-Automation `main.py`; P2S report of bambu-mcp. Its captured log shows `ftp://<name>` → `--url` |
-| `md5` | from `Metadata/plate_N.gcode.md5`; empty allowed with a warning | bambu-mcp (accepted lower case). Does the P2S check it? |
-| `ams_mapping` form | one entry per filament, global tray index, plus `ams_mapping2` `{ams_id, slot_id}` | bambu-mcp on a P2S; OpenBambuAPI describes a 5-element right-aligned array instead |
-| External spool in `project_file` | `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{255, 0}]` | BambuLab-P2S-Automation capture |
-| Bed levelling, flow calibration | `bed_leveling` (bool) + `auto_bed_leveling` 0/1/2; `flow_cali` + `extrude_cali_flag` 0/1/2 | P2S capture shows 2; meaning 0 off / 1 on / 2 auto is our reading |
-| `nozzle_offset_cali: 2`, `cfg: "0"`, `bed_type` | copied from the P2S capture; `bed_type` default `auto` | capture used `textured_plate`; OpenBambuAPI and ha-bambulab `auto` |
-| `ams_filament_setting` fields | exactly the seven of the scope | ha-bambulab/OpenSpoolMan add `setting_id: ""`; bambu-printer-manager adds `slot_id` (`--with-slot-id`) |
-| `extrusion_cali_get` | `filament_id: ""`, `nozzle_diameter: "0.4"` | spoolbuddy, bambu-mcp (MIT); not in OpenBambuAPI. Does the P2S answer a third-party client? |
-| `extrusion_cali_sel` | `tray_id = ams_id*4 + slot`; external `255/0/255`; plus `filament_id`, `nozzle_diameter` | ha-bambulab; not in OpenBambuAPI |
-| `ledctrl` | `led_mode` on/off, `loop_times 0` | ha-bambulab; BambuLab-P2S-Automation sends `on` for "off" (bug there) |
-| AMS 2 Pro ids | first AMS = `ams_id 0`, trays 0–3 | a P2S report with an AMS 2 Pro (bambu-mcp fixture) shows `id "0"`, module `n3f/0`. AMS HT would have ids from 128 |
-| AMS 2 Pro report fields | only recorded | it reports drying and humidity fields (`dry_time`, `humidity_raw`, `info`); no drying commands here |
-| External spool in reports | `vir_slot` (id `"255"`) | P2S reports carry `vir_slot`, older printers `vt_tray` |
-| Slot occupancy in reports | only recorded (step 9) | `tray_exist_bits`, `tray_reading_bits`, `tray_read_done_bits`, `tray_is_bbl_bits`: neither OpenBambuAPI nor bambu-printer-manager says what they mean; "one bit per slot, bit 0 = slot 0" is our reading of one example |
-| Spool without a Bambu tag in reports | only recorded (step 9) | community captures show `tag_uid` all zeros and `remain: -1` (one report says `0`). No value is known that tells "a tag that is not Bambu's" from "no tag" |
-| Plate detection | not switched by the scripts; `--bed-type` is passed on | OpenBambuAPI lists `xcam.buildplate_marker_detector` and `xcam_control_set` (from X1 captures). No report field for the plate the printer saw is known, nor the error code of a mismatch |
-| Temperatures | `nozzle_temper`/`bed_temper`; fallback decodes `device.extruder.info[0].temp` as target<<16 \| current (marked `*`) | decoding inferred from one sample only |
-| Partial reports | merged anyway | bambu-mcp saw only full reports (~1/s) on a P2S; scope assumes partial ones |
-| Camera path | `/streaming/live/1` on 322 | BambuLab-P2S-Automation `go2rtc.yaml`; forum |
-| Free space on the stick | `upload.ts info` tries `AVBL` | unknown whether the printer supports it |
-| SNI | none (IP host) | Node's `tls.connect()` sends SNI only with `servername`; MQTT.js sets it for host names only |
+| Item | Implemented as | Source / alternative | Spike B |
+| --- | --- | --- | --- |
+| Print start URL for a file on the stick | `ftp:///<name>` | BambuLab-P2S-Automation `main.py`; P2S report of bambu-mcp. Its captured log shows `ftp://<name>` → `--url` | Confirmed: `ftp:///<name>` was accepted and the print ran |
+| `md5` | from `Metadata/plate_N.gcode.md5`; empty allowed with a warning | bambu-mcp (accepted lower case). Does the P2S check it? | Sent from `Metadata/plate_1.gcode.md5`; whether the printer needs it is still open |
+| `ams_mapping` form | one entry per filament, global tray index, plus `ams_mapping2` `{ams_id, slot_id}` | bambu-mcp on a P2S; OpenBambuAPI describes a 5-element right-aligned array instead | Confirmed: `ams_mapping` `[0]` plus `ams_mapping2` `{ams_id 0, slot_id 0}` was accepted |
+| External spool in `project_file` | `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{255, 0}]` | BambuLab-P2S-Automation capture | Not yet tried |
+| Bed levelling, flow calibration | `bed_leveling` (bool) + `auto_bed_leveling` 0/1/2; `flow_cali` + `extrude_cali_flag` 0/1/2 | P2S capture shows 2; meaning 0 off / 1 on / 2 auto is our reading | Not examined separately |
+| `nozzle_offset_cali: 2`, `cfg: "0"`, `bed_type` | copied from the P2S capture; `bed_type` default `auto` | capture used `textured_plate`; OpenBambuAPI and ha-bambulab `auto` | Not examined separately; the print started with `bed_type` `textured_plate` |
+| `ams_filament_setting` fields | exactly the seven of the scope | ha-bambulab/OpenSpoolMan add `setting_id: ""`; bambu-printer-manager adds `slot_id` (`--with-slot-id`) | Confirmed: exactly the seven fields worked; `--with-slot-id` was not needed |
+| `extrusion_cali_get` | `filament_id: ""`, `nozzle_diameter: "0.4"` | spoolbuddy, bambu-mcp (MIT); not in OpenBambuAPI. Does the P2S answer a third-party client? | Confirmed: the printer answers; one profile (`cali_idx` 0, `GFG00`) |
+| `extrusion_cali_sel` | `tray_id = ams_id*4 + slot`; external `255/0/255`; plus `filament_id`, `nozzle_diameter` | ha-bambulab; not in OpenBambuAPI | Not yet tried |
+| `ledctrl` | `led_mode` on/off, `loop_times 0` | ha-bambulab; BambuLab-P2S-Automation sends `on` for "off" (bug there) | Confirmed: `chamber_light` off and on answered success |
+| AMS 2 Pro ids | first AMS = `ams_id 0`, trays 0–3 | a P2S report with an AMS 2 Pro (bambu-mcp fixture) shows `id "0"`, module `n3f/0`. AMS HT would have ids from 128 | Confirmed: `ams_id` 0, trays 0–3 |
+| AMS 2 Pro report fields | only recorded | it reports drying and humidity fields (`dry_time`, `humidity_raw`, `info`); no drying commands here | Not examined |
+| External spool in reports | `vir_slot` (id `"255"`) | P2S reports carry `vir_slot`, older printers `vt_tray` | Not examined |
+| Slot occupancy in reports | only recorded (step 9) | `tray_exist_bits`, `tray_reading_bits`, `tray_read_done_bits`, `tray_is_bbl_bits`: neither OpenBambuAPI nor bambu-printer-manager says what they mean; "one bit per slot, bit 0 = slot 0" is our reading of one example | Not yet tried (step 9) |
+| Spool without a Bambu tag in reports | only recorded (step 9) | community captures show `tag_uid` all zeros and `remain: -1` (one report says `0`). No value is known that tells "a tag that is not Bambu's" from "no tag" | Seen once: a third-party spool pushed into slot 1 showed `tag_uid` zeros and `remain` -1; `tray_exist_bits` went from `c` to `d` |
+| Plate detection | not switched by the scripts; `--bed-type` is passed on | OpenBambuAPI lists `xcam.buildplate_marker_detector` and `xcam_control_set` (from X1 captures). No report field for the plate the printer saw is known, nor the error code of a mismatch | Only `xcam.buildplate_marker_detector` seen (`true`); the mismatch is not yet tried |
+| Temperatures | `nozzle_temper`/`bed_temper`; fallback decodes `device.extruder.info[0].temp` as target<<16 \| current (marked `*`) | decoding inferred from one sample only | Not examined |
+| Partial reports | merged anyway | bambu-mcp saw only full reports (~1/s) on a P2S; scope assumes partial ones | Settled: only full reports, about one per second, no partial ones; the merge stays harmless |
+| Camera path | `/streaming/live/1` on 322 | BambuLab-P2S-Automation `go2rtc.yaml`; forum | Confirmed: `/streaming/live/1` on 322; the report also names the address itself (`ipcam.rtsp_url`) |
+| Free space on the stick | `upload.ts info` tries `AVBL` | unknown whether the printer supports it | `AVBL` is not supported (500); the free space is in the report (`ipcam.tl_external_free_kb`, `tl_external_total_kb`) |
+| SNI | none (IP host) | Node's `tls.connect()` sends SNI only with `servername`; MQTT.js sets it for host names only | Confirmed: no SNI with an IP host works for MQTT and for FTPS |
 
 ### Findings to note
 
-- [ ] Printer settings switched on (LAN Only, developer mode, Liveview), stick inserted: ______
-- [ ] Firmware confirmed by `get-version` (table above): ______
-- [ ] `report` messages arrive; rate; full or partial reports: ______
-- [ ] `pushall` returns the full state (number of keys): ______
-- [ ] Recordings saved (file labels): whole print ______, filament change ______
-- [ ] MQTT.js: TLS without verification and no SNI worked; reconnect seen (if the connection dropped): ______
-- [ ] FTPS with basic-ftp: TLS version ______; session reused ______; upload time and speed ______;
-      size check ______; `553` without stick / outside the root ______; `AVBL` ______
-- [ ] `project_file` external spool: accepted (`result`), URL form, md5 needed?, started within ___ s: ______
-- [ ] `project_file` with AMS: mapping used, accepted, started: ______
-- [ ] `ams_filament_setting` on slot ___: answer, read back in `pushall`: ______ (needed `--with-slot-id`?)
-- [ ] `extrusion_cali_get`: answered? number of profiles: ______; `extrusion_cali_sel`: answer, `cali_idx`
-      in the report afterwards: ______
-- [ ] Pause / resume / stop: states seen: ______
-- [ ] Spool pushed into a slot: fields that change and their order ______; seconds from pushing in to the last
-      change ______; with our NFC tag on the spool, any difference ______; during a print ______
-- [ ] Plate check: `xcam.buildplate_marker_detector` in `pushall` ______; mismatch: screen text ______,
-      `print_error` / `hms` ______; does the bridge see which plate lies on the bed? ______
-- [ ] Camera in the browser through go2rtc (WebRTC / MSE), codec shown in go2rtc: ______; CPU load idle /
-      1 viewer / 2 viewers: ______
-- [ ] Deviations from scope section 4 (write them back there in step 0.6): ______
+Run on 2026-12-16: the server (Debian 13, Node 24) against the printer. The recordings are in `spikes/printer/raw` on
+the server, unscrubbed.
+
+- [x] Printer settings switched on (LAN Only, developer mode, Liveview), stick inserted: all on; stick FAT32,
+      about 115 GiB
+- [x] Firmware confirmed by `get-version` (table above): yes, all three as expected
+- [x] `report` messages arrive; rate; full or partial reports: yes; about one per second; full reports only, no
+      partial ones
+- [x] `pushall` returns the full state (number of keys): yes, 99 keys in `print`
+- [ ] Recordings saved (file labels): whole print `print-ams`; filament change open: not yet tried. Also `session`
+      and `filament-setting`
+- [x] MQTT.js: TLS without verification and no SNI worked; reconnect seen (if the connection dropped): yes, it worked;
+      no reconnect was seen
+- [x] FTPS with basic-ftp: TLS version control channel TLSv1.2 (vsFTPd 3.0.5), data channel TLSv1.3; session
+      reused no, and it still works; upload time and speed 708 KiB in 0.2 s; size check ok; `553` without stick /
+      outside the root: `553 Could not create file` for a path outside the root of the stick (no run without a
+      stick); `AVBL`: unknown to the printer (500) – the free space is in the report (`ipcam.tl_external_free_kb`
+      and `tl_external_total_kb`)
+- [ ] `project_file` external spool: accepted (`result`), URL form, md5 needed?, started within ___ s: not yet tried
+      (step 5)
+- [x] `project_file` with AMS: mapping used, accepted, started: URL `ftp:///<name>`, `md5` from
+      `Metadata/plate_1.gcode.md5`, `ams_mapping` `[0]` plus `ams_mapping2` `{ams_id 0, slot_id 0}`, `bed_type`
+      `textured_plate`; answered SUCCESS, RUNNING within seconds, finished after about 15 min (the slicer said
+      17 min), print fine. Whether the `md5` is needed is still open
+- [x] `ams_filament_setting` on slot 3 (`ams_id` 0, tray 2, a third-party TPU spool): answer success, read back in
+      `pushall`: the next report shows all values and the printer's screen showed Generic PLA in orange (needed
+      `--with-slot-id`? no; no `slot_id`, no `setting_id`). Written back to TPU-AMS 161616 `GFU98` 200–250 the same
+      way; `cali_idx` stayed -1 (recording `filament-setting`)
+- [ ] `extrusion_cali_get`: answered? number of profiles: yes, one profile (`cali_idx` 0, `GFG00`);
+      `extrusion_cali_sel`: not yet tried (step 4; only with a third-party spool that has a fitting K profile of
+      its own; open: whether `cali_idx` -1 can be set back)
+- [ ] Pause / resume / stop: states seen: not yet tried (step 7)
+- [ ] Spool pushed into a slot: not yet tried with times, with our NFC tag, with a Bambu spool or during a print
+      (step 9). The session recording holds one third-party spool pushed into slot 1: `tray_exist_bits` went from
+      `c` to `d`; `tag_uid` zeros, `remain` -1
+- [ ] Plate check: `xcam.buildplate_marker_detector` in `pushall` `true`; mismatch: not yet tried (step 10 with a
+      wrong bed type)
+- [x] Camera in the browser through go2rtc (WebRTC / MSE), codec shown in go2rtc: `rtsps` on 322
+      `/streaming/live/1` through go2rtc 1.10.0 (`rtspx`); H.264 High 4.1, 1080p, about 1.8 Mbit/s, passed
+      through; WebRTC and MSE both smooth with minimal delay; CPU load idle / 1 viewer / 2 viewers: about 3 % /
+      4 % / 6 % of one core on the N150, 40 MB memory
+- [ ] Deviations from scope section 4 (write them back there in step 0.6): full reports only (the scope assumes
+      partial ones); `AVBL` not supported; during the print the reports carried `ledctrl` answers with `fail` for
+      `chamber_light2` and `column_light` (not sent by us, source unknown)
 
 ---
 
