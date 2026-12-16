@@ -69,6 +69,21 @@ when they need it. Read the section of the area you change; keep it current in t
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
   switched by `MOCK_HARDWARE=true`. The switch exists in the configuration; the adapters and their mocks arrive
   with their work packages.
+- Printer state (provisional, 2026-12-16, ahead of steps 1.7 and 1.10): `GET /api/printer` (admin, panel)
+  answers the **printer snapshot**, whose zod schema in `src/shared/printer.ts` is the contract with the app:
+  connection (reachable since / unreachable since), state, current job, temperatures, AMS units with their trays,
+  the external spool, the plate, firmware, USB stick and door. It is an abstraction over the MQTT reports, not a
+  copy: our names and units, and `null` for every value the bridge does not know – never a guess.
+  `schema_version` (`PRINTER_SNAPSHOT_VERSION`) is raised with every change an existing reader could misread;
+  a new field does not raise it. `src/services/printer/snapshot.ts` puts the snapshot together from a
+  `PrinterStateSource` (`src/services/printer/source.ts`) and the plate of the queue – the plate never comes
+  from the source. Sources: with `MOCK_HARDWARE=true` the **simulation** (`src/adapters/printer/simulation.ts`),
+  a clock-driven made-up printer that walks idle → preparing → printing → paused → finished (every second cycle
+  failed) → unreachable in eight minutes, as a pure function of the time; with real hardware, until the MQTT
+  adapter (1.8) exists, `notConnectedSource`, which reports the printer unreachable since the bridge started. The
+  replay of recordings (1.9) becomes a third source beside the simulation, the snapshot its `source` value
+  `replay`. The source names itself in `source`, so the app can mark a simulation. Changes over a WebSocket follow
+  with 1.10.
 - One host, one process setup: printer connection, queue, database, API and the local hardware all run on the
   home server.
 - The bridge also serves a small touch-panel page for the display on the server, shown by Chromium in `cage`

@@ -10,6 +10,8 @@ import { createRouter } from './lib/openapi.ts';
 import { originRules } from './lib/origin.ts';
 import { requestLog } from './lib/requestLog.ts';
 import { healthRoutes } from './routes/health.ts';
+import { printerRoutes } from './routes/printer.ts';
+import type { PrinterService } from './services/printer/snapshot.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
 import { VERSION } from './version.ts';
 
@@ -24,10 +26,10 @@ const HTTP_ERROR_CODES: Partial<Record<number, ErrorCode>> = {
 };
 
 /** What the app needs besides its configuration. Grows with the services. */
-export type AppDeps = { log: Logger };
+export type AppDeps = { log: Logger; printer: PrinterService };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
-export function createApp(config: Config, { log }: AppDeps) {
+export function createApp(config: Config, { log, printer }: AppDeps) {
   const app = createRouter();
   const messages = (c: Context) => requestMessages(c, config.defaultLanguage);
 
@@ -40,6 +42,7 @@ export function createApp(config: Config, { log }: AppDeps) {
   app.use('/api/*', authenticate(config.tokens));
 
   app.route('/', healthRoutes(config));
+  app.route('/', printerRoutes(printer));
 
   app.openAPIRegistry.registerComponent('securitySchemes', SECURITY_SCHEME, {
     type: 'http',
