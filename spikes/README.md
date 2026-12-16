@@ -101,18 +101,30 @@ answers 404 is one the slicer needs and we do not imitate yet.
 
 ### Findings to note
 
-- [ ] OrcaSlicer version: ______
-- [ ] Options found where described (yes/no, actual place): ______
-- [ ] `GET /api/version` answered and accepted by the slicer's test (yes/no, message): ______
-- [ ] How the key arrives (`X-Api-Key` or other header): ______
-- [ ] `POST /api/files/local` received; form fields and values for "upload" and for "print": ______
-- [ ] Received file ends in `.gcode.3mf`: ______; contains `Metadata/slice_info.config`: ______;
-      plates listed: ______
-- [ ] Other requests the slicer made (404s in the log): ______
-- [ ] Lost in the slicer with the print host on: AMS sync (filament list from the printer): ______;
-      device tab (what it shows now): ______; anything else: ______
-- [ ] Verdict: acceptable / too much lost → assess the "virtual printer" alternative (a fake Bambu printer the
-      slicer finds in LAN mode; Bambuddy does this – AGPL, behaviour reference only): ______
+Run on 2026-12-16: the endpoint on the server (Debian 13, Node 24), OrcaSlicer on the Windows development machine.
+
+- [x] OrcaSlicer version: **2.5.4**
+- [x] Options found where described (yes/no, actual place): yes – **Use 3rd-party print host** and **Use 3MF
+      instead of G-code** exist and work
+- [x] `GET /api/version` answered and accepted by the slicer's test (yes/no, message): yes, the test passed
+- [x] How the key arrives (`X-Api-Key` or other header): `X-Api-Key`
+- [x] `POST /api/files/local` received; form fields and values for "upload" and for "print": `print` = `false`
+      (upload) or `true` (upload and print), `path` = `""`, and **`plateindex`** (e.g. `2`) – a field not
+      listed above, sent with both
+- [x] Received file ends in `.gcode.3mf`: yes; contains `Metadata/slice_info.config`: yes; plates listed:
+      **only the plate that was sent.** One upload carries the G-code of one plate: from a project with two
+      plates, sending plate 2 gave the thumbnails of both plates but only `Metadata/plate_2.gcode`, and
+      `slice_info.config` with `plate=2`, `printer_model_id=N7`, the time prediction and the weight. So a job is
+      one plate, and the bridge takes the plate from `plateindex` and the file – never assumes plate 1
+- [x] Other requests the slicer made (404s in the log): none
+- [x] Lost in the slicer with the print host on: AMS sync (filament list from the printer): none – the slicer
+      shows no AMS or device information; device tab (what it shows now): no printer information; anything
+      else: nothing noticed. The owner had never installed the Bambu network plugin in OrcaSlicer (until now they
+      worked in Bambu Studio), so OrcaSlicer had shown no printer data before either. The app and the bridge take
+      that role
+- [x] Verdict: acceptable – the owner moves from Bambu Studio to OrcaSlicer (Bambu Studio offers no third-party
+      print host for Bambu printers, as the owner understands it; not checked further). The "virtual printer"
+      alternative is not needed for this
 - [ ] yauzl on a real file (how it felt, anything surprising; it is a candidate for the bridge's ZIP reader).
       Desk impression: the 3.x promise API (`openPromise`, `eachEntry()`, `openReadStreamPromise`) reads
       entries without loading the whole file; `autoClose: false` is needed to read an entry and keep
@@ -311,13 +323,18 @@ pcsc_scan                     # Ctrl+C to stop
 ```
 
 - A detected reader shows up by name with index; **the M1 appears as TWO readers** (the acsccid 1.1.11 release
-  notes: multi-slot, the second interface is a SAM slot). Note both exact names: ______ / ______
+  notes: multi-slot, the second interface is a SAM slot). Seen on the server (2026-12-16):
+  `ACS ACR1552 1S CL Reader [ACR1552 1S CL Reader PICC] (<serial>) 00 00` /
+  `ACS ACR1552 1S CL Reader [ACR1552 1S CL Reader SAM] (<serial>) 01 00` – the numbers at the end can swap
+  (see the server run below), so only the name tells the slots apart
 - With an NTAG215 on the reader, `pcsc_scan` shows "Card inserted" and an ATR like
   `3B 8F 80 01 80 4F 0C A0 00 00 03 06 03 00 03 00 00 00 00 68` (PC/SC storage card, `00 03` = MIFARE
-  Ultralight family, which NTAG reports as – ACR1552U reference manual 5.3.8). Note the ATR: ______
+  Ultralight family, which NTAG reports as – ACR1552U reference manual 5.3.8). Seen on the server: exactly this
+  ATR
 - Which driver claimed the reader: `ls /usr/lib/pcsc/drivers/`, and `journalctl -u pcscd -b` or
   `sudo systemctl stop pcscd.socket pcscd && sudo pcscd -f -d` (foreground debug; Ctrl+C, then
-  `sudo systemctl start pcscd.socket`) – look for `ifd-acsccid.bundle` vs `ifd-ccid.bundle`. ______
+  `sudo systemctl start pcscd.socket`) – look for `ifd-acsccid.bundle` vs `ifd-ccid.bundle`. Seen on the server:
+  `ifd-acsccid.bundle`, the only driver the role installs
 - "Access denied" / "Failed to establish context" over SSH: not in the group `pcsc-access` yet, or not logged in
   again after the playbook (`id` shows the groups).
 
@@ -340,10 +357,10 @@ exactly one, the script stops and prints the list; then use `--reader <index or 
 command, e.g. `python3 openspool.py --reader 0 uid`). If `FF B0`/`FF D6` fail (status word printed), retry with
 `--passthrough` (native NTAG commands through `FF 00 00 00`, needs reader firmware ≥ 1.05.00).
 
-### Node variant (`nfc-pcsc`) – untested
+### Node variant (`nfc-pcsc`)
 
-Written against the documented API without a reader; whether it builds and works on Debian with Node 24 is the
-question of the spike.
+Written against the documented API without a reader; on 2026-12-16 it built and worked on Debian 13 with Node 24
+(server run below).
 
 ```
 sudo apt install build-essential python3 libpcsclite-dev
@@ -365,26 +382,30 @@ record `application/json` with the OpenSpool fields, 148 bytes, pages 4–40 of 
 
 ### Results
 
+On the server, 2026-12-16 (details in "Run on the server" below; the Windows pre-run is separate).
+
 | | Python (`pyscard`) | Node (`nfc-pcsc`) |
 | --- | --- | --- |
-| Installs / builds (yes/no, error) | | |
-| `readers`: both slots listed, right one chosen | | |
-| UID read | | |
-| Write works | | |
-| Read back works | | |
-| Phone reads it (app, what it shows) | | |
-| Hot-plug: unplug and replug during `watch` | | |
-| Needed `--passthrough`? | | |
+| Installs / builds (yes/no, error) | Yes: `python3-pyscard` 2.2.2 from Debian | Yes, with Node 24 after `apt install build-essential python3 libpcsclite-dev` |
+| `readers`: both slots listed, right one chosen | Yes, PICC chosen by name | Yes; PICC was index 1 there from the start |
+| UID read | Yes, 7 bytes; `GET_VERSION` = NTAG215 | Yes |
+| Write works | Not tried on the server (done on Windows) | Yes: PETG, `00AAFF`, 230–250 °C |
+| Read back works | Yes: the record written on Windows, and the one written with Node | Yes |
+| Phone reads it (app, what it shows) | Done in the Windows pre-run | Not tried |
+| Hot-plug: unplug and replug during `watch` | Comes back without a restart, **but the slot numbers swapped** | Not noted |
+| Needed `--passthrough`? | No | No |
 
 ### Findings to note
 
-- [ ] Minimal Debian 13 amd64, `pcscd` running (`systemctl status pcscd.socket`): ______
-- [ ] `pcsc_scan` detects the reader; both reader names: ______; driver: ______
-- [ ] UID of an NTAG215 (only the length matters for the notes, e.g. 7 bytes): ______
-- [ ] OpenSpool data written and read back with the phone (app, platform): ______
-- [ ] `nfc-pcsc` builds on Debian with Node ___: ______ – otherwise the Python service with `pyscard`
-- [ ] Unplug and replug: what each variant prints, does it recover without a restart: ______
-- [ ] Anything that contradicts scope section 4 item 8: ______
+- [x] Minimal Debian 13 amd64, `pcscd` running (`systemctl status pcscd.socket`): yes, set up by the role `nfc`
+- [x] `pcsc_scan` detects the reader; both reader names: see "Command line first"; driver: `ifd-acsccid.bundle`
+- [x] UID of an NTAG215 (only the length matters for the notes, e.g. 7 bytes): 7 bytes
+- [x] OpenSpool data written and read back with the phone (app, platform): in the Windows pre-run (NFC Tools)
+- [x] `nfc-pcsc` builds on Debian with Node **24**: yes. Both libraries work; the choice (B8) belongs to AP-30
+- [x] Unplug and replug: what each variant prints, does it recover without a restart: the reader comes back
+      without a restart, but with the slot numbers swapped
+- [x] Anything that contradicts scope section 4 item 8: nothing contradicts it; added there: the contactless slot
+      is chosen by its name, never by its index
 
 ### Pre-run on Windows 11 (2026-12-15)
 
@@ -412,6 +433,28 @@ Found on the way:
 - **The SAM slot reports a "card" with an empty ATR** whenever the reader is plugged in, and connecting to it fails
   (`0x80100066`, card not responding). The bridge must watch only the contactless slot, never every reader.
 - `dump` reads one page past the end of an NTAG215 (page 135); the reader returns page 0 again there (roll-over).
+
+### Run on the server (2026-12-16)
+
+Debian 13 (kernel 6.12) on the MINIX Z150-0dB, the role `nfc` applied, the same reader and tags as on Windows.
+
+- **USB and driver:** `lsusb` shows `072f:2303` "ACR1552"; pcscd uses `ifd-acsccid.bundle` (the only driver the
+  role installs); no kernel NFC module is loaded, so nothing claims the reader first.
+- **Two readers** in `pcsc_scan`: `ACS ACR1552 1S CL Reader [ACR1552 1S CL Reader PICC] (<serial>) 00 00` and
+  `ACS ACR1552 1S CL Reader [ACR1552 1S CL Reader SAM] (<serial>) 01 00`. The NTAG215 gives the ATR
+  `3B 8F 80 01 80 4F 0C A0 00 00 03 06 03 00 03 00 00 00 00 68`, as on Windows. pcscd logs "PowerUp failed" for
+  the SAM slot: no SAM is inserted, expected.
+- **Python** (`python3-pyscard` 2.2.2 from Debian, with the `waitforcard()` fix of the pre-run): `readers` lists
+  both and picks the PICC slot, `uid` gives 7 bytes and `GET_VERSION` = NTAG215, and `read` returns the OpenSpool
+  record written on Windows.
+- **Hot-plug on Linux: after replugging, the slot numbers swapped** – the PICC slot became `01 00`, the SAM slot
+  `00 00` – and the reader came back without a restart. In the Node variant the PICC slot was index 1 from the
+  start. **So the bridge picks the slot by its name (PICC), never by its index or number** (now in scope
+  section 4 item 8).
+- **Node** (`nfc-pcsc`) builds on Debian 13 with Node 24 after `sudo apt install build-essential python3
+  libpcsclite-dev`; `readers`, `uid`, `write` and `read` work. A record written with Node (PETG, `00AAFF`,
+  230–250 °C) read back correctly with Python.
+- Both libraries work on the server. Which one the bridge uses (B8) is decided in AP-30, not here.
 
 ---
 
@@ -505,12 +548,24 @@ version on the owner's desktop. Where the behaviour was not documented, `src/Orc
 
 ### Still open: on the server and at the printer
 
-- [ ] `setup.sh` on the server; packages and space as above?
-- [ ] The time on the N150 for the three test models and two real models of the owner
+- [x] `setup.sh` on the server; packages and space as above? Yes (2026-12-16): `setup.sh` ran without errors;
+      the packages took 565 MB, OrcaSlicer 642 MB in `/opt/orca-spike`
+- [ ] The time on the N150 for the three test models and two real models of the owner – the test models done
+      (below), the owner's real models open
 - [ ] The owner's own presets from the desktop, copied or kept by git (B17), slice as they are
 - [ ] A file sliced here, uploaded and started with spike B (`upload.ts put`, `send.ts project-file`): does the
       printer accept it – with and without pictures, with an empty `printer_model_id` and with `N7`?
 - [ ] Decided: pictures (Xvfb and Mesa, 16 MB) or none
+
+On the server (2026-12-16), Intel N150, all threads, without Xvfb:
+
+| Model | Run | Time | Memory |
+| --- | --- | --- | --- |
+| `tee.stl` | as it is | 1.06 s | 0.32 GB |
+| `tee.stl` | turned by 90° about X | 0.61 s | 0.30 GB |
+| `bigball.stl` | as it is (print time 2 h 34 min, 431 support sections) | 13.06 s | 0.76 GB |
+
+No pictures in the 3MF ("no OpenGL context"), as expected without Xvfb.
 
 ---
 

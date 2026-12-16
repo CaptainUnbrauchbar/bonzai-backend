@@ -82,16 +82,14 @@ lsmod | grep -i nfc
 
 The role neither blacklists kernel modules nor changes libccid; the hardware test decides what is needed.
 
-## Not tested yet
+## Tested
 
-The playbook has never run: not on Debian 13, not with the reader attached.
+On the server (Debian 13, kernel 6.12, the reader attached), 2026-12-16: check mode `failed=0` with two expected
+"ignoring" lines, the real run `failed=0`, a second run `changed=0`. With the role `nfc` applied, pcscd found the
+reader with the ACS driver (spike C in `spikes/README.md`).
 
 Checked on the development machine (2026-12-14): `ansible-playbook --syntax-check`, `yamllint` and `ansible-lint`
 pass, with ansible-core 2.22 – newer than the 2.19 of Debian 13. Checked in the Debian 13 sources: `pcscd` depends
 on `polkitd`; its policy admits active local sessions only, so the rule is needed for a service and for SSH;
 `polkitd` creates `/etc/polkit-1/rules.d`; `libacsccid1` is a driver package in its own right (it provides
 `pcsc-ifd-handler`).
-
-Still to be seen on the server: that the package set installs as written, that the polkit rule takes effect for
-a member of the group, how the user task behaves under `--check` before the group exists, and that a second run
-reports `changed=0`.
