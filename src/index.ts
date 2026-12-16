@@ -11,6 +11,9 @@ import { openBridgeDatabase } from './db/index.ts';
 import { MigrationError } from './db/migrate.ts';
 import { createLogger, type Logger } from './lib/log.ts';
 import { createShutdown } from './lib/shutdown.ts';
+import { createPrinterSimulation } from './adapters/printer/simulation.ts';
+import { createPrinterService } from './services/printer/snapshot.ts';
+import { notConnectedSource } from './services/printer/source.ts';
 import { createQueueService } from './services/queue/service.ts';
 import { VERSION } from './version.ts';
 
@@ -75,7 +78,16 @@ const db = openDatabase(config.dataDir, log);
 // Opening the queue is what the rules ask for at a start: the plate is unknown until a person confirms it.
 const queue = createQueueService({ db, log });
 log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
-const app = createApp(config, { log });
+// The printer state: a simulation with mock hardware; with real hardware no connection yet (the MQTT adapter is
+// step 1.8). The plate always comes from the queue.
+const printer = createPrinterService({
+  source: config.mockHardware ? createPrinterSimulation() : notConnectedSource(),
+  plate: () => {
+    const { state, since } = queue.plate();
+    return { state, since, type: null };
+  },
+});
+const app = createApp(config, { log, printer });
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
   log.info('Listening', {
