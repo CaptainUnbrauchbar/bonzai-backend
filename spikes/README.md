@@ -2,9 +2,10 @@
 
 Throw-away scripts that check the protocol assumptions of the
 [scope, section 4](https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md) on the
-real hardware ([development plan](../docs/DEVELOPMENT_PLAN.md), phase 0, steps 0.2–0.4), and OrcaSlicer's command
-line for phase 5 (step 0.7). They are never imported by `src/`, are not part of the build and have their own
-`package.json`, so the bridge's dependencies stay clean.
+real hardware ([development plan](../docs/DEVELOPMENT_PLAN.md), phase 0, steps 0.2–0.4), OrcaSlicer's command
+line for phase 5 (step 0.7), and an OrcaSlicer plug-in that lets the filament list follow the AMS (step 0.8).
+They are never imported by `src/`, are not part of the build and have their own `package.json`, so the bridge's
+dependencies stay clean.
 
 Rules for the session at the machine:
 
@@ -47,6 +48,9 @@ is wrong (`SPIKE_DEBUG=1` shows the stack trace).
 | `slicer/set-bed-type.sh` | sets the plate type in a 3MF, the only way to give it to the command line |
 | `slicer/make-test-models.ts` | writes three STL test models with overhangs |
 | `slicer/profiles/` | presets in the form OrcaSlicer saves the user's own: `inherits` and the differences |
+| `orca-plugin/slots-server.ts` | serves the printer's AMS as `GET /api/printer` like the bridge, or a fixture (spike E) |
+| `orca-plugin/bonzai_filament_sync.py` | the OrcaSlicer plug-in: the filament list follows the AMS |
+| `orca-plugin/fixtures/` | the AMS of 2026-12-16 as a report and as the snapshot made from it |
 
 ---
 
@@ -569,11 +573,150 @@ No pictures in the 3MF ("no OpenGL context"), as expected without Xvfb.
 
 ---
 
+## Spike E – OrcaSlicer plug-in (AP-03, addition)
+
+The slots server runs on the server at the printer (or anywhere with `--fixture`), OrcaSlicer on the development
+machine. Nothing is printed; the only message to the printer is `pushall` after each connect.
+
+**Goal:** an OrcaSlicer Python plug-in sets the filament list of the bridge printer preset from the AMS slots the
+bridge reports – live, while OrcaSlicer runs – so the owner no longer picks the filaments by hand. Bambu's
+network plug-in stays out (the owner's decision). Colours per slot are a nice-to-have.
+
+How it works: `orca-plugin/slots-server.ts` stands in for the bridge's `GET /api/printer` (same shape as
+`PrinterSnapshot` in `src/shared/printer.ts`, same `Authorization: Bearer <token>`) until the bridge reads the
+printer itself (phase 1); the plug-in then talks to the bridge unchanged. The plug-in
+`orca-plugin/bonzai_filament_sync.py` polls it and, when the AMS changed, selects one filament preset per occupied
+slot, in slot order (AMS A1–A4, then the external spool), through `orca.host.preset.filament.begin_update`. Per
+slot it takes, in this order: (1) the preset the bridge names (`slicer_preset`, a proposed field), (2) the presets
+with the spool's filament id (`filament_id` = Bambu's `tray_info_idx`, a proposed field; the user's own presets
+before system presets; the slot's current preset if it is one of them), (3) a `Generic <material>` preset;
+otherwise the slot stays as it is and the reason is logged. Only presets the slot's dropdown offers count
+(compatible with the active printer and visible).
+
+### Steps
+
+1. Optional dry run without a printer, on any machine:
+   ```
+   node orca-plugin/slots-server.ts --fixture orca-plugin/fixtures/p2s-report.json --key <test key>
+   curl -H "Authorization: Bearer <test key>" http://127.0.0.1:8790/api/printer
+   ```
+   (`curl.exe` in PowerShell.) The fixture holds the AMS as seen on 2026-12-16 and is read again on every request:
+   edit a tray in a copy of it to simulate a spool change. A file with a ready snapshot
+   (`orca-plugin/fixtures/p2s-snapshot.json`) works too, and can carry a `slicer_preset` per tray to try rule 1.
+2. With the printer, on the server (uses `spikes/.env` as spike B):
+   ```
+   node orca-plugin/slots-server.ts --key <test key>
+   ```
+   It prints the addresses to type into the plug-in and one line per change of the AMS, with the time. Port 8790
+   must be reachable from the development machine; open it only for the test if the server's firewall blocks it.
+3. In OrcaSlicer 2.5.4: *File → Plugins*, install a local plug-in and pick
+   `spikes/orca-plugin/bonzai_filament_sync.py` (button label not confirmed; the dialog's action is
+   `install-local`). OrcaSlicer copies the file to `%APPDATA%\OrcaSlicer\orca_plugins\bonzai_filament_sync\`.
+   It asks for **threads** at load: allow (without it there is no background sync, only *Run*). Activate the
+   plug-in if it is not active.
+4. Its *Config* tab (a JSON editor): set `bridge_url` (`http://<server address>:8790`) and `key` (the test key);
+   `printer_preset_match` (default `Bridge`) must be part of the printer preset's name (`Bambu Lab P2S Bridge`);
+   `poll_seconds` (default 5), `include_external_spool` (default `true`), `apply_on_start` (default `true`).
+   Save. The config stays in OrcaSlicer's data folder, never in the repository.
+5. Its *Permissions* tab: add the network target `http://<server address>:8790`. Without it the first request is
+   refused, and OrcaSlicer offers the permission in a prompt afterwards (see "To verify").
+6. Select the printer preset **Bambu Lab P2S Bridge** (select it again if it is already active): the plug-in
+   reads the preset list and syncs. Or run the capability **Bonzai filament sync** (Plugins dialog or the speed
+   dial): a small window shows per slot the AMS position, the spool, the preset and the result; *Sync now*
+   repeats.
+7. Then: swap a spool in the AMS; change a slot by hand (it must stay until the AMS changes); open a project (it
+   keeps its list until the AMS changes); *File → New project*; a project with fewer and one with more filament
+   slots than spools.
+
+### What to look at
+
+- `%APPDATA%\OrcaSlicer\log\python_<date>_<pid>.log`: every line of the plug-in starts with
+  `[bonzai-filament-sync]` – the OrcaSlicer version, language and stealth mode at the first event, each sync
+  with its reason, one line per slot (rule, preset, result, reason), problems with the bridge once each. Python
+  errors of the plug-in land there too.
+- `%APPDATA%\OrcaSlicer\log\debug_<date>_<pid>.log.0`: OrcaSlicer's own lines about loading the plug-in
+  (`PluginManager`, permissions, `on_lifecycle_event ... threw`).
+- The filament list in the sidebar, OrcaSlicer's notifications (top right), any dialog about unsaved changes.
+- The slots server's console: requests (`GET /api/printer -> 200`) and the AMS lines with their times.
+
+### To verify (plug-in API of OrcaSlicer 2.5.4)
+
+Sources: the release's sources at tag `v2.5.4` (read for the API only, AGPL-3.0, nothing copied), strings in the
+installed `OrcaSlicer.dll`, and community plug-ins (the MIT one as a pattern; the GPL ones only for which calls
+exist).
+
+| Item | Relied on as | Source | Confidence |
+| --- | --- | --- | --- |
+| Install | a single `.py` with a PEP 723 block (`# /// script`, `[tool.orcaslicer.plugin]` with `name` required); copied to `orca_plugins/<file stem>/`; one `.py` per folder; a file dropped there by hand is found but not enabled | `PluginLoader.cpp` `install_plugin`, `PluginFsUtils.cpp` `parse_pep723_toml`, `PluginDescriptor.hpp` | source |
+| Plug-in shape | `@orca.plugin` on a subclass of `orca.base` whose `register_capabilities()` calls `orca.register_capability(cls)`; the capability subclasses `orca.script.ScriptPluginCapabilityBase` with `get_name()` and `execute()` | `PythonPluginBridge.cpp`, `sandboxes/orca_preset_*_demo.py`; DLL strings | source |
+| Permissions | `orca.request_permissions(threading=True)` in `register_capabilities` → one prompt at load; network is audited per URL; a request off the UI thread without a grant is refused and a Yes/No prompt is posted, its grant saved | `PythonPluginBridge.cpp`, `docs/HLSD/plugin-permissions.md`. The MIT example says a runtime answer is not saved for a local plug-in – contradicts the doc | source; runtime prompt unclear |
+| Config | `get_default_config()` returns a dict, `get_config()` a JSON string; edited in the dialog's *Config* tab | `PythonPluginBridge.cpp` | source |
+| Logging | `sys.stderr` is teed to `log/python_*.log` | `PythonInterpreter.cpp` `install_python_stderr_redirect` | source |
+| Reading presets | `orca.host.preset_bundle()`: `current_printer_preset().name`, `current_filament_preset_names()` (the slots), `filaments.size()`/`preset(i)` with `name`, `is_user()`, `is_compatible`, `is_visible`, `is_default`, `config_value(key)` (serialized string) – read on the UI thread only | `PluginHostPresets.cpp`, `PluginHostApp.cpp`; the demo reads them on the UI thread on purpose | source |
+| UI-thread probe | `orca.host.app_info()` raises off the UI thread (also gives `stealth_mode`, `language`) | `PluginHostApp.cpp` `require_main_thread` | source |
+| Setting a slot | `orca.host.preset.filament.begin_update(slot, name)` (1-based) selects the preset for the slot through the normal UI flow; nothing staged, so no `commit()`; blocks the calling thread, never call it on the UI thread; may show the unsaved-changes dialog; `ValueError` if the slot's dropdown does not offer the name, `IndexError` for a slot out of range, `RuntimeError` if the user cancels | `PluginHostPresets.cpp`, `docs/HLSD/preset-plugin-api.md` | source |
+| From our own thread | `begin_update` from the plug-in's poller thread, not only from the Script worker: the code checks only "not the UI thread" | `PluginHostUi.cpp` `run_on_ui_blocking`; the doc says "valid only on that worker" | source, not the doc |
+| Count of slots | no call adds or removes filament slots | no binding in `src/slic3r/plugin` | source |
+| Colour | no call sets a slot's colour (it is project config, `filament_colour`); the plug-in uses `set_slot_color` if a later version offers it | no binding in 2.5.4; name from a community plug-in | source |
+| Events | `on_lifecycle_event(event, ctx)`; `PresetSelected` (`ctx.msg` = `printer`/`filament`, `ctx.name`) from `Tab::select_preset`, `NewProject`, `ProjectOpened`, `PresetSaved` – on the UI thread | `PythonPluginBridge.cpp`, `Tab.cpp`, `Plater.cpp` | source |
+| Status window | `orca.host.ui.create_window(html=…, on_message=…, on_close=…)`; page: `orca.postMessage`, `orca.onMessage`, `orca.close()`; `on_message` on the UI thread | `PluginHostUi.cpp`, demo | source |
+| Notifications | `orca.host.ui.push_notification(orca.host.ui.NotificationLevel.…, text)` from any thread | `PluginHostUi.cpp` | source |
+| `tray_now` | `254` = external spool, `255` = nothing loaded | OpenBambuAPI; not seen on the P2S | assumption |
+
+### Findings to note
+
+- [ ] Install from the Plugins dialog worked; label of the button: ______; prompts at load: ______
+- [ ] Config tab: JSON editor as expected, values kept after a restart: ______
+- [ ] Network permission: prompt at the first request (and saved?) or added by hand: ______
+- [ ] Which API calls worked in 2.5.4 (the log): reading the presets ______; `begin_update` from the poller thread
+      ______ and from *Run* ______; notifications ______; the status window ______
+- [ ] Events seen (log lines `preset selected`, `new project`, `project opened`): ______; any lifecycle event off
+      the UI thread: ______
+- [ ] Mapping per slot today (A1 PCTG `GFG97`, A3 TPU-AMS `GFU98`, A4 PETG `GFG03`, Ext PPA-CF `GFN97`): rule and
+      preset each ______; slots left unmapped and why ______
+- [ ] Colour: does a slot take the preset's default colour when the plug-in selects it? ______ (setting it is not
+      possible in 2.5.4)
+- [ ] Bambu preset with a third-party print host: does the sync work on it, does the upload still work afterwards:
+      ______
+- [ ] Stealth mode (on/off, from the log): ______; any effect: ______
+- [ ] More filaments in the project than spools: what stays ______; fewer slots than spools: notification and
+      log say how many to add ______
+- [ ] A slot changed by hand stays until the AMS changes: ______; an opened project keeps its list: ______
+- [ ] Unsaved-changes dialog during a sync (when and how often): ______
+- [ ] Time from an AMS change to the list in OrcaSlicer (the AMS line of the slots server vs. the `sync` line of
+      the plug-in): ______ s
+- [ ] Verdict: ______
+
+### What the snapshot contract lacks
+
+- **`filament_id` per tray and for the external spool** (Bambu's `tray_info_idx`). Without it only rule 3 is
+  left, and `Generic <material>` misses everything the user tuned. The slots server sends it already.
+- **`slicer_preset` per tray** (optional): the preset a person chose for the spool, from the bridge's spool data
+  (NFC, phase 3). The printer never knows it; the slots server sends `null`.
+- **A token kind for the plug-in.** `GET /api/printer` allows `admin` and `panel`; OrcaSlicer has the `slicer`
+  token, which may only upload. Either `slicer` may read the printer, or a narrow read for the slicer. Until then
+  the test uses the panel token or the slots server's own key.
+
+Both fields are additions, so `schema_version` stays 1 (`src/shared/printer.ts`: adding a field is no breaking
+change).
+
+### Another route, not tried
+
+OrcaSlicer 2.5.4 has printer agents, also written in Python (`PrinterAgentPluginCapability`, with
+`get_filament_sync_mode` and `fetch_filament_info`), and its Moonraker agent syncs filaments with count and colours
+from Moonraker's `lane_data` (the MIT example plug-in writes exactly that). If the bridge imitated that or the
+printer preset could choose such an agent, OrcaSlicer's own *Synchronize filament list* might do all of it.
+Unknown: whether a Bambu printer preset can use another agent, and what that does to the print-host upload. A
+spike of its own if this one falls short.
+
+---
+
 ## Tests without hardware
 
 ```
-npm test                                  # node:test: scrubber, payloads, NDEF, reader choice, smoke tests
+npm test                                  # node:test: scrubber, payloads, NDEF, reader choice, slots server, smoke tests
 cd nfc/py && python3 -m unittest -v       # Python NDEF and reader choice
+cd orca-plugin && python3 -m unittest -v  # the OrcaSlicer plug-in (Python 3.12+; on Windows py -3)
 ```
 
 The smoke test runs `record.ts`, `send.ts` and `upload.ts` as child processes against a fake broker (aedes) and

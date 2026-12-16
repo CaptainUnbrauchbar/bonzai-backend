@@ -17,7 +17,7 @@ of 0.7). Nothing has touched the printer or the display yet. Section 2.3 lists w
 
 | Phase | Content | State |
 | --- | --- | --- |
-| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. **2026-12-16:** 0.1 done (Debian 13 on the server, the roles `base` and `nfc` applied; findings in `docs/HARDWARE.md` of the main repository), 0.2 done (spike A), 0.4 done (spike C), 0.7 in part (first half in WSL on 2026-12-15; `setup.sh` and the test models on the N150 on 2026-12-16). Open: 0.3 (the printer, spike B), 0.5 (the display arrives at the end of the week), 0.6, and of 0.7 the owner's presets and real models and a start on the printer (`spikes/README.md`) |
+| 0 – Clarify | Spikes at the printer, the NFC reader and the slicer; Debian on the server | Prepared without the hardware (2026-12-14): the spike scripts, the Ansible roles `base` and `nfc`, the setup guide and the installer answers in the main repository. **2026-12-16:** 0.1 done (Debian 13 on the server, the roles `base` and `nfc` applied; findings in `docs/HARDWARE.md` of the main repository), 0.2 done (spike A), 0.4 done (spike C), 0.7 in part (first half in WSL on 2026-12-15; `setup.sh` and the test models on the N150 on 2026-12-16). **2026-12-17:** 0.8 prepared (spike E, the OrcaSlicer plug-in). Open: 0.3 (the printer, spike B), 0.8 (the live test in OrcaSlicer), 0.5 (the display arrives at the end of the week), 0.6, and of 0.7 the owner's presets and real models and a start on the printer (`spikes/README.md`) |
 | 1 – Read | Skeleton, printer state, live API, operation on the server, camera | Steps 1.1 to 1.6 done (2026-12-14): AP-10 complete. 1.7 onwards wait for the recordings of step 0.3. Ahead of 1.7 and 1.10 (2026-12-16), so that the app can build its printer view: a provisional, versioned printer snapshot contract (`src/shared/printer.ts`), `GET /api/printer` over REST, and a clock-driven simulated source for `MOCK_HARDWARE=true` (`docs/ARCHITECTURE.md`, "Printer state"). 1.7 fills it from the real reports, 1.9 adds the replay beside the simulation, 1.10 the WebSocket |
 | 2 – Print | File parsing, upload, machine queue with plate clearance, slicer upload, touch panel | AP-22 in part (2026-12-14): the queue and the plate as a pure state machine with its tables in `docs/QUEUE.md`, and their storage in the database with the behaviour at a start of the bridge. The API and everything that touches the printer are open |
 | 3 – Filament | NFC reader, OpenSpool tags, slot assignment, usage per spool | Not started |
@@ -124,7 +124,7 @@ purpose.
 | Multi-plate files: plate selection, thumbnails | The same | AP-20 |
 | Filament validation and AMS mapping before a start | Pre-flight: printer model, nozzle, plate type, material; a proposed mapping | AP-23 |
 | Print options: bed levelling, flow calibration, timelapse | Per job | AP-24 |
-| Sending from the slicer (virtual printer) | An OctoPrint-compatible upload endpoint. A virtual printer only if AP-03 shows that the upload loses too much | AP-03, AP-25 |
+| Sending from the slicer (virtual printer) | An OctoPrint-compatible upload endpoint (AP-03: OrcaSlicer then shows no AMS data). Instead of a virtual printer, the filament list follows the AMS through our own OrcaSlicer plug-in that reads the slots from the bridge – pending spike E (step 0.8) | AP-03, AP-25 |
 | Print log: date, status, duration, filament, cost | A print record per job: duration, result, grams per spool, energy | AP-27 |
 | Spool inventory: remaining weight, cost, locations, labels, low stock | Exists in the app's inventory | done in the app |
 | AMS slot assignment that is read back; K profile; a lost K profile is selected again | The same | AP-33 |
@@ -392,6 +392,7 @@ Spike scripts live in `spikes/` and are never imported by `src/`.
 | 0.5 | AP-45, its open points only | Display: power from a USB port, orientation, touch under `cage`, brightness over DDC/CI, blanking | Server | 0.1, the display |
 | 0.6 | AP-01 to AP-03 | Findings written back into scope section 4 (tested firmware, deviations); B8 decided; recordings cleaned and stored as fixtures | – | – |
 | 0.7 | AP-05 | OrcaSlicer's command line without a display: an STL with the owner's profiles and tree supports; turning compared with the GUI; whether profiles with `inherits` work (B18); what the output offers for a preview (B19); the time on the N150; the output uploaded and started with the scripts of 0.3 | WSL with Debian 13 (WSLg off) first, then the server | The owner's profiles; 0.1 and 0.3 for the second half |
+| 0.8 | AP-03, addition | Spike E: an OrcaSlicer Python plug-in sets the filament list of the bridge printer preset from the AMS slots that `GET /api/printer` reports, live; a slots server stands in for the bridge until phase 1 | Development machine (OrcaSlicer), server (slots server) | OrcaSlicer 2.5.4; the printer, or a fixture |
 
 Notes:
 
@@ -416,6 +417,12 @@ Notes:
 - **0.7, second half, in part on 2026-12-16:** `setup.sh` on the server (packages 565 MB, OrcaSlicer 642 MB); the
   test models on the N150 in 0.6 to 13 s with at most 0.76 GB (`spikes/README.md`). Open: the owner's presets
   and real models, and a start on the printer after 0.3.
+- **0.8 prepared on 2026-12-17** (`spikes/orca-plugin/`, spike E in `spikes/README.md`): the owner's wish that
+  the filament list in OrcaSlicer follows the AMS without Bambu's network plug-in. OrcaSlicer 2.5.4's plug-in API
+  selects a filament preset per slot (`orca.host.preset.filament.begin_update`) but cannot add or remove slots or
+  set a slot's colour; the plug-in maps by the spool's filament id and reports what it cannot do. It needs two
+  optional fields per tray in the snapshot (`filament_id`, later `slicer_preset`) and a token kind the slicer
+  may use for `GET /api/printer`. Open: the live test with the owner.
 - **0.1, 0.2 and 0.4 done on 2026-12-16.** The server runs Debian 13 with kernel 6.12 and the roles `base` and
   `nfc`, on Wi-Fi; what is in it is in `docs/HARDWARE.md` of the main repository. OrcaSlicer 2.5.4 uploads to the
   test endpoint (spike A): one upload carries one plate, named in the form field `plateindex`. The NFC reader
