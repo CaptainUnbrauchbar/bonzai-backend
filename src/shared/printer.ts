@@ -1,0 +1,251 @@
+// The printer snapshot: what the app and the touch panel read about the printer (`GET /api/printer`). An
+// abstraction over the printer's MQTT reports, not a copy of them: names and units are ours, and a value the
+// bridge does not know is `null` – never a guess. Pure zod, no Hono; the single source for validation, types and
+// the OpenAPI document.
+//
+// Provisional until step 1.7 (the state model built against recordings of the real printer): fields may be
+// added, and a change that could break a reader raises `PRINTER_SNAPSHOT_VERSION`.
+import { z } from 'zod';
+import { PLATE_STATES } from '../services/queue/machine.ts';
+
+/** Raised with every change of the snapshot that an existing reader could misread. Adding a field is no such change. */
+export const PRINTER_SNAPSHOT_VERSION = 1;
+
+export const PRINTER_STATES = [
+  'idle',
+  'preparing',
+  'printing',
+  'paused',
+  'finished',
+  'failed',
+  'unknown',
+] as const;
+export type PrinterStateName = (typeof PRINTER_STATES)[number];
+
+export const PRINTER_SOURCES = ['printer', 'simulation', 'replay'] as const;
+export type PrinterSourceKind = (typeof PRINTER_SOURCES)[number];
+
+const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-16T14:03:00Z' });
+const unknownNote = '`null` when the printer does not say or the bridge cannot read it yet.';
+
+export const TemperatureSchema = z
+  .object({
+    current: z
+      .number()
+      .nullable()
+      .meta({ description: `Degrees Celsius. ${unknownNote}` }),
+    target: z
+      .number()
+      .nullable()
+      .meta({ description: `Degrees Celsius; 0 means heating is off. ${unknownNote}` }),
+  })
+  .meta({ id: 'Temperature' });
+export type Temperature = z.infer<typeof TemperatureSchema>;
+
+/** What a filament position holds: an AMS slot or the external spool holder. */
+const filamentFields = {
+  present: z
+    .boolean()
+    .nullable()
+    .meta({ description: `A spool is in this position. ${unknownNote}` }),
+  material: z
+    .string()
+    .nullable()
+    .meta({
+      description: `Material as the printer names it, e.g. \`PLA\`, \`PETG\`. ${unknownNote}`,
+      example: 'PLA',
+    }),
+  name: z
+    .string()
+    .nullable()
+    .meta({
+      description: `Filament name or preset, e.g. \`PLA Basic\`. ${unknownNote}`,
+      example: 'PLA Basic',
+    }),
+  color_hex: z
+    .string()
+    .regex(/^#[0-9A-F]{6}([0-9A-F]{2})?$/)
+    .nullable()
+    .meta({
+      description: `Colour as \`#RRGGBB\`, or \`#RRGGBBAA\` when the printer gives an alpha value. ${unknownNote}`,
+      example: '#FFAA00',
+    }),
+  remain_percent: z
+    .number()
+    .int()
+    .min(0)
+    .max(100)
+    .nullable()
+    .meta({
+      description: `Filament left, as the printer estimates it. Only a Bambu spool reports it; ${unknownNote}`,
+    }),
+  bambu_spool: z
+    .boolean()
+    .nullable()
+    .meta({ description: `The spool carries a Bambu Lab RFID tag. ${unknownNote}` }),
+  in_use: z.boolean().meta({ description: 'The printer feeds from this position right now' }),
+};
+
+export const AmsTraySchema = z
+  .object({
+    slot: z.number().int().min(0).meta({ description: 'Slot of the unit, counted from 0' }),
+    ...filamentFields,
+  })
+  .meta({ id: 'AmsTray' });
+export type AmsTray = z.infer<typeof AmsTraySchema>;
+
+export const ExternalSpoolSchema = z.object(filamentFields);
+export type ExternalSpool = z.infer<typeof ExternalSpoolSchema>;
+
+export const AmsUnitSchema = z
+  .object({
+    id: z
+      .number()
+      .int()
+      .min(0)
+      .meta({ description: 'Unit number as the printer counts it; the first AMS is 0' }),
+    humidity_percent: z
+      .number()
+      .min(0)
+      .max(100)
+      .nullable()
+      .meta({ description: `Relative humidity inside the unit. ${unknownNote}` }),
+    temperature: z
+      .number()
+      .nullable()
+      .meta({ description: `Degrees Celsius inside the unit. ${unknownNote}` }),
+    firmware: z
+      .string()
+      .nullable()
+      .meta({ description: `Firmware version of the unit. ${unknownNote}` }),
+    trays: z.array(AmsTraySchema),
+  })
+  .meta({ id: 'AmsUnit' });
+export type AmsUnit = z.infer<typeof AmsUnitSchema>;
+
+export const PrinterJobSchema = z.object({
+  name: z
+    .string()
+    .nullable()
+    .meta({ description: `Name of the print. ${unknownNote}`, example: 'bracket' }),
+  plate: z
+    .number()
+    .int()
+    .min(1)
+    .nullable()
+    .meta({ description: `Plate of the file being printed, counted from 1. ${unknownNote}` }),
+  progress_percent: z.number().int().min(0).max(100).nullable().meta({ description: unknownNote }),
+  layer_current: z.number().int().min(0).nullable().meta({ description: unknownNote }),
+  layer_total: z.number().int().min(0).nullable().meta({ description: unknownNote }),
+  remaining_minutes: z
+    .number()
+    .int()
+    .min(0)
+    .nullable()
+    .meta({ description: `The printer's estimate of the time left. ${unknownNote}` }),
+  started_at: timestamp()
+    .nullable()
+    .meta({ description: `When the print began, ISO 8601 in UTC. ${unknownNote}` }),
+});
+export type PrinterJob = z.infer<typeof PrinterJobSchema>;
+
+export const PrinterConnectionSchema = z
+  .object({
+    reachable: z.boolean().meta({ description: 'The bridge has a working connection to the printer' }),
+    since: timestamp()
+      .nullable()
+      .meta({
+        description:
+          'Since when `reachable` has had its current value (reachable since / unreachable since), ISO 8601 in UTC. ' +
+          '`null` if not known.',
+      }),
+    last_report_at: timestamp().nullable().meta({
+      description:
+        'When the last report of the printer arrived, ISO 8601 in UTC; `null` if none arrived since the bridge started',
+    }),
+  })
+  .meta({ id: 'PrinterConnection' });
+export type PrinterConnection = z.infer<typeof PrinterConnectionSchema>;
+
+/**
+ * What a source of printer state knows: everything in the snapshot except what the bridge itself owns (the
+ * plate) and the envelope (version, time, source).
+ */
+export const PrinterReadingSchema = z.object({
+  connection: PrinterConnectionSchema,
+  state: z.enum(PRINTER_STATES).meta({
+    description:
+      '`unknown` while the printer is not reachable and for any state the bridge does not recognise; never read ' +
+      'it as "nothing is happening"',
+  }),
+  job: PrinterJobSchema.nullable().meta({
+    description:
+      'The current print, or the last one while the state is `finished` or `failed`. `null` when there is none.',
+  }),
+  temperatures: z.object({
+    nozzle: TemperatureSchema,
+    bed: TemperatureSchema,
+    chamber: TemperatureSchema.nullable().meta({
+      description: '`null` when the printer reports no chamber value',
+    }),
+  }),
+  ams: z
+    .array(AmsUnitSchema)
+    .meta({ description: 'The AMS units, empty when none is connected or reported' }),
+  external_spool: ExternalSpoolSchema.nullable().meta({
+    description: 'The spool holder at the back; `null` when the printer does not report it',
+  }),
+  firmware: z.object({
+    printer: z
+      .string()
+      .nullable()
+      .meta({ description: `Firmware version of the printer. ${unknownNote}`, example: '01.02.00.00' }),
+  }),
+  usb_stick: z
+    .boolean()
+    .nullable()
+    .meta({ description: `A USB stick is in the printer (a print needs one). ${unknownNote}` }),
+  door_open: z
+    .boolean()
+    .nullable()
+    .meta({ description: `The front door is open. ${unknownNote}` }),
+});
+export type PrinterReading = z.infer<typeof PrinterReadingSchema>;
+
+export const PlateInfoSchema = z
+  .object({
+    state: z.enum(PLATE_STATES).meta({
+      description:
+        '`clear` only after a person confirmed the plate empty; `occupied` from the start of a print on; ' +
+        '`unknown` after a start of the bridge and whenever the bridge lost track. See docs/QUEUE.md',
+    }),
+    since: timestamp().meta({ description: 'Since when the plate has had this state, ISO 8601 in UTC' }),
+    type: z
+      .string()
+      .nullable()
+      .meta({
+        description:
+          'Which plate lies on the bed, as a person set it; `null` until set. The values are the plate types the ' +
+          'slicer writes into a file and are fixed with the file parser (AP-20); not settable yet.',
+      }),
+  })
+  .meta({ id: 'Plate' });
+export type PlateInfo = z.infer<typeof PlateInfoSchema>;
+
+export const PrinterSnapshotSchema = PrinterReadingSchema.extend({
+  schema_version: z.literal(PRINTER_SNAPSHOT_VERSION).meta({
+    description:
+      'Version of this contract. Raised with every change an existing reader could misread; new fields may ' +
+      'appear without it. Provisional until the state model is built against the real printer.',
+  }),
+  generated_at: timestamp().meta({
+    description: 'When the bridge put this snapshot together, ISO 8601 in UTC',
+  }),
+  source: z.enum(PRINTER_SOURCES).meta({
+    description:
+      '`printer`: the real printer. `simulation`: a made-up printer walking through scenarios ' +
+      '(`MOCK_HARDWARE=true`). `replay`: recordings of the real printer played back',
+  }),
+  plate: PlateInfoSchema,
+}).meta({ id: 'PrinterSnapshot' });
+export type PrinterSnapshot = z.infer<typeof PrinterSnapshotSchema>;

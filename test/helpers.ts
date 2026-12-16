@@ -1,6 +1,8 @@
-import { createApp } from '../src/app.ts';
+import { createPrinterSimulation } from '../src/adapters/printer/simulation.ts';
+import { createApp, type AppDeps } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
 import { createLogger, silentLogger, type LogFields, type Logger } from '../src/lib/log.ts';
+import { createPrinterService } from '../src/services/printer/snapshot.ts';
 import type { Role } from '../src/shared/roles.ts';
 
 export const TEST_TOKENS: Record<Role, string> = {
@@ -33,9 +35,22 @@ export function as(role: Role = 'admin', headers: Record<string, string> = {}): 
   return { Authorization: `Bearer ${TEST_TOKENS[role]}`, ...headers };
 }
 
+/** The simulated printer as of its start at a fixed time, with an unknown plate. */
+export function testPrinter(now: () => Date = () => new Date('2026-12-16T12:00:00Z')) {
+  return createPrinterService({
+    source: createPrinterSimulation({ now }),
+    plate: () => ({ state: 'unknown', since: '2026-12-16T11:59:00Z', type: null }),
+    now: () => '2026-12-16T12:00:00Z',
+  });
+}
+
 /** The app with the test configuration. Logs nothing unless a logger is given. */
-export function testApp(overrides: Partial<Config> = {}, log: Logger = silentLogger) {
-  return createApp(testConfig(overrides), { log });
+export function testApp(
+  overrides: Partial<Config> = {},
+  log: Logger = silentLogger,
+  printer: AppDeps['printer'] = testPrinter(),
+) {
+  return createApp(testConfig(overrides), { log, printer });
 }
 
 /** A logger that keeps its lines, parsed, for tests that look at the log. */
