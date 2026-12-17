@@ -14,6 +14,11 @@ export const de = {
     invalidToken: 'Das Token ist nicht gültig.',
     tokenNotAllowed: 'Mit dieser Art von Token geht das nicht.',
     originNotAllowed: 'Anfragen von dieser Webseite werden nicht angenommen.',
+    invalidTicket:
+      'Das Ticket ist nicht gültig: unbekannt, schon benutzt oder abgelaufen. Hol dir ein neues.',
+    upgradeRequired: 'Diese Adresse öffnet nur einen WebSocket.',
+    liveUnavailable:
+      'Die Bridge nimmt gerade keine weiteren Live-Verbindungen an. Versuch es später noch einmal.',
   },
   queue: {
     jobNotFound: (id: number) => `Den Job ${id} gibt es nicht.`,

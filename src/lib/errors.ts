@@ -6,7 +6,7 @@
 import { API_MESSAGES, type ApiMessages, type Msg } from '../shared/i18n/api/index.ts';
 import type { ErrorCode, ErrorResponse } from '../shared/schemas.ts';
 
-export type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 500;
+export type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 426 | 500 | 503;
 
 export type ErrorDetail = { path: string; message: Msg };
 
@@ -37,3 +37,5 @@ export const validationError = (text: Msg, details?: ErrorDetail[]) =>
 export const conflict = (text: Msg) => new AppError('conflict', 409, text);
 export const unauthorized = (text: Msg) => new AppError('unauthorized', 401, text);
 export const forbidden = (text: Msg) => new AppError('forbidden', 403, text);
+export const upgradeRequired = (text: Msg) => new AppError('upgrade_required', 426, text);
+export const unavailable = (text: Msg) => new AppError('unavailable', 503, text);
