@@ -138,9 +138,11 @@ describe('the touch-panel page (/panel, AP-45)', () => {
     );
 
     expect(defaults).toContain(
-      "kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de&dim={{ kiosk_idle_dim_seconds }}&off={{ kiosk_idle_off_seconds }}'",
+      `kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de&dim={{ kiosk_idle_dim_seconds }}&off={{ 0 if kiosk_off_mode == "wlr-randr" else kiosk_idle_off_seconds }}'`,
     );
     expect(defaults).toContain('kiosk_idle_dim_seconds: 30');
     expect(defaults).toContain('kiosk_idle_off_seconds: 60');
+    expect(defaults).toContain('kiosk_brightness_standby: 10');
+    expect(defaults).toContain('kiosk_off_mode: wlr-randr');
   });
 });

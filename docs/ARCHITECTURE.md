@@ -318,13 +318,17 @@ when they need it. Read the section of the area you change; keep it current in t
   visible (`PUT /api/plate/type`, never confirming the plate clear) beside the chamber light toggle
   (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
   fallback) plus `GET /api/queue` on start, on state/plate/job transitions, after every panel action and every 10 s.
-  **Auto-dim and screen-off:** `bonzai-kiosk-idle.service` (`deploy/ansible/roles/kiosk/files/display-idle.mjs`,
-  pure logic tested in `test/kiosk-idle.test.ts`) watches the touchscreen's `/dev/input/event*` devices (matched by
-  name, never `by-id`), dims via `ddcutil` (`i2c` udev rule, unprivileged) to ~30 % (`24` of `80`) after 30 s idle,
-  and turns the screen off after another 60 s (`ddc-dpms` with brightness-0 fallback, or `wlr-randr`); any touch
-  wakes immediately back to active brightness, while `/panel`'s pure-black wake shield (`?dim=30&off=60`) absorbs
-  the first wake tap so nothing clicks underneath. NFC spool loading (AP-33) and smart plug power control (AP-44)
-  attach later.
+  **Auto-dim, standby lockscreen and screen-off:** `bonzai-kiosk-idle.service`
+  (`deploy/ansible/roles/kiosk/files/display-idle.mjs`, pure logic tested in `test/kiosk-idle.test.ts`) watches
+  the touchscreen's `/dev/input/event*` devices (matched by name, never `by-id`) and printer reachability over the
+  kiosk proxy's live WebSocket. It dims via `ddcutil` (`i2c` udev rule, unprivileged) to ~30 % (`24` of `80`) after
+  30 s idle; after another 60 s, while the printer is reachable it enters `standby` (~10 % brightness `10`, showing
+  the optional lockscreen image served by `proxy.mjs` at `/kiosk/standby` from `/etc/bonzai-kiosk/standby.jpg`),
+  and while the printer is off/unreachable it turns the screen off (`wlr-randr` by default: brightness 0, disables
+  the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends VCP
+  `0xD6 = 4`). Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
+  the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
+  active brightness. NFC spool loading (AP-33) and smart plug power control (AP-44) attach later.
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,

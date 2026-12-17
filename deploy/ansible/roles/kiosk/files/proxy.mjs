@@ -12,23 +12,33 @@
 //    from this proxy sends `Origin: http://<proxy>`; the proxy rewrites that to `http://<bridge>`. Host is
 //    rewritten to the bridge as well. Any other origin is passed on unchanged and refused by the bridge.
 //
+//  - Local kiosk helper routes (never forwarded to the bridge, never carry a token):
+//      * GET /kiosk/standby  serves KIOSK_STANDBY_IMAGE (JPEG/PNG/WebP) when present, else 404.
+//      * GET /kiosk/events   Server-Sent Events pushing power-state changes from KIOSK_STATE_FILE (tmpfs) so
+//                            /panel shows the standby lockscreen and enters low-power sleep in lockstep with
+//                            bonzai-kiosk-idle.service.
+//
 // Settings come from the environment (the systemd unit sets them), the token from the systemd credential
 // `panel-token` ($CREDENTIALS_DIRECTORY/panel-token). Nothing is logged but start, stop and error codes: never the
 // token, headers, paths or query strings (a ticket stands in the query).
 //
-//   KIOSK_PROXY_HOST  address to listen on, default 127.0.0.1 (loopback only: this proxy holds a token)
-//   KIOSK_PROXY_PORT  port to listen on, default 8788
-//   BRIDGE_HOST       the bridge's address, default 127.0.0.1
-//   BRIDGE_PORT       the bridge's port, default 8787
+//   KIOSK_PROXY_HOST     address to listen on, default 127.0.0.1 (loopback only: this proxy holds a token)
+//   KIOSK_PROXY_PORT     port to listen on, default 8788
+//   BRIDGE_HOST          the bridge's address, default 127.0.0.1
+//   BRIDGE_PORT          the bridge's port, default 8787
+//   KIOSK_STATE_FILE     JSON file written by display-idle.mjs (default /run/bonzai-kiosk-idle/state.json)
+//   KIOSK_STANDBY_IMAGE  optional standby image path (default /etc/bonzai-kiosk/standby.jpg)
 
-import { readFileSync } from 'node:fs';
+import { readFile, readFileSync, watch } from 'node:fs';
 import http from 'node:http';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const listenHost = process.env.KIOSK_PROXY_HOST ?? '127.0.0.1';
 const listenPort = Number(process.env.KIOSK_PROXY_PORT ?? 8788);
 const bridgeHost = process.env.BRIDGE_HOST ?? '127.0.0.1';
 const bridgePort = Number(process.env.BRIDGE_PORT ?? 8787);
+const stateFile = (process.env.KIOSK_STATE_FILE ?? '/run/bonzai-kiosk-idle/state.json').trim() || null;
+const standbyImageFile = (process.env.KIOSK_STANDBY_IMAGE ?? '/etc/bonzai-kiosk/standby.jpg').trim() || null;
 
 for (const [name, port] of [
   ['KIOSK_PROXY_PORT', listenPort],
@@ -105,7 +115,188 @@ function bridgeRequest(request, options) {
   });
 }
 
+// --- local kiosk standby image & power-state SSE --------------------------------------------------------------
+
+const VALID_POWER_STATES = new Set(['active', 'dimmed', 'standby', 'off']);
+const MAX_SSE_CLIENTS = 8;
+const sseClients = new Set();
+let currentPowerState = 'active';
+let stateWatcher = null;
+let stateDirRetryTimer = null;
+
+function detectImageMime(buffer) {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function readPowerState() {
+  if (!stateFile) return currentPowerState;
+  try {
+    const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
+    if (typeof parsed?.state === 'string' && VALID_POWER_STATES.has(parsed.state)) {
+      return parsed.state;
+    }
+  } catch {
+    // Missing or mid-boot; keep last known state.
+  }
+  return currentPowerState;
+}
+
+function broadcastPowerState(next) {
+  if (next === currentPowerState) return;
+  currentPowerState = next;
+  const payload = `data: ${JSON.stringify({ state: currentPowerState })}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+function attachStateWatcher() {
+  if (!stateFile || stateWatcher) return;
+  const dir = dirname(stateFile);
+  const name = basename(stateFile);
+  try {
+    stateWatcher = watch(dir, (_eventType, filename) => {
+      if (filename && filename !== name) return;
+      broadcastPowerState(readPowerState());
+    });
+    stateWatcher.on('error', () => {
+      stateWatcher?.close();
+      stateWatcher = null;
+      scheduleStateWatcherRetry();
+    });
+    broadcastPowerState(readPowerState());
+  } catch {
+    scheduleStateWatcherRetry();
+  }
+}
+
+function scheduleStateWatcherRetry() {
+  if (!stateFile || stateDirRetryTimer) return;
+  stateDirRetryTimer = setTimeout(() => {
+    stateDirRetryTimer = null;
+    attachStateWatcher();
+  }, 5_000);
+  stateDirRetryTimer.unref();
+}
+
+attachStateWatcher();
+
+const sseKeepalive = setInterval(() => {
+  for (const client of sseClients) {
+    try {
+      client.write(': keepalive\n\n');
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}, 60_000);
+sseKeepalive.unref();
+
+function serveStandbyImage(response) {
+  if (!standbyImageFile) {
+    response.writeHead(404, {
+      'content-type': 'text/plain; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+    });
+    response.end('No standby image configured.\n');
+    return;
+  }
+  readFile(standbyImageFile, (error, body) => {
+    if (error) {
+      response.writeHead(404, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      response.end('Standby image not found.\n');
+      return;
+    }
+    const mime = detectImageMime(body);
+    if (!mime) {
+      response.writeHead(404, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      response.end('Unsupported standby image format.\n');
+      return;
+    }
+    response.writeHead(200, {
+      'content-type': mime,
+      'content-length': String(body.length),
+      'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+    });
+    response.end(body);
+  });
+}
+
+function servePowerEvents(request, response) {
+  if (sseClients.size >= MAX_SSE_CLIENTS) {
+    response.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+    response.end('Too many kiosk event listeners.\n');
+    return;
+  }
+  currentPowerState = readPowerState();
+  response.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+    'x-content-type-options': 'nosniff',
+  });
+  response.write(`data: ${JSON.stringify({ state: currentPowerState })}\n\n`);
+  sseClients.add(response);
+  request.on('close', () => sseClients.delete(response));
+  response.on('error', () => sseClients.delete(response));
+}
+
+function pathnameOf(rawUrl) {
+  try {
+    return new URL(rawUrl || '/', ownOrigin).pathname;
+  } catch {
+    return '/';
+  }
+}
+
 const server = http.createServer((request, response) => {
+  const pathname = pathnameOf(request.url);
+  if (request.method === 'GET' && pathname === '/kiosk/standby') {
+    serveStandbyImage(response);
+    return;
+  }
+  if (request.method === 'GET' && pathname === '/kiosk/events') {
+    servePowerEvents(request, response);
+    return;
+  }
+
   const upstream = bridgeRequest(request, {
     headers: bridgeHeaders(request, { addToken: isApi(request.url ?? '') }),
   });
@@ -188,6 +379,11 @@ server.listen(listenPort, listenHost, () => {
 // systemd stops the unit with SIGTERM: close the listener, cut off the sockets that remain after a second.
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
+    clearInterval(sseKeepalive);
+    if (stateDirRetryTimer) clearTimeout(stateDirRetryTimer);
+    stateWatcher?.close();
+    for (const client of sseClients) client.end();
+    sseClients.clear();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1000).unref();
   });

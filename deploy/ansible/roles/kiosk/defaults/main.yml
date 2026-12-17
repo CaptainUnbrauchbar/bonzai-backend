@@ -29,19 +29,32 @@ kiosk_groups: [video, render, input, '{{ kiosk_i2c_group }}']
 kiosk_scale: 1.5
 
 # The page Chromium opens. It goes through the proxy below, never to the bridge directly. lang is de or en;
-# dim and off keep the page's pure-black wake shield aligned with the display-idle daemon below.
-kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de&dim={{ kiosk_idle_dim_seconds }}&off={{ kiosk_idle_off_seconds }}'
+# dim and off keep the page's pure-black wake shield aligned with the display-idle daemon below. In wlr-randr mode
+# cage removes the disabled output from its layout (so taps while off cannot click a button in Chromium, nor dismiss
+# an overlay), so off=0 disables the pure-black wake shield and the first touch immediately reveals the live panel.
+kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de&dim={{ kiosk_idle_dim_seconds }}&off={{ 0 if kiosk_off_mode == "wlr-randr" else kiosk_idle_off_seconds }}'
 
-# Automatic dimming and screen-off (AP-45): after kiosk_idle_dim_seconds without touch input, DDC/CI VCP 0x10 dims
-# to kiosk_brightness_dim (~30 % of kiosk_brightness_active); after another kiosk_idle_off_seconds it turns off
-# (kiosk_off_mode: ddc-dpms tries VCP 0xD6 standby after brightness 0, ddc-zero uses brightness 0 only, wlr-randr
-# cuts HDMI via Wayland). Any touch input wakes immediately back to kiosk_brightness_active.
+# Automatic dimming, standby lockscreen and screen-off (AP-45): after kiosk_idle_dim_seconds without touch input,
+# DDC/CI VCP 0x10 dims to kiosk_brightness_dim (~30 % of kiosk_brightness_active). After another
+# kiosk_idle_off_seconds:
+#   - While the printer is reachable (on): enters `standby` — dims to kiosk_brightness_standby (~10 %) and shows
+#     the standby image served by the kiosk proxy at /kiosk/standby (from kiosk_standby_image_dest when present).
+#   - While the printer is off/unreachable: turns off via kiosk_off_mode (`wlr-randr` by default: lowers brightness
+#     to 0, disables the Wayland HDMI output so the Waveshare 8DP-CAPLCD scaler does not wake back up on active HDMI
+#     sync, and sends VCP 0xD6 standby; alternatives `ddc-dpms` and `ddc-zero`).
+# Any touch wakes immediately back to kiosk_brightness_active.
 kiosk_idle_dim_seconds: 30
 kiosk_idle_off_seconds: 60
 kiosk_brightness_active: 80
 kiosk_brightness_dim: 24
-kiosk_off_mode: ddc-dpms
+kiosk_brightness_standby: 10
+kiosk_off_mode: wlr-randr
 kiosk_idle_input_match: Waveshare
+kiosk_idle_state_file: /run/bonzai-kiosk-idle/state.json
+# Optional server-side path to copy as the standby lockscreen image (JPEG/PNG/WebP); leave empty to keep any image
+# already placed at kiosk_standby_image_dest (never commit personal/hostname images into the repository).
+kiosk_standby_image: ''
+kiosk_standby_image_dest: '{{ kiosk_config_dir }}/standby.jpg'
 
 # The proxy between Chromium and the bridge. Loopback only. The bridge's own address is bridge_host and
 # bridge_port from group_vars/all.yml.

@@ -1,6 +1,8 @@
 // Pure logic for the kiosk display idle daemon (deploy/ansible/roles/kiosk/files/display-idle.mjs):
-//   - Two-stage idle state machine: active -> dimmed (after dimSeconds, default 30 s) -> off (after another
-//     offSeconds, default 60 s); any touch input wakes immediately back to active.
+//   - Two-stage printer-aware idle state machine: active -> dimmed (after dimSeconds, default 30 s) -> standby
+//     (when the printer is reachable: dim ~10 % with standby image) or off (when the printer is off/unreachable);
+//     printer reachability transitions while idle switch directly between standby and off, and any touch input
+//     wakes immediately back to active.
 //   - Single-flight desired-state applicator so concurrent DDC/CI calls never overlap on the I2C bus and a touch
 //     during a dim transition wins immediately.
 //   - Parsers for /proc/bus/input/devices (matching the touch panel by name, never by-id) and `ddcutil detect --terse`.
@@ -92,19 +94,23 @@ export function parseDdcBus(terseOutput, preferMonitor = 'WaveShare') {
 }
 
 /**
- * Two-stage display idle controller (`active` -> `dimmed` -> `off`) with single-flight serialized hardware
- * transitions so overlapping I2C/DDC commands never race and a touch during a dim/off command always wins.
+ * Two-stage printer-aware display idle controller (`active` -> `dimmed` -> `standby` | `off`) with single-flight
+ * serialized hardware transitions so overlapping I2C/DDC commands never race and a touch during any transition
+ * always wins.
  */
 export function createIdleController({
   dimSeconds = 30,
   offSeconds = 60,
+  initialPrinterReachable = false,
   applyState,
+  onStateChange = () => {},
   onError = () => {},
   setTimer = setTimeout,
   clearTimer = clearTimeout,
 }) {
   let desired = 'active';
   let applied = null;
+  let printerReachable = Boolean(initialPrinterReachable);
   let running = false;
   let stopped = false;
   // Set when applyState failed: the pump stops instead of tight-looping on a broken bus, `applied` keeps the last
@@ -112,6 +118,8 @@ export function createIdleController({
   let stalled = false;
   let timer = null;
   let drainPromise = Promise.resolve();
+
+  const deepIdleState = () => (printerReachable ? 'standby' : 'off');
 
   const clearPendingTimer = () => {
     if (timer !== null) {
@@ -131,12 +139,12 @@ export function createIdleController({
     } else if (desired === 'dimmed' && offSeconds > 0) {
       timer = setTimer(() => {
         timer = null;
-        transitionTo('off');
+        transitionTo(deepIdleState());
       }, offSeconds * 1000);
     } else if (desired === 'active' && dimSeconds <= 0 && offSeconds > 0) {
       timer = setTimer(() => {
         timer = null;
-        transitionTo('off');
+        transitionTo(deepIdleState());
       }, offSeconds * 1000);
     }
   };
@@ -166,8 +174,10 @@ export function createIdleController({
 
   const transitionTo = (next) => {
     if (stopped) return;
+    const changed = desired !== next;
     desired = next;
     stalled = false;
+    if (changed) onStateChange(desired);
     scheduleNext();
     void pump();
   };
@@ -179,27 +189,48 @@ export function createIdleController({
     get appliedState() {
       return applied;
     },
+    get printerReachable() {
+      return printerReachable;
+    },
     /** Start the controller and ensure the display comes up active. */
     start() {
       stopped = false;
       desired = 'active';
       applied = null;
       stalled = false;
+      onStateChange(desired);
       scheduleNext();
       return pump();
     },
-    /** Called on every touch event: wakes immediately if dimmed/off and restarts the idle timer. */
+    /** Called on every touch event: wakes immediately if dimmed/standby/off and restarts the idle timer. */
     activity() {
       if (stopped) return;
+      const changed = desired !== 'active';
       const retry = applied !== desired;
-      if (desired !== 'active' || retry) {
+      if (changed || retry) {
         // Wake, or retry a wake (or dim) that failed: a touch on a dark screen must always reach the display.
         desired = 'active';
         stalled = false;
+        if (changed) onStateChange(desired);
         scheduleNext();
         void pump();
       } else {
         scheduleNext();
+      }
+    },
+    /**
+     * Updates whether the printer is currently reachable. When already past stage 2 (`standby` or `off`), switches
+     * immediately between the dimmed standby lockscreen and display-off.
+     */
+    setPrinterReachable(reachable) {
+      const next = Boolean(reachable);
+      if (next === printerReachable) return;
+      printerReachable = next;
+      if (stopped) return;
+      if (desired === 'standby' && !printerReachable) {
+        transitionTo('off');
+      } else if (desired === 'off' && printerReachable) {
+        transitionTo('standby');
       }
     },
     /** Wait for any in-flight hardware transition to finish (useful for tests and clean shutdown). */
@@ -210,8 +241,10 @@ export function createIdleController({
     async stop() {
       stopped = true;
       clearPendingTimer();
+      const changed = desired !== 'active';
       desired = 'active';
       stalled = false;
+      if (changed) onStateChange(desired);
       await pump();
     },
   };
