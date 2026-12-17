@@ -8,16 +8,19 @@ export const SNAPSHOT_VERSION = 1;
 /** Without any message for this long, the live WebSocket counts as dead (the bridge sends a heartbeat every 30 s). */
 export const SILENCE_MS = 60_000;
 
-/** Short texts in the style of a console tool: states in lowercase, facts separated by " · ". */
+/**
+ * Short texts: titles and labels in sentence case (design variant A, docs/DESIGN.md), states and facts as lowercase
+ * fragments, facts separated by " · ".
+ */
 export const TEXTS = {
   en: {
-    title: 'printer',
-    camera: 'camera',
-    status: 'status',
-    temperatures: 'temperatures',
-    printer: 'printer',
-    ams: 'ams',
-    external: 'external spool',
+    title: 'Printer',
+    camera: 'Camera',
+    status: 'Status',
+    temperatures: 'Temperatures',
+    printer: 'Printer',
+    ams: 'AMS',
+    external: 'External spool',
     states: {
       idle: 'idle',
       preparing: 'preparing',
@@ -40,31 +43,31 @@ export const TEXTS = {
     layer: (current, total) => `layer ${current}/${total}`,
     left: (duration) => `${duration} left`,
     end: (clock) => `end ${clock}`,
-    nozzle: 'nozzle',
-    bed: 'bed',
-    chamber: 'chamber',
-    connection: 'connection',
+    nozzle: 'Nozzle',
+    bed: 'Bed',
+    chamber: 'Chamber',
+    connection: 'Connection',
     reachableSince: (clock) => `reachable since ${clock}`,
     unreachableSince: (clock) => `unreachable since ${clock}`,
     reachable: 'reachable',
     unreachable: 'unreachable',
-    door: 'door',
+    door: 'Door',
     doorOpen: 'open',
     doorClosed: 'closed',
-    usb: 'usb stick',
+    usb: 'USB stick',
     usbIn: 'in',
     usbFree: (free) => `${free} free`,
     usbNone: 'none',
-    plate: 'plate',
+    plate: 'Plate',
     plates: { clear: 'clear', occupied: 'occupied', unknown: 'unknown' },
-    firmware: 'firmware',
+    firmware: 'Firmware',
     humidity: (value) => `${value} rh`,
     empty: 'empty',
     inUse: 'in use',
     remain: (value) => `${value} left`,
-    noAms: 'no ams',
+    noAms: 'no AMS',
     source: { printer: 'printer', simulation: 'simulation', replay: 'replay' },
-    updated: (clock) => `updated ${clock}`,
+    updated: (clock) => `Updated ${clock}`,
     unknownValue: '–',
     noKey:
       "No key. This page belongs in OrcaSlicer's Device tab, with the bridge's slicer key as the API key of the printer preset.",
@@ -72,13 +75,13 @@ export const TEXTS = {
     unsupported: (version) => `Snapshot version ${version} is not supported. Reload the page.`,
   },
   de: {
-    title: 'drucker',
-    camera: 'kamera',
-    status: 'status',
-    temperatures: 'temperaturen',
-    printer: 'drucker',
-    ams: 'ams',
-    external: 'externe spule',
+    title: 'Drucker',
+    camera: 'Kamera',
+    status: 'Status',
+    temperatures: 'Temperaturen',
+    printer: 'Drucker',
+    ams: 'AMS',
+    external: 'Externe Spule',
     states: {
       idle: 'frei',
       preparing: 'bereitet vor',
@@ -101,31 +104,31 @@ export const TEXTS = {
     layer: (current, total) => `schicht ${current}/${total}`,
     left: (duration) => `noch ${duration}`,
     end: (clock) => `ende ${clock}`,
-    nozzle: 'düse',
-    bed: 'bett',
-    chamber: 'kammer',
-    connection: 'verbindung',
+    nozzle: 'Düse',
+    bed: 'Bett',
+    chamber: 'Kammer',
+    connection: 'Verbindung',
     reachableSince: (clock) => `erreichbar seit ${clock}`,
     unreachableSince: (clock) => `nicht erreichbar seit ${clock}`,
     reachable: 'erreichbar',
     unreachable: 'nicht erreichbar',
-    door: 'tür',
+    door: 'Tür',
     doorOpen: 'offen',
     doorClosed: 'zu',
-    usb: 'usb-stick',
+    usb: 'USB-Stick',
     usbIn: 'steckt',
     usbFree: (free) => `${free} frei`,
     usbNone: 'keiner',
-    plate: 'platte',
+    plate: 'Platte',
     plates: { clear: 'frei', occupied: 'belegt', unknown: 'unbekannt' },
-    firmware: 'firmware',
+    firmware: 'Firmware',
     humidity: (value) => `${value} rF`,
     empty: 'leer',
     inUse: 'aktiv',
     remain: (value) => `${value} übrig`,
-    noAms: 'kein ams',
+    noAms: 'kein AMS',
     source: { printer: 'drucker', simulation: 'simulation', replay: 'aufzeichnung' },
-    updated: (clock) => `stand ${clock}`,
+    updated: (clock) => `Stand ${clock}`,
     unknownValue: '–',
     noKey:
       'Kein Schlüssel. Diese Seite gehört in den Geräte-Tab von OrcaSlicer, mit dem Slicer-Schlüssel der Bridge als API-Schlüssel im Druckerprofil.',
@@ -146,6 +149,20 @@ export function pickLanguage(search, languages) {
     if (base === 'en' || base === 'de') return base;
   }
   return 'en';
+}
+
+/**
+ * The colour theme of the page, `light` or `dark`: `?theme=light|dark` in the URL wins (the owner sets it in
+ * OrcaSlicer's printer connection to match OrcaSlicer's own theme); next the `data-orca-theme` attribute of the
+ * root element, should OrcaSlicer ever set it for a remote page (it does so only on its own `file:` pages today);
+ * otherwise the system setting (`prefers-color-scheme`), which WebView2 takes from Windows. A value that is
+ * neither `light` nor `dark` counts as not given.
+ */
+export function pickTheme(search, orcaTheme, prefersDark) {
+  const asked = new URLSearchParams(search).get('theme');
+  if (asked === 'light' || asked === 'dark') return asked;
+  if (orcaTheme === 'light' || orcaTheme === 'dark') return orcaTheme;
+  return prefersDark ? 'dark' : 'light';
 }
 
 /**

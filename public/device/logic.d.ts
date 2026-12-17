@@ -6,6 +6,12 @@ export const TEXTS: Record<'en' | 'de', Record<string, unknown>>;
 
 export function pickLanguage(search: string, languages: readonly string[] | undefined): 'en' | 'de';
 
+export function pickTheme(
+  search: string,
+  orcaTheme: string | null | undefined,
+  prefersDark: boolean,
+): 'light' | 'dark';
+
 export type LiveMessage =
   | { type: 'snapshot'; snapshot: Record<string, unknown> }
   | { type: 'heartbeat' }

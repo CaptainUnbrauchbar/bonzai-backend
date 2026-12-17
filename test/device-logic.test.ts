@@ -10,6 +10,7 @@ import {
   formatTemperature,
   parseLiveMessage,
   pickLanguage,
+  pickTheme,
   reconnectDelay,
   SILENCE_MS,
   SNAPSHOT_VERSION,
@@ -53,6 +54,28 @@ describe('the language of the device page', () => {
     ['', undefined, 'en'],
   ] as const)('%s with %j is %s', (search, languages, expected) => {
     expect(pickLanguage(search, languages)).toBe(expected);
+  });
+});
+
+describe('the theme of the device page', () => {
+  it.each([
+    ['?theme=dark', undefined, false, 'dark'],
+    ['?theme=light', undefined, true, 'light'],
+    ['?theme=dark', 'light', false, 'dark'],
+    ['?lang=de&theme=light', 'dark', true, 'light'],
+    ['?theme=dark&lang=de', undefined, false, 'dark'],
+    ['', 'dark', false, 'dark'],
+    ['', 'light', true, 'light'],
+    ['', undefined, true, 'dark'],
+    ['', undefined, false, 'light'],
+    ['', null, true, 'dark'],
+    ['?theme=auto', 'dark', false, 'dark'],
+    ['?theme=', undefined, true, 'dark'],
+    ['?theme=DARK', undefined, false, 'light'],
+    ['?theme=dark&theme=light', undefined, false, 'dark'],
+    ['', 'sepia', true, 'dark'],
+  ] as const)('%s with data-orca-theme %j and dark system %j is %s', (search, orca, dark, expected) => {
+    expect(pickTheme(search, orca, dark)).toBe(expected);
   });
 });
 

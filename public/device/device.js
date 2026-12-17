@@ -20,6 +20,7 @@ import {
   formatTemperature,
   parseLiveMessage,
   pickLanguage,
+  pickTheme,
   reconnectDelay,
   SILENCE_MS,
   slotLabel,
@@ -28,9 +29,22 @@ import {
 import { VideoRTC } from './video-rtc.js';
 
 const POLL_MS = 5_000;
+
+// The theme first, so that the page does not show the wrong one longer than it must: `?theme=` of the URL, then
+// OrcaSlicer's `data-orca-theme` on <html> if it ever sets one (also when it does so later), then the system. The
+// stylesheet keys on `data-theme`; an attribute is allowed by the CSP, an inline style or script is not.
+const root = document.documentElement;
+const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  root.dataset.theme = pickTheme(location.search, root.dataset.orcaTheme, systemDark.matches);
+}
+applyTheme();
+systemDark.addEventListener('change', applyTheme);
+new MutationObserver(applyTheme).observe(root, { attributes: true, attributeFilter: ['data-orca-theme'] });
+
 const lang = pickLanguage(location.search, navigator.languages);
 const t = TEXTS[lang];
-document.documentElement.lang = lang;
+root.lang = lang;
 document.title = `bonzai · ${t.title}`;
 for (const element of document.querySelectorAll('[data-t]')) element.textContent = t[element.dataset.t];
 
@@ -159,6 +173,7 @@ function render(snapshot) {
   $('job-name').textContent = job?.name ?? '';
   const bar = $('progress-bar');
   bar.hidden = !job || typeof job.progress_percent !== 'number';
+  bar.className = `bar ${STATE_TONES[state]}`;
   if (!bar.hidden) bar.firstElementChild.style.setProperty('--p', `${job.progress_percent}%`);
 
   const temps = snapshot.temperatures ?? {};
@@ -215,11 +230,17 @@ function renderAms(units) {
     section.className = 'unit';
     const head = document.createElement('p');
     head.className = 'unit-head';
-    const facts = [`ams ${unit.id + 1}`];
+    const facts = [];
     if (typeof unit.humidity_percent === 'number')
       facts.push(t.humidity(formatPercent(unit.humidity_percent, lang)));
     if (typeof unit.temperature === 'number') facts.push(`${Math.round(unit.temperature)} °C`);
-    head.textContent = facts.join(' · ');
+    head.append(`${t.ams} ${unit.id + 1}`);
+    if (facts.length > 0) {
+      const figures = document.createElement('span');
+      figures.className = 'fig';
+      figures.textContent = facts.join(' · ');
+      head.append(' · ', figures);
+    }
     const list = document.createElement('ul');
     list.className = 'slots';
     for (const tray of unit.trays ?? []) list.append(slotItem(slotLabel(unit.id, tray.slot), tray));
@@ -240,9 +261,16 @@ function slotItem(label, filament) {
   const text = document.createElement('span');
   text.className = 'slot-text';
   const first = document.createElement('span');
-  first.textContent = [label, present ? (filament.material ?? t.unknownValue) : t.empty]
-    .filter(Boolean)
-    .join(' · ');
+  // The slot's name is a code (mono), the material is what the slot holds.
+  if (label) {
+    const id = document.createElement('span');
+    id.className = 'slot-id';
+    id.textContent = label;
+    first.append(id, ' · ');
+  }
+  const what = document.createElement('strong');
+  what.textContent = present ? (filament.material ?? t.unknownValue) : t.empty;
+  first.append(what);
   text.append(first);
   if (present) {
     const second = document.createElement('span');
