@@ -199,3 +199,52 @@ export const PreflightResultSchema = z
   })
   .meta({ id: 'PreflightResult' });
 export type PreflightResult = z.infer<typeof PreflightResultSchema>;
+
+/**
+ * A job's last release pre-flight as the bridge stores it (`jobs.preflight_result_json`): the result without the
+ * per-filament entries, with the time it ran. The parameters of each blocker and warning stay, so that the text
+ * can be built in the language of every later request.
+ */
+export const StoredPreflightResultSchema = z.object({
+  phase: z.enum(PREFLIGHT_PHASES),
+  status: z.enum(['passed', 'blocked']),
+  checked_at: z.string(),
+  blockers: z.array(PreflightBlockerSchema),
+  warnings: z.array(PreflightWarningSchema),
+  print_mapping: PrintAmsMappingSchema.nullable(),
+});
+export type StoredPreflightResult = z.infer<typeof StoredPreflightResultSchema>;
+
+const messageField = () =>
+  z.string().meta({
+    description:
+      'The text for people, in the language of `Accept-Language`, otherwise in the default language',
+  });
+
+export const JobPreflightBlockerSchema = PreflightBlockerSchema.extend({ message: messageField() }).meta({
+  id: 'JobPreflightBlocker',
+});
+export type JobPreflightBlocker = z.infer<typeof JobPreflightBlockerSchema>;
+
+export const JobPreflightWarningSchema = PreflightWarningSchema.extend({ message: messageField() }).meta({
+  id: 'JobPreflightWarning',
+});
+export type JobPreflightWarning = z.infer<typeof JobPreflightWarningSchema>;
+
+export const JobPreflightResultSchema = z
+  .object({
+    phase: z.enum(PREFLIGHT_PHASES).meta({
+      description: '`release`: only job-scope checks ran; `start`: every check ran',
+    }),
+    status: z.enum(['passed', 'blocked']),
+    checked_at: z
+      .string()
+      .meta({ description: 'When the check ran, ISO 8601 in UTC', example: '2026-12-17T14:03:00Z' }),
+    blockers: z.array(JobPreflightBlockerSchema),
+    warnings: z.array(JobPreflightWarningSchema),
+    print_mapping: PrintAmsMappingSchema.nullable().meta({
+      description: 'The filament mapping the check produced, as `project_file` sends it; `null` when none',
+    }),
+  })
+  .meta({ id: 'JobPreflightResult' });
+export type JobPreflightResult = z.infer<typeof JobPreflightResultSchema>;

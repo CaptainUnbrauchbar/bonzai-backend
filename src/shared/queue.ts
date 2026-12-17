@@ -12,6 +12,7 @@ import {
 import { MOVES } from '../services/queue/service.ts';
 import { PRINT_OUTCOMES } from '../services/queue/store.ts';
 import { PlateTypeSchema } from './plate.ts';
+import { JobPreflightResultSchema } from './preflight.ts';
 import { ParsedFilamentSchema, ParsedObjectSchema } from './threemf.ts';
 
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-17T14:03:00Z' });
@@ -81,6 +82,13 @@ export const JobSchema = z
       .meta({ description: '1-based position among queued jobs without gaps; `null` when not `QUEUED`' }),
     on_hold: z.boolean().meta({ description: 'Every new job starts on hold until a person releases it' }),
     preflight: z.enum(PREFLIGHT_STATES),
+    preflight_result: JobPreflightResultSchema.nullable().meta({
+      description:
+        'The last release pre-flight of the job in full: blockers and warnings with their texts in the language ' +
+        'of the request, the filament mapping and when it ran. `null` until a pre-flight ran (and for jobs ' +
+        'stored before the bridge kept it). Runs at the slicer upload, `POST /api/jobs/{id}/preflight` and ' +
+        '`POST /api/jobs/{id}/release`',
+    }),
     cancel_requested: z.boolean().meta({
       description:
         'True after a person asked to cancel an active print that is still stopping on the printer',

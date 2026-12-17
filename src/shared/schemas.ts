@@ -26,7 +26,11 @@ export const ErrorResponseSchema = z
       details: z
         .array(z.object({ path: z.string(), message: z.string() }))
         .optional()
-        .meta({ description: 'Only with `validation_error`: the fields concerned' }),
+        .meta({
+          description:
+            'With `validation_error`: the fields concerned. With a 409 `conflict` of a pre-flight (a release or ' +
+            'a start it blocks): one entry per blocker, `path` `preflight.<code>`',
+        }),
     }),
   })
   .meta({ id: 'Error' });

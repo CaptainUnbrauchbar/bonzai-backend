@@ -490,12 +490,12 @@ describe('Queue actions and file cleanup', () => {
     );
     expect(listed.jobs.map((j) => j.id)).toEqual([c.id, a.id, b.id]);
 
-    // Release refused before pre-flight passed → 409
+    // Release runs the pre-flight again: blocked while no plate type is set on the bed → 409
     expect(
       (await app.request(`/api/jobs/${c.id}/release`, { method: 'POST', headers: as('admin') })).status,
     ).toBe(409);
 
-    queue.setPreflight(c.id, 'passed');
+    queue.setPlateType('textured_plate');
     const released = JobSchema.parse(
       await (await app.request(`/api/jobs/${c.id}/release`, { method: 'POST', headers: as('admin') })).json(),
     );

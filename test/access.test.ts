@@ -391,6 +391,7 @@ describe('queue and plate routes', () => {
     expect(doc.paths['/api/jobs/{id}']?.get?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs/{id}/thumbnail']?.get?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs/{id}/cancel']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/jobs/{id}/preflight']?.post?.['x-roles']).toEqual(['admin', 'panel']);
   });
 });
 
