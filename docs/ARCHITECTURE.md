@@ -166,6 +166,13 @@ when they need it. Read the section of the area you change; keep it current in t
 - The bridge also serves a small touch-panel page for the display on the server, shown by Chromium in `cage`
   (kiosk) over loopback: bilingual, without text input (`cage` has no on-screen keyboard), with a token of its own
   that cannot upload files, send G-code or change settings.
+- Kiosk path (role `kiosk`, `deploy/ansible/README.md`): `cage` runs Chromium full screen on tty1 → Chromium loads
+  its page from a loopback proxy (`127.0.0.1:8788`, `proxy.mjs`, its own unit) → the proxy adds the panel token to
+  requests to `/api/*`, forwards WebSocket upgrades without a key (the page gets a ticket first), rewrites `Origin`
+  and `Host` to the bridge's loopback address and talks to the bridge on `127.0.0.1:8787`. **The page never holds
+  the token**: it stays in a root-only file that systemd hands to the proxy as a credential, and the bridge's own
+  rules (`allow(...)`, no upload, G-code or settings for the panel) still apply behind it. Until AP-45 the display
+  shows the device page (`/device`); the panel's own page comes with that work package.
 - Deployment (steps 1.11 and 1.12; details and commands in `deploy/ansible/README.md`): the server is provisioned
   with the Ansible playbook in `deploy/ansible/`, run on the server itself – Windows cannot be an Ansible control
   node – from a checkout brought over as a git bundle, because the server has no GitHub credentials. The bridge and

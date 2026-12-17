@@ -1,0 +1,206 @@
+---
+# Packages and accounts -----------------------------------------------------------------------------------------
+
+- name: Install the kiosk packages
+  ansible.builtin.apt:
+    name: '{{ kiosk_packages }}'
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: '{{ kiosk_apt_cache_valid_time }}'
+
+- name: Create the kiosk account
+  ansible.builtin.user:
+    name: '{{ kiosk_user }}'
+    system: true
+    shell: /usr/sbin/nologin
+    home: '{{ kiosk_home }}'
+    create_home: true
+    groups: '{{ kiosk_groups }}'
+    append: true
+    comment: bonzai kiosk
+  notify: Restart the kiosk
+
+# DDC/CI (the display's brightness) needs /dev/i2c-*; the module is loaded now and at every boot.
+- name: Load the I2C module at boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/i2c-dev.conf
+    content: "{{ kiosk_i2c_module }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Look for the loaded I2C module
+  ansible.builtin.stat:
+    path: /sys/module/{{ kiosk_i2c_module | replace('-', '_') }}
+  register: kiosk_i2c_stat
+
+- name: Load the I2C module now
+  ansible.builtin.command:
+    argv: [modprobe, '{{ kiosk_i2c_module }}']
+  when: not kiosk_i2c_stat.stat.exists
+  changed_when: true
+
+# The panel token ------------------------------------------------------------------------------------------------
+# The bridge's env file (role bridge) holds PANEL_TOKEN; the proxy gets a copy as a systemd credential.
+
+- name: Look for the bridge's env file
+  ansible.builtin.stat:
+    path: '{{ bridge_env_file }}'
+  register: kiosk_env_stat
+
+- name: Read the bridge's env file
+  ansible.builtin.slurp:
+    src: '{{ bridge_env_file }}'
+  register: kiosk_env_raw
+  when: kiosk_env_stat.stat.exists
+  no_log: true
+
+# A value may stand in double quotes, as systemd allows.
+- name: Take the panel token from it
+  ansible.builtin.set_fact:
+    kiosk_panel_token: >-
+      {{ ((kiosk_env_raw.content | b64decode) if kiosk_env_stat.stat.exists else '')
+         | regex_findall('(?m)^PANEL_TOKEN=(.*)$') | first | default('') | trim | regex_replace('^"(.*)"$', '\1') }}
+  no_log: true
+
+- name: Check that the panel token is set
+  ansible.builtin.assert:
+    that: kiosk_panel_token | length > 0
+    fail_msg: >-
+      PANEL_TOKEN is missing in {{ bridge_env_file }}. Apply the bridge role first (--tags bridge): it creates the file
+      with the tokens.
+    quiet: true
+  # On a fresh system the bridge role has not written the file yet while checking.
+  when: not ansible_check_mode
+
+- name: Create the kiosk configuration folder
+  ansible.builtin.file:
+    path: '{{ kiosk_config_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Copy the panel token for the proxy
+  ansible.builtin.copy:
+    dest: '{{ kiosk_token_file }}'
+    content: '{{ kiosk_panel_token }}'
+    owner: root
+    group: root
+    mode: '0600'
+  when: kiosk_panel_token | length > 0
+  no_log: true
+  diff: false
+  notify: Restart the kiosk proxy
+
+# The proxy ------------------------------------------------------------------------------------------------------
+
+- name: Create the kiosk code folder
+  ansible.builtin.file:
+    path: '{{ kiosk_install_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the proxy
+  ansible.builtin.copy:
+    src: proxy.mjs
+    dest: '{{ kiosk_install_dir }}/proxy.mjs'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the kiosk proxy
+
+- name: Install the proxy's systemd unit
+  ansible.builtin.template:
+    src: bonzai-kiosk-proxy.service.j2
+    dest: '/etc/systemd/system/{{ kiosk_proxy_service }}.service'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the kiosk proxy
+
+# The display ----------------------------------------------------------------------------------------------------
+
+- name: Install the PAM service of the kiosk session
+  ansible.builtin.template:
+    src: pam-kiosk.j2
+    dest: '/etc/pam.d/{{ kiosk_pam_service }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the kiosk
+
+- name: Create the folder of Chromium's managed policies
+  ansible.builtin.file:
+    path: /etc/chromium/policies/managed
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the Chromium policies
+  ansible.builtin.template:
+    src: chromium-policy.json.j2
+    dest: /etc/chromium/policies/managed/bonzai-kiosk.json
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the kiosk
+
+- name: Install the session script
+  ansible.builtin.template:
+    src: session.sh.j2
+    dest: '{{ kiosk_install_dir }}/session.sh'
+    owner: root
+    group: root
+    mode: '0755'
+  notify: Restart the kiosk
+
+- name: Install the kiosk's systemd unit
+  ansible.builtin.template:
+    src: bonzai-kiosk.service.j2
+    dest: '/etc/systemd/system/{{ kiosk_service }}.service'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the kiosk
+
+# Boot into the kiosk --------------------------------------------------------------------------------------------
+
+- name: Disable the console login on tty1
+  ansible.builtin.systemd_service:
+    name: getty@tty1.service
+    enabled: false
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Read the default boot target
+  ansible.builtin.command:
+    argv: [systemctl, get-default]
+  register: kiosk_default_target
+  changed_when: false
+  check_mode: false
+
+- name: Boot into the graphical target
+  ansible.builtin.command:
+    argv: [systemctl, set-default, graphical.target]
+  when: kiosk_default_target.stdout != 'graphical.target'
+  changed_when: true
+
+- name: Enable and start the proxy
+  ansible.builtin.systemd_service:
+    name: '{{ kiosk_proxy_service }}'
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Enable and start the kiosk
+  ansible.builtin.systemd_service:
+    name: '{{ kiosk_service }}'
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: '{{ ansible_check_mode }}'

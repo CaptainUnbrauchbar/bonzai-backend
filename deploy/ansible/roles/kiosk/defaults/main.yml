@@ -1,0 +1,59 @@
+---
+# The touch display on the server: cage (a Wayland kiosk compositor) runs Chromium full screen on tty1, and
+# Chromium shows the bridge's pages through a small loopback proxy that adds the panel token. Until AP-45 the
+# page is the device page.
+
+# Packages, installed without their recommendations (a desktop would come with them).
+# ddcutil sets the display's brightness over DDC/CI, evtest and wlr-randr are for looking at touch and output.
+kiosk_packages:
+  - cage
+  - chromium
+  - ddcutil
+  - evtest
+  - wlr-randr
+  - fonts-dejavu-core
+
+# Seconds an apt cache refresh stays valid (same meaning as base_apt_cache_valid_time).
+kiosk_apt_cache_valid_time: 3600
+
+# System account Chromium runs as. No login, no password. video and render: the graphics device; input: the touch
+# screen's event device.
+kiosk_user: kiosk
+kiosk_home: /var/lib/kiosk
+kiosk_groups: [video, render, input]
+
+# Scale of the display's output (wlr-randr --scale), set by session.sh. 1.5 on the 8 inch 1280x800 panel gives
+# about 853 x 533 CSS pixels ("like a tablet"). A new value: change it here, run the playbook with --tags kiosk.
+# Do not use Chromium's --force-device-scale-factor instead: under cage the page then fills a quarter of the
+# screen (tried on 2026-12-17).
+kiosk_scale: 1.5
+
+# The page Chromium opens. It goes through the proxy below, never to the bridge directly. lang is de or en,
+# theme dark or light.
+kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/device?lang=de&theme=dark'
+
+# The proxy between Chromium and the bridge. Loopback only. The bridge's own address is bridge_host and
+# bridge_port from group_vars/all.yml.
+kiosk_proxy_host: 127.0.0.1
+kiosk_proxy_port: 8788
+
+# Code and configuration of the kiosk. panel-token holds the bridge's PANEL_TOKEN (root only, copied from the
+# bridge's env file at every run); systemd hands it to the proxy as a credential, so Chromium never sees it.
+kiosk_install_dir: /opt/bonzai-kiosk
+kiosk_config_dir: /etc/bonzai-kiosk
+kiosk_token_file: '{{ kiosk_config_dir }}/panel-token'
+
+# Names of the two systemd units (without .service) and of the PAM service the kiosk session logs in with.
+kiosk_service: bonzai-kiosk
+kiosk_proxy_service: bonzai-kiosk-proxy
+kiosk_pam_service: bonzai-kiosk
+
+# Chromium policies (managed, /etc/chromium/policies/managed/): without them Chromium offers to translate the
+# German page, and to save passwords and addresses.
+kiosk_chromium_policies:
+  TranslateEnabled: false
+  PasswordManagerEnabled: false
+  AutofillAddressEnabled: false
+
+# Kernel module for DDC/CI over the display cable; loaded at boot so that ddcutil works.
+kiosk_i2c_module: i2c-dev
