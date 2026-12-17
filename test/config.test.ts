@@ -40,6 +40,7 @@ describe('loadConfig', () => {
         slicer: TOKENS.SLICER_TOKEN,
       },
       appOrigins: [],
+      camera: { url: 'http://127.0.0.1:1984', stream: 'printer' },
       logLevel: 'info',
     });
   });
@@ -177,6 +178,55 @@ describe('loadConfig: origins of the app', () => {
       expect(problemsOf({ ...PRINTER, APP_ORIGINS: value })).toEqual([
         'APP_ORIGINS: must be a comma-separated list of origins such as https://app.example or ' +
           'http://localhost:5174, without a path',
+      ]);
+    },
+  );
+});
+
+describe('loadConfig: camera', () => {
+  const mock = { ...TOKENS, MOCK_HARDWARE: 'true' };
+
+  it('relays go2rtc on its server address with real hardware, and none with mock hardware, unless told', () => {
+    expect(loadConfig(PRINTER).camera).toEqual({ url: 'http://127.0.0.1:1984', stream: 'printer' });
+    expect(loadConfig(mock).camera).toBeNull();
+    expect(loadConfig({ ...mock, GO2RTC_URL: 'http://localhost:1984' }).camera).toEqual({
+      url: 'http://localhost:1984',
+      stream: 'printer',
+    });
+  });
+
+  it('switches the camera off with GO2RTC_URL=off, also with real hardware', () => {
+    expect(loadConfig({ ...PRINTER, GO2RTC_URL: 'off' }).camera).toBeNull();
+    expect(loadConfig({ ...mock, GO2RTC_URL: 'off', GO2RTC_STREAM: 'cam' }).camera).toBeNull();
+  });
+
+  it('takes an empty GO2RTC_URL as not set, like every variable', () => {
+    expect(loadConfig({ ...PRINTER, GO2RTC_URL: '' }).camera).toMatchObject({ url: 'http://127.0.0.1:1984' });
+  });
+
+  it('reads the address and the stream name', () => {
+    expect(
+      loadConfig({ ...PRINTER, GO2RTC_URL: 'https://Camera.example:8443/', GO2RTC_STREAM: 'printer_2' })
+        .camera,
+    ).toEqual({ url: 'https://camera.example:8443', stream: 'printer_2' });
+  });
+
+  it.each([
+    '127.0.0.1:1984',
+    'ws://127.0.0.1:1984',
+    'http://127.0.0.1:1984/api',
+    'http://127.0.0.1:1984/?src=x',
+  ])('rejects GO2RTC_URL=%s', (value) => {
+    expect(problemsOf({ ...PRINTER, GO2RTC_URL: value })).toEqual([
+      "GO2RTC_URL: must be off or the address of go2rtc's API such as http://127.0.0.1:1984, without a path",
+    ]);
+  });
+
+  it.each(['rtsp://camera.example/stream', 'two words', 'a/b', 'printer&dst=x'])(
+    'rejects GO2RTC_STREAM=%s: go2rtc would take a URL as a new source',
+    (value) => {
+      expect(problemsOf({ ...PRINTER, GO2RTC_STREAM: value })).toEqual([
+        'GO2RTC_STREAM: must consist of letters, digits, - and _ only',
       ]);
     },
   );

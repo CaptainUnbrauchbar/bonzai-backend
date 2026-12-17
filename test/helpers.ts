@@ -27,6 +27,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     defaultLanguage: 'en',
     tokens: TEST_TOKENS,
     appOrigins: [APP_ORIGIN],
+    camera: null,
     logLevel: 'info',
     ...overrides,
   };
@@ -51,10 +52,16 @@ export function testApp(
   overrides: Partial<Config> = {},
   log: Logger = silentLogger,
   printer: AppDeps['printer'] = testPrinter(),
-  extra: { live?: PrinterLive; tickets?: AppDeps['tickets'] } = {},
+  extra: { live?: PrinterLive; tickets?: AppDeps['tickets']; camera?: AppDeps['camera'] } = {},
 ) {
   const live = extra.live ?? createPrinterLive({ printer, log });
-  return createApp(testConfig(overrides), { log, printer, live, tickets: extra.tickets });
+  return createApp(testConfig(overrides), {
+    log,
+    printer,
+    live,
+    tickets: extra.tickets,
+    camera: extra.camera,
+  });
 }
 
 /** A logger that keeps its lines, parsed, for tests that look at the log. */
