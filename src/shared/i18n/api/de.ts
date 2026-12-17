@@ -7,6 +7,7 @@ export const de = {
     unknownPath: (method: string, path: string) => `${method} ${path} gibt es nicht.`,
     invalidInput: (details: string) => `Ungültige Eingabe: ${details}`,
     invalidJson: 'Der Inhalt der Anfrage ist kein gültiges JSON.',
+    bodyTooLarge: 'Der Inhalt der Anfrage ist zu groß.',
     unsupportedContentType: 'Die Anfrage braucht den Header Content-Type: application/json.',
     requestFailed: 'Die Anfrage ist fehlgeschlagen.',
     internal: 'In der Bridge ist etwas schiefgegangen. Details stehen in ihrem Log.',

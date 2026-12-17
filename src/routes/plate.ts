@@ -4,12 +4,19 @@
 //   PUT  /api/plate/type     set which plate lies on the bed without touching plate state (admin, panel)
 
 import { createRoute } from '@hono/zod-openapi';
+import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
-import { AppError, validationError } from '../lib/errors.ts';
+import { AppError, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent, zodToAppError } from '../lib/openapi.ts';
 import { serializePlate } from '../services/queue/serialize.ts';
 import type { QueueService } from '../services/queue/service.ts';
 import { ConfirmPlateRequestSchema, PlateStatusSchema, SetPlateTypeRequestSchema } from '../shared/queue.ts';
+import { ErrorResponseSchema } from '../shared/schemas.ts';
+
+/** The confirmation carries at most `{ "outcome": "good" }`: its body is read whole, so it is kept small. */
+const CONFIRM_MAX_BODY_BYTES = 1024;
+
+const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
 export type PlateRouteDeps = {
   queue: QueueService;
@@ -17,6 +24,13 @@ export type PlateRouteDeps = {
 
 export function plateRoutes({ queue }: PlateRouteDeps) {
   const app = createRouter();
+  const confirmer = allow('admin', 'panel');
+  const confirmLimit = bodyLimit({
+    maxSize: CONFIRM_MAX_BODY_BYTES,
+    onError: () => {
+      throw payloadTooLarge((m) => m.errors.bodyTooLarge);
+    },
+  });
 
   app.openapi(
     createRoute({
@@ -37,7 +51,8 @@ export function plateRoutes({ queue }: PlateRouteDeps) {
     createRoute({
       method: 'post',
       path: '/api/plate/confirm',
-      ...allow('admin', 'panel'),
+      ...confirmer,
+      middleware: [confirmer.middleware, confirmLimit] as const,
       tags: ['Plate'],
       summary: 'Confirm the plate is clear',
       description:
@@ -54,6 +69,11 @@ export function plateRoutes({ queue }: PlateRouteDeps) {
         200: jsonContent(PlateStatusSchema, 'Plate confirmed clear'),
         400: errorResponses[400],
         409: errorResponses[409],
+        413: { description: 'The body is larger than 1 KiB (`payload_too_large`)', content: errorContent },
+        415: {
+          description: 'A body that is not `application/json` (`validation_error`)',
+          content: errorContent,
+        },
       },
     }),
     async (c) => {

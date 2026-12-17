@@ -194,6 +194,37 @@ describe('Plate API (/api/plate)', () => {
     expect(brokenJson.status).toBe(400);
   });
 
+  it('refuses a confirmation body over 1 KiB, also a chunked one, and documents 413 and 415', async () => {
+    queue.printerObserved({ at: 1000, connected: true, gcodeState: 'IDLE', printRef: null });
+    const big = JSON.stringify({ outcome: 'good', padding: 'x'.repeat(2048) });
+
+    const sized = await app.request('/api/plate/confirm', {
+      method: 'POST',
+      headers: as('panel', { 'Content-Type': 'application/json', 'Accept-Language': 'de' }),
+      body: big,
+    });
+    expect(sized.status).toBe(413);
+    expect(await sized.json()).toEqual({
+      error: { code: 'payload_too_large', message: 'Der Inhalt der Anfrage ist zu groß.' },
+    });
+
+    const chunked = await app.request('/api/plate/confirm', {
+      method: 'POST',
+      headers: as('panel', { 'Content-Type': 'application/json' }),
+      body: new Blob([big]).stream(),
+      duplex: 'half',
+    } as RequestInit);
+    expect(chunked.status).toBe(413);
+    expect(queue.plate().state).toBe('unknown');
+
+    const doc = (await (await app.request('/api/openapi.json', { headers: as('admin') })).json()) as {
+      paths: Record<string, Record<string, { responses: Record<string, unknown> }>>;
+    };
+    expect(Object.keys(doc.paths['/api/plate/confirm']?.post?.responses ?? {})).toEqual(
+      expect.arrayContaining(['200', '400', '409', '413', '415']),
+    );
+  });
+
   it('records the print outcome when confirming the plate after a finished job', async () => {
     const upload = await app.request('/api/jobs', {
       method: 'POST',

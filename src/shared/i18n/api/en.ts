@@ -6,6 +6,7 @@ export const en = {
     unknownPath: (method: string, path: string) => `There is no ${method} ${path}.`,
     invalidInput: (details: string) => `Invalid input: ${details}`,
     invalidJson: 'The request body is not valid JSON.',
+    bodyTooLarge: 'The request body is too large.',
     unsupportedContentType: 'The request needs the header Content-Type: application/json.',
     requestFailed: 'The request failed.',
     internal: 'Something went wrong in the bridge. Its log has the details.',
