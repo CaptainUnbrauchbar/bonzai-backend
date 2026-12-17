@@ -565,6 +565,56 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
   });
 });
 
+describe('createFtpsUploader with calls at the same time', () => {
+  it('runs uploads, cleanups and removals one after another, in call order', async () => {
+    const server = await startFakeFtpsServer();
+    try {
+      const uploader = createFtpsUploader({
+        printer: { host: '127.0.0.1', accessCode: FTPS_TEST_ACCESS_CODE },
+        port: server.port,
+        log: silentLogger,
+      });
+      const results = await Promise.allSettled([
+        uploader.upload({
+          localPath: sampleFile,
+          remoteName: 'bonzai-31-a.gcode.3mf',
+          stick: STICK,
+          printer: IDLE,
+        }),
+        uploader.upload({
+          localPath: join(workDir, 'missing.gcode.3mf'),
+          remoteName: 'bonzai-30-missing.gcode.3mf',
+          stick: STICK,
+          printer: IDLE,
+        }),
+        uploader.upload({
+          localPath: sampleFile,
+          remoteName: 'bonzai-32-b.gcode.3mf',
+          stick: STICK,
+          printer: IDLE,
+        }),
+        uploader.cleanupOldFiles({ printer: IDLE, keepFiles: 1 }),
+        uploader.remove('bonzai-32-b.gcode.3mf', IDLE),
+      ]);
+
+      expect(results.map((r) => r.status)).toEqual([
+        'fulfilled',
+        'rejected',
+        'fulfilled',
+        'fulfilled',
+        'fulfilled',
+      ]);
+      // A failed call does not stop the queue; never two connections at once.
+      expect(server.maxConcurrentControl).toBe(1);
+      // In call order: the cleanup saw both uploads (deleting a, keeping b), the removal came last.
+      expect(results[3]).toMatchObject({ value: { deleted: ['bonzai-31-a.gcode.3mf'] } });
+      expect(server.files.size).toBe(0);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe('createFtpsUploader after a failed upload', () => {
   it('deletes the partial file on a fresh connection when the control connection died too', async () => {
     const server = await startFakeFtpsServer();

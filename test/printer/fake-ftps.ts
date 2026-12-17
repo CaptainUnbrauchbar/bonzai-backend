@@ -39,6 +39,8 @@ export type FakeFtpsServer = {
   controlServerNames: (string | false | null)[];
   dataServerNames: (string | false | null)[];
   dataSessionReused: boolean[];
+  /** The most control connections open at the same time since the start. */
+  readonly maxConcurrentControl: number;
   setFault(fault: FakeFtpsFault): void;
   close(): Promise<void>;
 };
@@ -74,12 +76,19 @@ export async function startFakeFtpsServer(
   const activeSockets = new Set<TLSSocket>();
   const dataServers = new Set<Server>();
   let fault: FakeFtpsFault = null;
+  let openControl = 0;
+  let maxConcurrentControl = 0;
 
   const server = createServer(
     { key, cert, ticketKeys, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' },
     (ctrl) => {
       activeSockets.add(ctrl);
       controlServerNames.push(ctrl.servername);
+      openControl += 1;
+      maxConcurrentControl = Math.max(maxConcurrentControl, openControl);
+      ctrl.once('close', () => {
+        openControl -= 1;
+      });
 
       let user = '';
       let authed = false;
@@ -328,6 +337,9 @@ export async function startFakeFtpsServer(
     controlServerNames,
     dataServerNames,
     dataSessionReused,
+    get maxConcurrentControl() {
+      return maxConcurrentControl;
+    },
     setFault: (next) => {
       fault = next;
     },
