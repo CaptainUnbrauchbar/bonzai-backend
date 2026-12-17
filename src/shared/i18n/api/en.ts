@@ -90,6 +90,20 @@ export const en = {
     timeoutSpeed: 'The printer did not confirm the new speed level in time.',
     timeoutLight: 'The printer did not confirm switching the chamber light in time.',
   },
+  ftps: {
+    invalidRemoteName: 'The remote file name must be a plain name in the root of the USB stick.',
+    localFileMissing: 'The local file to upload could not be read.',
+    noStick: 'No USB stick is inserted in the printer.',
+    noStickOrPathRefused:
+      'The printer refused writing to the USB stick (FTP 553). Check that a USB stick is inserted.',
+    stickFull: 'Not enough free space on the printer USB stick.',
+    authFailed: 'The printer refused the FTPS login. Check the access code and LAN-only mode.',
+    connectionLost: 'The FTPS connection to the printer failed or dropped during the upload.',
+    sizeMismatch: 'The file size on the printer did not match the uploaded file. Try again.',
+    uploadFailed: 'Uploading the file to the printer failed.',
+    fileInUse: 'The printer is using this file on the USB stick, so it is neither deleted nor overwritten.',
+    notBridgeFile: 'Only files the bridge uploaded can be deleted from the USB stick.',
+  },
   preflight: {
     blockers: {
       printer_unreachable: 'The bridge has no connection to the printer.',
