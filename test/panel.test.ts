@@ -142,6 +142,7 @@ describe('the touch-panel page (/panel, AP-45)', () => {
     );
     expect(defaults).toContain('kiosk_idle_dim_seconds: 30');
     expect(defaults).toContain('kiosk_idle_off_seconds: 60');
+    expect(defaults).toContain('kiosk_brightness_standby: 10');
     expect(defaults).toContain('kiosk_off_mode: wlr-randr');
   });
 });

@@ -11,6 +11,8 @@ Environment=KIOSK_PROXY_HOST={{ kiosk_proxy_host }}
 Environment=KIOSK_PROXY_PORT={{ kiosk_proxy_port }}
 Environment=BRIDGE_HOST={{ bridge_host }}
 Environment=BRIDGE_PORT={{ bridge_port }}
+Environment=KIOSK_STATE_FILE={{ kiosk_idle_state_file }}
+Environment=KIOSK_STANDBY_IMAGE={{ kiosk_standby_image_dest }}
 DynamicUser=yes
 Restart=always
 RestartSec=2

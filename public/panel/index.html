@@ -342,7 +342,8 @@
       </div>
     </div>
 
-    <!-- Pure-black wake shield shown after idle off-timeout; absorbs the wake tap so nothing clicks underneath -->
+    <!-- Standby lockscreen / wake shield: shows the standby image when the printer is on (dimmed to ~10 %) and
+         absorbs the wake tap so nothing clicks underneath -->
     <div
       class="wake-shield"
       id="wake-shield"
@@ -350,6 +351,8 @@
       tabindex="-1"
       aria-label="Screen off. Tap to wake."
       hidden
-    ></div>
+    >
+      <img class="standby-img" id="standby-img" alt="" decoding="async" hidden />
+    </div>
   </body>
 </html>

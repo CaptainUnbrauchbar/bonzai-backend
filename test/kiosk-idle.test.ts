@@ -214,6 +214,69 @@ describe('kiosk display-idle two-stage controller (30 s dim, +60 s off, touch wa
     }
   });
 
+  it('enters standby instead of off while the printer is reachable, and switches immediately on printer power changes', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const notified: string[] = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        initialPrinterReachable: true,
+        applyState: async (target: string, prev: string | null) => {
+          applied.push({ target, prev });
+        },
+        onStateChange: (state: string) => notified.push(state),
+      });
+
+      await controller.start();
+      expect(controller.printerReachable).toBe(true);
+      expect(notified).toEqual(['active']);
+
+      // 30 s -> dimmed, +60 s -> standby (not off) while printer is on.
+      vi.advanceTimersByTime(30_000);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+
+      vi.advanceTimersByTime(60_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      expect(applied.at(-1)).toEqual({ target: 'standby', prev: 'dimmed' });
+
+      // Printer turns off while in standby -> display switches immediately to off.
+      controller.setPrinterReachable(false);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      expect(applied.at(-1)).toEqual({ target: 'off', prev: 'standby' });
+
+      // Printer turns back on while off -> display switches immediately to standby.
+      controller.setPrinterReachable(true);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      expect(applied.at(-1)).toEqual({ target: 'standby', prev: 'off' });
+
+      // Touch while in standby wakes straight back to active.
+      controller.activity();
+      await controller.flush();
+      expect(controller.state).toBe('active');
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'standby' });
+
+      // Turning printer off while active does not turn off the display early, only affects stage 2.
+      controller.setPrinterReachable(false);
+      expect(controller.state).toBe('active');
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+
+      expect(notified).toEqual(['active', 'dimmed', 'standby', 'off', 'standby', 'active', 'dimmed', 'off']);
+
+      await controller.stop();
+      expect(notified.at(-1)).toBe('active');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('restores active brightness on stop() if stopped while dimmed or off', async () => {
     vi.useFakeTimers();
     try {

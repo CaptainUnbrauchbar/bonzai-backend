@@ -9,10 +9,13 @@
 //     plate clearance gate when needed, full list of queued jobs with thumbnails, badges, filament chips, blockers
 //     and per-job pre-flight re-check).
 //
-// Display idle wake-shield:
-//   - Complements `bonzai-kiosk-idle.service` (which dims via DDC/CI after 30 s and blanks after +60 s): once the
-//     off-timeout (default 90 s, configurable via ?dim=&off=) elapses without pointer input, a pure-black wake
-//     shield covers the viewport and absorbs the wake-up tap so touching a dark screen never clicks a button.
+// Display idle standby & low-power sleep:
+//   - Follows `bonzai-kiosk-idle.service` via SSE (`GET /kiosk/events` on the kiosk loopback proxy):
+//       * `standby` (printer reachable, idle past dim+off): shows the full-screen standby image (`/kiosk/standby`,
+//         fallback black) while dimmed to ~10 %, pauses UI rendering and queue polling, and absorbs the wake tap.
+//       * `off` (printer unreachable, idle past dim+off): hides the panel UI and standby overlay and pauses polling
+//         so Chromium uses minimal CPU/GPU while HDMI is disabled.
+//     When opened directly without the kiosk proxy, falls back to the client-side timer (`?dim=&off=`).
 
 import {
   actualPrintDurationSeconds,
@@ -170,26 +173,103 @@ let confirmOutcome = 'good';
 let inspectedSlot = null;
 let inspectedJobId = null;
 
-// --- client wake shield (pairs with bonzai-kiosk-idle.service) ------------------------------------------------
+// --- standby lockscreen & low-power sleep (synced with bonzai-kiosk-idle via proxy SSE) -----------------------
 
 let offTimer = 0;
 let wakeReleaseTimer = 0;
 let shieldActive = false;
+let kioskIdleManaged = false;
+const isSleeping = () => document.body.classList.contains('is-sleeping');
+
+// Preload optional standby image from the kiosk proxy (404 when not installed -> image stays hidden cleanly).
+const standbyImg = $('standby-img');
+standbyImg.addEventListener('load', () => {
+  standbyImg.hidden = false;
+});
+standbyImg.addEventListener('error', () => {
+  standbyImg.hidden = true;
+});
+standbyImg.src = '/kiosk/standby';
+
+function wakeUiFromSleep() {
+  const wasSleeping = isSleeping();
+  if (!wasSleeping) return;
+  document.body.classList.remove('is-sleeping');
+  renderAll();
+  void refreshQueue();
+}
+
+function applyKioskPowerState(nextState) {
+  if (nextState !== 'active' && nextState !== 'dimmed' && nextState !== 'standby' && nextState !== 'off') {
+    return;
+  }
+  kioskIdleManaged = true;
+  clearTimeout(offTimer);
+  const shield = $('wake-shield');
+
+  if (nextState === 'standby') {
+    clearTimeout(wakeReleaseTimer);
+    shieldActive = true;
+    shield.classList.remove('is-waking');
+    shield.hidden = false;
+    document.body.classList.add('is-sleeping');
+    return;
+  }
+
+  if (nextState === 'off') {
+    clearTimeout(wakeReleaseTimer);
+    shieldActive = false;
+    shield.classList.remove('is-waking');
+    shield.hidden = true;
+    document.body.classList.add('is-sleeping');
+    return;
+  }
+
+  // `active` or `dimmed`: restore the live UI immediately, but keep `.is-waking` running if a standby tap is
+  // currently absorbing its synthetic click for WAKE_ABSORB_MS.
+  if (shieldActive && !shield.classList.contains('is-waking')) {
+    clearTimeout(wakeReleaseTimer);
+    shieldActive = false;
+    shield.hidden = true;
+  }
+  wakeUiFromSleep();
+}
+
+function connectKioskEvents() {
+  if (typeof EventSource !== 'function') return;
+  const source = new EventSource('/kiosk/events');
+  source.onmessage = (event) => {
+    try {
+      const payload = JSON.parse(event.data);
+      applyKioskPowerState(payload?.state);
+    } catch {
+      // Ignore malformed events.
+    }
+  };
+  source.onerror = () => {
+    // Non-SSE response (e.g. 404 when opened directly on the bridge without the kiosk proxy): stop cleanly and
+    // keep the client-side fallback timer active.
+    if (source.readyState === EventSource.CLOSED) source.close();
+  };
+}
 
 function scheduleWakeShield() {
   clearTimeout(offTimer);
+  if (kioskIdleManaged) return;
   const totalOffSeconds = idleConfig.offSeconds > 0 ? idleConfig.dimSeconds + idleConfig.offSeconds : 0;
   if (totalOffSeconds <= 0) return;
   offTimer = setTimeout(() => {
+    if (kioskIdleManaged) return;
     shieldActive = true;
     const shield = $('wake-shield');
     shield.classList.remove('is-waking');
     shield.hidden = false;
+    document.body.classList.add('is-sleeping');
   }, totalOffSeconds * 1000);
 }
 
 function noteTouchActivity() {
-  if (shieldActive) return;
+  if (shieldActive || kioskIdleManaged) return;
   scheduleWakeShield();
 }
 
@@ -200,13 +280,14 @@ function dismissWakeShield(event) {
   if (shield.classList.contains('is-waking')) return;
   // Reveal the UI immediately on touch while keeping pointer absorption active for WAKE_ABSORB_MS so no
   // synthetic click can leak through to a control underneath.
+  wakeUiFromSleep();
   shield.classList.add('is-waking');
   clearTimeout(wakeReleaseTimer);
   wakeReleaseTimer = setTimeout(() => {
     shieldActive = false;
     shield.hidden = true;
     shield.classList.remove('is-waking');
-    scheduleWakeShield();
+    if (!kioskIdleManaged) scheduleWakeShield();
   }, WAKE_ABSORB_MS);
 }
 
@@ -217,6 +298,7 @@ $('wake-shield').addEventListener('click', (event) => {
 });
 document.addEventListener('pointerdown', noteTouchActivity, { passive: true });
 scheduleWakeShield();
+connectKioskEvents();
 
 // --- banners & notices ----------------------------------------------------------------------------------------
 
@@ -1090,6 +1172,7 @@ function closeModals() {
 }
 
 function renderAll() {
+  if (isSleeping()) return;
   const mode = derivePanelMode(latestSnapshot, latestQueue);
   if (confirmModalOpen && mode !== 'plate_clearance') confirmModalOpen = false;
 
@@ -1412,6 +1495,10 @@ function applySnapshot(snapshot) {
     snapshot.plate?.type,
     snapshot.job?.name,
   ].join('|');
+  if (isSleeping()) {
+    lastQueueKey = queueKey;
+    return;
+  }
   if (queueKey !== lastQueueKey) {
     lastQueueKey = queueKey;
     void refreshQueue();
@@ -1503,10 +1590,10 @@ async function connectFeed() {
 
 setInterval(() => {
   if (feed.socket && Date.now() - feed.lastMessage > SILENCE_MS) feedDown();
-}, 5_000);
+}, 15_000);
 
 setInterval(() => {
-  if (!stopped) void refreshQueue();
+  if (!stopped && !isSleeping()) void refreshQueue();
 }, QUEUE_REFRESH_MS);
 
 // --- start ----------------------------------------------------------------------------------------------------

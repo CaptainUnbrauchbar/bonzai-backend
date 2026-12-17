@@ -1406,7 +1406,7 @@ svg.i {
   color: var(--bad);
 }
 
-/* Pure-black wake shield: guarantees pitch black on screen-off and absorbs the wake touch */
+/* Standby lockscreen / wake shield: fills the viewport and absorbs the wake touch */
 .wake-shield {
   position: fixed;
   inset: 0;
@@ -1414,10 +1414,36 @@ svg.i {
   background: #000000;
   opacity: 1;
   cursor: pointer;
+  overflow: hidden;
+  user-select: none;
 }
 
 .wake-shield.is-waking {
   opacity: 0;
+}
+
+.standby-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Low-power sleep (standby or display-off): remove the panel DOM from layout/paint and stop animations */
+body.is-sleeping {
+  background: #000000;
+}
+
+body.is-sleeping .shell,
+body.is-sleeping .modal-backdrop {
+  display: none;
+}
+
+body.is-sleeping .led.live {
+  animation: none;
 }
 
 @keyframes wb-cursor {

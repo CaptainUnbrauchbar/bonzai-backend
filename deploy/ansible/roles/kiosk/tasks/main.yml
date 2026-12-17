@@ -120,6 +120,17 @@
   diff: false
   notify: Restart the kiosk proxy
 
+- name: Install the optional standby lockscreen image
+  ansible.builtin.copy:
+    src: '{{ kiosk_standby_image }}'
+    dest: '{{ kiosk_standby_image_dest }}'
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
+  when: kiosk_standby_image | length > 0
+  notify: Restart the kiosk
+
 # The proxy ------------------------------------------------------------------------------------------------------
 
 - name: Create the kiosk code folder

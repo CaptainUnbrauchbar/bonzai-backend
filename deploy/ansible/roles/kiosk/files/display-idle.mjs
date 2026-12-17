@@ -2,30 +2,33 @@
 //
 //   - Watches the touchscreen's Linux input event devices (`/dev/input/event*`, matched from /proc/bus/input/devices
 //     by device name, never by-id) for touch activity.
+//   - Watches printer reachability over the loopback kiosk proxy's live WebSocket (`/api/printer/live`, with ticket).
 //   - After KIOSK_IDLE_DIM_SECONDS (default 30 s) without touch, dims the backlight to KIOSK_BRIGHTNESS_DIM (default
 //     24, ~30 % of active brightness 80) over DDC/CI (`ddcutil`).
-//   - After another KIOSK_IDLE_OFF_SECONDS (default 60 s, 90 s total) without touch, turns the display off using
-//     KIOSK_OFF_MODE:
-//       * `wlr-randr` (default): dims backlight to 0 (best-effort), disables the Wayland HDMI output via
-//         `wlr-randr --output <name> --off` (DRM DPMS Off) so the panel sees no live HDMI signal, and requests DDC/CI
-//         DPMS standby (`setvcp D6 4`, best-effort). Needed on the Waveshare 8DP-CAPLCD, whose scaler wakes back up
-//         ~1 s after `D6 4` whenever HDMI stays active.
-//       * `ddc-dpms`: lowers backlight to 0 (`setvcp 10 0`) and requests DDC/CI DPMS standby (`setvcp D6 4`); falls
-//         back to brightness 0 if the display firmware rejects VCP 0xD6 (paired with /panel's pure-black wake shield).
-//       * `ddc-zero`: sets backlight to 0 (`setvcp 10 0`).
-//   - Any touch input wakes the display back to KIOSK_BRIGHTNESS_ACTIVE immediately.
+//   - After another KIOSK_IDLE_OFF_SECONDS (default 60 s, 90 s total) without touch:
+//       * While the printer is reachable (on): enters `standby` — dims the backlight to KIOSK_BRIGHTNESS_STANDBY
+//         (default 10, ~10 %) and leaves HDMI active so /panel shows the standby lockscreen image.
+//       * While the printer is unreachable (off): turns the display `off` using KIOSK_OFF_MODE (`wlr-randr` by
+//         default: brightness 0 -> `wlr-randr --off` -> VCP 0xD6 = 4).
+//     If the printer turns off during `standby` or turns on during `off`, the display switches immediately.
+//   - Publishes its current state (`active` | `dimmed` | `standby` | `off`) to KIOSK_STATE_FILE (tmpfs) so the
+//     kiosk proxy can push SSE updates to /panel (standby lockscreen + low-power mode while sleeping).
+//   - Any touch input wakes the display straight back to KIOSK_BRIGHTNESS_ACTIVE.
 //
 // Environment variables (set by bonzai-kiosk-idle.service):
-//   KIOSK_IDLE_DIM_SECONDS   seconds until dim (default 30; 0 disables dim stage)
-//   KIOSK_IDLE_OFF_SECONDS   additional seconds until off (default 60; 0 disables off stage)
-//   KIOSK_BRIGHTNESS_ACTIVE  DDC/CI VCP 0x10 value when awake, 1..100 (default 80)
-//   KIOSK_BRIGHTNESS_DIM     DDC/CI VCP 0x10 value when dimmed, 0..100 (default 24)
-//   KIOSK_OFF_MODE           wlr-randr | ddc-dpms | ddc-zero (default wlr-randr)
-//   KIOSK_IDLE_INPUT_MATCH   substring of the touchscreen name in /proc/bus/input/devices (default Waveshare)
-//   KIOSK_SCALE              Wayland output scale restored in wlr-randr mode (default 1.5)
+//   KIOSK_IDLE_DIM_SECONDS    seconds until dim (default 30; 0 disables dim stage)
+//   KIOSK_IDLE_OFF_SECONDS    additional seconds until standby/off (default 60; 0 disables stage 2)
+//   KIOSK_BRIGHTNESS_ACTIVE   DDC/CI VCP 0x10 value when awake, 1..100 (default 80)
+//   KIOSK_BRIGHTNESS_DIM      DDC/CI VCP 0x10 value when dimmed, 0..100 (default 24)
+//   KIOSK_BRIGHTNESS_STANDBY  DDC/CI VCP 0x10 value in printer-on standby, 0..100 (default 10)
+//   KIOSK_OFF_MODE            wlr-randr | ddc-dpms | ddc-zero (default wlr-randr)
+//   KIOSK_IDLE_INPUT_MATCH    substring of the touchscreen name in /proc/bus/input/devices (default Waveshare)
+//   KIOSK_SCALE               Wayland output scale restored in wlr-randr mode (default 1.5)
+//   KIOSK_PROXY_URL           loopback proxy URL for printer reachability (default http://127.0.0.1:8788; off disables)
+//   KIOSK_STATE_FILE          tmpfs path for JSON state shared with proxy.mjs (default /run/bonzai-kiosk-idle/state.json)
 
 import { execFile, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { createIdleController, findTouchEventDevices, parseDdcBus } from './display-idle-lib.mjs';
 
@@ -46,9 +49,14 @@ const dimSeconds = intEnv('KIOSK_IDLE_DIM_SECONDS', 30, 0, 86400);
 const offSeconds = intEnv('KIOSK_IDLE_OFF_SECONDS', 60, 0, 86400);
 const brightnessActive = intEnv('KIOSK_BRIGHTNESS_ACTIVE', 80, 1, 100);
 const brightnessDim = intEnv('KIOSK_BRIGHTNESS_DIM', 24, 0, 100);
+const brightnessStandby = intEnv('KIOSK_BRIGHTNESS_STANDBY', 10, 0, 100);
 const offMode = (process.env.KIOSK_OFF_MODE ?? 'wlr-randr').trim();
 const inputMatch = (process.env.KIOSK_IDLE_INPUT_MATCH ?? 'Waveshare').trim();
 const kioskScale = (process.env.KIOSK_SCALE ?? '1.5').trim();
+const rawProxyUrl = (process.env.KIOSK_PROXY_URL ?? 'http://127.0.0.1:8788').trim();
+const proxyUrl =
+  rawProxyUrl === '' || rawProxyUrl.toLowerCase() === 'off' ? null : rawProxyUrl.replace(/\/+$/, '');
+const stateFile = (process.env.KIOSK_STATE_FILE ?? '/run/bonzai-kiosk-idle/state.json').trim() || null;
 
 if (!['ddc-dpms', 'ddc-zero', 'wlr-randr'].includes(offMode)) {
   console.error(`kiosk-idle: unknown KIOSK_OFF_MODE "${offMode}" (expected wlr-randr, ddc-dpms or ddc-zero)`);
@@ -58,11 +66,30 @@ if (!['ddc-dpms', 'ddc-zero', 'wlr-randr'].includes(offMode)) {
 const DDC_TIMEOUT_MS = 6_000;
 const RESCAN_MS = 3_000;
 const ACTIVE_THROTTLE_MS = 100;
+const WS_SILENCE_MS = 65_000;
+const WS_WATCHDOG_MS = 20_000;
+const BRIDGE_OFFLINE_GRACE_MS = 15_000;
 
 let cachedBus = null;
 let dpmsSupported = offMode === 'ddc-dpms';
 let dpmsFallbackLogged = false;
 let waylandOutput = null;
+let stateWriteErrorLogged = false;
+
+function writeStateFile(state) {
+  if (!stateFile) return;
+  const tmp = `${stateFile}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify({ state })}\n`, { mode: 0o644 });
+    renameSync(tmp, stateFile);
+    stateWriteErrorLogged = false;
+  } catch (error) {
+    if (!stateWriteErrorLogged) {
+      stateWriteErrorLogged = true;
+      console.error(`kiosk-idle: cannot write ${stateFile} (${error.code ?? 'error'})`);
+    }
+  }
+}
 
 async function detectBus() {
   try {
@@ -143,52 +170,55 @@ async function setWaylandPower(on) {
   }
 }
 
+async function wakeToBrightness(brightness, previous) {
+  let wokeFromOff = false;
+  let brightnessRestored = false;
+  if (offMode === 'wlr-randr' && previous === 'off') {
+    // Set target brightness *before* re-enabling HDMI so the panel wakes straight into that level without a ~0.5 s
+    // dim/bright flash while DDC catches up. Active HDMI sync wakes the Waveshare out of VCP 0xD6 = 4 on its own.
+    try {
+      await setVcp('10', brightness);
+      brightnessRestored = true;
+    } catch {
+      // Fallback below for panels whose I2C bus only responds once HDMI is active again.
+    }
+    await setWaylandPower(true);
+    wokeFromOff = true;
+  } else if (offMode === 'wlr-randr' && previous === null) {
+    try {
+      // Recover if the daemon restarted while the output was disabled; ignore if cage is still starting at boot.
+      await setWaylandPower(true);
+    } catch {
+      // Ignore at boot while cage has not opened its Wayland socket yet.
+    }
+    try {
+      await setVcp('D6', 1);
+    } catch {
+      // Ignore on startup if panel does not accept VCP 0xD6 right away.
+    }
+  } else if (dpmsSupported && (previous === 'off' || previous === null)) {
+    try {
+      await setVcp('D6', 1);
+      wokeFromOff = previous === 'off';
+    } catch {
+      // Ignore on startup if panel does not implement VCP 0xD6; brightness restore still runs below.
+    }
+  }
+  if (!brightnessRestored) {
+    try {
+      await setVcp('10', brightness);
+    } catch (error) {
+      if (!wokeFromOff) throw error;
+      // Some panels need a brief moment after HDMI/DPMS wake before accepting VCP 0x10.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await setVcp('10', brightness);
+    }
+  }
+}
+
 async function applyHardwareState(target, previous) {
   if (target === 'active') {
-    let wokeFromOff = false;
-    let brightnessRestored = false;
-    if (offMode === 'wlr-randr' && previous === 'off') {
-      // Restore brightness *before* re-enabling HDMI so the panel wakes straight into active brightness instead
-      // of flashing dimmed/dark for ~0.5 s while DDC catches up. Active HDMI sync wakes the Waveshare out of
-      // VCP 0xD6 = 4 on its own, so no redundant D6 = 1 round-trip is needed here.
-      try {
-        await setVcp('10', brightnessActive);
-        brightnessRestored = true;
-      } catch {
-        // Fallback below for panels whose I2C bus only responds once HDMI is active again.
-      }
-      await setWaylandPower(true);
-      wokeFromOff = true;
-    } else if (offMode === 'wlr-randr' && previous === null) {
-      try {
-        // Recover if the daemon restarted while the output was disabled; ignore if cage is still starting at boot.
-        await setWaylandPower(true);
-      } catch {
-        // Ignore at boot while cage has not opened its Wayland socket yet.
-      }
-      try {
-        await setVcp('D6', 1);
-      } catch {
-        // Ignore on startup if panel does not accept VCP 0xD6 right away.
-      }
-    } else if (dpmsSupported && (previous === 'off' || previous === null)) {
-      try {
-        await setVcp('D6', 1);
-        wokeFromOff = previous === 'off';
-      } catch {
-        // Ignore on startup if panel does not implement VCP 0xD6; brightness restore still runs below.
-      }
-    }
-    if (!brightnessRestored) {
-      try {
-        await setVcp('10', brightnessActive);
-      } catch (error) {
-        if (!wokeFromOff) throw error;
-        // Some panels need a brief moment after HDMI/DPMS wake before accepting VCP 0x10.
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        await setVcp('10', brightnessActive);
-      }
-    }
+    await wakeToBrightness(brightnessActive, previous);
     console.log(`kiosk-idle: display active (brightness ${brightnessActive})`);
     return;
   }
@@ -196,6 +226,12 @@ async function applyHardwareState(target, previous) {
   if (target === 'dimmed') {
     await setVcp('10', brightnessDim);
     console.log(`kiosk-idle: display dimmed (brightness ${brightnessDim})`);
+    return;
+  }
+
+  if (target === 'standby') {
+    await wakeToBrightness(brightnessStandby, previous);
+    console.log(`kiosk-idle: display standby (brightness ${brightnessStandby})`);
     return;
   }
 
@@ -241,10 +277,146 @@ const controller = createIdleController({
   dimSeconds,
   offSeconds,
   applyState: applyHardwareState,
+  onStateChange: (state) => {
+    writeStateFile(state);
+  },
   onError: (error, target) => {
     console.error(`kiosk-idle: failed to apply state ${target} (${error.code ?? error.message ?? 'error'})`);
   },
 });
+
+// --- printer reachability watcher (over loopback kiosk proxy WebSocket) ---------------------------------------
+// Keeps the display in 10 % standby lockscreen while the printer is reachable and turns the display off once the
+// printer is off/unreachable. Uses the bridge's existing push WebSocket (1 tiny heartbeat / 30 s when idle).
+
+const printerFeed = {
+  socket: null,
+  attempt: 0,
+  lastMessage: 0,
+  retryTimer: null,
+  graceTimer: null,
+  watchdogTimer: null,
+  lastLoggedReachable: null,
+};
+
+function updatePrinterReachable(reachable) {
+  const next = Boolean(reachable);
+  if (printerFeed.lastLoggedReachable !== next) {
+    printerFeed.lastLoggedReachable = next;
+    console.log(`kiosk-idle: printer ${next ? 'reachable (standby mode)' : 'unreachable (off mode)'}`);
+  }
+  controller.setPrinterReachable(next);
+}
+
+function clearOfflineGrace() {
+  if (printerFeed.graceTimer !== null) {
+    clearTimeout(printerFeed.graceTimer);
+    printerFeed.graceTimer = null;
+  }
+}
+
+function armOfflineGrace() {
+  if (printerFeed.graceTimer !== null || shuttingDown) return;
+  // Brief bridge restarts should not bounce the display off; only fall back to unreachable after 15 s.
+  printerFeed.graceTimer = setTimeout(() => {
+    printerFeed.graceTimer = null;
+    if (!shuttingDown) updatePrinterReachable(false);
+  }, BRIDGE_OFFLINE_GRACE_MS);
+  printerFeed.graceTimer.unref();
+}
+
+function schedulePrinterReconnect() {
+  if (!proxyUrl || shuttingDown || printerFeed.retryTimer !== null) return;
+  const delay = Math.min(30_000, 2_000 * 2 ** Math.min(printerFeed.attempt, 4));
+  printerFeed.attempt += 1;
+  printerFeed.retryTimer = setTimeout(() => {
+    printerFeed.retryTimer = null;
+    void connectPrinterFeed();
+  }, delay);
+  printerFeed.retryTimer.unref();
+}
+
+function printerFeedDown() {
+  const socket = printerFeed.socket;
+  printerFeed.socket = null;
+  if (socket) {
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    try {
+      socket.close();
+    } catch {
+      // Ignore close errors on an already closed socket.
+    }
+  }
+  if (shuttingDown) return;
+  armOfflineGrace();
+  schedulePrinterReconnect();
+}
+
+async function connectPrinterFeed() {
+  if (!proxyUrl || shuttingDown || printerFeed.socket) return;
+  let ticket;
+  try {
+    const res = await fetch(`${proxyUrl}/api/printer/live/ticket`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.json();
+    if (typeof body?.ticket !== 'string' || !body.ticket) throw new Error('missing ticket');
+    ticket = body.ticket;
+  } catch {
+    printerFeedDown();
+    return;
+  }
+  if (shuttingDown) return;
+
+  const wsUrl = new URL('/api/printer/live', proxyUrl);
+  wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+  wsUrl.search = new URLSearchParams({ ticket }).toString();
+
+  const socket = new WebSocket(wsUrl);
+  printerFeed.socket = socket;
+  printerFeed.lastMessage = Date.now();
+  socket.onmessage = (event) => {
+    printerFeed.lastMessage = Date.now();
+    printerFeed.attempt = 0;
+    clearOfflineGrace();
+    if (typeof event.data !== 'string') return;
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (message?.type === 'snapshot') {
+      updatePrinterReachable(message.snapshot?.connection?.reachable === true);
+    }
+  };
+  socket.onerror = () => {};
+  socket.onclose = () => printerFeedDown();
+}
+
+function stopPrinterFeed() {
+  clearOfflineGrace();
+  if (printerFeed.retryTimer !== null) {
+    clearTimeout(printerFeed.retryTimer);
+    printerFeed.retryTimer = null;
+  }
+  if (printerFeed.watchdogTimer !== null) {
+    clearInterval(printerFeed.watchdogTimer);
+    printerFeed.watchdogTimer = null;
+  }
+  const socket = printerFeed.socket;
+  printerFeed.socket = null;
+  if (socket) {
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    try {
+      socket.close();
+    } catch {
+      // Ignore close errors during shutdown.
+    }
+  }
+}
 
 // --- touchscreen /dev/input/event* watcher --------------------------------------------------------------------
 // Uses `dd` over a pipe instead of `fs.createReadStream`: a blocking libuv threadpool read() on evdev hangs
@@ -306,14 +478,25 @@ const rescanTimer = setInterval(() => {
 rescanTimer.unref();
 
 console.log(
-  `kiosk-idle: started (dim after ${dimSeconds}s to ${brightnessDim}, off after +${offSeconds}s via ${offMode}, active ${brightnessActive})`,
+  `kiosk-idle: started (dim after ${dimSeconds}s to ${brightnessDim}, standby ${brightnessStandby} / off after +${offSeconds}s via ${offMode}, active ${brightnessActive})`,
 );
 await controller.start();
+
+if (proxyUrl) {
+  void connectPrinterFeed();
+  printerFeed.watchdogTimer = setInterval(() => {
+    if (printerFeed.socket && Date.now() - printerFeed.lastMessage > WS_SILENCE_MS) {
+      printerFeedDown();
+    }
+  }, WS_WATCHDOG_MS);
+  printerFeed.watchdogTimer.unref();
+}
 
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(rescanTimer);
+  stopPrinterFeed();
   for (const reader of openReaders.values()) reader.kill('SIGTERM');
   openReaders.clear();
   try {

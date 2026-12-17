@@ -1,9 +1,11 @@
-export type DisplayPowerState = 'active' | 'dimmed' | 'off';
+export type DisplayPowerState = 'active' | 'dimmed' | 'standby' | 'off';
 
 export interface IdleControllerOptions {
   dimSeconds?: number;
   offSeconds?: number;
+  initialPrinterReachable?: boolean;
   applyState: (target: DisplayPowerState, prev: DisplayPowerState | null) => Promise<void> | void;
+  onStateChange?: (state: DisplayPowerState) => void;
   onError?: (error: unknown, target: DisplayPowerState) => void;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -12,8 +14,10 @@ export interface IdleControllerOptions {
 export interface IdleController {
   readonly state: DisplayPowerState;
   readonly appliedState: DisplayPowerState | null;
+  readonly printerReachable: boolean;
   start(): Promise<void>;
   activity(): void;
+  setPrinterReachable(reachable: boolean): void;
   flush(): Promise<void>;
   stop(): Promise<void>;
 }
