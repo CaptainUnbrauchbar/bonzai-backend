@@ -1,0 +1,43 @@
+---
+- name: Install the SQLite command line and gzip
+  ansible.builtin.apt:
+    name: [sqlite3, gzip]
+    state: present
+
+- name: Create the backup folder
+  ansible.builtin.file:
+    path: '{{ backup_dir }}'
+    state: directory
+    owner: '{{ bridge_user }}'
+    group: '{{ bridge_user }}'
+    mode: '0750'
+
+- name: Install the backup script
+  ansible.builtin.template:
+    src: backup.sh.j2
+    dest: '/usr/local/libexec/{{ backup_unit }}'
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the backup service and timer
+  ansible.builtin.template:
+    src: '{{ item.src }}'
+    dest: '/etc/systemd/system/{{ backup_unit }}.{{ item.suffix }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - { src: backup.service.j2, suffix: service }
+    - { src: backup.timer.j2, suffix: timer }
+  notify: Reload systemd for the backup units
+
+- name: Apply a pending reload of systemd
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the backup timer
+  ansible.builtin.systemd_service:
+    name: '{{ backup_unit }}.timer'
+    enabled: true
+    state: started
+  ignore_errors: '{{ ansible_check_mode }}'

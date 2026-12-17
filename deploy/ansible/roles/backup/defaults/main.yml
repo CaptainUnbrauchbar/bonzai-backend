@@ -1,0 +1,16 @@
+---
+# Nightly copy of the bridge's SQLite database into a local folder, with SQLite's online backup (consistent while
+# the bridge writes). Local only: a copy off the server is not part of this role.
+backup_dir: /var/backups/bonzai-bridge
+
+# How many copies to keep; older ones are deleted after each successful backup. Counted, not by age, so a server
+# that was off for weeks still keeps its last copies.
+backup_keep: 14
+
+# When to run (systemd calendar syntax), with a random delay. Persistent: a run missed while the server was off
+# follows at the next start.
+backup_on_calendar: '*-*-* 03:30:00'
+backup_randomized_delay: 15min
+
+# Name of the systemd service and timer (without suffix).
+backup_unit: bonzai-bridge-backup

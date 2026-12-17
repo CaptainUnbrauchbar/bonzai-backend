@@ -12,3 +12,7 @@
       tags: [node]
     - role: bridge
       tags: [bridge]
+    - role: tailscale_serve
+      tags: [tailscale_serve]
+    - role: backup
+      tags: [backup]
