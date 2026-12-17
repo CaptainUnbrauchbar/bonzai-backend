@@ -27,6 +27,12 @@ export type PrinterStateName = (typeof PRINTER_STATES)[number];
 export const PRINTER_SOURCES = ['printer', 'simulation', 'replay'] as const;
 export type PrinterSourceKind = (typeof PRINTER_SOURCES)[number];
 
+export const SPEED_LEVELS = ['silent', 'standard', 'sport', 'ludicrous'] as const;
+export type SpeedLevel = (typeof SPEED_LEVELS)[number];
+export const SpeedLevelSchema = z.enum(SPEED_LEVELS).meta({
+  description: 'Print speed level: silent (50 %), standard (100 %), sport (124 %) or ludicrous (166 %)',
+});
+
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-16T14:03:00Z' });
 const unknownNote = '`null` when the printer does not say or the bridge cannot read it yet.';
 
@@ -261,6 +267,18 @@ export const PrinterReadingSchema = z.object({
       description:
         'The front door is open. Read from a status bit of the P2S (not a documented field), confirmed at the ' +
         `printer by opening and closing the door. ${unknownNote}`,
+    }),
+  speed_level: SpeedLevelSchema.nullable()
+    .optional()
+    .meta({
+      description: `Active speed level reported by the printer (\`spd_lvl\` 1–4). Added after schema_version 1. ${unknownNote}`,
+    }),
+  chamber_light: z
+    .boolean()
+    .nullable()
+    .optional()
+    .meta({
+      description: `State of the chamber light (\`lights_report\` \`chamber_light\`). Added after schema_version 1. ${unknownNote}`,
     }),
 });
 export type PrinterReading = z.infer<typeof PrinterReadingSchema>;

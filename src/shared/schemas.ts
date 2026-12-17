@@ -9,6 +9,7 @@ export const ErrorCodeSchema = z.enum([
   'forbidden',
   'upgrade_required',
   'unavailable',
+  'timeout',
   'internal',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;

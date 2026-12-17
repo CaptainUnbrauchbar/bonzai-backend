@@ -7,12 +7,20 @@ import type { WebSocket } from 'ws';
 import { allow, isWebSocketHandshake } from '../lib/auth.ts';
 import { unavailable, upgradeRequired } from '../lib/errors.ts';
 import type { Logger } from '../lib/log.ts';
-import { createRouter, jsonContent } from '../lib/openapi.ts';
+import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
 import type { TicketStore } from '../lib/tickets.ts';
 import { CLOSE_TOO_BIG, LIVE_MAX_MESSAGE, messageBytes } from '../lib/websocket.ts';
 import { isoNow } from '../lib/time.ts';
+import type { PrinterControlService } from '../services/printer/control.ts';
 import { LIVE_CLOSE, type LiveSession, type PrinterLive } from '../services/printer/live.ts';
 import type { PrinterService } from '../services/printer/snapshot.ts';
+import {
+  LightControlResultSchema,
+  PrinterControlResultSchema,
+  SetLightBodySchema,
+  SetSpeedBodySchema,
+  SpeedControlResultSchema,
+} from '../shared/control.ts';
 import { LiveTicketSchema, PRINTER_LIVE_PATH, PrinterLiveMessageSchema } from '../shared/live.ts';
 import { PrinterSnapshotSchema } from '../shared/printer.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
@@ -20,13 +28,14 @@ import { ErrorResponseSchema } from '../shared/schemas.ts';
 export type PrinterRouteDeps = {
   printer: PrinterService;
   live: PrinterLive;
+  control: PrinterControlService;
   tickets: TicketStore;
   log: Logger;
 };
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
-export function printerRoutes({ printer, live, tickets, log }: PrinterRouteDeps) {
+export function printerRoutes({ printer, live, control, tickets, log }: PrinterRouteDeps) {
   const app = createRouter();
 
   app.openapi(
@@ -139,6 +148,109 @@ export function printerRoutes({ printer, live, tickets, log }: PrinterRouteDeps)
       // typed answer the route declares does not fit it.
       return upgrade as Promise<never>;
     },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/printer/pause',
+      ...allow('admin', 'panel'),
+      tags: ['Printer'],
+      summary: 'Pause the running print',
+      description:
+        'Sends `pause` to the printer and waits until a status report confirms `paused`. Fails with `timeout` ' +
+        '(504) if the printer does not confirm in time.',
+      responses: {
+        200: jsonContent(PrinterControlResultSchema, 'The printer reported `paused`'),
+        409: errorResponses[409],
+        503: errorResponses[503],
+        504: errorResponses[504],
+      },
+    }),
+    async (c) => c.json(await control.pause(), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/printer/resume',
+      ...allow('admin', 'panel'),
+      tags: ['Printer'],
+      summary: 'Resume the paused print',
+      description:
+        'Sends `resume` to the printer and waits until a status report confirms `printing` (or `preparing`). ' +
+        'Fails with `timeout` (504) if the printer does not confirm in time.',
+      responses: {
+        200: jsonContent(PrinterControlResultSchema, 'The printer reported the resumed print'),
+        409: errorResponses[409],
+        503: errorResponses[503],
+        504: errorResponses[504],
+      },
+    }),
+    async (c) => c.json(await control.resume(), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/printer/stop',
+      ...allow('admin', 'panel'),
+      tags: ['Printer'],
+      summary: 'Stop the active print',
+      description:
+        'Sends `stop` to cancel an active print and waits until a status report confirms `failed` or `idle`. ' +
+        'Fails with `timeout` (504) if the printer does not confirm in time.',
+      responses: {
+        200: jsonContent(PrinterControlResultSchema, 'The printer confirmed the stop'),
+        409: errorResponses[409],
+        503: errorResponses[503],
+        504: errorResponses[504],
+      },
+    }),
+    async (c) => c.json(await control.stop(), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/printer/speed',
+      ...allow('admin'),
+      tags: ['Printer'],
+      summary: 'Set the print speed level',
+      description:
+        'Changes the speed level of the active print (`silent`, `standard`, `sport` or `ludicrous`) and waits ' +
+        'until a status report confirms the new level.',
+      request: { body: jsonBody(SetSpeedBodySchema) },
+      responses: {
+        200: jsonContent(SpeedControlResultSchema, 'The printer reported the new speed level'),
+        400: errorResponses[400],
+        409: errorResponses[409],
+        503: errorResponses[503],
+        504: errorResponses[504],
+      },
+    }),
+    async (c) => c.json(await control.setSpeed(c.req.valid('json').level), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/printer/light',
+      ...allow('admin', 'panel'),
+      tags: ['Printer'],
+      summary: 'Switch the chamber light',
+      description:
+        'Turns the printer chamber light on or off (`ledctrl`) and waits until a status report confirms the new ' +
+        'state.',
+      request: { body: jsonBody(SetLightBodySchema) },
+      responses: {
+        200: jsonContent(LightControlResultSchema, 'The printer reported the new chamber light state'),
+        400: errorResponses[400],
+        503: errorResponses[503],
+        504: errorResponses[504],
+      },
+    }),
+    async (c) => c.json(await control.setLight(c.req.valid('json').on), 200),
   );
 
   return app;

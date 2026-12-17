@@ -14,6 +14,7 @@ import { cameraRoutes } from './routes/camera.ts';
 import { healthRoutes } from './routes/health.ts';
 import { printerRoutes } from './routes/printer.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
+import { createReadOnlyPrinterControl, type PrinterControlService } from './services/printer/control.ts';
 import type { PrinterLive } from './services/printer/live.ts';
 import type { PrinterService } from './services/printer/snapshot.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
@@ -35,6 +36,8 @@ export type AppDeps = {
   printer: PrinterService;
   /** The live feed of the printer snapshot behind the WebSocket; `src/index.ts` closes it at the stop. */
   live: PrinterLive;
+  /** Printer commands (pause, resume, stop, speed, light, start); read-only unless given. */
+  control?: PrinterControlService;
   /** Tickets for WebSockets, in memory; a fresh store unless given (tests pass one with a clock). */
   tickets?: TicketStore;
   /** The camera relay; `null` or not given: the bridge offers no camera. `src/index.ts` closes it at the stop. */
@@ -44,7 +47,14 @@ export type AppDeps = {
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
 export function createApp(
   config: Config,
-  { log, printer, live, tickets = createTicketStore(), camera = null }: AppDeps,
+  {
+    log,
+    printer,
+    live,
+    control = createReadOnlyPrinterControl(log),
+    tickets = createTicketStore(),
+    camera = null,
+  }: AppDeps,
 ) {
   const app = createRouter();
   const messages = (c: Context) => requestMessages(c, config.defaultLanguage);
@@ -58,7 +68,7 @@ export function createApp(
   app.use('/api/*', authenticate(config.tokens, tickets));
 
   app.route('/', healthRoutes(config));
-  app.route('/', printerRoutes({ printer, live, tickets, log }));
+  app.route('/', printerRoutes({ printer, live, control, tickets, log }));
   app.route('/', cameraRoutes({ camera, tickets, log }));
 
   app.openAPIRegistry.registerComponent('securitySchemes', SECURITY_SCHEME, {

@@ -227,3 +227,24 @@ when they need it. Read the section of the area you change; keep it current in t
   `Metadata/plate_N_small.png`), checks the PNG signature and returns `null` when absent (CLI without Xvfb).
   Non-ZIP, unsliced, missing-metadata, corrupt or oversized files throw `AppError` (`validation_error`, 400) with
   texts in both catalogs (`en`, `de`).
+- Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
+  (`project_file`, `pause`, `resume`, `stop`, `print_speed`, `ledctrl`, compact JSON without whitespace per scope
+  section 4 item 2; never importing from `spikes/`). `project_file` sends `param: "Metadata/plate_N.gcode"`,
+  `url: "ftp:///<name>"`, `md5` from `Metadata/plate_N.gcode.md5`, `ams_mapping` + `ams_mapping2` (for the
+  external spool: `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`).
+  `createMqttPrinterConnection` exposes `PrinterCommandTransport.publish(...)` alongside its read loop, and
+  `createPrinterStateStore` exposes `subscribe(...)` delivering both status reports and parsed command replies
+  (`parseCommandReply`, still never merged into `state.report`). The state model and snapshot gain optional
+  `speed_level` (`spd_lvl` 1–4) and `chamber_light` (`lights_report` `chamber_light`) without raising
+  `schema_version`, plus internal `ams_status` / `filament_changing` (`(ams_status >> 8) === 1`).
+  `createPrinterControlService` (`src/services/printer/control.ts`, no Hono) enforces invariant #8 and safety
+  rules: every command subscribes before publishing, fails fast on a matching `result: "FAIL"` reply or
+  disconnect, and resolves ONLY when a post-publish status report confirms the new state — otherwise it throws
+  `timeout` (504) with localised `en`/`de` text. `startPrint` is a service-level operation (no unguarded HTTP
+  bypass route) that refuses to send `project_file` unless the plate is `clear`, the printer is reachable and
+  ready (`idle`/`finished`/`failed`), a USB stick is inserted, and no filament change purge is running.
+  HTTP routes in `src/routes/printer.ts`: `POST /api/printer/pause`, `resume`, `stop`, `light`
+  (`allow('admin', 'panel')`) and `POST /api/printer/speed` (`allow('admin')`). With `MOCK_HARDWARE=true`,
+  simulation uses `createSimulatedPrinterControl` (`src/adapters/printer/control-mock.ts`) with the same safety
+  guards; replay uses `createReadOnlyPrinterControl` (503). Tested against the in-process aedes MQTT broker
+  (`test/printer/commands.test.ts`, `test/printer/control.test.ts`).

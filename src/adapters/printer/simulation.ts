@@ -193,6 +193,8 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
     firmware: { printer: '01.02.00.00' },
     usb_stick: true,
     door_open: state === 'paused',
+    speed_level: 'standard',
+    chamber_light: true,
   };
 }
 

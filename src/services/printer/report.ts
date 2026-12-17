@@ -62,3 +62,54 @@ export function classifyMessage(payload: unknown): PrinterMessage {
   }
   return { kind: 'other' };
 }
+
+export type CommandReply = {
+  namespace: 'print' | 'system';
+  command: string;
+  sequence_id: string | null;
+  /** True when the printer answered `result: "SUCCESS"` / `"success"`. */
+  ok: boolean;
+  reason: string | null;
+  error_code: number | null;
+};
+
+function parseReplyBody(namespace: 'print' | 'system', body: JsonObject): CommandReply | null {
+  const command = text(body.command);
+  if (!command || (namespace === 'print' && command === 'push_status')) return null;
+  const result = text(body.result);
+  if (result === null) return null;
+  const seqRaw = body.sequence_id;
+  const sequence_id =
+    typeof seqRaw === 'string' && seqRaw.trim() !== ''
+      ? seqRaw.trim()
+      : typeof seqRaw === 'number' && Number.isFinite(seqRaw)
+        ? String(seqRaw)
+        : null;
+  const errCode = typeof body.err_code === 'number' && Number.isFinite(body.err_code) ? body.err_code : null;
+  return {
+    namespace,
+    command,
+    sequence_id,
+    ok: result.toLowerCase() === 'success',
+    reason: text(body.reason),
+    error_code: errCode,
+  };
+}
+
+/**
+ * Extracts a command reply from a printer report message (`print.<command>` except `push_status`, or
+ * `system.<command>`). Never merged into the printer state; used by the control service to detect immediate
+ * refusals such as `result: "FAIL", reason: "ERROR STATE"`.
+ */
+export function parseCommandReply(payload: unknown): CommandReply | null {
+  if (!isObject(payload)) return null;
+  if (isObject(payload.print)) {
+    const reply = parseReplyBody('print', payload.print);
+    if (reply) return reply;
+  }
+  if (isObject(payload.system)) {
+    const reply = parseReplyBody('system', payload.system);
+    if (reply) return reply;
+  }
+  return null;
+}

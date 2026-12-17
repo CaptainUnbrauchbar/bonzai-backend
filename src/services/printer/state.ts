@@ -13,7 +13,13 @@
 
 import type { FirmwareModule, PrinterReading, PrinterSourceKind } from '../../shared/printer.ts';
 import { decodeStatus, type PrinterStatus } from './model.ts';
-import { classifyMessage, type JsonObject, mergeReport } from './report.ts';
+import {
+  classifyMessage,
+  parseCommandReply,
+  type CommandReply,
+  type JsonObject,
+  mergeReport,
+} from './report.ts';
 import { emptyReading, type PrinterStateSource } from './source.ts';
 
 export type PrinterEvent =
@@ -134,14 +140,29 @@ export function readingOf(state: PrinterState): PrinterReading {
     usb_stick: status.usb_stick,
     usb_stick_space: status.usb_stick_space ? { ...status.usb_stick_space } : null,
     door_open: status.door_open,
+    speed_level: status.speed_level,
+    chamber_light: status.chamber_light,
   };
 }
+
+export type PrinterStateUpdate = {
+  event: PrinterEvent;
+  /** True when `event` carried a status report that updated `state.status`. */
+  isStatusReport: boolean;
+  /** Parsed command reply if `event` was an answer to a command (never merged into `state.report`). */
+  reply: CommandReply | null;
+  state: PrinterState;
+};
+
+export type PrinterStateListener = (update: PrinterStateUpdate) => void;
 
 export interface PrinterStateStore extends PrinterStateSource {
   /** Feeds one event into the state. */
   handle(event: PrinterEvent): void;
   /** The whole state, unverified values included: for tests and the log, not for the API. */
   state(): PrinterState;
+  /** Subscribes to every processed event (status reports, command replies and connection changes). */
+  subscribe(listener: PrinterStateListener): () => void;
 }
 
 export type PrinterStateStoreOptions = {
@@ -152,12 +173,23 @@ export type PrinterStateStoreOptions = {
 
 export function createPrinterStateStore({ kind, startedAt }: PrinterStateStoreOptions): PrinterStateStore {
   let state = initialPrinterState(startedAt);
+  const listeners = new Set<PrinterStateListener>();
   return {
     kind,
     current: () => readingOf(state),
     handle: (event) => {
+      const isStatusReport = event.type === 'message' && classifyMessage(event.payload).kind === 'status';
+      const reply = event.type === 'message' ? parseCommandReply(event.payload) : null;
       state = reducePrinterState(state, event);
+      const update: PrinterStateUpdate = { event, isStatusReport, reply, state };
+      for (const listener of [...listeners]) listener(update);
     },
     state: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
   };
 }

@@ -1,3 +1,4 @@
+import { createSimulatedPrinterControl } from '../src/adapters/printer/control-mock.ts';
 import { createPrinterSimulation } from '../src/adapters/printer/simulation.ts';
 import { createApp, type AppDeps } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
@@ -52,13 +53,27 @@ export function testApp(
   overrides: Partial<Config> = {},
   log: Logger = silentLogger,
   printer: AppDeps['printer'] = testPrinter(),
-  extra: { live?: PrinterLive; tickets?: AppDeps['tickets']; camera?: AppDeps['camera'] } = {},
+  extra: {
+    live?: PrinterLive;
+    control?: AppDeps['control'];
+    tickets?: AppDeps['tickets'];
+    camera?: AppDeps['camera'];
+  } = {},
 ) {
   const live = extra.live ?? createPrinterLive({ printer, log });
+  const control =
+    extra.control ??
+    createSimulatedPrinterControl({
+      source: createPrinterSimulation({ now: () => new Date('2026-12-16T12:00:00Z') }),
+      plate: () => printer.snapshot().plate,
+      log,
+      now: () => '2026-12-16T12:00:00Z',
+    }).control;
   return createApp(testConfig(overrides), {
     log,
     printer,
     live,
+    control,
     tickets: extra.tickets,
     camera: extra.camera,
   });
