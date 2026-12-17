@@ -210,7 +210,7 @@ describe('every route of the OpenAPI document', async () => {
 
   // The slicer's key travels with OrcaSlicer's upload and its Device tab page: it may upload, read the printer and
   // watch the camera, and nothing that controls anything. A route that adds the slicer belongs on this list.
-  it('let the slicer read the printer and watch the camera, and nothing else', () => {
+  it('let the slicer upload, read the printer and watch the camera, and nothing else', () => {
     const slicer = all
       .filter(({ roles }) => roles.includes('slicer'))
       .map(({ method, path }) => `${method} ${path}`)
@@ -222,7 +222,9 @@ describe('every route of the OpenAPI document', async () => {
       'GET /api/health',
       'GET /api/printer',
       'GET /api/printer/live',
+      'GET /api/version',
       'POST /api/camera/live/ticket',
+      'POST /api/files/local',
       'POST /api/printer/live/ticket',
     ]);
   });

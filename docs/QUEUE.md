@@ -188,6 +188,10 @@ with its one row. The service changes them in transactions: a step that fails ha
     queued on hold), `POST /api/jobs/{id}/release`, `POST /api/jobs/{id}/hold`, `POST /api/jobs/{id}/move`,
     `POST /api/jobs/{id}/requeue`, `DELETE /api/jobs/{id}`. The panel never gets file upload or queue management,
     and the slicer gets no queue access here.
+- **OrcaSlicer upload (`src/routes/slicer.ts`, AP-25):** `GET /api/version` and `POST /api/files/local`
+  (`slicer` and `admin`; never `panel`). Streams `.gcode.3mf` uploads straight to disk via `busboy` up to 256 MiB
+  (413 on overflow, also chunked), parses with AP-20 using `plateindex`, queues on hold and runs initial
+  `phase: 'release'` pre-flight (`passed`/`blocked`). Never starts or releases a job even when `print=true`.
 - **Printer wiring (`src/services/queue/wiring.ts`):** every MQTT or replay status event updates the printer
   state store and calls `queue.printerObserved(...)`. After every (re)connect the queue hears of the printer only
   once a status report of this connection has named `gcode_state` itself (in practice the answer to `pushall`):
@@ -234,7 +238,6 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 
 - Stopping the printer after a cancel: the service notes the cancel; sending the stop command is the printer
   adapter's (AP-24).
-- The pre-flight check (AP-23), the FTPS upload (AP-21), the start command (AP-24) and the OrcaSlicer upload
-  endpoint (AP-25).
+- FTPS upload (AP-21), print start/stop commands (AP-24) and the end-to-end start dispatcher wiring.
 
 [scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md
