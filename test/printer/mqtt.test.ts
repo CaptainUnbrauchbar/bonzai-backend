@@ -153,10 +153,12 @@ describe('the MQTT adapter', () => {
     expect(clock.pending[0]?.ms).toBe(16000);
     expect(store.current().connection.reachable).toBe(false);
 
+    const reportBefore = store.current().connection.last_report_at;
     await printer.listen();
     clock.fire();
     await waitFor(() => expect(store.current().connection.reachable).toBe(true));
-    await waitFor(() => expect(store.current().state).toBe('idle'));
+    // A report after the reconnect, not the state kept from before it: only a report starts the waits at 1 s again.
+    await waitFor(() => expect(store.current().connection.last_report_at).not.toBe(reportBefore));
     printer.dropClients();
     await waitFor(() => expect(clock.pending).toHaveLength(1));
     expect(clock.pending[0]?.ms).toBe(1000);
