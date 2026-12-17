@@ -75,11 +75,21 @@ export function observationFromReading(reading: PrinterReading, atMs: number): P
   };
 }
 
+/** Whether a message is a status report whose own `print` object names `gcode_state` (a full one, like the answer
+ * to `pushall`), as opposed to a partial report that only carries what changed. */
+function namesGcodeState(payload: unknown): boolean {
+  const message = classifyMessage(payload);
+  return message.kind === 'status' && Object.hasOwn(message.report, 'gcode_state');
+}
+
 /**
  * Wraps `store.handle` so every MQTT or replay event updates the printer state store and then notifies the queue.
  *
- * An error of the queue is logged and the bridge keeps running: one bad report must not stop the printer
- * connection.
+ * The store merges reports and keeps the last values across a lost connection. After a (re)connect the queue
+ * therefore hears of the printer only once a status report of this connection has named `gcode_state` itself (in
+ * practice the answer to `pushall`): a partial first report would otherwise pass the state and print of before the
+ * outage off as fresh. An error of the queue is logged and the bridge keeps running: one bad report must not stop
+ * the printer connection.
  */
 export function wirePrinterStoreToQueue(
   store: PrinterStateStore,
@@ -88,11 +98,17 @@ export function wirePrinterStoreToQueue(
 ): (event: PrinterEvent) => void {
   const { log } = options;
   const monotonicMs = options.monotonicMs ?? (() => Math.floor(performance.now()));
+  /** A status report of the current connection has named `gcode_state`. */
+  let fresh = false;
   /** The last call of the queue failed: the next failure is not logged again. */
   let failing = false;
 
   return (event) => {
     store.handle(event);
+    if (event.type !== 'message') fresh = false;
+    else if (namesGcodeState(event.payload)) fresh = true;
+    if (event.type === 'message' && !fresh) return;
+
     const observation = observationFromPrinterEvent(event, store.state(), monotonicMs());
     if (!observation) return;
     try {

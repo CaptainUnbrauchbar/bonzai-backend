@@ -70,8 +70,8 @@ when they need it. Read the section of the area you change; keep it current in t
   default limit, 413 `payload_too_large`), parse them with AP-20, extract plate thumbnails to
   `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted; internal paths never leave the
   bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real `task_id` as `printRef`, none
-  without one, waiting for the first `push_status` after `connected` so brief reconnects do not drop a `clear`
-  plate) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. REST routes live
+  without one; after every connect only once a report of that connection names `gcode_state` itself, since the
+  store keeps the values of before an outage; an error of the queue is logged, not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. REST routes live
   in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type` – admin, panel) and
   `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`, `GET /api/jobs/{id}/thumbnail`,
   `POST /api/jobs/{id}/cancel` – admin, panel; `POST /api/jobs`, `release`, `hold`, `move`, `requeue`, `DELETE` –

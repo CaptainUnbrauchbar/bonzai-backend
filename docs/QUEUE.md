@@ -186,9 +186,13 @@ with its one row. The service changes them in transactions: a step that fails ha
     `POST /api/jobs/{id}/requeue`, `DELETE /api/jobs/{id}`. The panel never gets file upload or queue management,
     and the slicer gets no queue access here.
 - **Printer wiring (`src/services/queue/wiring.ts`):** every MQTT or replay status event updates the printer
-  state store and calls `queue.printerObserved(...)` (waiting for the first `push_status` report after
-  `connected`, so a brief reconnect never resets a `clear` plate to `unknown`). With `MOCK_PRINTER=simulation`,
-  a 1 s watcher feeds the simulated reading into `queue.printerObserved(...)` and stops cleanly on shutdown.
+  state store and calls `queue.printerObserved(...)`. After every (re)connect the queue hears of the printer only
+  once a status report of this connection has named `gcode_state` itself (in practice the answer to `pushall`):
+  the store merges reports and keeps the last values across an outage, so a partial first report would pass the
+  state and print of before the outage off as fresh. Until then the printer counts as not seen, so a brief
+  reconnect does not reset a `clear` plate either. An error of the queue there is logged, and the bridge keeps
+  running. With `MOCK_PRINTER=simulation`, a 1 s watcher feeds the simulated reading into
+  `queue.printerObserved(...)` and stops cleanly on shutdown.
 
 ## Decisions taken here
 

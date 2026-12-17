@@ -222,6 +222,8 @@ function wiredPrinter(q: QueueService = queue) {
 }
 
 describe('the plate after an outage', () => {
+  const LONG = MAX_UNSEEN_MS + 60_000;
+
   it('takes no proof from a screen print (task_id "0"): the same file printed again during a long gap', () => {
     const printer = wiredPrinter();
     readyJob('next');
@@ -248,6 +250,43 @@ describe('the plate after an outage', () => {
     printer.report(fullReport('FINISH', '0', 'Benchy'));
 
     expect(queue.plate().state).toBe('clear');
+  });
+
+  it('does not take a partial first report after a reconnect for the state of the printer', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('FINISH', '4242'));
+    queue.confirmPlate();
+
+    printer.outage(LONG);
+    // The merged state still says FINISH 4242 from before the outage; this report does not.
+    printer.report({ print: { command: 'push_status', nozzle_temper: 25 } });
+    expect(printer.store.state().status?.gcode_state).toBe('FINISH');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+    expect(() => queue.confirmPlate()).toThrow();
+
+    // The answer to pushall tells what really happened: another print.
+    printer.report(fullReport('FINISH', '4243'));
+    expect(queue.plate().state).toBe('unknown');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_unknown' });
+  });
+
+  it('waits for a full report again after every reconnect, also a short one', () => {
+    const printer = wiredPrinter();
+    printer.connect();
+    printer.report(fullReport('IDLE'));
+    queue.confirmPlate();
+
+    printer.outage(1_000);
+    printer.report({ print: { command: 'push_status', bed_temper: 30 } });
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+
+    printer.report(fullReport('IDLE'));
+    expect(queue.plate().state).toBe('clear');
+    // Later partial reports of the same connection count again.
+    printer.report({ print: { command: 'push_status', bed_temper: 31 } });
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'queue_empty' });
   });
 });
 
