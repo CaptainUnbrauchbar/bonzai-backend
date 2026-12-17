@@ -6,7 +6,7 @@
 # name = "Bonzai Filament Sync"
 # description = "Sets the filament list of the bridge printer preset from the AMS slots the bridge reports."
 # author = "bye-bye-bambu"
-# version = "0.1.0"
+# version = "0.2.0"
 # type = "script"
 # ///
 """Bonzai Filament Sync: the filament list of the bridge printer preset follows the AMS (spike E).
@@ -15,8 +15,19 @@ OrcaSlicer shows no AMS data for a printer preset that sends through a third-par
 reads the AMS slots from the bridge (``GET <bridge>/api/printer``) and selects a filament preset per
 occupied slot, in slot order, through OrcaSlicer's plug-in API (2.5.4).
 
+Two capabilities (spike E2 added the second):
+- ``FilamentSync`` (script): selects presets per slot through ``begin_update()``; it cannot add or remove
+  slots or set colours.
+- ``BridgeAgent`` (printer agent, ``orca.printer_agent.PrinterAgentBase``): selected as the printer agent of
+  the bridge printer preset, it feeds OrcaSlicer's own device model with Bambu-shaped status messages built
+  from the same snapshot, so OrcaSlicer's native AMS sync button appears and sets the number of slots and
+  their colours on click. While the agent is live, ``FilamentSync`` stops syncing on its own and only
+  upgrades, after OrcaSlicer's sync, the slots that still hold OrcaSlicer's own pick to the user's preset
+  or to the bridge's ``slicer_preset`` (colours stay untouched).
+
 Everything that does not need the ``orca`` module (reading the snapshot, the mapping rules, change
-detection, the HTTP request) is plain functions, tested without OrcaSlicer by test_bonzai_filament_sync.py.
+detection, the HTTP request, the Bambu-shaped messages) is plain functions, tested without OrcaSlicer by
+test_bonzai_filament_sync.py.
 
 Threads (OrcaSlicer 2.5.4 sources, docs/HLSD/python-plugin-async-bridge.md):
 - The preset list is read only on OrcaSlicer's UI thread: in on_lifecycle_event and in the Run window's
@@ -30,6 +41,7 @@ The background-poller shape follows the MIT example plug-in orca-creality-cfs-sy
 
 import json
 import logging
+import os
 import queue
 import sys
 import threading
@@ -42,7 +54,7 @@ try:  # OrcaSlicer provides the module; the tests run without it.
 except ImportError:
     orca = None
 
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.2.0"
 SNAPSHOT_VERSION = 1
 
 DEFAULTS = {
@@ -58,6 +70,10 @@ DEFAULTS = {
     "include_external_spool": True,
     # Apply the AMS once after OrcaSlicer started, even before the AMS changed.
     "apply_on_start": True,
+    # Printer agent (spike E2): OrcaSlicer's model id of the printer, announced when no print host is set.
+    "model_id": "N7",
+    # Path of OrcaSlicer's resources/printers/bambu_filament_ids.json; empty: found next to the bundled Python.
+    "bambu_filament_ids": "",
 }
 
 MIN_POLL_SECONDS = 2
@@ -93,6 +109,7 @@ if not log.handlers:
 TEXTS = {
     "en": {
         "synced": "Filament list synced from the AMS: {n} slot(s).",
+        "upgraded": "After the AMS sync: {n} slot(s) set to your own filament preset.",
         "unmapped": "AMS {pos}: no matching filament preset ({what}).",
         "add_slots": "The project has {have} filament slot(s), the AMS {want} spool(s): "
         "add {missing} with + and sync again.",
@@ -109,6 +126,7 @@ TEXTS = {
     },
     "de": {
         "synced": "Filamentliste aus dem AMS übernommen: {n} Slot(s).",
+        "upgraded": "Nach dem AMS-Abgleich: {n} Slot(s) auf dein eigenes Filament-Profil gesetzt.",
         "unmapped": "AMS {pos}: kein passendes Filament-Profil ({what}).",
         "add_slots": "Das Projekt hat {have} Filament-Slot(s), das AMS {want} Spule(n): "
         "{missing} mit + hinzufügen und erneut abgleichen.",
@@ -338,7 +356,7 @@ def first_config_string(value):
     return items[0] if items else None
 
 
-def make_preset(name, filament_id=None, filament_type=None, user=False, compatible=True, visible=True):
+def make_preset(name, filament_id=None, filament_type=None, user=False, compatible=True, visible=True, system=False):
     """One filament preset as the mapping rules see it."""
     return {
         "name": name,
@@ -347,6 +365,7 @@ def make_preset(name, filament_id=None, filament_type=None, user=False, compatib
         "user": bool(user),
         "compatible": bool(compatible),
         "visible": bool(visible),
+        "system": bool(system),
     }
 
 
@@ -383,12 +402,20 @@ def _is_generic_for(preset, base):
     return _norm(preset["filament_type"]) == base or name == "GENERIC " + base or name.startswith("GENERIC " + base + " ")
 
 
-def choose_preset(spool, catalog, current=None):
+def spool_filament_ids(spool, id_map=None):
+    """The ids a preset may carry for this spool: Bambu's id as the printer reports it and, if OrcaSlicer's
+    Bambu catalog map has a row for it, OrcaSlicer's own id (2.5.4 profiles carry minted 'OF...' ids)."""
+    raw = spool.get("filament_id")
+    return {i for i in (_norm(raw), _norm(orca_filament_id(raw, id_map))) if i}
+
+
+def choose_preset(spool, catalog, current=None, id_map=None):
     """Picks the filament preset for one spool.
 
     Returns (preset name or None, rule, reason). Rules, in order:
       1. 'slicer_preset': the name the bridge sends for the slot, if such a preset is offered;
-      2. 'filament_id': presets with the spool's filament id (Bambu's tray_info_idx), the user's own first;
+      2. 'filament_id': presets with the spool's filament id (Bambu's tray_info_idx, or OrcaSlicer's id for
+         it from id_map), the user's own first;
       3. 'material': a 'Generic <TYPE>' preset for the spool's material.
     A slot's dropdown offers only presets that are compatible with the active printer and visible.
     """
@@ -404,14 +431,18 @@ def choose_preset(spool, catalog, current=None):
         notes.append("preset %r %s" % (wanted, "is hidden or not compatible" if hidden else "does not exist"))
 
     filament_id = _norm(spool.get("filament_id"))
+    ids = spool_filament_ids(spool, id_map)
     if filament_id:
-        hits = sorted((p for p in offered if _norm(p["filament_id"]) == filament_id), key=lambda p: _rank(p, current))
+        hits = sorted((p for p in offered if _norm(p["filament_id"]) in ids), key=lambda p: _rank(p, current))
         if hits:
             reason = "filament id %s" % filament_id
+            translated = orca_filament_id(spool.get("filament_id"), id_map)
+            if _norm(translated) != filament_id:
+                reason += " (OrcaSlicer %s)" % translated
             if len(hits) > 1:
                 reason += " (%d candidates)" % len(hits)
             return hits[0]["name"], "filament_id", reason
-        hidden = [p["name"] for p in catalog if _norm(p["filament_id"]) == filament_id]
+        hidden = [p["name"] for p in catalog if _norm(p["filament_id"]) in ids]
         if hidden:
             notes.append("filament id %s only in hidden or incompatible presets, e.g. %r" % (filament_id, hidden[0]))
         else:
@@ -433,7 +464,7 @@ def choose_preset(spool, catalog, current=None):
     return None, None, "; ".join(notes)
 
 
-def plan_sync(spools, catalog, assigned):
+def plan_sync(spools, catalog, assigned, id_map=None):
     """What a sync does with the open project's filament slots.
 
     spools: occupied positions in order; catalog: presets as make_preset() gives them; assigned: the preset
@@ -446,7 +477,7 @@ def plan_sync(spools, catalog, assigned):
     rows = []
     for index, spool in enumerate(spools[: len(assigned)]):
         current = assigned[index]
-        wanted, rule, reason = choose_preset(spool, catalog, current)
+        wanted, rule, reason = choose_preset(spool, catalog, current, id_map)
         if wanted is None:
             action = "unmapped"
         elif wanted == current:
@@ -522,6 +553,355 @@ def summary_lines(result):
 
 
 # ---------------------------------------------------------------------------------------------------------
+# OrcaSlicer's Bambu catalog map (2.5.4): Bambu's filament ids ('GFG97') <-> OrcaSlicer's minted ids ('OF...').
+# OrcaSlicer's own Bambu agent swaps them at its boundary; a Python agent cannot override that hook, so the
+# plug-in reads the map OrcaSlicer ships (resources/printers/bambu_filament_ids.json, inside OrcaSlicer's
+# read-only allowed root for plug-ins) and swaps on a hit, leaving every other id untouched. Nothing of the
+# file is copied into this repository.
+
+BAMBU_ID_MAP_PARTS = ("resources", "printers", "bambu_filament_ids.json")
+
+
+def bambu_id_map_paths(base_prefix, executable, override=""):
+    """Where the map may lie: the configured path, else next to the bundled Python (Windows: <install>/python
+    is the Python home, <install>/resources the resources) or next to the executable."""
+    candidates = []
+    if override:
+        candidates.append(override)
+    for root in (base_prefix, os.path.dirname(executable or "")):
+        if not root:
+            continue
+        for folder in (root, os.path.dirname(root)):
+            path = os.path.join(folder, *BAMBU_ID_MAP_PARTS)
+            if path not in candidates:
+                candidates.append(path)
+    return candidates
+
+
+def parse_bambu_id_map(document):
+    """The parsed map file -> {Bambu id (upper case): OrcaSlicer id}; {} for anything it cannot read."""
+    rows = document.get("filaments") if isinstance(document, dict) else None
+    if not isinstance(rows, dict):
+        return {}
+    result = {}
+    for orca_id, row in rows.items():
+        bambu_id = row.get("bambu_id") if isinstance(row, dict) else None
+        if isinstance(orca_id, str) and orca_id.strip() and isinstance(bambu_id, str) and bambu_id.strip():
+            result[bambu_id.strip().upper()] = orca_id.strip()
+    return result
+
+
+def load_bambu_id_map(paths):
+    """(map, path) of the first readable file of paths; ({}, None) if there is none."""
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as f:
+                id_map = parse_bambu_id_map(json.load(f))
+        except (OSError, ValueError):
+            continue
+        if id_map:
+            return id_map, path
+    return {}, None
+
+
+def orca_filament_id(filament_id, id_map):
+    """Bambu's id -> OrcaSlicer's id when the map has a row for it; anything else unchanged."""
+    if not isinstance(filament_id, str) or not filament_id.strip() or not id_map:
+        return filament_id
+    return id_map.get(filament_id.strip().upper(), filament_id.strip())
+
+
+class IdMapCache:
+    """Loads the map once per configured path; logs where it came from."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._loaded = {}
+
+    def get(self, override=""):
+        with self._lock:
+            if override not in self._loaded:
+                id_map, path = load_bambu_id_map(
+                    bambu_id_map_paths(getattr(sys, "base_prefix", ""), getattr(sys, "executable", ""), override)
+                )
+                if path:
+                    log.info("Bambu filament id map: %d row(s) from %s", len(id_map), path)
+                else:
+                    log.warning("Bambu filament id map not found; Bambu ids stay as they are (set 'bambu_filament_ids')")
+                self._loaded[override] = id_map
+            return self._loaded[override]
+
+
+ID_MAPS = IdMapCache()
+
+# ---------------------------------------------------------------------------------------------------------
+# After OrcaSlicer's own AMS sync (printer agent live): which slots the script capability upgrades
+
+
+def is_native_pick(spool, preset, id_map=None):
+    """True when a slot's preset is what OrcaSlicer's own sync picks for the spool: a preset (not the user's)
+    with the spool's filament id, or a 'Generic <material>' preset. PresetBundle::sync_ams_list matches only
+    root presets by filament id and falls back to 'Generic <type>', so it never picks a derived user preset."""
+    if preset is None or preset["user"]:
+        return False
+    if _norm(preset["filament_id"]) in spool_filament_ids(spool, id_map):
+        return True
+    return any(_is_generic_for(preset, base) for base in _material_bases(spool.get("material")))
+
+
+def plan_upgrade(spools, catalog, assigned, colours=None, id_map=None):
+    """What the script capability changes after OrcaSlicer's own AMS sync set count, order and colours.
+
+    Acts only when the project's slots line up with the spools (same count, same colours where known), and
+    only on a slot that still holds OrcaSlicer's own pick (is_native_pick), moving it to the preset the bridge
+    names (rule 'slicer_preset') or to the user's own preset with the spool's filament id. Every other slot,
+    and a slot the user changed by hand, is left. Returns plan_sync's shape plus 'aligned' and 'reason';
+    rows: action 'select' or 'leave'.
+    """
+    result = {"rows": [], "missing": 0, "untouched": [], "aligned": False, "reason": ""}
+    if len(assigned) != len(spools):
+        result["reason"] = "the project has %d filament slot(s), the AMS %d spool(s)" % (len(assigned), len(spools))
+        return result
+    if colours is not None:
+        for index, spool in enumerate(spools):
+            have = _rgb(colours[index]) if index < len(colours) else None
+            if spool.get("color") and have and have != spool["color"]:
+                result["reason"] = "slot %d has colour %s, AMS %s has %s" % (index + 1, have, spool["position"], spool["color"])
+                return result
+    result["aligned"] = True
+    by_name = {p["name"]: p for p in catalog}
+    for index, spool in enumerate(spools):
+        current = assigned[index]
+        row = {"slot_number": index + 1, "spool": spool, "current": current, "wanted": None, "rule": None}
+        wanted, rule, reason = choose_preset(spool, catalog, None, id_map)
+        if not is_native_pick(spool, by_name.get(current), id_map):
+            row.update(action="leave", reason="not OrcaSlicer's own pick: left as chosen")
+        elif wanted is None or wanted == current:
+            row.update(action="leave", reason=reason if wanted is None else "already the best preset")
+        elif rule == "slicer_preset" or by_name.get(wanted, {}).get("user"):
+            row.update(action="select", wanted=wanted, rule=rule, reason=reason)
+        else:
+            row.update(action="leave", reason="OrcaSlicer's pick stands (no user preset or slicer_preset)")
+        result["rows"].append(row)
+    return result
+
+
+# ---------------------------------------------------------------------------------------------------------
+# The printer agent's messages: the snapshot in the Bambu-shaped JSON MachineObject::parse_json reads
+# (OrcaSlicer 2.5.4: DevFilaSystemParser::ParseV1_0 for print.ams, MachineObject::parse_vt_tray for
+# print.vir_slot, the info/get_version branch for module versions).
+
+AGENT_ID = "bonzai-bridge"
+AGENT_NAME = "Bonzai Bridge"
+AGENT_DEVICE_NAME = "Bonzai bridge"
+VIRTUAL_TRAY_ID = "255"
+EMPTY_TAG_UID = "0000000000000000"
+CONNECT_OK = 0  # bambu_networking.hpp ConnectStatusOk
+NETWORK_CMD_NOT_SUPPORTED = -7010  # IPrinterAgent.hpp ORCA_NETWORK_ERR_CMD_NOT_SUPPORTED
+KEEPALIVE_SECONDS = 10  # MachineObject::is_connected() gives up after 30 s without a message
+SSDP_SECONDS = 15
+GCODE_STATES = {
+    "idle": "IDLE",
+    "preparing": "PREPARE",
+    "printing": "RUNNING",
+    "paused": "PAUSE",
+    "finished": "FINISH",
+    "failed": "FAILED",
+}
+
+
+def device_id_from_url(url):
+    """'http://host:port/path' -> 'host:port', as OrcaSlicer derives a device id from a print host
+    (MachineObject::dev_id_from_address with no separate port)."""
+    value = (url or "").strip()
+    for scheme in ("http://", "https://"):
+        if value.startswith(scheme):
+            value = value[len(scheme):]
+            break
+    return value.split("/", 1)[0]
+
+
+def printer_colour(color_hex):
+    """'#RRGGBB' or '#RRGGBBAA' -> 'RRGGBBAA' as the printer sends tray_color; '' for anything else."""
+    if not isinstance(color_hex, str):
+        return ""
+    value = color_hex.strip().lstrip("#").upper()
+    if len(value) not in (6, 8) or any(c not in "0123456789ABCDEF" for c in value):
+        return ""
+    return value if len(value) == 8 else value + "FF"
+
+
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def bambu_tray(tray_id, raw, id_map=None):
+    """One filament position as the printer reports it; only the id for an empty position."""
+    tray = {"id": str(tray_id)}
+    if not isinstance(raw, dict) or raw.get("present") is not True:
+        return tray
+    colour = printer_colour(raw.get("color_hex"))
+    remain = _number(raw.get("remain_percent"))
+    tray.update(
+        {
+            # MachineObject reads tray_info_idx only together with tray_type; OrcaSlicer's sync skips a
+            # position whose filament id is empty.
+            "tray_type": _str_or_none(raw.get("material")) or "",
+            "tray_info_idx": orca_filament_id(_str_or_none(raw.get("filament_id")), id_map) or "",
+            "tray_sub_brands": _str_or_none(raw.get("name")) or "",
+            "tray_color": colour,
+            "cols": [colour] if colour else [],
+            "remain": int(remain) if remain is not None else -1,
+            "tag_uid": EMPTY_TAG_UID,
+        }
+    )
+    return tray
+
+
+def build_print_status(snapshot, include_external=True, id_map=None, sequence_id=0):
+    """The snapshot as a full 'push_status' message (msg 0, like a printer's answer to pushall)."""
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("ams"), list):
+        raise BridgeError("the snapshot has no 'ams' list")
+    units, ams_bits, tray_bits = [], 0, 0
+    for unit in sorted((u for u in snapshot["ams"] if isinstance(u, dict)), key=lambda u: u.get("id", 0)):
+        unit_id = unit.get("id")
+        if not isinstance(unit_id, int) or not 0 <= unit_id < 4:
+            continue  # the bit fields cover AMS 0-3; others are not shown
+        ams_bits |= 1 << unit_id
+        trays = []
+        for tray in sorted((t for t in unit.get("trays") or [] if isinstance(t, dict)), key=lambda t: t.get("slot", 0)):
+            slot = tray.get("slot")
+            if not isinstance(slot, int) or not 0 <= slot < 4:
+                continue
+            if tray.get("present") is True:
+                tray_bits |= 1 << (unit_id * 4 + slot)
+            trays.append(bambu_tray(slot, tray, id_map))
+        entry = {"id": str(unit_id), "tray": trays}
+        if _number(unit.get("humidity_percent")) is not None:
+            entry["humidity_raw"] = str(int(unit["humidity_percent"]))
+        if _number(unit.get("temperature")) is not None:
+            entry["temp"] = str(unit["temperature"])
+        units.append(entry)
+    status = {
+        "command": "push_status",
+        "msg": 0,
+        "sequence_id": str(sequence_id),
+        "gcode_state": GCODE_STATES.get(snapshot.get("state"), "IDLE"),
+        "ams": {"ams": units, "ams_exist_bits": "%x" % ams_bits, "tray_exist_bits": "%x" % tray_bits},
+    }
+    if include_external:
+        status["vir_slot"] = [bambu_tray(VIRTUAL_TRAY_ID, snapshot.get("external_spool"), id_map)]
+    temperatures = snapshot.get("temperatures") if isinstance(snapshot.get("temperatures"), dict) else {}
+    for key, name in (("nozzle", "nozzle"), ("bed", "bed")):
+        reading = temperatures.get(key) if isinstance(temperatures.get(key), dict) else {}
+        if _number(reading.get("current")) is not None:
+            status[name + "_temper"] = reading["current"]
+        if _number(reading.get("target")) is not None:
+            status[name + "_target_temper"] = reading["target"]
+    return {"print": status}
+
+
+def build_version_info(snapshot, sequence_id="0"):
+    """The answer to 'get_version': one 'ota' module, enough for MachineObject::is_info_ready()."""
+    firmware = snapshot.get("firmware") if isinstance(snapshot, dict) else None
+    version = firmware.get("printer") if isinstance(firmware, dict) else None
+    module = {
+        "name": "ota",
+        "product_name": AGENT_DEVICE_NAME,
+        "sw_ver": version if isinstance(version, str) and version.strip() else "00.00.00.00",
+        "hw_ver": "",
+        "sn": "",
+    }
+    return {"info": {"command": "get_version", "sequence_id": str(sequence_id), "result": "success", "module": [module]}}
+
+
+def build_ssdp_message(dev_id, model_id):
+    """A discovery record as DeviceManager::on_machine_alive reads it (every key is required)."""
+    return json.dumps(
+        {
+            "dev_name": AGENT_DEVICE_NAME,
+            "dev_id": dev_id,
+            "dev_ip": dev_id,  # host:port; MachineObject::connect() takes host and port from it
+            "dev_type": model_id,
+            "dev_signal": "-50",
+            "connect_type": "lan",
+            "bind_state": "free",
+            "sec_link": "",
+            "ssdp_version": "",
+            "connection_name": "",
+        }
+    )
+
+
+def status_signature(message):
+    """Changes whenever a status message says something new (the sequence id does not count)."""
+    status = dict(message.get("print", {}))
+    status.pop("sequence_id", None)
+    return json.dumps(status, sort_keys=True, separators=(",", ":"))
+
+
+def describe_status(message):
+    """One log line per AMS position of a status message."""
+    status = message.get("print", {})
+    parts = []
+    for unit in status.get("ams", {}).get("ams", []):
+        for tray in unit.get("tray", []):
+            position = "%s%d" % (unit_letter(int(unit["id"])), int(tray["id"]) + 1)
+            parts.append("%s %s" % (position, "%s/%s/%s" % (tray.get("tray_type"), tray.get("tray_info_idx"), tray.get("tray_color")) if "tray_type" in tray else "empty"))
+    for tray in status.get("vir_slot", []):
+        parts.append("Ext %s" % ("%s/%s/%s" % (tray.get("tray_type"), tray.get("tray_info_idx"), tray.get("tray_color")) if "tray_type" in tray else "empty"))
+    return ", ".join(parts)
+
+
+def parse_printer_commands(json_str):
+    """What OrcaSlicer asks the printer: [(section, command, sequence_id)], e.g. ('pushing', 'pushall', '7')."""
+    try:
+        document = json.loads(json_str)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(document, dict):
+        return []
+    commands = []
+    for section, body in document.items():
+        if isinstance(body, dict):
+            commands.append((section, str(body.get("command", "")), str(body.get("sequence_id", "0"))))
+    return commands
+
+
+class SharedState:
+    """What the two capabilities share: whether the agent is live, and the bridge's latest snapshot."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.script = None  # the FilamentSync instance; its config is the plug-in's config
+        self._agent_device = None
+        self._snapshot = None
+        self._snapshot_at = 0.0
+
+    def set_agent_device(self, dev_id):
+        with self._lock:
+            self._agent_device = dev_id
+
+    def agent_live(self):
+        with self._lock:
+            return self._agent_device is not None
+
+    def store_snapshot(self, snapshot, now=None):
+        with self._lock:
+            self._snapshot = snapshot
+            self._snapshot_at = time.monotonic() if now is None else now
+
+    def recent_snapshot(self, max_age, now=None):
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if self._snapshot is not None and now - self._snapshot_at <= max_age:
+                return self._snapshot
+        return None
+
+
+SHARED = SharedState()
+
+# ---------------------------------------------------------------------------------------------------------
 # The OrcaSlicer side. Nothing below runs without the orca module.
 
 WINDOW_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><style>
@@ -578,15 +958,23 @@ if orca is not None:
                     user=preset.is_user(),
                     compatible=preset.is_compatible,
                     visible=preset.is_visible,
+                    system=getattr(preset, "is_system", False),
                 )
             )
-        return {"printer": printer, "assigned": assigned, "catalog": catalog, "taken_at": time.time()}
+        # The slots' colours live in the project config (filament_colour), part of the full config.
+        try:
+            colours = parse_config_strings(bundle.full_config_value("filament_colour"))
+        except Exception:  # not offered: the upgrade then checks no colours
+            colours = None
+        return {"printer": printer, "assigned": assigned, "catalog": catalog, "colours": colours, "taken_at": time.time()}
 
     class FilamentSync(orca.script.ScriptPluginCapabilityBase):
         """Script capability: Run opens a status window and syncs; a background poller follows the AMS."""
 
         def __init__(self):
             super().__init__()
+            SHARED.script = self  # the printer agent reads the plug-in's settings from here
+            self._last_upgrade_key = None
             self._lock = threading.Lock()  # guards the fields below; never held across a host call
             self._view = None  # plain-data presets, taken on the UI thread
             self._ui_thread = None
@@ -641,6 +1029,10 @@ if orca is not None:
                 if self._applying:
                     return  # our own selection; the view is refreshed after the sync
                 self._refresh_view("preset selected: %s %r" % (kind, name))
+                if kind == "filament" and SHARED.agent_live():
+                    # OrcaSlicer's own AMS sync ends with selecting slot 1's preset in the filament tab
+                    # (Sidebar::sync_ams_list); look whether there are slots to upgrade.
+                    self._request("filament preset selected while the printer agent is live")
                 if kind == "printer":
                     self._request("printer preset selected: %s" % name)
                     self._start_poller()
@@ -787,7 +1179,11 @@ if orca is not None:
                     % (view["printer"], settings["printer_preset_match"])
                 )
                 return
+            if SHARED.agent_live():
+                self._upgrade_after_native_sync(settings, view)
+                return
             snapshot = fetch_snapshot(settings["bridge_url"], settings["key"])
+            SHARED.store_snapshot(snapshot)
             spools = spools_from_snapshot(snapshot, settings["include_external_spool"])
             signature = spools_signature(spools)
             with self._lock:
@@ -801,6 +1197,35 @@ if orca is not None:
             if message != self._last_problem:
                 log.info(message)
                 self._last_problem = message
+
+        def _upgrade_after_native_sync(self, settings, view):
+            """Printer agent live: OrcaSlicer's own sync sets count, order and colours on the user's click; this
+            only moves slots that still hold OrcaSlicer's pick to the user's preset or the bridge's
+            slicer_preset (plan_upgrade). Runs when the view or the AMS changed, never on a stale view."""
+            with self._lock:
+                reason, self._force_reason = self._force_reason, None
+            if view.get("stale"):
+                return  # our own selection is not read back yet; the next UI event refreshes the view
+            snapshot = SHARED.recent_snapshot(2 * settings["poll_seconds"])
+            if snapshot is None:
+                snapshot = fetch_snapshot(settings["bridge_url"], settings["key"])
+                SHARED.store_snapshot(snapshot)
+            spools = spools_from_snapshot(snapshot, settings["include_external_spool"])
+            signature = spools_signature(spools)
+            key = (signature, tuple(view["assigned"]), tuple(view.get("colours") or ()))
+            if key == self._last_upgrade_key and reason is None:
+                return
+            self._last_upgrade_key = key
+            self._last_problem = None
+            id_map = ID_MAPS.get(settings["bambu_filament_ids"])
+            plan = plan_upgrade(spools, view["catalog"], view["assigned"], view.get("colours"), id_map)
+            if not plan["aligned"]:
+                self._problem("upgrade after OrcaSlicer's AMS sync waits: %s (press OrcaSlicer's sync button)" % plan["reason"])
+                return
+            if not any(row["action"] == "select" for row in plan["rows"]):
+                log.info("after OrcaSlicer's AMS sync: nothing to upgrade (%s)", reason or "view or AMS changed")
+                return
+            self._apply(spools, view, reason or "upgrade after OrcaSlicer's AMS sync", signature, notify=True, plan=plan)
 
         # -- sync -------------------------------------------------------------------------------------
 
@@ -822,9 +1247,11 @@ if orca is not None:
             spools = spools_from_snapshot(snapshot, settings["include_external_spool"])
             return self._apply(spools, view, reason, spools_signature(spools), notify=False)
 
-        def _apply(self, spools, view, reason, signature, notify):
+        def _apply(self, spools, view, reason, signature, notify, plan=None):
             with self._apply_lock:
-                plan = plan_sync(spools, view["catalog"], view["assigned"])
+                if plan is None:
+                    id_map = ID_MAPS.get(self._settings()["bambu_filament_ids"])
+                    plan = plan_sync(spools, view["catalog"], view["assigned"], id_map)
                 result = dict(plan, spools=len(spools), slots=len(view["assigned"]), message="")
                 started = time.monotonic()
                 log.info(
@@ -857,6 +1284,9 @@ if orca is not None:
             filament = orca.host.preset.filament
             set_colour = getattr(filament, "set_slot_color", None)  # not in 2.5.4; used if a later version has it
             for row in result["rows"]:
+                if row["action"] == "leave":
+                    row["result"] = "left"
+                    continue
                 if row["action"] == "unmapped":
                     row["result"] = "unmapped"
                     log.warning(
@@ -895,15 +1325,22 @@ if orca is not None:
                     except Exception as error:
                         row["result"] += ", colour failed (%s)" % error
                 elif colour and not self._colour_note_logged:
-                    log.info("this OrcaSlicer offers plug-ins no way to set a slot's colour; colours stay as they are")
+                    log.info(
+                        "this OrcaSlicer offers script plug-ins no way to set a slot's colour; colours stay as they "
+                        "are (OrcaSlicer's own AMS sync sets them while the Bonzai Bridge printer agent is selected)"
+                    )
                     self._colour_note_logged = True
 
         def _notify(self, result):
             levels = orca.host.ui.NotificationLevel
             push = orca.host.ui.push_notification
             lang = self._lang
-            done = sum(1 for row in result["rows"] if str(row.get("result", "")).startswith(("set", "kept")))
-            _call_quietly("notification", push, levels.RegularNotificationLevel, text(lang, "synced", n=done))
+            if "aligned" in result:  # an upgrade after OrcaSlicer's own sync
+                done = sum(1 for row in result["rows"] if str(row.get("result", "")).startswith("set"))
+                _call_quietly("notification", push, levels.RegularNotificationLevel, text(lang, "upgraded", n=done))
+            else:
+                done = sum(1 for row in result["rows"] if str(row.get("result", "")).startswith(("set", "kept")))
+                _call_quietly("notification", push, levels.RegularNotificationLevel, text(lang, "synced", n=done))
             for row in result["rows"]:
                 if row.get("result") in ("unmapped", "error"):
                     message = text(lang, "unmapped", pos=row["spool"]["position"], what=describe_spool(row["spool"]))
@@ -956,6 +1393,301 @@ if orca is not None:
                 )
                 self._wake.set()
 
+    if getattr(orca, "printer_agent", None) is not None:
+        _agent_api = orca.printer_agent
+
+        class BridgeAgent(_agent_api.PrinterAgentBase):
+            """Printer agent (spike E2): OrcaSlicer's device model sees the bridge as a LAN printer whose status
+            messages come from GET <bridge>/api/printer, so OrcaSlicer's own AMS sync works for the preset.
+
+            How OrcaSlicer 2.5.4 drives it (GUI_App::switch_printer_agent, select_machine, DeviceManager):
+            selecting the agent in the printer preset installs this object as the live agent and hands it the
+            callbacks (set_on_*_fn); the preset's print host becomes a LAN device with id 'host:port', whose
+            selection calls connect_printer(). The agent answers with on_local_connect(0, ...); OrcaSlicer then
+            asks for 'pushall' and 'get_version' through send_message_to_printer(), and every status message
+            sent to on_local_message() reaches MachineObject::parse_json() and the sidebar's AMS list.
+
+            Calls from OrcaSlicer arrive on its UI thread holding the GIL: they only record and wake. The
+            bridge is fetched and messages are sent by this agent's own thread. Printing is not handled here:
+            with the preset's 'third-party print host' option the upload keeps going through the print host.
+            """
+
+            def __init__(self):
+                super().__init__()
+                self._lock = threading.Lock()  # guards the fields below; never held across a call into OrcaSlicer
+                self._callbacks = {}
+                self._dev_id = None
+                self._connect_reported = False
+                self._push_requested = False
+                self._version_requests = []
+                self._discovery = False
+                self._last_signature = None
+                self._last_push = 0.0
+                self._last_ssdp = 0.0
+                self._sequence = 0
+                self._ignored = set()
+                self._last_problem = None
+                self._wake = threading.Event()
+                self._stop = threading.Event()
+                self._thread = None
+
+            # -- identity and config ------------------------------------------------------------------
+
+            def get_name(self):
+                return "Bonzai bridge printer agent"
+
+            def get_default_config(self):
+                return {}  # the agent uses the config of "Bonzai filament sync"
+
+            def get_agent_info(self):
+                return _agent_api.AgentInfo(
+                    AGENT_ID, AGENT_NAME, PLUGIN_VERSION, "AMS slots and colours from the Bonzai bridge (spike E2)"
+                )
+
+            def get_filament_sync_mode(self):
+                return _agent_api.FilamentSyncMode.Subscription
+
+            def get_camera_stream_mode(self):
+                return _agent_api.CameraStreamMode.None_
+
+            def fetch_filament_info(self, dev_id, sync_mode):
+                return False  # subscription mode: the status messages carry the AMS
+
+            def _settings(self):
+                script = SHARED.script
+                if script is not None:
+                    return script._settings()
+                return effective_settings(_call_quietly("get_config", self.get_config) or "{}")
+
+            # -- lifecycle ------------------------------------------------------------------------------
+
+            def on_load(self):
+                log.info("printer agent '%s' loaded", AGENT_ID)
+
+            def on_unload(self):
+                self._stop.set()
+                self._wake.set()
+                with self._lock:
+                    self._dev_id = None
+                    self._callbacks = {}
+                SHARED.set_agent_device(None)
+
+            def _start_thread(self):
+                if self._thread is not None and self._thread.is_alive():
+                    return
+                try:
+                    self._stop.clear()
+                    thread = threading.Thread(target=self._loop, name="bonzai-bridge-agent", daemon=True)
+                    thread.start()
+                    self._thread = thread
+                except Exception as error:  # threading permission refused
+                    log.warning("printer agent cannot start its thread (%s); allow threads in Plugins > Permissions", error)
+
+            # -- callbacks OrcaSlicer hands over (None removes one) -------------------------------------
+
+            def _set_callback(self, name, fn):
+                with self._lock:
+                    self._callbacks[name] = fn
+                return 0
+
+            def set_on_ssdp_msg_fn(self, fn):
+                return self._set_callback("ssdp", fn)
+
+            def set_on_printer_connected_fn(self, fn):
+                return self._set_callback("printer_connected", fn)
+
+            def set_on_subscribe_failure_fn(self, fn):
+                return self._set_callback("subscribe_failure", fn)
+
+            def set_on_message_fn(self, fn):
+                return self._set_callback("message", fn)
+
+            def set_on_user_message_fn(self, fn):
+                return self._set_callback("user_message", fn)
+
+            def set_on_local_connect_fn(self, fn):
+                return self._set_callback("local_connect", fn)
+
+            def set_on_local_message_fn(self, fn):
+                return self._set_callback("local_message", fn)
+
+            def set_queue_on_main_fn(self, fn):
+                return self._set_callback("queue_on_main", fn)
+
+            def set_server_callback(self, fn):
+                return self._set_callback("server", fn)
+
+            def _call(self, name, *args):
+                with self._lock:
+                    fn = self._callbacks.get(name)
+                if fn is None:
+                    return False
+                fn(*args)
+                return True
+
+            # -- connection -----------------------------------------------------------------------------
+
+            def connect_printer(self, params):
+                dev_id = getattr(params, "dev_id", "") or device_id_from_url(self._settings()["bridge_url"])
+                with self._lock:
+                    self._dev_id = dev_id
+                    self._connect_reported = False
+                    self._push_requested = True
+                    self._last_signature = None
+                SHARED.set_agent_device(dev_id)
+                log.info("printer agent: connect_printer for device %s", dev_id)
+                self._start_thread()
+                self._wake.set()
+                return 0
+
+            def disconnect_printer(self):
+                # Never wait here: OrcaSlicer's UI thread holds the GIL the agent's thread may need.
+                with self._lock:
+                    dev_id, self._dev_id = self._dev_id, None
+                SHARED.set_agent_device(None)
+                if dev_id:
+                    log.info("printer agent: disconnect_printer for device %s", dev_id)
+                self._wake.set()
+                return 0
+
+            def start_discovery(self, start, sending):
+                with self._lock:
+                    self._discovery = bool(start)
+                if start:
+                    self._start_thread()
+                    self._wake.set()
+                return True
+
+            def get_user_selected_machine(self):
+                with self._lock:
+                    return self._dev_id or ""
+
+            def set_user_selected_machine(self, dev_id):
+                return 0
+
+            def send_message(self, dev_id, json_str, qos, flag):
+                return self.send_message_to_printer(dev_id, json_str, qos, flag)
+
+            def send_message_to_printer(self, dev_id, json_str, qos, flag):
+                for section, command, sequence_id in parse_printer_commands(json_str):
+                    with self._lock:
+                        if section == "pushing" and command in ("pushall", "start"):
+                            self._push_requested = True
+                            continue
+                        if section == "info" and command == "get_version":
+                            self._version_requests.append(sequence_id)
+                            continue
+                        first = (section, command) not in self._ignored
+                        self._ignored.add((section, command))
+                    if first:
+                        # Accepted and ignored: an error code would make OrcaSlicer show a dialog for its
+                        # own background requests. The printer is controlled by the bridge, not from here.
+                        log.info("printer agent: ignoring the printer command %s/%s", section, command)
+                self._wake.set()
+                return 0
+
+            # -- what this agent does not do ------------------------------------------------------------
+
+            def _not_supported(self, what):
+                log.warning("printer agent: %s is not supported; the upload goes through the print host", what)
+                return NETWORK_CMD_NOT_SUPPORTED
+
+            def start_print(self, params, update_fn, cancel_fn, wait_fn):
+                return self._not_supported("start_print")
+
+            def start_local_print_with_record(self, params, update_fn, cancel_fn, wait_fn):
+                return self._not_supported("start_local_print_with_record")
+
+            def start_send_gcode_to_sdcard(self, params, update_fn, cancel_fn, wait_fn):
+                return self._not_supported("start_send_gcode_to_sdcard")
+
+            def start_local_print(self, params, update_fn, cancel_fn):
+                return self._not_supported("start_local_print")
+
+            def start_sdcard_print(self, params, update_fn, cancel_fn):
+                return self._not_supported("start_sdcard_print")
+
+            def bind_detect(self, dev_ip, sec_link, detect):
+                return self._not_supported("bind_detect")
+
+            def ping_bind(self, ping_code):
+                return self._not_supported("ping_bind")
+
+            def bind(self, dev_ip, dev_id, dev_model, sec_link, timezone, improved, update_fn):
+                return self._not_supported("bind")
+
+            def unbind(self, dev_id):
+                return self._not_supported("unbind")
+
+            def check_cert(self):
+                return 0
+
+            def install_device_cert(self, dev_id, lan_only):
+                return None
+
+            # -- the agent's thread ---------------------------------------------------------------------
+
+            def _loop(self):
+                log.info("printer agent thread started")
+                while not self._stop.is_set():
+                    settings = self._settings()
+                    try:
+                        self._tick(settings)
+                    except Exception as error:  # keep going; report each new problem once
+                        self._problem("printer agent: %s" % error)
+                    self._wake.wait(min(settings["poll_seconds"], KEEPALIVE_SECONDS))
+                    self._wake.clear()
+                log.info("printer agent thread stopped")
+
+            def _problem(self, message):
+                if message != self._last_problem:
+                    log.info(message)
+                    self._last_problem = message
+
+            def _next_sequence(self):
+                self._sequence += 1
+                return self._sequence
+
+            def _tick(self, settings, now=None):
+                now = time.monotonic() if now is None else now
+                with self._lock:
+                    dev_id, discovery = self._dev_id, self._discovery
+                if dev_id is None and not discovery:
+                    return
+                if not settings["bridge_url"]:
+                    self._problem("printer agent: no bridge_url in the config of Bonzai Filament Sync yet")
+                    return
+                snapshot = fetch_snapshot(settings["bridge_url"], settings["key"])
+                SHARED.store_snapshot(snapshot)
+                self._last_problem = None
+                if dev_id is None:
+                    # No device connected yet: announce the bridge, for a preset without a print host.
+                    if now - self._last_ssdp >= SSDP_SECONDS:
+                        self._last_ssdp = now
+                        announced = device_id_from_url(settings["bridge_url"])
+                        if self._call("ssdp", build_ssdp_message(announced, settings["model_id"])):
+                            log.info("printer agent: announced device %s (model %s)", announced, settings["model_id"])
+                    return
+                with self._lock:
+                    report_connect = not self._connect_reported
+                    self._connect_reported = True
+                    versions, self._version_requests = self._version_requests, []
+                    push_requested, self._push_requested = self._push_requested, False
+                if report_connect and self._call("local_connect", CONNECT_OK, dev_id, ""):
+                    log.info("printer agent: device %s connected (bridge reachable)", dev_id)
+                for sequence_id in versions:
+                    self._call("local_message", dev_id, json.dumps(build_version_info(snapshot, sequence_id)))
+                id_map = ID_MAPS.get(settings["bambu_filament_ids"])
+                message = build_print_status(snapshot, settings["include_external_spool"], id_map, self._next_sequence())
+                signature = status_signature(message)
+                changed = signature != self._last_signature
+                if push_requested or changed or now - self._last_push >= KEEPALIVE_SECONDS:
+                    if self._call("local_message", dev_id, json.dumps(message)):
+                        self._last_push = now
+                        self._last_signature = signature
+                        if changed:
+                            log.info("printer agent: status to %s: %s", dev_id, describe_status(message))
+
     @orca.plugin
     class BonzaiFilamentSyncPackage(orca.base):
         def register_capabilities(self):
@@ -963,3 +1695,6 @@ if orca is not None:
             # for at the first request (or granted by hand in Plugins > Permissions).
             orca.request_permissions(threading=True)
             orca.register_capability(FilamentSync)
+            if getattr(orca, "printer_agent", None) is not None:
+                # Selectable as Printer Agent "Bonzai Bridge" in the printer preset (spike E2).
+                orca.register_capability(BridgeAgent)
