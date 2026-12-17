@@ -725,9 +725,10 @@ Live test 2026-12-17 (spike E2's run; the script capability's own preset sync wa
 - [ ] A slot changed by hand stays until the AMS changes: not yet tried; an opened project keeps its list: not yet
       tried
 - [ ] Unsaved-changes dialog during a sync (when and how often): ______
-- [ ] Time from an AMS change to the list in OrcaSlicer (the AMS line of the slots server vs. the `sync` line of
-      the plug-in): not measured. The agent pushed the new AMS state when a spool changed while OrcaSlicer ran (the
-      slots changed between two looks that evening, and the next sync showed the new state)
+- [x] Time from an AMS change to the list in OrcaSlicer (the AMS line of the slots server vs. the `sync` line of
+      the plug-in): measured by hand on 2026-12-17 through E2 – the owner pulled a spool and pressed OrcaSlicer's
+      sync button within about 2 s; the list already showed the new state. With the poll of 5 s the delay is the
+      poll interval at most
 - [ ] Verdict: open for the script capability's own sync (not tried alone); the route through OrcaSlicer's own
       sync is E2, see below
 
@@ -902,7 +903,7 @@ preference "Use printer agents instead of print hosts" stayed off.
       OrcaSlicer's normal behaviour, and merging them would mean showing OrcaSlicer an AMS that does not exist
       (OrcaSlicer's "Map" sync mode would then be wrong); with two identical spools the bridge can pick the fuller one
 - [ ] Not yet tried: a slot changed by hand (should stay); projects with more and with fewer filaments than
-      spools (Overwrite / Map); the time from a spool change to the list (see spike E's findings)
+      spools (Overwrite / Map). A spool change reached OrcaSlicer's sync within about 2 s (see spike E's findings)
 - [x] Verdict E2: **keep the agent.** OrcaSlicer's own sync sets slot count and colours, which a script plug-in
       cannot in 2.5.4; the script part only upgrades presets, and that part is still to be tested
 
