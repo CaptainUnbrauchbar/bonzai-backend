@@ -6,7 +6,7 @@ import { createTicketStore } from '../src/lib/tickets.ts';
 import { createRouter, jsonContent } from '../src/lib/openapi.ts';
 import { ROLES, type Role } from '../src/shared/roles.ts';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
-import { APP_ORIGIN, as, testApp, testPrinter } from './helpers.ts';
+import { APP_ORIGIN, as, TEST_TOKENS, testApp, testPrinter } from './helpers.ts';
 
 const codeOf = async (res: Response) => ((await res.json()) as ErrorResponse).error.code;
 
@@ -17,7 +17,10 @@ describe('tokens', () => {
     expect(res.status).toBe(401);
     expect(res.headers.get('WWW-Authenticate')).toBe('Bearer');
     expect(await res.json()).toEqual({
-      error: { code: 'unauthorized', message: 'This request needs a token: Authorization: Bearer <token>.' },
+      error: {
+        code: 'unauthorized',
+        message: 'This request needs a token: Authorization: Bearer <token> or X-API-Key: <token>.',
+      },
     });
   });
 
@@ -37,6 +40,60 @@ describe('tokens', () => {
     const res = await testApp().request('/api/health', { headers: as(role) });
 
     expect(res.status).toBe(200);
+  });
+
+  it.each(ROLES)('accepts the %s token in X-API-Key, as OrcaSlicer sends it', async (role) => {
+    const res = await testApp().request('/api/health', { headers: { 'X-API-Key': TEST_TOKENS[role] } });
+
+    expect(res.status).toBe(200);
+  });
+
+  it.each([
+    ['an unknown token', 'not-one-of-the-three-tokens-0123456789'],
+    ['a token that only starts right', 'test-slicer-token-0123456789abcdefgh'],
+    ['an empty header', ''],
+    ['two words', `${TEST_TOKENS.admin} ${TEST_TOKENS.admin}`],
+    ['a bearer header in it', `Bearer ${TEST_TOKENS.admin}`],
+  ])('refuses %s in X-API-Key', async (_name, key) => {
+    const res = await testApp().request('/api/health', { headers: { 'X-API-Key': key } });
+
+    expect(res.status).toBe(401);
+    expect(await codeOf(res)).toBe('unauthorized');
+  });
+
+  it('accepts both headers when they carry the same token', async () => {
+    const res = await testApp().request('/api/health', {
+      headers: as('slicer', { 'X-API-Key': TEST_TOKENS.slicer }),
+    });
+
+    expect(res.status).toBe(200);
+  });
+
+  it.each([
+    ['admin in Authorization, slicer in X-API-Key', as('admin', { 'X-API-Key': TEST_TOKENS.slicer })],
+    ['slicer in Authorization, admin in X-API-Key', as('slicer', { 'X-API-Key': TEST_TOKENS.admin })],
+    [
+      'a valid token and an unknown one',
+      as('admin', { 'X-API-Key': 'not-one-of-the-three-tokens-0123456789' }),
+    ],
+  ])('refuses two different tokens in the two headers (%s)', async (_name, headers) => {
+    const res = await testApp().request('/api/health', { headers });
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({
+      error: {
+        code: 'unauthorized',
+        message: 'Authorization and X-API-Key carry different tokens. Send one token.',
+      },
+    });
+  });
+
+  it('refuses a malformed Authorization header even beside a valid X-API-Key', async () => {
+    const res = await testApp().request('/api/health', {
+      headers: { Authorization: 'Basic dGVzdDp0ZXN0', 'X-API-Key': TEST_TOKENS.admin },
+    });
+
+    expect(res.status).toBe(401);
   });
 
   it('does not tell a caller without a token which paths exist', async () => {
@@ -113,7 +170,7 @@ describe('every route of the OpenAPI document', async () => {
   it.each(all)('$method $path names the kinds of token it accepts', ({ roles, security }) => {
     expect(roles.length).toBeGreaterThan(0);
     expect(roles.every((role) => ROLES.includes(role))).toBe(true);
-    expect(security).toEqual([{ bearer: [] }]);
+    expect(security).toEqual([{ bearer: [] }, { api_key: [] }]);
   });
 
   it.each(all)('$method $path refuses a request without a token', async ({ method, url }) => {
@@ -134,14 +191,69 @@ describe('every route of the OpenAPI document', async () => {
       }
     }
   });
+
+  it.each(all)(
+    '$method $path decides the same with the token in X-API-Key',
+    async ({ method, url, roles }) => {
+      const app = testApp();
+
+      for (const role of ROLES) {
+        const res = await app.request(url, { method, headers: { 'X-API-Key': TEST_TOKENS[role] } });
+        if (roles.includes(role)) {
+          expect([401, 403], `${role} is named`).not.toContain(res.status);
+        } else {
+          expect(res.status, `${role} is not named`).toBe(403);
+        }
+      }
+    },
+  );
+
+  // The slicer's key travels with OrcaSlicer's upload and its Device tab page: it may upload, read the printer and
+  // watch the camera, and nothing that controls anything. A route that adds the slicer belongs on this list.
+  it('let the slicer read the printer and watch the camera, and nothing else', () => {
+    const slicer = all
+      .filter(({ roles }) => roles.includes('slicer'))
+      .map(({ method, path }) => `${method} ${path}`)
+      .sort();
+
+    expect(slicer).toEqual([
+      'GET /api/camera',
+      'GET /api/camera/live',
+      'GET /api/health',
+      'GET /api/printer',
+      'GET /api/printer/live',
+      'POST /api/camera/live/ticket',
+      'POST /api/printer/live/ticket',
+    ]);
+  });
 });
 
+/** The app with one more route only for the admin, a WebSocket path a ticket can be issued for. */
+function appWithAdminSocket(tickets: ReturnType<typeof createTicketStore>) {
+  const router = createRouter();
+  router.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/test/admin-socket',
+      ...allow('admin'),
+      tags: ['Test'],
+      summary: 'Only for the admin',
+      responses: { 200: jsonContent(z.object({ done: z.boolean() }), 'Done') },
+    }),
+    (c) => c.json({ done: true }, 200),
+  );
+  const app = testApp({}, silentLogger, testPrinter(), { tickets });
+  app.route('/', router);
+  return app;
+}
+
 describe('the live WebSocket and its ticket', () => {
-  it('are for the admin and the panel only', async () => {
+  it('are for the admin, the panel and the slicer (the OrcaSlicer page)', async () => {
     const doc = await documentOf(testApp());
 
-    expect(doc.paths['/api/printer/live']?.get?.['x-roles']).toEqual(['admin', 'panel']);
-    expect(doc.paths['/api/printer/live/ticket']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/printer']?.get?.['x-roles']).toEqual(['admin', 'panel', 'slicer']);
+    expect(doc.paths['/api/printer/live']?.get?.['x-roles']).toEqual(['admin', 'panel', 'slicer']);
+    expect(doc.paths['/api/printer/live/ticket']?.post?.['x-roles']).toEqual(['admin', 'panel', 'slicer']);
   });
 
   const handshake = { Upgrade: 'websocket', Connection: 'Upgrade' };
@@ -161,12 +273,50 @@ describe('the live WebSocket and its ticket', () => {
 
   it('give a ticket the rights of the kind of token that fetched it, and no more', async () => {
     const tickets = createTicketStore();
+    const app = appWithAdminSocket(tickets);
+    const slicer = tickets.issue('slicer', '/api/test/admin-socket').ticket;
+    const admin = tickets.issue('admin', '/api/test/admin-socket').ticket;
+
+    expect(
+      (await app.request(`/api/test/admin-socket?ticket=${slicer}`, { headers: handshake })).status,
+    ).toBe(403);
+    expect((await app.request(`/api/test/admin-socket?ticket=${admin}`, { headers: handshake })).status).toBe(
+      200,
+    );
+  });
+
+  it("take the slicer's ticket, which OrcaSlicer's page fetches with X-API-Key", async () => {
+    const tickets = createTicketStore();
     const app = testApp({}, silentLogger, testPrinter(), { tickets });
-    const { ticket } = tickets.issue('slicer', '/api/printer/live');
+
+    const fetched = await app.request('/api/printer/live/ticket', {
+      method: 'POST',
+      headers: { 'X-API-Key': TEST_TOKENS.slicer },
+    });
+    expect(fetched.status).toBe(200);
+    const { ticket } = (await fetched.json()) as { ticket: string };
 
     const res = await app.request(`/api/printer/live?ticket=${ticket}`, { headers: handshake });
+    expect([401, 403]).not.toContain(res.status);
+    expect(tickets.size).toBe(0);
+  });
 
-    expect(res.status).toBe(403);
+  it('let X-API-Key win over a ticket in a handshake, as Authorization does, and leave the ticket unused', async () => {
+    const tickets = createTicketStore();
+    const app = testApp({}, silentLogger, testPrinter(), { tickets });
+    const { ticket } = tickets.issue('admin', '/api/printer/live');
+
+    const res = await app.request(`/api/printer/live?ticket=${ticket}`, {
+      headers: { ...handshake, 'X-API-Key': 'not-one-of-the-three-tokens-0123456789' },
+    });
+
+    expect(res.status).toBe(401);
+    expect(tickets.size).toBe(1);
+    const ok = await app.request(`/api/printer/live?ticket=${ticket}`, {
+      headers: { ...handshake, 'X-API-Key': TEST_TOKENS.panel },
+    });
+    expect([401, 403]).not.toContain(ok.status);
+    expect(tickets.size).toBe(1);
   });
 
   it('refuse a ticket on another path, also in a handshake', async () => {
@@ -182,12 +332,12 @@ describe('the live WebSocket and its ticket', () => {
 });
 
 describe('the camera, its WebSocket and its ticket', () => {
-  it('are for the admin and the panel only', async () => {
+  it('are for the admin, the panel and the slicer (the OrcaSlicer page)', async () => {
     const doc = await documentOf(testApp());
 
-    expect(doc.paths['/api/camera']?.get?.['x-roles']).toEqual(['admin', 'panel']);
-    expect(doc.paths['/api/camera/live']?.get?.['x-roles']).toEqual(['admin', 'panel']);
-    expect(doc.paths['/api/camera/live/ticket']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/camera']?.get?.['x-roles']).toEqual(['admin', 'panel', 'slicer']);
+    expect(doc.paths['/api/camera/live']?.get?.['x-roles']).toEqual(['admin', 'panel', 'slicer']);
+    expect(doc.paths['/api/camera/live/ticket']?.post?.['x-roles']).toEqual(['admin', 'panel', 'slicer']);
   });
 
   const handshake = { Upgrade: 'websocket', Connection: 'Upgrade' };
@@ -205,14 +355,16 @@ describe('the camera, its WebSocket and its ticket', () => {
     expect(tickets.size).toBe(0);
   });
 
-  it('give a camera ticket the rights of the kind of token that fetched it', async () => {
+  it("take the slicer's camera ticket", async () => {
     const tickets = createTicketStore();
     const app = testApp({}, silentLogger, testPrinter(), { tickets });
     const { ticket } = tickets.issue('slicer', '/api/camera/live');
 
     const res = await app.request(`/api/camera/live?ticket=${ticket}`, { headers: handshake });
 
-    expect(res.status).toBe(403);
+    // No camera in the test configuration: past the token and the kind, the route answers 503.
+    expect(res.status).toBe(503);
+    expect(tickets.size).toBe(0);
   });
 });
 
@@ -241,7 +393,7 @@ describe('queue and plate routes', () => {
 });
 
 describe('routes outside the OpenAPI document', () => {
-  it('do not exist, apart from the document itself', async () => {
+  it('do not exist, apart from the document itself and the device page', async () => {
     const app = testApp();
     const documented = new Set((await operations()).map(({ method, path }) => `${method} ${path}`));
 
@@ -250,7 +402,13 @@ describe('routes outside the OpenAPI document', () => {
       .map((route) => `${route.method} ${route.path.replace(/:([^/]+)/g, '{$1}')}`)
       .filter((route) => !documented.has(route));
 
-    expect([...new Set(undocumented)]).toEqual(['GET /api/openapi.json']);
+    // The device page for OrcaSlicer is no API: outside /api, without a token (test/device.test.ts).
+    expect([...new Set(undocumented)].sort()).toEqual([
+      'GET /api/openapi.json',
+      'GET /device',
+      'GET /device/',
+      'GET /device/assets/{name}',
+    ]);
   });
 });
 
@@ -271,6 +429,7 @@ describe('origins', () => {
     expect(res.status).toBe(204);
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe(APP_ORIGIN);
     expect(res.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+    expect(res.headers.get('Access-Control-Allow-Headers')).toContain('X-API-Key');
   });
 
   it('gives the preflight of another origin nothing to go on', async () => {

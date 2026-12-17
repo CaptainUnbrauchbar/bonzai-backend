@@ -5,3 +5,6 @@ data
 package-lock.json
 *.md
 .claude/settings.local.json
+
+# go2rtc's player, vendored unchanged (public/device/vendor/NOTICE)
+public/device/vendor

@@ -21,20 +21,29 @@ when they need it. Read the section of the area you change; keep it current in t
   `createRouter()` (`src/lib/openapi.ts`); `src/app.ts` mounts them. Every route is declared with `createRoute`
   from `@hono/zod-openapi`, with a tag and a summary, so that `GET /api/openapi.json` – the contract with the
   app – is complete. Invalid input becomes a `validation_error` with the fields concerned. JSON is snake_case.
-- Access: every request under `/api/` needs `Authorization: Bearer <token>`. There are three kinds of token
-  (`src/shared/roles.ts`: `admin`, `panel`, `slicer`), all from `.env`. `authenticate` (`src/lib/auth.ts`) answers
-  401 without a valid one. **Every route spreads `...allow('admin', …)` into its `createRoute`**: that refuses the
+- Access: every request under `/api/` needs a token, in `Authorization: Bearer <token>` or, as OctoPrint-style
+  clients such as OrcaSlicer send it, in `X-API-Key: <token>`. A request with both headers must carry the same token
+  in both; two different ones get 401 (`conflictingTokens`) – refusing is safer than letting one header win, as no
+  reader of the request can then take another kind of token from it than the bridge did. Both are compared in
+  constant time, and the OpenAPI document names both schemes (`bearer`, `api_key`) as alternatives. There are three
+  kinds of token (`src/shared/roles.ts`: `admin`, `panel`, `slicer`), all from `.env`. `authenticate`
+  (`src/lib/auth.ts`) answers 401 without a valid one. **Every route spreads `...allow('admin', …)` into its `createRoute`**: that refuses the
   other kinds with 403 and writes `x-roles` into the OpenAPI document. `test/access.test.ts` walks the document:
   a route without `x-roles`, or one that lets a kind in that it does not name, fails the test; so does a route
   that is missing from the document. Give a new route the fewest kinds it needs – the panel never gets file
-  upload, G-code or settings. A WebSocket handshake from a browser cannot carry `Authorization`; it carries a
-  ticket instead (`?ticket=…`, `src/lib/tickets.ts`, B5): fetched over REST with a token, 256 random bits, valid
+  upload, G-code or settings; the slicer may upload, read the printer and watch the camera, and nothing else (a test
+  lists its routes; see "Device page" for why it reads and watches). A WebSocket handshake from a browser cannot
+  carry a header token; it carries a ticket instead (`?ticket=…`, `src/lib/tickets.ts`, B5): fetched over REST with a token, 256 random bits, valid
   for 30 s, once, for the path it was issued for, and of the kind of the token that fetched it, so `allow(...)`
   decides on the WebSocket as on any route. `authenticate` takes a ticket only in a handshake (`Upgrade:
-  websocket`) and only without an `Authorization` header; tickets live in memory, at most 64 waiting.
+  websocket`) and only without a header token (neither `Authorization` nor `X-API-Key`); tickets live in memory, at
+  most 64 waiting.
 - Origins: `src/lib/origin.ts` answers CORS preflights and refuses any request with an `Origin` header that is
   neither in `APP_ORIGINS` nor the bridge's own loopback address (the touch panel). Requests without the header
-  (scripts, the slicer) pass and need a token like all others. A WebSocket is not covered by CORS, so its handshake
+  (scripts, the slicer's upload, a page's same-origin GET) pass and need a token like all others. The bridge's own
+  public address, `https://<server>.<tailnet>.ts.net`, from which OrcaSlicer loads the device page, is not trusted
+  from the `Host` header – a page under another name could send any `Host` (DNS rebinding) – but must stand in
+  `APP_ORIGINS` beside the app's origin: the page's POST for a ticket and its WebSocket handshakes carry `Origin`. A WebSocket is not covered by CORS, so its handshake
   has to check `Origin` itself: it does, because the handshake runs through the Hono app like any request – the
   same guard refuses another origin with 403 before the ticket is looked at.
 - Database: SQLite through the built-in `node:sqlite`. `src/db/database.ts` is the only file that knows the driver;
@@ -90,7 +99,7 @@ when they need it. Read the section of the area you change; keep it current in t
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
   switched by `MOCK_HARDWARE=true`. The switch exists in the configuration; the adapters and their mocks arrive
   with their work packages.
-- Printer state: `GET /api/printer` (admin, panel) answers the **printer snapshot**, whose zod schema in
+- Printer state: `GET /api/printer` (admin, panel, slicer) answers the **printer snapshot**, whose zod schema in
   `src/shared/printer.ts` is the contract with the app: connection (reachable since / unreachable since), state,
   current job, temperatures, AMS units with their trays, the external spool, the plate, firmware, USB stick and
   door. It is an abstraction over the MQTT reports, not a copy: our names and units, and `null` for every value the
@@ -133,13 +142,13 @@ when they need it. Read the section of the area you change; keep it current in t
   the time of playback; at the end it is "disconnected" for 5 s and starts again. The snapshot's `source` is
   `replay`.
 - Live printer API (step 1.10): the snapshot over REST (`GET /api/printer`), its changes over a WebSocket
-  (`GET /api/printer/live`, admin and panel). B4: `upgradeWebSocket` of `@hono/node-server` with `ws` as the
+  (`GET /api/printer/live`, admin, panel and slicer). B4: `upgradeWebSocket` of `@hono/node-server` with `ws` as the
   WebSocket server (`src/lib/websocket.ts`, `noServer`, no compression, at most 4 KiB per message from a client –
   the feed expects none – larger closes with 1009). The handshake goes through the Hono app like any request:
   request log (path only, never the query with the ticket), origin guard, token or ticket, `allow(...)`, and only
   then the route upgrades; a plain GET gets 426 `upgrade_required`, a full feed 503 `unavailable`. A refused
   handshake has no body; a browser sees close code 1006. A browser fetches a ticket first:
-  `POST /api/printer/live/ticket` (admin, panel) answers `{ ticket, expires_at, expires_in_seconds }`, and the
+  `POST /api/printer/live/ticket` (admin, panel, slicer) answers `{ ticket, expires_at, expires_in_seconds }`, and the
   client opens `wss://…/api/printer/live?ticket=…`, with a new ticket for every connection. Messages
   (`src/shared/live.ts`, documented in the OpenAPI document under the 101 answer of the route) are JSON texts with a
   `type`; a reader ignores a type it does not know: `{"type":"snapshot","snapshot":{…}}`, the whole snapshot of
@@ -176,7 +185,7 @@ when they need it. Read the section of the area you change; keep it current in t
   camera through the bridge.** Rejected: Tailscale Serve on a path straight to go2rtc (anyone in the tailnet could
   add streams or restart go2rtc), and go2rtc's own basic authentication (a second secret in the app, no token
   kinds). The playbook sets go2rtc up this way (`deploy/ansible/README.md`, role `go2rtc`).
-- Camera relay (to-do `camera-relay-route`): `GET /api/camera/live` (admin, panel) is a WebSocket that speaks
+- Camera relay (to-do `camera-relay-route`): `GET /api/camera/live` (admin, panel, slicer) is a WebSocket that speaks
   go2rtc's own protocol, so go2rtc's player `video-rtc.js` points at it; each viewer gets a WebSocket of its own to
   go2rtc's `/api/ws?src=<GO2RTC_STREAM>` (`src/adapters/camera/go2rtc.ts`), and `src/services/camera/relay.ts`
   (no Hono, no `ws`) joins the two. The viewer never names the stream or a path: the bridge sets `src` itself and
@@ -193,8 +202,8 @@ when they need it. Read the section of the area you change; keep it current in t
   1003, a text that is not such an object with 1007. From go2rtc only `webrtc/answer`, `webrtc/candidate`, `mse`,
   `error` and binary messages; other types are dropped. Access as for the live API: origin guard, token or a
   ticket from `POST /api/camera/live/ticket` (bound to the camera path; a live ticket does not open it, nor the
-  other way round), `allow('admin', 'panel')` – the touch panel shows the camera; the slicer not yet (the
-  OrcaSlicer device page, to-do `orca-device-tab-page`, decides). Limits: 4 viewers at once (each is a consumer of
+  other way round), `allow('admin', 'panel', 'slicer')` – the touch panel shows the camera, and so does the
+  device page in OrcaSlicer, which carries the slicer's key. Limits: 4 viewers at once (each is a consumer of
   go2rtc; 503 in the handshake, 1013 for one that slips past), 64 KiB per message from a viewer (the WebSocket
   server's `maxPayload`, 1009; a browser's offer is a few kilobytes – the live feed keeps its own 4 KiB), 4 MiB per
   message from go2rtc, a viewer with more than 2 MiB waiting to be sent (some 9 s of video) is cut off, at most 32
@@ -203,7 +212,7 @@ when they need it. Read the section of the area you change; keep it current in t
   unreachable or gone closes the viewer with 1014 and the reason "The camera is not reachable" or "The camera
   connection closed" (logged with the error code only, never go2rtc's address); a viewer gone closes go2rtc's
   WebSocket, which ends its consumer. At the stop (a step before the HTTP server) every viewer gets 1001 and
-  go2rtc's side is closed at once. `GET /api/camera` (admin, panel) answers `{ "available": bool }`: whether a
+  go2rtc's side is closed at once. `GET /api/camera` (admin, panel, slicer) answers `{ "available": bool }`: whether a
   camera is set up – a route of its own rather than a snapshot field, because the camera is no printer state and
   its access may differ (the slicer); the snapshot stays as it is. `GO2RTC_URL` (default `http://127.0.0.1:1984`
   with real hardware; with `MOCK_HARDWARE=true` no camera unless it is set; `off`: no camera – an empty value means
@@ -221,6 +230,61 @@ when they need it. Read the section of the area you change; keep it current in t
   `webrtc/answer` and `webrtc/candidate`; for MSE send `{"type":"mse","value":"avc1.640029"}`, create a
   `SourceBuffer` with the MIME type of the `mse` answer and append every binary message. Close codes: 1014 the
   camera is away (retry after a growing delay), 1013 too many viewers.
+- Device page (to-do `orca-device-tab-page`, 2026-12-17): `GET /device` serves a read-only page with the camera
+  and the print status for OrcaSlicer's Device tab. In OrcaSlicer 2.5.4 a Bambu printer preset with a third-party
+  print host turns the Device tab into a web view (WebView2 on Windows) of the host's "Device UI" URL
+  (`print_host_webui`); the owner enters `https://<server>.<tailnet>.ts.net/device` there. Tried on 2026-12-17: the
+  page load itself carries no key, the page's own requests (fetch, XHR) carry the preset's API key as `X-API-Key`,
+  a WebSocket handshake does not. So the page is served outside `/api` without a token, and its requests go to the
+  API like the app's: `GET /api/printer`, `POST /api/printer/live/ticket` and the live WebSocket, `GET /api/camera`,
+  `POST /api/camera/live/ticket` and the camera WebSocket. The preset's API key is the key of the upload, the slicer
+  token, so the slicer kind may read the printer and watch the camera – OrcaSlicer holds one key per printer
+  preset and sends exactly that one, so a read-only kind of its own could not be set up there; nothing that
+  controls anything is open to it. A side effect: the filament-sync plug-in (`spikes/orca-plugin`) can use the
+  slicer token instead of the panel token. The page's origin, the bridge's own tailnet address, must be in
+  `APP_ORIGINS` (see "Origins"); without it the page shows one line naming the variable.
+  Files: `public/device/` – `index.html`, `device.js` (DOM, feed, camera), `logic.js` (pure: texts, language,
+  formatting, the messages of the live API, the reconnect delay; tested in `test/device-logic.test.ts`, types in
+  `logic.d.ts`), `device.css`, and `vendor/video-rtc.js`, go2rtc's player from tag v1.10.0 (the version the
+  go2rtc role pins), unchanged, and the two typefaces (`vendor/*.woff2`, OFL), with their licences and sources in
+  `vendor/NOTICE`. No build step: plain ES modules.
+  `src/routes/device.ts` serves them from a fixed list (`/device`, `/device/`, `/device/assets/<name>`), so no other
+  file and no path a request names can be reached; it reads them on every request (a few kilobytes, once per
+  view), from `public/` beside `src/` and `dist/`, which a release, exported from the whole commit, has. Headers: a
+  CSP of `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; media-src 'self' blob:;
+  img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (`connect-src 'self'` covers the
+  same origin's `wss:` in CSP 3, as in Chromium; `font-src 'self'` for the bundled typefaces; `blob:` for the player's MSE; WebRTC needs no source; no inline
+  script or style – the script sets custom properties through the CSSOM), `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, a `Permissions-Policy` without camera, microphone and location, and
+  `Cache-Control: no-store` for the page, `no-cache` for its files. The page has no control, no text input, and
+  never reads a key from the URL or asks for one.
+  Behaviour: the live feed fetches a ticket and opens `/api/printer/live`; it ignores message types it does not
+  know, takes 60 s without a message as a dead connection, and reconnects after 1 s, 2 s, 4 s … 30 s with a new
+  ticket, polling `GET /api/printer` every 5 s until the WebSocket delivers again; a snapshot whose
+  `schema_version` is not the page's (1) shows a note instead of values. The camera: `GET /api/camera`; with a
+  camera, a subclass of go2rtc's `VideoRTC` with `mode = 'webrtc,mse'`, `media = 'video'` and no ICE servers,
+  whose `onconnect()` fetches a ticket, opens through the original and clears the URL at once, so that no
+  reconnect – the player's own after a close (at most one per 15 s), after a failed WebRTC connection or after the
+  tab was hidden – reuses a spent ticket. States: `live`, `connecting`, `camera off` (none set up), `camera
+  unreachable` (1014), `too many viewers` (1013), `offline`. Texts in English and German (`navigator.language`,
+  which WebView2 takes from the system; `?lang=en|de` overrides), in the design of the main repository's
+  `docs/DESIGN.md` (variant A, the OrcaSlicer look): Orca's greys and teal, the page's ground Orca's window colour
+  (`#FFFFFF` / `#2D2D31`) with outlined boxes only, so that it blends into the tab; Inter for text and labels (sentence
+  case), JetBrains Mono for figures, codes and the bracket states. Theme: `pickTheme` in `logic.js` (tested) takes
+  `?theme=light|dark` of the URL first (it may stand beside `lang`; the owner sets it in the printer's Device UI
+  to match OrcaSlicer's theme, as the web view neither follows it nor, from a remote page, gets Orca's own
+  `data-orca-theme`), then a `data-orca-theme` attribute on `<html>` should Orca ever set one (watched, so also
+  when it comes later), otherwise `prefers-color-scheme`, which WebView2 takes from Windows. `device.js` writes the
+  result to `data-theme` on `<html>` – an attribute, so the CSP needs no inline script or style – and
+  `device.css` keys its tokens on it, with the media query as the fallback for a page whose script did not run.
+  Fonts: OrcaSlicer runs on Windows, where Inter is not installed, so the bridge serves the Latin subsets of Inter
+  (`@fontsource-variable/inter` 5.3.2, 48 kB) and JetBrains Mono (`@fontsource-variable/jetbrains-mono` 5.3.1,
+  40 kB), both variable woff2 under the SIL OFL 1.1, from `public/device/vendor/` with their licence texts and
+  `NOTICE` (not dependencies of the bridge; taken unchanged from the packages), through the same fixed list and
+  `font-src 'self'`. German umlauts and ß are in the subset; no font CDN. A 401 (no key: opened in a plain
+  browser) stops the page with one line saying that it belongs in OrcaSlicer's Device tab with the slicer key in
+  the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Not tried inside OrcaSlicer yet; in
+  Chromium through a proxy that adds `X-API-Key` as OrcaSlicer does, against the simulation.
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,

@@ -1,6 +1,9 @@
 // Which web pages may call the bridge from a browser: the app's origins from the configuration, and the bridge's
 // own address on loopback, where it serves the touch panel. Requests without an `Origin` header (scripts, the
-// slicer) are not a browser's cross-origin call and pass; they need a token like every request.
+// slicer's upload, a page's same-origin GET) are not a browser's cross-origin call and pass; they need a token like
+// every request. The bridge's own public address (Tailscale Serve), from which OrcaSlicer's Device tab loads
+// `/device`, is not derived from the `Host` header – a page under another name could send any `Host` (DNS
+// rebinding) – but must be listed in `APP_ORIGINS` like the app.
 
 import type { Context } from 'hono';
 import { cors } from 'hono/cors';
@@ -21,7 +24,7 @@ export function originRules(config: Pick<Config, 'appOrigins' | 'port'>) {
     cors: cors({
       origin: (origin) => (allowed.has(origin) ? origin : null),
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-      allowHeaders: ['Authorization', 'Content-Type', 'Accept-Language'],
+      allowHeaders: ['Authorization', 'X-API-Key', 'Content-Type', 'Accept-Language'],
       maxAge: 600,
     }),
 
