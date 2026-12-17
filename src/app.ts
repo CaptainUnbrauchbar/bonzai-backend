@@ -16,6 +16,7 @@ import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
 import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
+import { slicerRoutes } from './routes/slicer.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
 import { createReadOnlyPrinterControl, type PrinterControlService } from './services/printer/control.ts';
 import type { PrinterLive } from './services/printer/live.ts';
@@ -82,6 +83,7 @@ export function createApp(
   app.route('/', printerRoutes({ printer, live, control, tickets, log }));
   app.route('/', plateRoutes({ queue }));
   app.route('/', jobRoutes({ queue, files: jobFiles }));
+  app.route('/', slicerRoutes({ queue, files: jobFiles, printer, log }));
   app.route('/', cameraRoutes({ camera, tickets, log }));
   // The page for OrcaSlicer's Device tab, outside /api and without a token; its requests to /api carry one.
   app.route('/', deviceRoutes());

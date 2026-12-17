@@ -137,6 +137,10 @@ export const en = {
         `Filament ${filamentId} is not used on this plate. The slot chosen for it is ignored.`,
     },
   },
+  slicer: {
+    invalidMultipart: 'The multipart upload could not be read.',
+    tooManyFiles: 'Send one .gcode.3mf file per upload.',
+  },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {},
 };

@@ -144,5 +144,9 @@ export const de = {
         `Filament ${filamentId} wird auf dieser Platte nicht verwendet. Der dafür gewählte Slot wird ignoriert.`,
     },
   },
+  slicer: {
+    invalidMultipart: 'Der Multipart-Upload konnte nicht gelesen werden.',
+    tooManyFiles: 'Sende pro Upload genau eine .gcode.3mf-Datei.',
+  },
   validation: {},
 } satisfies ApiMessages;

@@ -27,6 +27,8 @@ export type SavedUpload = {
 export type JobFileStore = {
   readonly maxUploadBytes: number;
   saveUpload(stream: ReadableStream<Uint8Array>, originalName: string): Promise<SavedUpload>;
+  /** Streams a Node `Readable` straight to disk up to `maxUploadBytes`, removing partial files on error. */
+  saveNodeUpload(stream: Readable, originalName: string): Promise<SavedUpload>;
   saveThumbnail(pngBytes: Buffer): string;
   resolvePath(relativePath: string): string;
   readThumbnail(relativePath: string): Buffer | null;
@@ -56,39 +58,43 @@ export function createJobFileStore(dataDir: string, options: { maxUploadBytes?: 
     return full;
   };
 
+  async function saveNodeStream(nodeStream: Readable, originalName: string): Promise<SavedUpload> {
+    const filename = sanitizeFilename(originalName);
+    const id = randomUUID();
+    const filePath = `files/${id}.gcode.3mf`;
+    const fullPath = safeResolve(filePath);
+    mkdirSync(join(root, 'files'), { recursive: true });
+
+    let sizeBytes = 0;
+    const limiter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        sizeBytes += chunk.length;
+        if (sizeBytes > maxUploadBytes) {
+          callback(payloadTooLarge((m) => m.queue.fileTooLarge(maxMb)));
+          return;
+        }
+        callback(null, chunk);
+      },
+    });
+
+    try {
+      await pipeline(nodeStream, limiter, createWriteStream(fullPath));
+    } catch (err) {
+      rmSync(fullPath, { force: true });
+      if (err instanceof AppError) throw err;
+      throw err;
+    }
+
+    return { filename, filePath, fullPath, sizeBytes };
+  }
+
   return {
     maxUploadBytes,
 
-    saveUpload: async (stream, originalName) => {
-      const filename = sanitizeFilename(originalName);
-      const id = randomUUID();
-      const filePath = `files/${id}.gcode.3mf`;
-      const fullPath = safeResolve(filePath);
-      mkdirSync(join(root, 'files'), { recursive: true });
+    saveUpload: (stream, originalName) =>
+      saveNodeStream(Readable.fromWeb(stream as unknown as NodeWebStream<Uint8Array>), originalName),
 
-      let sizeBytes = 0;
-      const limiter = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          sizeBytes += chunk.length;
-          if (sizeBytes > maxUploadBytes) {
-            callback(payloadTooLarge((m) => m.queue.fileTooLarge(maxMb)));
-            return;
-          }
-          callback(null, chunk);
-        },
-      });
-
-      const nodeStream = Readable.fromWeb(stream as unknown as NodeWebStream<Uint8Array>);
-      try {
-        await pipeline(nodeStream, limiter, createWriteStream(fullPath));
-      } catch (err) {
-        rmSync(fullPath, { force: true });
-        if (err instanceof AppError) throw err;
-        throw err;
-      }
-
-      return { filename, filePath, fullPath, sizeBytes };
-    },
+    saveNodeUpload: (stream, originalName) => saveNodeStream(stream, originalName),
 
     saveThumbnail: (pngBytes) => {
       const id = randomUUID();
