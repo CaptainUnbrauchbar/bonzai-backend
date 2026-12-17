@@ -393,3 +393,18 @@ when they need it. Read the section of the area you change; keep it current in t
      `blocked` (for display); the start sends it only from a result of phase `start` that `passed`. It compares
      that `print_mapping` with the one of the phase `release` the person released, and blocks when they differ
      (a spool changed after the release).
+- OrcaSlicer upload endpoint (AP-25, OctoPrint subset): `src/routes/slicer.ts` (`GET /api/version`,
+  `POST /api/files/local`) behind `allow('slicer', 'admin')` (accepting `X-API-Key` or `Authorization: Bearer`;
+  the touch panel token is refused with 403), with schemas in `src/shared/slicer.ts`. `GET /api/version` answers
+  `{ api: "0.1", server: "1.10.2", text: "OctoPrint 1.10.2" }` for OrcaSlicer's print-host test button.
+  `POST /api/files/local` streams the `file` part of `multipart/form-data` straight to disk via `busboy` (MIT,
+  `src/lib/multipart.ts`, `JobFileStore.saveNodeUpload`) without buffering the whole archive in memory – declaring
+  the request body as a plain OpenAPI schema object rather than a Zod schema so `@hono/zod-openapi` does not
+  attach a buffering form validator before the stream handler. Both the file size (`maxUploadBytes`, default
+  256 MiB) and the total multipart body (`maxUploadBytes + 64 KiB`, also for chunked transfers without
+  `Content-Length`) are hard-capped with `413 payload_too_large`; every failure deletes partial or saved files.
+  `queueSlicerUpload` (`src/services/queue/intake.ts`) parses the file (AP-20) using `plateindex` when given
+  (never assuming plate 1), extracts the plate thumbnail, queues the job **on hold** (`QUEUED`, `on_hold: true`),
+  and runs `phase: 'release'` pre-flight (AP-23) against the live printer snapshot to store `passed` or `blocked`.
+  Invariant #5: even when OrcaSlicer sends `print=true` ("Upload and Print") and pre-flight passes and the plate
+  is `clear`, the upload never releases or starts the job (`effectiveSelect: false`, `effectivePrint: false`).
