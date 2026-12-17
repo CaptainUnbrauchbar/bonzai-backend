@@ -1,0 +1,163 @@
+// The printer state over time: what the bridge knows after every message and every change of the connection. A
+// pure reducer – no clock, no I/O; every event carries its own time – and a small store around it that serves as a
+// `PrinterStateSource`. The MQTT adapter (real printer) and the replay of recordings feed the same store, so both
+// give the same reading for the same messages.
+//
+// What the tracker adds to a single report:
+//   - the merge: status reports merge into one state (partial ones included); answers to commands never do
+//   - the connection: reachable since / unreachable since, and when the last report came. While unreachable the
+//     last values stay and the state is `unknown`
+//   - the start time of a print: the time of the first report of a print that the bridge saw begin. A print that
+//     was already running when the bridge first heard from the printer has no known start (`null`)
+//   - the firmware, from the answer to `get_version`
+
+import type { FirmwareModule, PrinterReading, PrinterSourceKind } from '../../shared/printer.ts';
+import { decodeStatus, type PrinterStatus } from './model.ts';
+import { classifyMessage, type JsonObject, mergeReport } from './report.ts';
+import { emptyReading, type PrinterStateSource } from './source.ts';
+
+export type PrinterEvent =
+  /** The connection to the printer is up (MQTT: the broker accepted the login). */
+  | { type: 'connected'; at: string }
+  /** The connection is down or could not be made. */
+  | { type: 'disconnected'; at: string }
+  /** A message on the report topic, parsed as JSON. */
+  | { type: 'message'; at: string; payload: unknown };
+
+export type PrinterState = {
+  connection: { reachable: boolean; since: string | null; last_report_at: string | null };
+  /** The merged `print` object of all status reports so far. */
+  report: JsonObject;
+  /** `report` decoded; `null` until the first status report. */
+  status: PrinterStatus | null;
+  firmware: FirmwareModule[] | null;
+  /** When the current (or last) print began, if the bridge saw it begin. */
+  job_started_at: string | null;
+};
+
+/** States in which a print is under way. */
+const ACTIVE = new Set(['preparing', 'printing', 'paused']);
+
+/** The state before anything happened: not reachable since `at` (the start of the bridge), nothing known. */
+export function initialPrinterState(at: string | null): PrinterState {
+  return {
+    connection: { reachable: false, since: at, last_report_at: null },
+    report: {},
+    status: null,
+    firmware: null,
+    job_started_at: null,
+  };
+}
+
+/** The start time of the print after a status report, from the status before and after it. */
+function jobStart(before: PrinterStatus | null, after: PrinterStatus, startedAt: string | null, at: string) {
+  if (!after.job) return null;
+  const active = ACTIVE.has(after.state);
+  const wasActive = before !== null && ACTIVE.has(before.state);
+  const samePrint = before?.job?.key === after.job.key;
+  if (wasActive && samePrint) return startedAt;
+  if (active) return before === null ? null : at;
+  // Finished or failed: the print that ended keeps its start; one the bridge never saw running has none.
+  return samePrint ? startedAt : null;
+}
+
+function connectionChange(state: PrinterState, reachable: boolean, at: string): PrinterState {
+  if (state.connection.reachable === reachable && state.connection.since !== null) return state;
+  return { ...state, connection: { ...state.connection, reachable, since: at } };
+}
+
+export function reducePrinterState(state: PrinterState, event: PrinterEvent): PrinterState {
+  switch (event.type) {
+    case 'connected':
+      return connectionChange(state, true, event.at);
+    case 'disconnected':
+      return connectionChange(state, false, event.at);
+    case 'message': {
+      const message = classifyMessage(event.payload);
+      if (message.kind === 'version') {
+        return message.modules.length > 0 ? { ...state, firmware: message.modules } : state;
+      }
+      if (message.kind !== 'status') return state;
+      const report = mergeReport(state.report, message.report);
+      const status = decodeStatus(report);
+      return {
+        ...state,
+        connection: { ...state.connection, last_report_at: event.at },
+        report,
+        status,
+        job_started_at: jobStart(state.status, status, state.job_started_at, event.at),
+      };
+    }
+  }
+}
+
+const AMS_MODULE = /^(?:ams|ams_f1|n3f|n3s)\/(\d+)$/;
+
+/** The reading for the snapshot. Unverified values of the model stay out. */
+export function readingOf(state: PrinterState): PrinterReading {
+  const { connection, status, firmware } = state;
+  const printerFirmware = firmware?.find((module) => module.name === 'ota')?.version ?? null;
+  const amsFirmware = new Map<number, string>();
+  for (const module of firmware ?? []) {
+    const unit = AMS_MODULE.exec(module.name)?.[1];
+    if (unit !== undefined) amsFirmware.set(Number(unit), module.version);
+  }
+
+  if (!status) {
+    return {
+      ...emptyReading(connection.since),
+      connection: { ...connection },
+      firmware: { printer: printerFirmware, modules: firmware ? structuredClone(firmware) : null },
+    };
+  }
+  return {
+    connection: { ...connection },
+    state: connection.reachable ? status.state : 'unknown',
+    job: status.job
+      ? {
+          name: status.job.name,
+          plate: status.job.plate,
+          progress_percent: status.job.progress_percent,
+          layer_current: status.job.layer_current,
+          layer_total: status.job.layer_total,
+          remaining_minutes: status.job.remaining_minutes,
+          started_at: state.job_started_at,
+        }
+      : null,
+    temperatures: structuredClone(status.temperatures),
+    ams: status.ams.map((unit) => ({
+      ...structuredClone(unit),
+      firmware: amsFirmware.get(unit.id) ?? unit.firmware,
+    })),
+    external_spool: structuredClone(status.external_spool),
+    firmware: { printer: printerFirmware, modules: firmware ? structuredClone(firmware) : null },
+    usb_stick: status.usb_stick,
+    usb_stick_space: status.usb_stick_space ? { ...status.usb_stick_space } : null,
+    door_open: status.door_open,
+  };
+}
+
+export interface PrinterStateStore extends PrinterStateSource {
+  /** Feeds one event into the state. */
+  handle(event: PrinterEvent): void;
+  /** The whole state, unverified values included: for tests and the log, not for the API. */
+  state(): PrinterState;
+}
+
+export type PrinterStateStoreOptions = {
+  kind: PrinterSourceKind;
+  /** The start of the bridge: unreachable since then until the first connection. */
+  startedAt: string | null;
+};
+
+export function createPrinterStateStore({ kind, startedAt }: PrinterStateStoreOptions): PrinterStateStore {
+  let state = initialPrinterState(startedAt);
+  return {
+    kind,
+    current: () => readingOf(state),
+    handle: (event) => {
+      state = reducePrinterState(state, event);
+    },
+    state: () => state,
+  };
+}

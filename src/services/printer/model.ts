@@ -1,0 +1,316 @@
+// The typed state model: what a merged status report of the printer means, in our names and units. Pure functions,
+// no I/O, no clock. Built against the recordings of spike B (test/fixtures/printer, P2S on firmware 01.03.00.00 with
+// an AMS 2 Pro); the tests replay them.
+//
+// Which report field feeds which value (`p` is the report's `print` object):
+//
+//   state             p.gcode_state: IDLE, PREPARE/SLICING, RUNNING, PAUSE, FINISH, FAILED; anything else `unknown`
+//   job               while gcode_state is not IDLE: p.subtask_name, the plate from p.gcode_file
+//                     (`/data/Metadata/plate_<n>.gcode`), p.mc_percent, p.layer_num, p.total_layer_num,
+//                     p.mc_remaining_time; p.task_id tells one print from the next (the start time is the tracker's)
+//   temperatures      p.nozzle_temper / p.nozzle_target_temper, p.bed_temper / p.bed_target_temper; without them the
+//                     packed form of newer firmware, p.device.extruder.info[0].temp and p.device.bed.info.temp
+//                     (target << 16 | current). First inferred from one sample of another P2S; across the 5512 status
+//                     reports of the recordings the targets match the plain fields in 99.9 % of reports, the current
+//                     values in 96 % (nozzle) and 99.8 % (bed) and never differ by more than 7 degrees – the two are
+//                     sampled at slightly different moments. A fallback only, while the P2S sends both. Chamber:
+//                     p.chamber_temper, which the P2S does not send
+//   AMS               p.ams.ams[]: id, humidity_raw (percent; `humidity` is a level from 1 to 5), temp; the trays below
+//   tray present      bit (unit × 4 + slot) of p.ams.tray_exist_bits, else the tray's `state` (10 = empty)
+//   tray contents     tray_type, tray_sub_brands, tray_color (RRGGBBAA), tray_info_idx (filament id), remain
+//   Bambu spool       a non-zero tag_uid or tray_uuid. NOT tray_is_bbl_bits: it mirrors tray_read_done_bits and is
+//                     set for third-party spools too. A third-party spool has both all zeros and `remain` -1
+//   remain_percent    `remain` of a Bambu spool from 0 to 100; -1 (still estimating, about 18 s after the read) and
+//                     any value of a third-party spool are `null`
+//   external spool    p.vir_slot[] (P2S, id "255"), else p.vt_tray (older printers). The holder has no sensor: it is
+//                     `present` only while the printer feeds from it, otherwise not known
+//   in use            p.device.extruder.info[0].snow: unit << 8 | slot, 0xFF00 the external spool, 0xFFFF nothing.
+//                     Without it p.ams.tray_now (255 nothing, 254 external, else unit × 4 + slot). With the external
+//                     spool loaded the P2S reports tray_now "0", so tray_now alone would name AMS slot 0
+//   USB stick         p.sdcard; its space p.ipcam.tl_external_free_kb / tl_external_total_kb (KiB; FTP's AVBL is not
+//                     supported by the printer)
+//   door              bit 0x00800000 of p.stat (a hex string, longer than 32 bits). Inferred: in the recordings it
+//                     is set for a few seconds after a finished print and for about a minute during one print,
+//                     which fits the door being opened, and the bit is the one other projects read as the door. To
+//                     be confirmed at the printer
+//   unverified        p.device.plate.cur_id (`P0101`, the plate the printer detected; one plate seen only) and
+//                     p.device.ctc.info.temp (rises from 35 to 41 °C during a print; probably the chamber). Kept in
+//                     the model, not in the snapshot, until they are confirmed
+
+import type {
+  AmsTray,
+  AmsUnit,
+  ExternalSpool,
+  PrinterJob,
+  PrinterReading,
+  PrinterStateName,
+  Temperature,
+} from '../../shared/printer.ts';
+import { isObject, type Json, type JsonObject } from './report.ts';
+
+/** Where the printer feeds filament from: an AMS slot, the external spool, nothing, or not known (`null`). */
+export type Feed =
+  { kind: 'ams'; unit: number; slot: number } | { kind: 'external' } | { kind: 'none' } | null;
+
+export type PrinterStatus = {
+  state: PrinterStateName;
+  /** The printer's own word, for the log and for states the bridge does not map. */
+  gcode_state: string | null;
+  /** p.stg_cur: the stage of the print (66 is the air purification at the end, while the state stays RUNNING). */
+  stage: number | null;
+  /** p.print_error: 50348044 after a stop. 0 when there is none. */
+  print_error: number | null;
+  /** The print without its start time, which only the tracker knows; `key` tells one print from the next. */
+  job: (Omit<PrinterJob, 'started_at'> & { key: string }) | null;
+  temperatures: PrinterReading['temperatures'];
+  ams: AmsUnit[];
+  external_spool: ExternalSpool | null;
+  feed: Feed;
+  usb_stick: boolean | null;
+  usb_stick_space: { free_bytes: number; total_bytes: number } | null;
+  door_open: boolean | null;
+  /** Read from the report but not confirmed: never in the snapshot. */
+  unverified: { plate_id: string | null; chamber_temperature: number | null };
+};
+
+const GCODE_STATES = new Map<string, PrinterStateName>([
+  ['IDLE', 'idle'],
+  ['PREPARE', 'preparing'],
+  ['SLICING', 'preparing'],
+  ['RUNNING', 'printing'],
+  ['PAUSE', 'paused'],
+  ['FINISH', 'finished'],
+  ['FAILED', 'failed'],
+]);
+
+/** Tray `state` of an empty slot. */
+const TRAY_EMPTY = 10;
+const FEED_NONE = 0xffff;
+const EXTERNAL_UNIT = 0xff;
+/** Bit 23 (0x00800000) of `stat`: the door, inferred from the recordings. */
+const DOOR_BIT = 23;
+
+function num(value: Json | undefined): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)))
+    return Number(value);
+  return null;
+}
+
+function int(value: Json | undefined): number | null {
+  const n = num(value);
+  return n === null ? null : Math.round(n);
+}
+
+function str(value: Json | undefined): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+}
+
+function bool(value: Json | undefined): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+function at(value: Json | undefined, ...keys: (string | number)[]): Json | undefined {
+  let current = value;
+  for (const key of keys) {
+    if (typeof key === 'number') current = Array.isArray(current) ? current[key] : undefined;
+    else current = isObject(current) ? current[key] : undefined;
+  }
+  return current;
+}
+
+const nonNegativeInt = (value: Json | undefined): number | null => {
+  const n = int(value);
+  return n === null || n < 0 ? null : n;
+};
+
+const percent = (value: Json | undefined): number | null => {
+  const n = int(value);
+  return n === null || n < 0 ? null : Math.min(100, n);
+};
+
+/** `RRGGBBAA` or `RRGGBB` → `#RRGGBBAA` / `#RRGGBB`, upper case; anything else `null`. */
+export function colorHex(value: Json | undefined): string | null {
+  const s = str(value)?.toUpperCase();
+  return s && /^[0-9A-F]{6}([0-9A-F]{2})?$/.test(s) ? `#${s}` : null;
+}
+
+/** Newer firmware packs a heater into one integer: target in the high 16 bits, current in the low 16 bits. */
+export function unpackTemperature(value: Json | undefined): Temperature | null {
+  const n = int(value);
+  if (n === null || n < 0) return null;
+  return { current: n & 0xffff, target: (n >>> 16) & 0xffff };
+}
+
+function temperature(
+  current: Json | undefined,
+  target: Json | undefined,
+  packed: Json | undefined,
+): Temperature {
+  const c = num(current);
+  if (c !== null) return { current: c, target: num(target) };
+  return unpackTemperature(packed) ?? { current: null, target: null };
+}
+
+/** A string of zeros (or nothing at all) is no tag. */
+const isTag = (value: Json | undefined): boolean => {
+  const s = str(value);
+  return s !== null && !/^0+$/.test(s);
+};
+
+function bambuSpool(tray: JsonObject): boolean | null {
+  if (tray.tag_uid === undefined && tray.tray_uuid === undefined) return null;
+  return isTag(tray.tag_uid) || isTag(tray.tray_uuid);
+}
+
+/** What a filament position holds. A position without a spool, or one whose tag is still being read, says nothing. */
+function contents(tray: JsonObject, present: boolean | null, inUse: boolean): ExternalSpool {
+  const material = present === false ? null : str(tray.tray_type);
+  if (material === null) {
+    return {
+      present,
+      material: null,
+      name: null,
+      color_hex: null,
+      remain_percent: null,
+      bambu_spool: null,
+      in_use: inUse,
+      filament_id: null,
+    };
+  }
+  const bambu = bambuSpool(tray);
+  return {
+    present,
+    material,
+    name: str(tray.tray_sub_brands),
+    color_hex: colorHex(tray.tray_color),
+    remain_percent: bambu === true ? percent(tray.remain) : null,
+    bambu_spool: bambu,
+    in_use: inUse,
+    filament_id: str(tray.tray_info_idx),
+  };
+}
+
+/** Bit `index` of a hex string such as `tray_exist_bits`; `null` when the string is missing or not hex. */
+function hexBit(value: Json | undefined, index: number): boolean | null {
+  const s = str(value);
+  if (s === null || !/^[0-9a-fA-F]+$/.test(s)) return null;
+  return ((BigInt(`0x${s}`) >> BigInt(index)) & 1n) === 1n;
+}
+
+export function decodeFeed(p: JsonObject): Feed {
+  const snow = int(at(p, 'device', 'extruder', 'info', 0, 'snow'));
+  if (snow !== null && snow >= 0) {
+    if (snow === FEED_NONE) return { kind: 'none' };
+    const unit = snow >> 8;
+    return unit === EXTERNAL_UNIT ? { kind: 'external' } : { kind: 'ams', unit, slot: snow & 0xff };
+  }
+  const trayNow = int(at(p, 'ams', 'tray_now'));
+  if (trayNow === null || trayNow < 0) return null;
+  if (trayNow === 255) return { kind: 'none' };
+  if (trayNow === 254) return { kind: 'external' };
+  return { kind: 'ams', unit: Math.floor(trayNow / 4), slot: trayNow % 4 };
+}
+
+function decodeUnits(p: JsonObject, feed: Feed): AmsUnit[] {
+  const ams = isObject(p.ams) ? p.ams : {};
+  const units = Array.isArray(ams.ams) ? ams.ams.filter(isObject) : [];
+  return units
+    .map((unit): AmsUnit => {
+      const id = int(unit.id) ?? 0;
+      const trays = (Array.isArray(unit.tray) ? unit.tray.filter(isObject) : []).map((tray): AmsTray => {
+        const slot = int(tray.id) ?? 0;
+        const state = int(tray.state);
+        // tray_exist_bits has four bits per unit for the first four units; an AMS HT (ids from 128) is not in it.
+        const fromBits = id < 4 ? hexBit(ams.tray_exist_bits, id * 4 + slot) : null;
+        const present = fromBits ?? (state === null ? null : state !== TRAY_EMPTY);
+        const inUse = feed?.kind === 'ams' && feed.unit === id && feed.slot === slot;
+        return { slot, ...contents(tray, present, inUse) };
+      });
+      const humidity = num(unit.humidity_raw);
+      return {
+        id,
+        humidity_percent: humidity === null ? null : Math.min(100, Math.max(0, humidity)),
+        temperature: num(unit.temp),
+        firmware: null,
+        trays: trays.sort((a, b) => a.slot - b.slot),
+      };
+    })
+    .sort((a, b) => a.id - b.id);
+}
+
+function decodeExternal(p: JsonObject, feed: Feed): ExternalSpool | null {
+  const virtual = Array.isArray(p.vir_slot)
+    ? p.vir_slot.filter(isObject)
+    : isObject(p.vir_slot)
+      ? [p.vir_slot]
+      : [];
+  const holder =
+    virtual.find((tray) => str(tray.id) === '255') ?? virtual[0] ?? (isObject(p.vt_tray) ? p.vt_tray : null);
+  if (!holder) return null;
+  const inUse = feed?.kind === 'external';
+  return contents(holder, inUse ? true : null, inUse);
+}
+
+function decodeJob(p: JsonObject, state: PrinterStateName): PrinterStatus['job'] {
+  if (state === 'idle' || state === 'unknown') return null;
+  const file = str(p.gcode_file);
+  const plate = file ? Number(/plate_(\d+)\.gcode$/.exec(file)?.[1] ?? NaN) : NaN;
+  const name = str(p.subtask_name);
+  return {
+    key: [str(p.task_id), name, file].join('|'),
+    name,
+    plate: Number.isInteger(plate) && plate >= 1 ? plate : null,
+    progress_percent: percent(p.mc_percent),
+    layer_current: nonNegativeInt(p.layer_num),
+    layer_total: nonNegativeInt(p.total_layer_num),
+    remaining_minutes: nonNegativeInt(p.mc_remaining_time),
+  };
+}
+
+function usbStickSpace(p: JsonObject, stick: boolean | null): PrinterStatus['usb_stick_space'] {
+  if (stick !== true) return null;
+  for (const holder of [p.ipcam, at(p, 'device', 'cam')]) {
+    if (!isObject(holder)) continue;
+    const free = nonNegativeInt(holder.tl_external_free_kb);
+    const total = nonNegativeInt(holder.tl_external_total_kb);
+    if (free !== null && total !== null && total > 0)
+      return { free_bytes: free * 1024, total_bytes: total * 1024 };
+  }
+  return null;
+}
+
+/** What a merged status report (the `print` object) means. Missing fields are `null`, never a guess. */
+export function decodeStatus(p: JsonObject): PrinterStatus {
+  const gcodeState = str(p.gcode_state);
+  const state = GCODE_STATES.get(gcodeState ?? '') ?? 'unknown';
+  const feed = decodeFeed(p);
+  const stick = bool(p.sdcard);
+  const chamber = num(p.chamber_temper);
+  return {
+    state,
+    gcode_state: gcodeState,
+    stage: int(p.stg_cur),
+    print_error: int(p.print_error),
+    job: decodeJob(p, state),
+    temperatures: {
+      nozzle: temperature(
+        p.nozzle_temper,
+        p.nozzle_target_temper,
+        at(p, 'device', 'extruder', 'info', 0, 'temp'),
+      ),
+      bed: temperature(p.bed_temper, p.bed_target_temper, at(p, 'device', 'bed', 'info', 'temp')),
+      chamber: chamber === null ? null : { current: chamber, target: null },
+    },
+    ams: decodeUnits(p, feed),
+    external_spool: decodeExternal(p, feed),
+    feed,
+    usb_stick: stick,
+    usb_stick_space: usbStickSpace(p, stick),
+    door_open: hexBit(p.stat, DOOR_BIT),
+    unverified: {
+      plate_id: str(at(p, 'device', 'plate', 'cur_id')),
+      chamber_temperature: num(at(p, 'device', 'ctc', 'info', 'temp')),
+    },
+  };
+}
