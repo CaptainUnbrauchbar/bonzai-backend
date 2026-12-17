@@ -675,12 +675,13 @@ exist).
 | Permissions | `orca.request_permissions(threading=True)` in `register_capabilities` → one prompt at load; network is audited per URL; a request off the UI thread without a grant is refused and a Yes/No prompt is posted, its grant saved | `PythonPluginBridge.cpp`, `docs/HLSD/plugin-permissions.md`. The MIT example says a runtime answer is not saved for a local plug-in – contradicts the doc | source; runtime prompt unclear |
 | Config | `get_default_config()` returns a dict, `get_config()` a JSON string; edited in the dialog's *Config* tab | `PythonPluginBridge.cpp` | source |
 | Logging | `sys.stderr` is teed to `log/python_*.log` | `PythonInterpreter.cpp` `install_python_stderr_redirect` | source |
+| Filament ids | 2.5.4's profiles carry OrcaSlicer's `OF…` ids, not Bambu's `GF…`; rule 2 also matches the id `resources/printers/bambu_filament_ids.json` maps a `GF…` id to | `docs/HLSD/filament_id.md`, installed `BBL` bundle | source and install |
 | Reading presets | `orca.host.preset_bundle()`: `current_printer_preset().name`, `current_filament_preset_names()` (the slots), `filaments.size()`/`preset(i)` with `name`, `is_user()`, `is_compatible`, `is_visible`, `is_default`, `config_value(key)` (serialized string) – read on the UI thread only | `PluginHostPresets.cpp`, `PluginHostApp.cpp`; the demo reads them on the UI thread on purpose | source |
 | UI-thread probe | `orca.host.app_info()` raises off the UI thread (also gives `stealth_mode`, `language`) | `PluginHostApp.cpp` `require_main_thread` | source |
 | Setting a slot | `orca.host.preset.filament.begin_update(slot, name)` (1-based) selects the preset for the slot through the normal UI flow; nothing staged, so no `commit()`; blocks the calling thread, never call it on the UI thread; may show the unsaved-changes dialog; `ValueError` if the slot's dropdown does not offer the name, `IndexError` for a slot out of range, `RuntimeError` if the user cancels | `PluginHostPresets.cpp`, `docs/HLSD/preset-plugin-api.md` | source |
 | From our own thread | `begin_update` from the plug-in's poller thread, not only from the Script worker: the code checks only "not the UI thread" | `PluginHostUi.cpp` `run_on_ui_blocking`; the doc says "valid only on that worker" | source, not the doc |
-| Count of slots | no call adds or removes filament slots | no binding in `src/slic3r/plugin` | source |
-| Colour | no call sets a slot's colour (it is project config, `filament_colour`); the plug-in uses `set_slot_color` if a later version offers it | no binding in 2.5.4; name from a community plug-in | source |
+| Count of slots | no call adds or removes filament slots (OrcaSlicer's own sync can: spike E2) | no binding in `src/slic3r/plugin` | source |
+| Colour | no call sets a slot's colour (it is project config, `filament_colour`); the plug-in uses `set_slot_color` if a later version offers it; OrcaSlicer's own sync sets it (spike E2) | no binding in 2.5.4; name from a community plug-in | source |
 | Events | `on_lifecycle_event(event, ctx)`; `PresetSelected` (`ctx.msg` = `printer`/`filament`, `ctx.name`) from `Tab::select_preset`, `NewProject`, `ProjectOpened`, `PresetSaved` – on the UI thread | `PythonPluginBridge.cpp`, `Tab.cpp`, `Plater.cpp` | source |
 | Status window | `orca.host.ui.create_window(html=…, on_message=…, on_close=…)`; page: `orca.postMessage`, `orca.onMessage`, `orca.close()`; `on_message` on the UI thread | `PluginHostUi.cpp`, demo | source |
 | Notifications | `orca.host.ui.push_notification(orca.host.ui.NotificationLevel.…, text)` from any thread | `PluginHostUi.cpp` | source |
@@ -723,14 +724,140 @@ exist).
 Both fields are additions, so `schema_version` stays 1 (`src/shared/printer.ts`: adding a field is no breaking
 change).
 
-### Another route, not tried
+### Spike E2 – OrcaSlicer's own AMS sync through a printer agent
 
-OrcaSlicer 2.5.4 has printer agents, also written in Python (`PrinterAgentPluginCapability`, with
-`get_filament_sync_mode` and `fetch_filament_info`), and its Moonraker agent syncs filaments with count and colours
-from Moonraker's `lane_data` (the MIT example plug-in writes exactly that). If the bridge imitated that or the
-printer preset could choose such an agent, OrcaSlicer's own *Synchronize filament list* might do all of it.
-Unknown: whether a Bambu printer preset can use another agent, and what that does to the print-host upload. A
-spike of its own if this one falls short.
+Spike E cannot add or remove filament slots or set their colours. OrcaSlicer's own *Synchronize filament list*
+can, but only for a printer agent that reports an AMS. **E2** adds a second capability to the same plug-in
+(`bonzai_filament_sync.py` 0.2.0): `BridgeAgent`, an `orca.printer_agent.PrinterAgentBase` with
+`FilamentSyncMode.Subscription`, selectable as the **Printer Agent** of the bridge printer preset. Scope
+(owner, 2026-12-17): click to sync is enough; no upstream change to OrcaSlicer.
+
+How it works (OrcaSlicer 2.5.4, sources at `v2.5.4`, read for the API only):
+
+1. Selecting the agent in the preset makes it the live agent (`GUI_App::switch_printer_agent`); OrcaSlicer hands
+   it its callbacks (`NetworkAgent::set_printer_agent` → `set_on_local_connect_fn`, `set_on_local_message_fn`,
+   `set_on_ssdp_msg_fn`, …) and shows the AMS sync button, because `get_filament_sync_mode()` is not *none*
+   (`Sidebar::update_all_preset_comboboxes`).
+2. `GUI_App::select_machine` turns the preset's **print host** into a LAN device with the id `host:port` and
+   the preset's model id (`N7`), and connects it: `connect_printer()`. The agent answers *connected* once the
+   bridge answered, OrcaSlicer asks for `pushall` and `get_version`, and the agent sends status messages in the
+   printer's own JSON (`print.ams`, `print.vir_slot` id `255`, `info.module` with an `ota` version) to
+   `on_local_message` – on every change of the snapshot, on request, and every 10 s as a keep-alive (OrcaSlicer
+   counts a device as disconnected after 30 s of silence). They reach `MachineObject::parse_json` and the
+   sidebar's AMS list (`Sidebar::load_ams_list`).
+3. A click on the sync button runs `Sidebar::sync_ams_list` → `PresetBundle::sync_ams_list`: the slots become
+   the AMS positions in order (A1…A4, then Ext; empty positions skipped), each with the tray's exact colour and
+   the root preset carrying the tray's filament id, else `Generic <type>`.
+4. The filament ids: OrcaSlicer 2.5.4's profiles carry minted `OF…` ids; its own Bambu agent swaps Bambu's
+   `GF…` ids at its boundary (`resources/printers/bambu_filament_ids.json`, `docs/HLSD/filament_id.md`). A
+   Python agent cannot override that hook, so the plug-in reads the same file from OrcaSlicer's install (found
+   next to the bundled Python, inside the read-only folder plug-ins may read; config `bambu_filament_ids` to
+   point elsewhere) and swaps on a hit. Spike E's rule 2 uses the same map – without it, rule 2 never matched
+   in 2.5.4.
+5. **Order of the two capabilities.** While the agent is connected, `FilamentSync` no longer syncs by itself.
+   OrcaSlicer's sync ends with selecting slot 1's preset in the filament tab, which fires the lifecycle event
+   `PresetSelected` (`filament`); the script then reads the slots and their colours (`filament_colour`) and runs
+   `plan_upgrade`: only if the project's slots line up with the spools (same count, same colours), and only on a
+   slot that still holds OrcaSlicer's own pick (a non-user preset with the spool's id, or `Generic <material>`),
+   it selects the preset the bridge names (`slicer_preset`) or the user's own preset with the spool's filament
+   id, through `begin_update()`. That changes the slot's preset, not its colour (the API's path never writes
+   `filament_colour`). A slot changed by hand is left; running it again changes nothing. *Run* still does a
+   full spike E sync.
+6. Printing is untouched: the Print button branches on `use_bbl_network() || use_printer_agents`
+   (`Plater::priv::on_action_print_plate`). With *Use 3rd-party print host* on and the preference *Use printer
+   agents instead of print hosts* off (the default), it keeps calling `send_gcode_legacy`, the OctoPrint upload.
+   The agent refuses every print call (`start_print` etc. answer "not supported") and accepts and ignores every
+   other printer command (an error code would make OrcaSlicer show a dialog for its own background requests).
+
+If the preset has no print host, the agent announces the bridge (device `host:port` of `bridge_url`, model
+`model_id`) through the discovery callback every 15 s until something connects; it then has to be picked in the
+Device tab. Not the planned path.
+
+#### Steps (E2)
+
+Slots server as in spike E steps 1–2; the plug-in config of spike E stays (`bridge_url`, `key`; the agent has no
+config of its own and reads this one).
+
+1. Install the plug-in again from `spikes/orca-plugin/bonzai_filament_sync.py` (*File → Plugins*, local
+   install) so 0.2.0 replaces the copy in `%APPDATA%\OrcaSlicer\orca_plugins\bonzai_filament_sync\`; restart
+   OrcaSlicer if the dialog still shows 0.1.0. The plug-in now lists two capabilities: **Bonzai filament sync**
+   (script) and **Bonzai bridge printer agent** (printer connection). Both enabled.
+2. *Preferences*: **Use printer agents instead of print hosts** stays **off** (otherwise the Print button opens
+   Bambu's send dialog instead of the upload). Note what *stealth mode* is set to.
+3. Printer preset **Bambu Lab P2S Bridge** → *Printer settings › Basic information › Advanced*: *Use 3rd-party
+   print host* stays on and the print host stays the bridge's address; **Printer Agent: Bonzai Bridge**. Save the
+   preset. (Back to the old behaviour: set the dropdown back to its default and save.)
+4. Watch the sidebar: the **AMS sync icon** appears in the filament list's header, next to its + and − buttons
+   (the button OrcaSlicer shows for a Bambu printer on Bambu's network). Within about 5 s the python log shows
+   `printer agent: device <host:port> connected` and a `status to` line.
+5. *File → New project*, then click the sync icon. An empty project syncs at once (OrcaSlicer skips its dialog
+   then); otherwise OrcaSlicer's dialog *Synchronize AMS filament information* opens: choose the overwrite first,
+   the mapping in a second run. Expected today: 4 slots – A1 PCTG `#161616`, A3 TPU for AMS `#161616`, A4 PETG
+   `#FFFFFF`, Ext PPA-CF `#161616`; a notice about an unknown filament for A4 is expected (`GFG03` has no
+   OrcaSlicer preset in 2.5.4: Generic PETG).
+6. A few seconds later, if a user preset carries a spool's filament id (one derived from e.g. *Generic PCTG @BBL
+   P2S*), that slot switches to it and the notification *After the AMS sync: n slot(s) set to your own filament
+   preset* appears; the colours stay.
+7. Change a slot by hand (it must stay), change a spool in a copy of the fixture (the `status to` line follows
+   within a poll; click sync again), open a project with more and one with fewer filaments, then sync.
+8. Slice and press Print: the upload goes to the print host as before (slots server / bridge log: `POST
+   /api/files/local`, `.gcode.3mf`, `plateindex`).
+
+#### What to look at (E2)
+
+- `python_<date>_<pid>.log` (`[bonzai-filament-sync]`): `printer agent 'bonzai-bridge' loaded`, `Bambu filament
+  id map: <n> row(s) from …`, `printer agent: connect_printer for device …`, `… connected (bridge reachable)`,
+  `printer agent: status to …: A1 PCTG/<id>/161616FF, …`, `ignoring the printer command …`, `upgrade after
+  OrcaSlicer's AMS sync waits: …`, `sync (filament preset selected while the printer agent is live)` with one
+  line per slot.
+- `debug_<date>_<pid>.log.0`: `switch_printer_agent: printer agent switched to bonzai-bridge`,
+  `select_machine: created or adopted machine dev_id=…`, `set_selected_machine: select new lan machine`,
+  `local connect result: dev_id=…, state=0`, `publish_json: {"pushing"… code: 0`, `load_ams_list: <n> items`,
+  `build_filament_ams_list: name A1 setting_id … color …`, `printer_model: source = … target = …`,
+  `Printer agent plugin '…': <operation> failed: …` (a Python error inside an agent call),
+  `is_info_ready: not ready …`.
+
+#### To verify (E2, OrcaSlicer 2.5.4)
+
+| Item | Relied on as | Source | Confidence |
+| --- | --- | --- | --- |
+| Registration | a capability subclassing `orca.printer_agent.PrinterAgentBase` is registered with `orca.register_capability`; at load OrcaSlicer calls `get_agent_info()` and lists `AgentInfo.id` in the preset's dropdown; ids must be unique | `NetworkAgentFactory::register_python_printer_agent`, `GUI_App` load callbacks, `PrinterAgentPluginCapability.cpp` | source, high |
+| Dropdown for a Bambu preset | *Basic information › Advanced › Printer Agent* is shown for every printer preset when agents are registered; an empty value means the vendor default (Bambu), any other value is used as is | `TabPrinter` (Tab.cpp), `GUI_App::resolve_printer_agent_id` | source, high |
+| Methods | must implement: `get_name`, `get_agent_info`, `connect_printer`, `disconnect_printer`, `send_message(_to_printer)`, `start_discovery`, `bind_detect`, `get/set_user_selected_machine`, the five `start_*` print calls, `set_server_callback`, the eight `set_on_*_fn`, `check_cert`, `ping_bind`, `bind`, `unbind`; optional: `get_filament_sync_mode`, `fetch_filament_info`, camera, `command_*`. A missing or raising method is logged and answered with -1 / empty | `PrinterAgentPluginCapabilityTrampoline.hpp` | source, high |
+| Callbacks | `set_on_*_fn(fn)` receive Python callables (pybind11 `functional.h`); `None` removes one; calling them from the agent's own thread is safe because OrcaSlicer's callbacks only queue work on the UI thread (`CallAfter`) | trampoline, `GUI_App::init_networking_callbacks` | source; the call from a Python thread is untested |
+| Device and connect | the print host becomes device `host:port` with the preset's model id; `connect_printer(params)` with `params.dev_id`; `on_local_connect(0, dev_id, "")` marks it online and triggers `pushall` and `get_version` | `GUI_App::select_machine`, `MachineObject::connect`, `set_on_local_connect_fn` handler | source, high |
+| Status JSON | `{"print": {"command": "push_status", "msg": 0, "ams": {"ams": [{"id": "0", "tray": [{"id", "tray_type", "tray_info_idx", "tray_color" RRGGBBAA, "cols", "remain"}]}], "ams_exist_bits", "tray_exist_bits"}, "vir_slot": [{"id": "255", …}]}}`; `tray_info_idx` counts only together with `tray_type` | `MachineObject::parse_json`, `DevFilaSystemParser::ParseV1_0`, `MachineObject::parse_vt_tray` | source, high |
+| Ready | `is_info_ready()` needs one full push (`msg` 0) and a non-empty module list (`get_version` answer); `check_printer_initialized` passes without extruder data | `MachineObject::is_info_ready`, `Plater::check_printer_initialized` | source, high |
+| Same printer | the device's model id (from the preset, `N7`) equals the preset's; a system preset with model `N7` and a matching nozzle exists | `Plater::is_same_printer_for_connected_and_selected`, `get_printer_preset` | source, medium (depends on the preset's model id) |
+| Sync | the button runs `Sidebar::sync_ams_list` → `PresetBundle::sync_ams_list`: slot count and colours from the AMS list; filament id matched against compatible root presets, else `Generic <type>` (with a notice); empty project → no dialog, overwrite | `Plater.cpp`, `PresetBundle.cpp`, `SyncAmsInfoDialog::is_need_show` | source, high |
+| Filament ids | profiles carry `OF…` ids; Bambu's `GF…` ids map through `resources/printers/bambu_filament_ids.json` (100 rows in the installed 2.5.4); plug-ins may read the resources folder | `docs/HLSD/filament_id.md`, `PluginAuditManager` (resources as read-only root), installed file | source and install, high |
+| Order | OrcaSlicer's sync ends with `select_preset` in the filament tab → `PresetSelected` (`filament`) for plug-ins | `Sidebar::sync_ams_list`, `Tab::select_preset` | source, medium |
+| Colours kept | `begin_update(slot, name)` sets the slot's preset (`set_filament_preset`) and never writes `filament_colour` | `PluginHostPresets.cpp`, `Plater::on_filament_change` | source, medium (the filament tab's own reload not traced) |
+| Upload | Print still calls `send_gcode_legacy` while `use_bbl_network()` is false and `use_printer_agents` is off | `Plater::priv::on_action_print_plate`, `PresetBundle::use_bbl_network`, `AppConfig` default | source, high |
+
+#### Findings to note (E2)
+
+- [ ] (1) The agent in the dropdown of the Bambu P2S Bridge preset, label ______; selected and saved: ______;
+      log `printer agent switched to bonzai-bridge`: ______; stealth mode on/off: ______
+- [ ] (2) The AMS sync icon next to + and −: ______ (screenshot); seconds until `connected` / first `status to`
+      line: ______
+- [ ] (3) Click: dialog or direct ______; slots afterwards (count, preset, colour each) ______; Ext included
+      ______; unknown-filament notice for ______; mapping mode tried: ______
+- [ ] (4) Upgrade by the script: slots switched to a user preset ______; colours unchanged ______; slot changed
+      by hand stays ______; repeated syncs ______
+- [ ] (5) Print to the bridge (OctoPrint upload, `.gcode.3mf`, plate) still works: ______; any Bambu send dialog
+      instead: ______
+- [ ] Python errors (`Printer agent plugin '…' failed`), hangs or crashes: ______
+- [ ] Device tab with the agent: what it shows ______
+- [ ] Verdict E2 (keep the agent, fall back to the Moonraker route, or drop): ______
+
+### The fallback route (not built)
+
+If the Python agent hits a wall at runtime: OrcaSlicer's built-in Moonraker agent (`printer_agent` =
+`moonraker`) reads filaments with count and colours from `GET /server/database/item?namespace=lane_data` (with
+`X-Api-Key`; its fields in `docs/HLSD/filament_id.md`). The bridge would have to offer that Moonraker endpoint,
+the ids would have to be OrcaSlicer's (`OF…`), and the external spool would become lane B1 instead of *Ext*.
+Only if E2 fails, and with the wall described first.
 
 ---
 

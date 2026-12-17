@@ -422,7 +422,10 @@ Notes:
   selects a filament preset per slot (`orca.host.preset.filament.begin_update`) but cannot add or remove slots or
   set a slot's colour; the plug-in maps by the spool's filament id and reports what it cannot do. It needs two
   optional fields per tray in the snapshot (`filament_id`, later `slicer_preset`) and a token kind the slicer
-  may use for `GET /api/printer`. Open: the live test with the owner.
+  may use for `GET /api/printer`. Same day, spike E2 in the same plug-in: a printer agent
+  (`orca.printer_agent.PrinterAgentBase`) feeds OrcaSlicer's own device model, so its native AMS sync sets the
+  number of slots and their colours on click; the script capability then upgrades OrcaSlicer's picks to the
+  user's presets. Open: the live test with the owner.
 - **0.1, 0.2 and 0.4 done on 2026-12-16.** The server runs Debian 13 with kernel 6.12 and the roles `base` and
   `nfc`, on Wi-Fi; what is in it is in `docs/HARDWARE.md` of the main repository. OrcaSlicer 2.5.4 uploads to the
   test endpoint (spike A): one upload carries one plate, named in the form field `plateindex`. The NFC reader
