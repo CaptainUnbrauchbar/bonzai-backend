@@ -1,9 +1,9 @@
 // Test helpers around the recordings in test/fixtures/printer: read one by its label and run it through the state
 // reducer, keeping the state after every message.
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { readRecording as readFile, type RecordedMessage } from '../../src/adapters/printer/recording.ts';
 import {
   initialPrinterState,
   type PrinterState,
@@ -14,7 +14,7 @@ import type { PrinterReading } from '../../src/shared/printer.ts';
 
 export const FIXTURES = join(import.meta.dirname, '..', 'fixtures', 'printer');
 
-export type RecordedLine = { t: string; topic: string; payload: unknown };
+export type RecordedLine = RecordedMessage;
 
 export const recordingFiles = (): string[] =>
   readdirSync(FIXTURES).filter((name) => name.endsWith('.ndjson.gz'));
@@ -26,13 +26,7 @@ export function recordingFile(label: string): string {
   return matches[0] as string;
 }
 
-export function readRecording(file: string): RecordedLine[] {
-  return gunzipSync(readFileSync(join(FIXTURES, file)))
-    .toString('utf8')
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line) as RecordedLine);
-}
+export const readRecording = (file: string): RecordedLine[] => readFile(join(FIXTURES, file));
 
 export type Step = { t: string; line: RecordedLine; state: PrinterState; reading: PrinterReading };
 

@@ -21,6 +21,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     port: 8787,
     mockHardware: true,
     printer: null,
+    mockPrinter: { kind: 'simulation' },
     dataDir: './data',
     defaultLanguage: 'en',
     tokens: TEST_TOKENS,
