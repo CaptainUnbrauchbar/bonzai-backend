@@ -63,6 +63,24 @@ export const de = {
     tooManyEntries: 'Dieses Archiv enthält mehr Einträge als erlaubt.',
     invalidThumbnail: (plate: number) => `Das Vorschaubild für Platte ${plate} ist kein gültiges PNG-Bild.`,
   },
+  ftps: {
+    invalidRemoteName:
+      'Der Dateiname auf dem Drucker muss ein einfacher Name im Stammverzeichnis des USB-Sticks sein.',
+    localFileMissing: 'Die lokale Datei für den Upload konnte nicht gelesen werden.',
+    noStick: 'Im Drucker steckt kein USB-Stick.',
+    noStickOrPathRefused:
+      'Der Drucker hat das Schreiben auf den USB-Stick verweigert (FTP 553). Prüfe, ob ein USB-Stick steckt.',
+    stickFull: 'Auf dem USB-Stick des Druckers ist nicht genug freier Speicherplatz.',
+    authFailed: 'Der Drucker hat die FTPS-Anmeldung abgelehnt. Prüfe Access Code und LAN-Only-Modus.',
+    connectionLost:
+      'Die FTPS-Verbindung zum Drucker ist fehlgeschlagen oder während des Uploads abgebrochen.',
+    sizeMismatch:
+      'Die Dateigröße auf dem Drucker stimmt nicht mit der hochgeladenen Datei überein. Versuch es erneut.',
+    uploadFailed: 'Das Hochladen der Datei auf den Drucker ist fehlgeschlagen.',
+    fileInUse:
+      'Der Drucker verwendet diese Datei auf dem USB-Stick, deshalb wird sie weder gelöscht noch überschrieben.',
+    notBridgeFile: 'Vom USB-Stick lassen sich nur Dateien löschen, die die Bridge hochgeladen hat.',
+  },
   preflight: {
     blockers: {
       printer_unreachable: 'Die Bridge hat keine Verbindung zum Drucker.',
