@@ -177,11 +177,13 @@ describe('the state model on the recordings', () => {
   });
 
   describe('the plate check (plate-check)', () => {
-    it('keeps the detected plate in the model only', () => {
+    it('surfaces the detected plate id and canonical type in the reading', () => {
       const last = replay('plate-check').at(-1);
 
-      expect(last?.state.status?.unverified.plate_id).toBe('P0101');
-      expect(JSON.stringify(last?.reading)).not.toContain('P0101');
+      expect(last?.state.status?.detected_plate_id).toBe('P0101');
+      expect(last?.state.status?.detected_plate_type).toBe('textured_plate');
+      expect(last?.reading.detected_plate_id).toBe('P0101');
+      expect(last?.reading.detected_plate_type).toBe('textured_plate');
     });
   });
 

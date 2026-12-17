@@ -22,6 +22,7 @@ import {
   checkVersion,
   cssColor,
   derivePanelMode,
+  describePrintWarning,
   expectedEnd,
   formatClock,
   formatDuration,
@@ -160,8 +161,10 @@ let lastQueueKey = '';
 const busy = {
   light: false,
   pauseResume: false,
+  ignore: false,
   cancel: false,
   plateType: false,
+  plateDetect: false,
   plateConfirm: false,
   recheckJobId: null,
 };
@@ -667,17 +670,35 @@ function renderActivePrintStrip(box, snapshot, queue) {
   bar.className = paused ? 'layer-bar is-paused' : 'layer-bar';
   bar.firstElementChild.style.setProperty('--p', `${pct ?? 0}%`);
 
+  const warning = describePrintWarning(snapshot, t);
+  const warnEl = $('active-warn');
+  if (warning) {
+    warnEl.textContent = warning.text;
+    warnEl.hidden = false;
+  } else {
+    warnEl.hidden = true;
+  }
+
   const pauseBtn = $('btn-pause-resume');
   const canPause = state === 'printing' || state === 'preparing';
   const canResume = state === 'paused';
   if (canResume) {
     pauseBtn.textContent = busy.pauseResume ? t.resuming : t.resume;
     pauseBtn.className = 'btn btn-primary top-btn';
-    pauseBtn.disabled = stopped || busy.pauseResume || busy.cancel;
+    pauseBtn.disabled = stopped || busy.pauseResume || busy.ignore || busy.cancel;
   } else {
     pauseBtn.textContent = busy.pauseResume ? t.pausing : t.pause;
     pauseBtn.className = 'btn btn-secondary top-btn';
-    pauseBtn.disabled = stopped || !canPause || busy.pauseResume || busy.cancel;
+    pauseBtn.disabled = stopped || !canPause || busy.pauseResume || busy.ignore || busy.cancel;
+  }
+
+  const ignoreBtn = $('btn-ignore');
+  if (warning?.ignorable && canResume) {
+    ignoreBtn.hidden = false;
+    ignoreBtn.textContent = busy.ignore ? t.ignoringWarningBtn : t.ignoreWarningBtn;
+    ignoreBtn.disabled = stopped || busy.ignore || busy.pauseResume || busy.cancel;
+  } else {
+    ignoreBtn.hidden = true;
   }
 
   const cancelBtn = $('btn-cancel');
@@ -957,20 +978,54 @@ function renderPlatePickerModal() {
   if (!platePickerOpen) return;
 
   const currentType = latestQueue?.plate?.type ?? latestSnapshot?.plate?.type ?? null;
+  const plateState = latestQueue?.plate?.state ?? latestSnapshot?.plate?.state ?? 'unknown';
+  const printerState = latestSnapshot?.state ?? 'unknown';
+  const reachable = Boolean(latestSnapshot?.connection?.reachable);
+  const printerIdleForDetect =
+    reachable &&
+    printerState !== 'preparing' &&
+    printerState !== 'printing' &&
+    printerState !== 'paused' &&
+    printerState !== 'unknown';
+  const canDetect = printerIdleForDetect && plateState === 'clear';
+
+  const detectedEl = $('mp-detected');
+  const detectedId = latestSnapshot?.detected_plate_id ?? null;
+  const detectedType = latestSnapshot?.detected_plate_type ?? null;
+  const detectedParts = [];
+  if (detectedId && detectedType) {
+    detectedParts.push(t.plateDetectedInfo(plateTypeName(detectedType, t, true) ?? detectedType, detectedId));
+  } else if (detectedId) {
+    detectedParts.push(t.plateDetectedUnread(detectedId));
+  }
+  if (!canDetect && printerIdleForDetect) {
+    detectedParts.push(t.plateDetectNeedClear);
+  }
+  if (detectedParts.length > 0) {
+    detectedEl.textContent = detectedParts.join(' · ');
+    detectedEl.hidden = false;
+  } else {
+    detectedEl.hidden = true;
+  }
+
   const grid = $('plate-picker-grid');
   grid.replaceChildren();
+  const pickerBusy = busy.plateType || busy.plateDetect;
   for (const type of PLATE_TYPES) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn plate-option';
     btn.textContent = plateTypeName(type, t, false) ?? type;
     btn.setAttribute('aria-pressed', currentType === type ? 'true' : 'false');
-    btn.disabled = stopped || busy.plateType;
+    btn.disabled = stopped || pickerBusy;
     btn.addEventListener('click', () => void applyPlateType(type));
     grid.append(btn);
   }
-  $('btn-plate-clear-type').disabled = stopped || busy.plateType || currentType === null;
-  $('btn-plate-picker-close').disabled = busy.plateType;
+  const detectBtn = $('btn-plate-detect');
+  detectBtn.textContent = busy.plateDetect ? t.plateDetectBusy : t.plateDetectBtn;
+  detectBtn.disabled = stopped || pickerBusy || !canDetect;
+  $('btn-plate-clear-type').disabled = stopped || pickerBusy || currentType === null;
+  $('btn-plate-picker-close').disabled = pickerBusy;
 }
 
 function renderConfirmModal() {
@@ -1268,6 +1323,52 @@ async function toggleLight() {
   }
 }
 
+async function detectPlateOnBed() {
+  if (stopped || busy.plateDetect || busy.plateType) return;
+  busy.plateDetect = true;
+  renderPlatePickerModal();
+  try {
+    const result = await apiPost('/api/plate/detect');
+    if (latestSnapshot) {
+      latestSnapshot = {
+        ...latestSnapshot,
+        detected_plate_id: result?.detected_plate_id ?? latestSnapshot.detected_plate_id,
+        detected_plate_type: result?.detected_plate_type ?? null,
+        plate: latestSnapshot.plate
+          ? { ...latestSnapshot.plate, type: result?.plate_type ?? latestSnapshot.plate.type }
+          : latestSnapshot.plate,
+      };
+    }
+    if (latestQueue?.plate && result && 'plate_type' in result) {
+      latestQueue = { ...latestQueue, plate: { ...latestQueue.plate, type: result.plate_type } };
+    }
+    clearNotice('action');
+    if (result?.detected_plate_type) platePickerOpen = false;
+    await refreshQueue();
+  } catch (error) {
+    showActionError(error);
+  } finally {
+    busy.plateDetect = false;
+    renderAll();
+  }
+}
+
+async function ignoreWarningPause() {
+  if (stopped || busy.ignore || busy.pauseResume || !latestSnapshot) return;
+  busy.ignore = true;
+  renderAll();
+  try {
+    await apiPost('/api/printer/ignore');
+    clearNotice('action');
+    await refreshQueue();
+  } catch (error) {
+    showActionError(error);
+  } finally {
+    busy.ignore = false;
+    renderAll();
+  }
+}
+
 async function togglePauseResume() {
   if (stopped || busy.pauseResume || !latestSnapshot) return;
   const paused = latestSnapshot.state === 'paused';
@@ -1388,9 +1489,10 @@ $('btn-plate-picker-close').addEventListener('click', () => {
   platePickerOpen = false;
   renderPlatePickerModal();
 });
+$('btn-plate-detect').addEventListener('click', () => void detectPlateOnBed());
 $('btn-plate-clear-type').addEventListener('click', () => void applyPlateType(null));
 $('modal-plate-type').addEventListener('click', (event) => {
-  if (event.target === $('modal-plate-type') && !busy.plateType) {
+  if (event.target === $('modal-plate-type') && !busy.plateType && !busy.plateDetect) {
     platePickerOpen = false;
     renderPlatePickerModal();
   }
@@ -1459,9 +1561,10 @@ $('btn-job-recheck').addEventListener('click', () => {
 
 $('btn-light').addEventListener('click', () => void toggleLight());
 $('btn-pause-resume').addEventListener('click', () => void togglePauseResume());
+$('btn-ignore').addEventListener('click', () => void ignoreWarningPause());
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !busy.plateConfirm && !busy.plateType) {
+  if (event.key === 'Escape' && !busy.plateConfirm && !busy.plateType && !busy.plateDetect) {
     closeModals();
   }
 });

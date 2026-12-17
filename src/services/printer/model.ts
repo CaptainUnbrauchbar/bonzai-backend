@@ -33,10 +33,12 @@
 //                     2026-12-17: opened and closed twice, the bit followed each time within a report (stat
 //                     40258000 closed, 40A58000 open)
 //   nozzle            p.nozzle_diameter, falling back to p.device.nozzle.info[0].diameter (mm, e.g. 0.4)
-//   unverified        p.device.plate.cur_id (`P0101`, the plate the printer detected; one plate seen only) and
-//                     p.device.ctc.info.temp (rises from 35 to 41 °C during a print; probably the chamber). Kept in
-//                     the model, not in the snapshot, until they are confirmed
+//   detected plate    p.device.plate.cur_id (`P0101` Textured PEI, `P0501` Engineering Plate, `00000` unread;
+//                     confirmed on P2S in plate-detection-spike, 2026-12-17/18)
+//   unverified        p.device.ctc.info.temp (rises from 35 to 41 °C during a print; probably the chamber). Kept in
+//                     the model, not in the snapshot, until confirmed
 
+import { plateTypeFromDetectedId, type PlateType } from '../../shared/plate.ts';
 import type {
   AmsTray,
   AmsUnit,
@@ -59,8 +61,16 @@ export type PrinterStatus = {
   gcode_state: string | null;
   /** p.stg_cur: the stage of the print (66 is the air purification at the end, while the state stays RUNNING). */
   stage: number | null;
-  /** p.print_error: 50348044 after a stop. 0 when there is none. */
+  /** p.print_error: 50348044 after a stop, 83918929 plate mismatch, 83918946 marker unread; 0 when none. */
   print_error: number | null;
+  /** Last build plate marker ID reported by the printer camera (`device.plate.cur_id`). */
+  detected_plate_id: string | null;
+  /** Canonical build plate type decoded from `detected_plate_id` (`null` for `"00000"` or unknown). */
+  detected_plate_type: PlateType | null;
+  /** Current bed/toolhead Z position in mm (`device.toolhead.pos_z * 1000`), used to confirm idle plate scans. */
+  toolhead_z_mm: number | null;
+  /** True while `print_real_action === 1` (homing in progress). */
+  homing: boolean;
   /** The print without its start time, which only the tracker knows; `key` tells one print from the next. */
   job: (Omit<PrinterJob, 'started_at'> & { key: string; task_id: string | null }) | null;
   temperatures: PrinterReading['temperatures'];
@@ -80,7 +90,7 @@ export type PrinterStatus = {
   filament_changing: boolean;
   nozzle_diameter: number | null;
   /** Read from the report but not confirmed: never in the snapshot. */
-  unverified: { plate_id: string | null; chamber_temperature: number | null };
+  unverified: { chamber_temperature: number | null };
 };
 
 const GCODE_STATES = new Map<string, PrinterStateName>([
@@ -331,11 +341,17 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
   const amsStatus = nonNegativeInt(p.ams_status);
   const nozzleDiameter =
     positiveNum(p.nozzle_diameter) ?? positiveNum(at(p, 'device', 'nozzle', 'info', 0, 'diameter'));
+  const detectedPlateId = str(at(p, 'device', 'plate', 'cur_id'));
+  const rawPosZ = num(at(p, 'device', 'toolhead', 'pos_z'));
   return {
     state,
     gcode_state: gcodeState,
     stage: int(p.stg_cur),
     print_error: int(p.print_error),
+    detected_plate_id: detectedPlateId,
+    detected_plate_type: plateTypeFromDetectedId(detectedPlateId),
+    toolhead_z_mm: rawPosZ === null ? null : Math.round(rawPosZ * 10_000) / 10,
+    homing: int(p.print_real_action) === 1,
     job: decodeJob(p, state),
     temperatures: {
       nozzle: temperature(
@@ -358,7 +374,6 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
     filament_changing: amsStatus !== null && amsStatus >> 8 === AMS_MAIN_FILAMENT_CHANGE,
     nozzle_diameter: nozzleDiameter,
     unverified: {
-      plate_id: str(at(p, 'device', 'plate', 'cur_id')),
       chamber_temperature: num(at(p, 'device', 'ctc', 'info', 'temp')),
     },
   };

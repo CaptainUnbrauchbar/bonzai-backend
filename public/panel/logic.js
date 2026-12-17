@@ -19,6 +19,10 @@ export const WARM_BED_C = 45;
 export const DEFAULT_IDLE_DIM_S = 30;
 export const DEFAULT_IDLE_OFF_S = 60;
 
+/** Bambu `print_error` codes for build-plate warnings confirmed on the P2S (2026-12-17/18). */
+export const PRINT_ERROR_PLATE_MISMATCH = 83_918_929;
+export const PRINT_ERROR_PLATE_MARKER_MISSING = 83_918_946;
+
 /**
  * Canonical build plate types (matching `src/shared/plate.ts`), ordered with the plates most commonly used on a
  * Bambu Lab P2S first so they sit at the top of the touch picker.
@@ -141,6 +145,15 @@ export const TEXTS = {
     stopping: 'Stopping',
     pausing: 'Pausing',
     resuming: 'Resuming',
+    ignoreWarningBtn: 'Ignore issue',
+    ignoringWarningBtn: 'Ignoring',
+    warnPlateMismatch: (code, plate) =>
+      plate
+        ? `Build plate mismatch (${code}): detected ${plate}. Swap plate and resume, or ignore.`
+        : `Build plate mismatch (${code}). Swap plate and resume, or ignore.`,
+    warnPlateMarkerMissing: (code) =>
+      `Build plate marker not detected (${code}). Reposition plate and resume, or ignore.`,
+    warnPrinterPaused: (code) => `Paused with warning ${code}.`,
     plateClearTitle: 'Clear build plate',
     plateFinishedAt: (clock) => `done ${clock}`,
     plateFailedAt: (clock) => `failed ${clock}`,
@@ -165,6 +178,11 @@ export const TEXTS = {
     platePickerTitle: 'Plate on the bed',
     platePickerHint: 'Only records the plate type. Never confirms the plate clear.',
     platePickerClear: 'Clear selection',
+    plateDetectBtn: 'Detect plate',
+    plateDetectBusy: 'Detecting',
+    plateDetectNeedClear: 'Clear the plate first to scan.',
+    plateDetectedInfo: (name, id) => `Last detected: ${name} (${id})`,
+    plateDetectedUnread: (id) => `Last scan unread (${id}).`,
     ams: 'AMS',
     amsUnit: (n) => `AMS ${n}`,
     amsHt: (n) => `HT ${n}`,
@@ -312,6 +330,15 @@ export const TEXTS = {
     stopping: 'Bricht ab',
     pausing: 'Pausiert',
     resuming: 'Setzt fort',
+    ignoreWarningBtn: 'Ignorieren',
+    ignoringWarningBtn: 'Ignoriere',
+    warnPlateMismatch: (code, plate) =>
+      plate
+        ? `Platte passt nicht (${code}): erkannt ${plate}. Platte wechseln und fortsetzen, oder ignorieren.`
+        : `Platte passt nicht (${code}). Platte wechseln und fortsetzen, oder ignorieren.`,
+    warnPlateMarkerMissing: (code) =>
+      `Plattenmarker nicht erkannt (${code}). Platte prüfen und fortsetzen, oder ignorieren.`,
+    warnPrinterPaused: (code) => `Pausiert mit Warnung ${code}.`,
     plateClearTitle: 'Platte freigeben',
     plateFinishedAt: (clock) => `fertig ${clock}`,
     plateFailedAt: (clock) => `fehlgeschlagen ${clock}`,
@@ -336,6 +363,11 @@ export const TEXTS = {
     platePickerTitle: 'Platte auf dem Bett',
     platePickerHint: 'Ändert nur den Plattentyp. Bestätigt die Platte nicht als frei.',
     platePickerClear: 'Auswahl löschen',
+    plateDetectBtn: 'Platte erkennen',
+    plateDetectBusy: 'Erkenne',
+    plateDetectNeedClear: 'Zum Scannen erst Platte freigeben.',
+    plateDetectedInfo: (name, id) => `Zuletzt erkannt: ${name} (${id})`,
+    plateDetectedUnread: (id) => `Letzter Scan nicht lesbar (${id}).`,
     ams: 'AMS',
     amsUnit: (n) => `AMS ${n}`,
     amsHt: (n) => `HT ${n}`,
@@ -718,6 +750,33 @@ export function plateTypeName(type, t, short = false) {
   if (!type) return null;
   const map = short ? t.plateTypesShort : t.plateTypes;
   return Object.hasOwn(map, type) ? map[type] : type;
+}
+
+/** Formats a positive numeric Bambu `print_error` code as `XXXX-XXXX` (e.g. `83918929` → `"0500-8051"`), or `null`. */
+export function formatPrintErrorCode(code) {
+  if (typeof code !== 'number' || !Number.isInteger(code) || code <= 0) return null;
+  const hex = (code >>> 0).toString(16).toUpperCase().padStart(8, '0');
+  return `${hex.slice(0, 4)}-${hex.slice(4)}`;
+}
+
+/**
+ * Describes an active paused warning from `snapshot.print_error` for the active-print strip, or `null` when the
+ * printer is not paused with a warning code. Plate-detection warnings (`0500-8051`, `0500-8062`) are marked
+ * `ignorable: true` so the panel offers `POST /api/printer/ignore`.
+ */
+export function describePrintWarning(snapshot, t) {
+  if (!snapshot || snapshot.state !== 'paused') return null;
+  const code = snapshot.print_error;
+  const codeText = formatPrintErrorCode(code);
+  if (!codeText) return null;
+  if (code === PRINT_ERROR_PLATE_MISMATCH) {
+    const detectedName = plateTypeName(snapshot.detected_plate_type, t, true);
+    return { codeText, text: t.warnPlateMismatch(codeText, detectedName), ignorable: true };
+  }
+  if (code === PRINT_ERROR_PLATE_MARKER_MISSING) {
+    return { codeText, text: t.warnPlateMarkerMissing(codeText), ignorable: true };
+  }
+  return { codeText, text: t.warnPrinterPaused(codeText), ignorable: false };
 }
 
 /**

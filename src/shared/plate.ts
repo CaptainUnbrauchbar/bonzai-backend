@@ -54,6 +54,21 @@ const PLATE_TYPE_ALIASES = new Map<string, PlateType>([
 
 const UNSET_PLATE_TYPES = new Set(['', 'auto', 'unknown', '0']);
 
+/**
+ * Confirmed P2S `device.plate.cur_id` codes mapped to canonical `PlateType` (`plate-detection-spike`, 2026-12-17/18).
+ * `"00000"` means the marker was not recognised (e.g. Cool Plate SuperTack) and maps to `null`.
+ */
+export const DETECTED_PLATE_TYPES: ReadonlyMap<string, PlateType> = new Map([
+  ['P0101', 'textured_plate'],
+  ['P0501', 'eng_plate'],
+]);
+
+/** Maps a printer-reported `device.plate.cur_id` to a canonical `PlateType`, or `null` when unknown / `"00000"`. */
+export function plateTypeFromDetectedId(plateId: string | null | undefined): PlateType | null {
+  if (typeof plateId !== 'string') return null;
+  return DETECTED_PLATE_TYPES.get(plateId.trim().toUpperCase()) ?? null;
+}
+
 export function isKnownPlateType(value: string): value is PlateType {
   return KNOWN_PLATE_TYPES.has(value);
 }

@@ -431,3 +431,70 @@ describe('watching the simulated printer for the queue', () => {
     }
   });
 });
+
+describe('automatic build plate type sync from printer detections', () => {
+  it('fills an unset plate type from a known cur_id without confirming plate clear', () => {
+    const printer = wiredPrinter();
+    expect(queue.plate()).toMatchObject({ state: 'unknown', type: null });
+
+    printer.connect();
+    printer.report({
+      print: { command: 'push_status', gcode_state: 'IDLE', device: { plate: { cur_id: 'P0101' } } },
+    });
+
+    expect(queue.plate()).toMatchObject({ state: 'unknown', type: 'textured_plate' });
+  });
+
+  it('never overwrites a manual plate type with a stale startup cur_id, but updates on fresh change or stage 11', () => {
+    queue.setPlateType('supertack_plate');
+    const printer = wiredPrinter();
+    printer.connect();
+
+    // Initial stale cur_id from previous print does NOT overwrite manual SuperTack.
+    printer.report({
+      print: { command: 'push_status', gcode_state: 'IDLE', device: { plate: { cur_id: 'P0101' } } },
+    });
+    expect(queue.plate()).toMatchObject({ state: 'unknown', type: 'supertack_plate' });
+
+    queue.confirmPlate();
+    expect(queue.plate().state).toBe('clear');
+
+    // A fresh cur_id change (e.g. idle scan or print check detecting Engineering Plate) updates plate.type
+    // and never alters plate.state.
+    printer.report({
+      print: { command: 'push_status', gcode_state: 'IDLE', device: { plate: { cur_id: 'P0501' } } },
+    });
+    expect(queue.plate()).toMatchObject({ state: 'clear', type: 'eng_plate' });
+
+    // Unreadable marker ("00000", e.g. SuperTack) NEVER overwrites manual plate type.
+    queue.setPlateType('supertack_plate');
+    printer.report({
+      print: { command: 'push_status', gcode_state: 'IDLE', device: { plate: { cur_id: '00000' } } },
+    });
+    expect(queue.plate()).toMatchObject({ state: 'clear', type: 'supertack_plate' });
+
+    // Stage 11 (identifying build plate type at print start) updates plate.type even if cur_id was already known.
+    printer.report({
+      print: {
+        command: 'push_status',
+        gcode_state: 'RUNNING',
+        stg_cur: 11,
+        device: { plate: { cur_id: 'P0101' } },
+      },
+    });
+    expect(queue.plate().type).toBe('textured_plate');
+
+    // Stage 11 with unreadable "00000" leaves a manual plate type untouched.
+    queue.setPlateType('supertack_plate');
+    printer.report({
+      print: {
+        command: 'push_status',
+        gcode_state: 'PAUSE',
+        stg_cur: 11,
+        print_error: 83_918_946,
+        device: { plate: { cur_id: '00000' } },
+      },
+    });
+    expect(queue.plate().type).toBe('supertack_plate');
+  });
+});

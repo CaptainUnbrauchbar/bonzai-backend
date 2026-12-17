@@ -191,6 +191,7 @@ export function printerRoutes({
       summary: 'Resume the paused print',
       description:
         'Sends `resume` to the printer and waits until a status report confirms `printing` (or `preparing`). ' +
+        'On a build-plate warning pause, `resume` re-runs plate detection. ' +
         'Fails with `timeout` (504) if the printer does not confirm in time.',
       responses: {
         200: jsonContent(PrinterControlResultSchema, 'The printer reported the resumed print'),
@@ -200,6 +201,27 @@ export function printerRoutes({
       },
     }),
     async (c) => c.json(await control.resume(), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/printer/ignore',
+      ...allow('admin', 'panel'),
+      tags: ['Printer'],
+      summary: 'Ignore a printer warning pause and continue printing',
+      description:
+        'Sends `ignore` to skip a recoverable warning pause such as build-plate mismatch (`0500-8051`) or an ' +
+        'unrecognised plate marker (`0500-8062`, e.g. Cool Plate SuperTack) and waits until a status report ' +
+        'confirms `printing` (or `preparing`) with `print_error` cleared.',
+      responses: {
+        200: jsonContent(PrinterControlResultSchema, 'The printer ignored the warning and continued'),
+        409: errorResponses[409],
+        503: errorResponses[503],
+        504: errorResponses[504],
+      },
+    }),
+    async (c) => c.json(await control.ignore(), 200),
   );
 
   app.openapi(

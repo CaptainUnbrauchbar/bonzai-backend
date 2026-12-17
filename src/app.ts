@@ -99,7 +99,7 @@ export function createApp(
       stop: runner ? () => runner.stopPrinter() : undefined,
     }),
   );
-  app.route('/', plateRoutes({ queue }));
+  app.route('/', plateRoutes({ queue, control }));
   app.route(
     '/',
     jobRoutes({

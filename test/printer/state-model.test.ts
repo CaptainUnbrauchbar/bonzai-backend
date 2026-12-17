@@ -239,11 +239,45 @@ describe('the state model', () => {
     expect(decodeStatus({}).usb_stick).toBeNull();
   });
 
-  it('keeps the detected plate out of the reading', () => {
-    const state = run(report({ ...base, device: { plate: { cur_id: 'P0101' } } }));
+  it('decodes detected_plate_id, detected_plate_type, print_error, toolhead_z_mm and homing', () => {
+    const textured = run(
+      report({
+        ...base,
+        print_error: 0,
+        print_real_action: 0,
+        device: { plate: { cur_id: 'P0101' }, toolhead: { pos_z: 0.05 } },
+      }),
+    );
+    expect(textured.status?.detected_plate_id).toBe('P0101');
+    expect(textured.status?.detected_plate_type).toBe('textured_plate');
+    expect(textured.status?.toolhead_z_mm).toBe(50);
+    expect(textured.status?.homing).toBe(false);
+    expect(readingOf(textured).detected_plate_id).toBe('P0101');
+    expect(readingOf(textured).detected_plate_type).toBe('textured_plate');
+    expect(readingOf(textured).print_error).toBeNull();
 
-    expect(state.status?.unverified.plate_id).toBe('P0101');
-    expect(JSON.stringify(readingOf(state))).not.toContain('P0101');
+    const eng = run(
+      report({
+        ...base,
+        gcode_state: 'PAUSE',
+        print_error: 83_918_929,
+        print_real_action: 1,
+        device: { plate: { cur_id: 'P0501' }, toolhead: { pos_z: 0.1499 } },
+      }),
+    );
+    expect(eng.status?.detected_plate_id).toBe('P0501');
+    expect(eng.status?.detected_plate_type).toBe('eng_plate');
+    expect(eng.status?.toolhead_z_mm).toBe(149.9);
+    expect(eng.status?.homing).toBe(true);
+    expect(readingOf(eng).detected_plate_id).toBe('P0501');
+    expect(readingOf(eng).detected_plate_type).toBe('eng_plate');
+    expect(readingOf(eng).print_error).toBe(83_918_929);
+
+    const unread = run(report({ ...base, device: { plate: { cur_id: '00000' } } }));
+    expect(unread.status?.detected_plate_id).toBe('00000');
+    expect(unread.status?.detected_plate_type).toBeNull();
+    expect(readingOf(unread).detected_plate_id).toBe('00000');
+    expect(readingOf(unread).detected_plate_type).toBeNull();
   });
 
   it('decodes speed_level, chamber_light and filament_changing from reports', () => {

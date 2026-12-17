@@ -13,6 +13,22 @@ import { PlateTypeSchema } from './plate.ts';
 /** Raised with every change of the snapshot that an existing reader could misread. Adding a field is no such change. */
 export const PRINTER_SNAPSHOT_VERSION = 1;
 
+/** Bambu `print_error` codes confirmed on the P2S (spike B + plate-detection-spike, 2026-12-17/18). */
+export const PRINT_ERROR_CODES = {
+  /** Print stopped / cancelled by user (`0x0300400C`). */
+  STOPPED: 50_348_044,
+  /** Build plate does not match the plate sliced in G-code (`0x05008051`). */
+  PLATE_MISMATCH: 83_918_929,
+  /** Build plate marker was not detected (`0x05008062`, e.g. Cool Plate SuperTack). */
+  PLATE_MARKER_MISSING: 83_918_946,
+} as const;
+
+/** Formats a numeric Bambu `print_error` code as `XXXX-XXXX` (e.g. `83918929` → `"0500-8051"`). */
+export function formatPrintErrorCode(code: number): string {
+  const hex = (code >>> 0).toString(16).toUpperCase().padStart(8, '0');
+  return `${hex.slice(0, 4)}-${hex.slice(4)}`;
+}
+
 export const PRINTER_STATES = [
   'idle',
   'preparing',
@@ -290,6 +306,37 @@ export const PrinterReadingSchema = z.object({
         'Installed nozzle diameter in millimetres as reported by the printer (e.g. `0.4`). Added after ' +
         `schema_version 1. ${unknownNote}`,
       example: 0.4,
+    }),
+  print_error: z
+    .number()
+    .int()
+    .nonnegative()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'Active non-zero `print_error` code reported by the printer (e.g. `83918929` = `0500-8051` build plate ' +
+        'mismatch, `83918946` = `0500-8062` plate marker not detected, `50348044` = print stopped); `null` when 0 ' +
+        'or absent. Added after schema_version 1.',
+      example: 83918929,
+    }),
+  detected_plate_id: z
+    .string()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'Last build plate marker ID reported by the printer camera (`device.plate.cur_id`, e.g. `"P0101"` Textured ' +
+        'PEI, `"P0501"` Engineering Plate, `"00000"` unread). Only refreshed on print start or an explicit plate ' +
+        'scan. Added after schema_version 1.',
+      example: 'P0101',
+    }),
+  detected_plate_type: PlateTypeSchema.nullable()
+    .optional()
+    .meta({
+      description:
+        'Canonical build plate type decoded from `detected_plate_id`; `null` when unknown or unread (`"00000"`). ' +
+        'Added after schema_version 1.',
     }),
 });
 export type PrinterReading = z.infer<typeof PrinterReadingSchema>;

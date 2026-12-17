@@ -1,15 +1,18 @@
-// Build plate routes (AP-22, addition 4, addition 20 / B16):
+// Build plate routes (AP-22, addition 4, addition 20 / B16, plate-detection-spike):
 //   GET  /api/plate          current plate state, since, type, last_job_id (admin, panel)
 //   POST /api/plate/confirm  confirm plate is clear, optionally with print outcome (admin, panel)
 //   PUT  /api/plate/type     set which plate lies on the bed without touching plate state (admin, panel)
+//   POST /api/plate/detect   run the P2S build-plate scan while idle and plate is clear (admin, panel)
 
 import { createRoute } from '@hono/zod-openapi';
 import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
-import { AppError, payloadTooLarge, validationError } from '../lib/errors.ts';
+import { AppError, conflict, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent, zodToAppError } from '../lib/openapi.ts';
+import type { PrinterControlService } from '../services/printer/control.ts';
 import { serializePlate } from '../services/queue/serialize.ts';
 import type { QueueService } from '../services/queue/service.ts';
+import { DetectPlateResultSchema } from '../shared/control.ts';
 import { ConfirmPlateRequestSchema, PlateStatusSchema, SetPlateTypeRequestSchema } from '../shared/queue.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 
@@ -20,9 +23,10 @@ const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
 export type PlateRouteDeps = {
   queue: QueueService;
+  control: Pick<PrinterControlService, 'detectPlate'>;
 };
 
-export function plateRoutes({ queue }: PlateRouteDeps) {
+export function plateRoutes({ queue, control }: PlateRouteDeps) {
   const app = createRouter();
   const confirmer = allow('admin', 'panel');
   const confirmLimit = bodyLimit({
@@ -117,6 +121,38 @@ export function plateRoutes({ queue }: PlateRouteDeps) {
     (c) => {
       const { type } = c.req.valid('json');
       return c.json(serializePlate(queue.setPlateType(type)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/plate/detect',
+      ...allow('admin', 'panel'),
+      tags: ['Plate'],
+      summary: 'Detect the build plate on the bed using the printer camera',
+      description:
+        'Runs the fixed P2S build-plate detection macro (`G28 A`, `G1 Z50`, `M972 S19 P1 T50000`) while idle. ' +
+        'Refused with 409 unless `plate.state` is `clear` and no print is active (the printer homes and moves the ' +
+        'bed). Updates `plate.type` automatically when the marker is recognised (e.g. Textured PEI `P0101`, ' +
+        'Engineering Plate `P0501`); leaves the stored plate type untouched when unreadable (`00000`, e.g. Cool ' +
+        'Plate SuperTack). Never alters `plate.state`.',
+      responses: {
+        200: jsonContent(DetectPlateResultSchema, 'Build plate detection result'),
+        409: errorResponses[409],
+        503: errorResponses[503],
+        504: errorResponses[504],
+      },
+    }),
+    async (c) => {
+      if (queue.activeJob() !== null) {
+        throw conflict((m) => m.control.printerBusyForDetect);
+      }
+      const result = await control.detectPlate();
+      if (result.detected_plate_type !== null) {
+        queue.setPlateType(result.detected_plate_type);
+      }
+      return c.json({ ...result, plate_type: queue.plate().type }, 200);
     },
   );
 
