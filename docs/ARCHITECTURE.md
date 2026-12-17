@@ -206,3 +206,24 @@ when they need it. Read the section of the area you change; keep it current in t
   `webrtc/answer` and `webrtc/candidate`; for MSE send `{"type":"mse","value":"avc1.640029"}`, create a
   `SourceBuffer` with the MIME type of the `mse` answer and append every binary message. Close codes: 1014 the
   camera is away (retry after a growing delay), 1013 too many viewers.
+- `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
+  `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
+  types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,
+  `supertack_plate` – also the enum of `Plate.type` in the printer snapshot and OpenAPI). `yauzl` 3.x (MIT, B7)
+  reads only the ZIP central directory and the small metadata entries (`Metadata/slice_info.config`, optional
+  `Metadata/model_settings.config`, `Metadata/project_settings.config`, `Metadata/plate_N.json` and
+  `Metadata/plate_N.gcode.md5`); large entries (`Metadata/plate_N.gcode`, `3D/3dmodel.model`) are never read or
+  decompressed into memory. XML is parsed with `fast-xml-parser` (MIT) after well-formedness validation and a
+  refusal of `<!DOCTYPE` / `<!ENTITY` declarations; caps guard against archive abuse (`MAX_ARCHIVE_ENTRIES` 2000,
+  `MAX_METADATA_BYTES` 4 MiB, `MAX_MD5_BYTES` 1 KiB, `MAX_THUMBNAIL_BYTES` 4 MiB). Only plates with both a
+  non-empty `Metadata/plate_N.gcode` and a matching `<plate>` in `slice_info.config` are returned – an OrcaSlicer
+  upload of one plate from a multi-plate project carries thumbnails of all plates (spike A), so thumbnails never
+  count as sliced plates. Precedence per plate: `plate_type` from `plate_N.json` → `model_settings.config` →
+  `project_settings.config` (normalised from OrcaSlicer's display names to canonical `PlateType`, `auto`/`unknown`
+  as `null`, unknown non-empty names kept trimmed so pre-flight never drops a future plate type); `nozzle_diameter`
+  from `slice_info.config` → `plate_N.json` → `project_settings.config`; objects from `slice_info.config`
+  (`identify_id` for `skip_objects`) enriched with `bbox` from `plate_N.json`. `extractThreeMfThumbnail` streams
+  only the single thumbnail PNG (`thumbnail_file` from `model_settings.config` → `Metadata/plate_N.png` →
+  `Metadata/plate_N_small.png`), checks the PNG signature and returns `null` when absent (CLI without Xvfb).
+  Non-ZIP, unsliced, missing-metadata, corrupt or oversized files throw `AppError` (`validation_error`, 400) with
+  texts in both catalogs (`en`, `de`).
