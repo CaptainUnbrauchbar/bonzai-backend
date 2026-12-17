@@ -227,3 +227,44 @@ when they need it. Read the section of the area you change; keep it current in t
   `Metadata/plate_N_small.png`), checks the PNG signature and returns `null` when absent (CLI without Xvfb).
   Non-ZIP, unsliced, missing-metadata, corrupt or oversized files throw `AppError` (`validation_error`, 400) with
   texts in both catalogs (`en`, `de`).
+- Pre-flight check and AMS mapping (AP-23): pure, deterministic functions in `src/services/preflight/`
+  (`check.ts`, `mapping.ts`, `models.ts`, no I/O, no clock, no Hono), with schemas in `src/shared/preflight.ts`
+  and localised blocker/warning texts in `en.ts` and `de.ts`. `PrinterReading` / `PrinterSnapshot` gained the
+  additive optional field `nozzle_diameter` (`p.nozzle_diameter`, fallback `p.device.nozzle.info[0].diameter`;
+  `schema_version` stays 1) so pre-flight reads both the printer model (`firmware.modules` `ota.product`) and the
+  installed nozzle directly from the live snapshot (`preflightPrinterFromSnapshot`). Every check must pass or the
+  result is `blocked` with typed blockers: printer reachable and ready (`idle`, `finished`, `failed`), plate
+  confirmed `clear`, USB stick present (addition 2), printer model match (`N7` ↔ `Bambu Lab P2S` etc.), nozzle
+  diameter match, plate type of the file vs. the plate set on the bed (addition 20, B16 – fails while unset), and
+  every used filament mapped to a loaded tray or the external spool.
+- **AMS filament mapping rule (AP-23):**
+  1. **Match by material type and colour, never by filament ID (`tray_info_idx` / `filament_id`).** OrcaSlicer
+     2.5.4 writes its own minted `OF…` filament IDs into `slice_info.config` while the AMS reports Bambu `GF…`
+     IDs, so comparing IDs would fail on valid spools. Materials are compared case-insensitively as exact types
+     (`PLA` ≠ `PLA-CF`, `PLA` ≠ `PETG`); colours are compared by 6-digit RGB hex ignoring alpha (`#FFFFFF` =
+     `#FFFFFFFF`).
+  2. **Used filaments only:** a filament with `used_grams === 0` (and `used_meters === 0` or `null`) is padded as
+     unused (`-1` / `{ ams_id: 255, slot_id: 255 }`) in `ams_mapping`/`ams_mapping2`; a filament without usage
+     numbers is conservatively treated as used.
+  3. **Automatic candidate pool:** loaded AMS trays (`present === true` with a material) plus, for single-filament
+     prints only, the external spool **only when proven loaded (`present === true`)** – never from stale
+     `vir_slot` settings while unloaded.
+  4. **Resolution & ambiguity:**
+     - Zero matching-material candidates → blocked (`filament_no_matching_material`).
+     - Exactly one exact RGB colour match → mapped automatically (`auto_exact`, no warning).
+     - Multiple exact RGB colour matches → **ambiguous** (`filament_ambiguous`, listing all candidates): not
+       started, waits in the queue until a person chooses a slot by hand.
+     - No exact colour match and exactly one matching-material slot → mapped automatically (`auto_material`) with
+       a non-blocking `color_mismatch` warning.
+     - No exact colour match and multiple matching-material slots → **ambiguous** (`filament_ambiguous`).
+     - Two auto-mapped filaments resolving to the same physical tray → **ambiguous** (`filament_ambiguous`); a
+       deliberate manual override may still map two filaments to the same AMS tray.
+  5. **Manual overrides:** a person can override any used filament's target to an AMS tray or (for single-filament
+     prints only) the external spool. Wrong material (`filament_material_mismatch`), empty target
+     (`filament_target_empty`) and external spool on multi-filament prints (`external_spool_multi_filament`)
+     always block; colour difference (`color_mismatch`), unverified external spool presence
+     (`external_spool_unverified`) and insufficient remaining grams (`low_filament`, from inventory grams when
+     present or Bambu `remain_percent` × 1000 g estimate) warn without blocking.
+  6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
+     `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
+     external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.

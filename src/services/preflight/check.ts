@@ -1,0 +1,210 @@
+// Pure pre-flight check (AP-23): verifies every condition required before starting a job on the printer.
+// No I/O, no clock, no database, no Hono.
+//
+// Checked invariants:
+//   1. Printer reachable and idle / ready (`idle`, `finished`, `failed`)
+//   2. Plate confirmed `clear` (the plate rule: nothing starts unless the plate is confirmed clear)
+//   3. USB stick present (addition 2)
+//   4. Printer model matches the file
+//   5. Nozzle diameter matches the file
+//   6. Plate type of the file matches the plate set on the bed (addition 20, B16)
+//   7. Every used filament mapped cleanly by material and colour (not filament id) to a loaded AMS tray or the
+//      external spool; anything ambiguous blocks and waits in the queue with a reason.
+
+import type { ApiMessages } from '../../shared/i18n/api/index.ts';
+import { normalizePlateType, type PlateType } from '../../shared/plate.ts';
+import type { AmsUnit, ExternalSpool, PrinterSnapshot, PrinterStateName } from '../../shared/printer.ts';
+import type {
+  ManualFilamentMapping,
+  PreflightBlocker,
+  PreflightResult,
+  PreflightWarning,
+} from '../../shared/preflight.ts';
+import type { ParsedFilament } from '../../shared/threemf.ts';
+import type { PlateState } from '../queue/machine.ts';
+import { mapFilaments, type SpoolRemainingInfo } from './mapping.ts';
+import { canonicalPrinterModel } from './models.ts';
+
+const READY_PRINTER_STATES = new Set<PrinterStateName>(['idle', 'finished', 'failed']);
+const NOZZLE_EPSILON = 0.005;
+
+export type PreflightFileInfo = {
+  printer_model_id: string | null;
+  printer_model: string | null;
+  nozzle_diameter: number | null;
+  plate_type: string | null;
+  filaments: readonly ParsedFilament[];
+};
+
+export type PreflightPrinterInfo = {
+  reachable: boolean;
+  state: PrinterStateName;
+  plate_state: PlateState;
+  bed_plate_type: PlateType | null;
+  usb_stick: boolean | null;
+  printer_model: string | null;
+  printer_model_id?: string | null;
+  nozzle_diameter: number | null;
+  ams: readonly AmsUnit[];
+  external_spool: ExternalSpool | null;
+};
+
+export type PreflightInput = {
+  file: PreflightFileInfo;
+  printer: PreflightPrinterInfo;
+  overrides?: readonly ManualFilamentMapping[];
+  spools?: readonly SpoolRemainingInfo[];
+};
+
+/** Extracts `PreflightPrinterInfo` from a live `PrinterSnapshot` (with optional fallbacks when reports omit fields). */
+export function preflightPrinterFromSnapshot(
+  snapshot: PrinterSnapshot,
+  fallbacks: { printer_model?: string | null; nozzle_diameter?: number | null } = {},
+): PreflightPrinterInfo {
+  const otaProduct = snapshot.firmware.modules?.find((m) => m.name === 'ota')?.product ?? null;
+  return {
+    reachable: snapshot.connection.reachable,
+    state: snapshot.state,
+    plate_state: snapshot.plate.state,
+    bed_plate_type: snapshot.plate.type,
+    usb_stick: snapshot.usb_stick,
+    printer_model: otaProduct ?? fallbacks.printer_model ?? null,
+    nozzle_diameter: snapshot.nozzle_diameter ?? fallbacks.nozzle_diameter ?? null,
+    ams: snapshot.ams,
+    external_spool: snapshot.external_spool,
+  };
+}
+
+/** Runs every pre-flight check and produces the proposed (or overridden) AMS / external-spool mapping. */
+export function runPreflight({ file, printer, overrides, spools }: PreflightInput): PreflightResult {
+  const blockers: PreflightBlocker[] = [];
+
+  // 1. Printer reachable and idle/ready
+  if (!printer.reachable) {
+    blockers.push({ code: 'printer_unreachable' });
+  } else if (printer.state === 'unknown') {
+    blockers.push({ code: 'printer_state_unknown' });
+  } else if (!READY_PRINTER_STATES.has(printer.state)) {
+    blockers.push({ code: 'printer_busy', actual: printer.state });
+  }
+
+  // 2. Plate confirmed clear (the plate safety rule)
+  if (printer.plate_state === 'unknown') {
+    blockers.push({ code: 'plate_not_confirmed' });
+  } else if (printer.plate_state === 'occupied') {
+    blockers.push({ code: 'plate_occupied' });
+  }
+
+  // 3. USB stick present (addition 2)
+  if (printer.usb_stick === false) {
+    blockers.push({ code: 'usb_stick_missing' });
+  } else if (printer.usb_stick === null) {
+    blockers.push({ code: 'usb_stick_unknown' });
+  }
+
+  // 4. Printer model match
+  const fileModel = canonicalPrinterModel(file.printer_model_id, file.printer_model);
+  const printerModel = canonicalPrinterModel(printer.printer_model_id ?? null, printer.printer_model);
+  if (!fileModel) {
+    blockers.push({ code: 'printer_model_unknown_in_file' });
+  } else if (!printerModel) {
+    blockers.push({ code: 'printer_model_unknown_on_printer' });
+  } else if (fileModel.key !== printerModel.key) {
+    blockers.push({
+      code: 'printer_model_mismatch',
+      expected: fileModel.label,
+      actual: printerModel.label,
+    });
+  }
+
+  // 5. Nozzle diameter match
+  if (file.nozzle_diameter === null) {
+    blockers.push({ code: 'nozzle_unknown_in_file' });
+  } else if (printer.nozzle_diameter === null) {
+    blockers.push({ code: 'nozzle_unknown_on_printer' });
+  } else if (Math.abs(file.nozzle_diameter - printer.nozzle_diameter) >= NOZZLE_EPSILON) {
+    blockers.push({
+      code: 'nozzle_mismatch',
+      expected: String(file.nozzle_diameter),
+      actual: String(printer.nozzle_diameter),
+    });
+  }
+
+  // 6. Plate type on the bed vs plate type of the file (addition 20, B16)
+  const filePlateType = normalizePlateType(file.plate_type);
+  if (printer.bed_plate_type === null) {
+    blockers.push({ code: 'bed_plate_type_unset' });
+  } else if (filePlateType === null) {
+    blockers.push({ code: 'file_plate_type_unknown' });
+  } else if (filePlateType !== printer.bed_plate_type) {
+    blockers.push({
+      code: 'plate_type_mismatch',
+      expected: filePlateType,
+      actual: printer.bed_plate_type,
+    });
+  }
+
+  // 7. Filament & AMS / external-spool mapping
+  const mapping = mapFilaments({
+    filaments: file.filaments,
+    ams: printer.ams,
+    external_spool: printer.external_spool,
+    overrides,
+    spools,
+  });
+  blockers.push(...mapping.blockers);
+
+  return {
+    status: blockers.length === 0 ? 'passed' : 'blocked',
+    blockers,
+    warnings: mapping.warnings,
+    filaments: mapping.entries,
+    // Keep the ready-to-send print_mapping whenever filament mapping succeeded, so the UI can show it even while
+    // e.g. the plate still awaits confirmation.
+    print_mapping: mapping.print_mapping,
+  };
+}
+
+/** Formats a `PreflightBlocker` into a human-readable message in the requested language (`en` or `de`). */
+export function formatPreflightBlocker(blocker: PreflightBlocker, m: ApiMessages): string {
+  const t = m.preflight.blockers;
+  switch (blocker.code) {
+    case 'printer_model_mismatch':
+      return t.printer_model_mismatch(blocker.expected ?? '?', blocker.actual ?? '?');
+    case 'nozzle_mismatch':
+      return t.nozzle_mismatch(blocker.expected ?? '?', blocker.actual ?? '?');
+    case 'plate_type_mismatch':
+      return t.plate_type_mismatch(blocker.expected ?? '?', blocker.actual ?? '?');
+    case 'filament_no_matching_material':
+      return t.filament_no_matching_material(String(blocker.filament_id ?? '?'), blocker.expected ?? '?');
+    case 'filament_ambiguous':
+      return t.filament_ambiguous(String(blocker.filament_id ?? '?'), blocker.expected ?? '?');
+    case 'filament_material_mismatch':
+      return t.filament_material_mismatch(
+        String(blocker.filament_id ?? '?'),
+        blocker.expected ?? '?',
+        blocker.actual ?? '?',
+      );
+    case 'filament_target_empty':
+      return t.filament_target_empty(String(blocker.filament_id ?? '?'));
+    default:
+      return t[blocker.code];
+  }
+}
+
+/** Formats a `PreflightWarning` into a human-readable message in the requested language (`en` or `de`). */
+export function formatPreflightWarning(warning: PreflightWarning, m: ApiMessages): string {
+  const t = m.preflight.warnings;
+  switch (warning.code) {
+    case 'color_mismatch':
+      return t.color_mismatch(
+        String(warning.filament_id ?? '?'),
+        warning.expected ?? '?',
+        warning.actual ?? '?',
+      );
+    case 'low_filament':
+      return t.low_filament(String(warning.required_grams ?? '?'), String(warning.remaining_grams ?? '?'));
+    case 'external_spool_unverified':
+      return t.external_spool_unverified;
+  }
+}

@@ -262,6 +262,17 @@ export const PrinterReadingSchema = z.object({
         'The front door is open. Read from a status bit of the P2S (not a documented field), confirmed at the ' +
         `printer by opening and closing the door. ${unknownNote}`,
     }),
+  nozzle_diameter: z
+    .number()
+    .positive()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'Installed nozzle diameter in millimetres as reported by the printer (e.g. `0.4`). Added after ' +
+        `schema_version 1. ${unknownNote}`,
+      example: 0.4,
+    }),
 });
 export type PrinterReading = z.infer<typeof PrinterReadingSchema>;
 

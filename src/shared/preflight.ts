@@ -1,0 +1,140 @@
+// Pre-flight check and AMS filament mapping schemas (AP-23). Pure zod, no Hono.
+// Single source for validation, TypeScript types and OpenAPI schemas reused by the queue API and start command.
+import { z } from 'zod';
+
+export const FilamentTargetSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('ams'),
+      unit: z
+        .number()
+        .int()
+        .min(0)
+        .meta({ description: 'AMS unit id (0..3 for AMS / AMS 2 Pro, >=128 for AMS HT)' }),
+      slot: z.number().int().min(0).max(3).meta({ description: 'Slot within the unit, counted from 0' }),
+    }),
+    z.object({
+      kind: z.literal('external'),
+    }),
+  ])
+  .meta({ id: 'FilamentTarget' });
+export type FilamentTarget = z.infer<typeof FilamentTargetSchema>;
+
+export const ManualFilamentMappingSchema = z
+  .object({
+    filament_id: z
+      .number()
+      .int()
+      .min(1)
+      .meta({ description: '1-based filament id from `slice_info.config`' }),
+    target: FilamentTargetSchema,
+  })
+  .meta({ id: 'ManualFilamentMapping' });
+export type ManualFilamentMapping = z.infer<typeof ManualFilamentMappingSchema>;
+
+export const AmsMapping2EntrySchema = z.object({
+  ams_id: z.number().int().min(0).max(255),
+  slot_id: z.number().int().min(0).max(255),
+});
+export type AmsMapping2Entry = z.infer<typeof AmsMapping2EntrySchema>;
+
+/** Ready-to-send AMS payload fields for MQTT `project_file` (AP-24). */
+export const PrintAmsMappingSchema = z
+  .object({
+    use_ams: z.boolean(),
+    ams_mapping: z.array(z.number().int().min(-1).max(255)).min(1),
+    ams_mapping2: z.array(AmsMapping2EntrySchema).min(1),
+  })
+  .meta({ id: 'PrintAmsMapping' });
+export type PrintAmsMapping = z.infer<typeof PrintAmsMappingSchema>;
+
+export const FILAMENT_MATCH_KINDS = ['manual', 'auto_exact', 'auto_material', 'unmapped'] as const;
+export type FilamentMatchKind = (typeof FILAMENT_MATCH_KINDS)[number];
+
+export const FILAMENT_MAPPING_STATUSES = ['mapped', 'unmapped', 'ambiguous', 'mismatch'] as const;
+export type FilamentMappingStatus = (typeof FILAMENT_MAPPING_STATUSES)[number];
+
+export const FilamentMappingEntrySchema = z
+  .object({
+    filament_id: z.number().int().min(1),
+    type: z.string(),
+    color_hex: z.string().nullable(),
+    used_grams: z.number().min(0).nullable(),
+    status: z.enum(FILAMENT_MAPPING_STATUSES),
+    match_kind: z.enum(FILAMENT_MATCH_KINDS),
+    target: FilamentTargetSchema.nullable(),
+    /** Loaded candidates matching this filament's material (shown so a person can resolve ambiguity). */
+    candidates: z.array(FilamentTargetSchema),
+  })
+  .meta({ id: 'FilamentMappingEntry' });
+export type FilamentMappingEntry = z.infer<typeof FilamentMappingEntrySchema>;
+
+export const PREFLIGHT_BLOCKER_CODES = [
+  'printer_unreachable',
+  'printer_busy',
+  'printer_state_unknown',
+  'plate_not_confirmed',
+  'plate_occupied',
+  'usb_stick_missing',
+  'usb_stick_unknown',
+  'printer_model_unknown_in_file',
+  'printer_model_unknown_on_printer',
+  'printer_model_mismatch',
+  'nozzle_unknown_in_file',
+  'nozzle_unknown_on_printer',
+  'nozzle_mismatch',
+  'bed_plate_type_unset',
+  'file_plate_type_unknown',
+  'plate_type_mismatch',
+  'no_filaments_in_file',
+  'filament_no_matching_material',
+  'filament_ambiguous',
+  'filament_material_mismatch',
+  'filament_target_empty',
+  'external_spool_multi_filament',
+] as const;
+export type PreflightBlockerCode = (typeof PREFLIGHT_BLOCKER_CODES)[number];
+
+export const PreflightBlockerSchema = z
+  .object({
+    code: z.enum(PREFLIGHT_BLOCKER_CODES),
+    expected: z.string().optional(),
+    actual: z.string().optional(),
+    filament_id: z.number().int().min(1).optional(),
+    target: FilamentTargetSchema.optional(),
+    candidates: z.array(FilamentTargetSchema).optional(),
+  })
+  .meta({ id: 'PreflightBlocker' });
+export type PreflightBlocker = z.infer<typeof PreflightBlockerSchema>;
+
+export const PREFLIGHT_WARNING_CODES = [
+  'color_mismatch',
+  'low_filament',
+  'external_spool_unverified',
+] as const;
+export type PreflightWarningCode = (typeof PREFLIGHT_WARNING_CODES)[number];
+
+export const PreflightWarningSchema = z
+  .object({
+    code: z.enum(PREFLIGHT_WARNING_CODES),
+    filament_id: z.number().int().min(1).optional(),
+    target: FilamentTargetSchema.optional(),
+    expected: z.string().optional(),
+    actual: z.string().optional(),
+    required_grams: z.number().min(0).optional(),
+    remaining_grams: z.number().min(0).optional(),
+    estimated: z.boolean().optional(),
+  })
+  .meta({ id: 'PreflightWarning' });
+export type PreflightWarning = z.infer<typeof PreflightWarningSchema>;
+
+export const PreflightResultSchema = z
+  .object({
+    status: z.enum(['passed', 'blocked']),
+    blockers: z.array(PreflightBlockerSchema),
+    warnings: z.array(PreflightWarningSchema),
+    filaments: z.array(FilamentMappingEntrySchema),
+    print_mapping: PrintAmsMappingSchema.nullable(),
+  })
+  .meta({ id: 'PreflightResult' });
+export type PreflightResult = z.infer<typeof PreflightResultSchema>;

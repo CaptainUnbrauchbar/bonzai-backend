@@ -48,6 +48,47 @@ export const en = {
     tooManyEntries: 'This archive contains more entries than allowed.',
     invalidThumbnail: (plate: number) => `The thumbnail for plate ${plate} is not a valid PNG image.`,
   },
+  preflight: {
+    blockers: {
+      printer_unreachable: 'The bridge has no connection to the printer.',
+      printer_busy: 'The printer is busy with another print.',
+      printer_state_unknown: 'The bridge does not recognise the current state of the printer.',
+      plate_not_confirmed: 'Confirm that the build plate is clear before starting.',
+      plate_occupied: 'The build plate is occupied. Remove the print and confirm the plate is clear.',
+      usb_stick_missing: 'No USB stick is inserted in the printer.',
+      usb_stick_unknown: 'The bridge cannot verify whether a USB stick is inserted in the printer.',
+      printer_model_unknown_in_file: 'The file does not state which printer model it was sliced for.',
+      printer_model_unknown_on_printer: 'The bridge does not know the printer model yet.',
+      printer_model_mismatch: (expected: string, actual: string) =>
+        `This file was sliced for ${expected}, but the printer is ${actual}.`,
+      nozzle_unknown_in_file: 'The file does not state a nozzle diameter.',
+      nozzle_unknown_on_printer: 'The bridge does not know the nozzle diameter installed on the printer.',
+      nozzle_mismatch: (expected: string, actual: string) =>
+        `This file requires a ${expected} mm nozzle, but the printer has ${actual} mm.`,
+      bed_plate_type_unset: 'No build plate type is set on the printer yet. Set which plate is on the bed.',
+      file_plate_type_unknown: 'The file does not state which build plate type it was sliced for.',
+      plate_type_mismatch: (expected: string, actual: string) =>
+        `This file requires plate ${expected}, but ${actual} is set on the bed.`,
+      no_filaments_in_file: 'The file declares no used filaments for this plate.',
+      filament_no_matching_material: (filamentId: string, material: string) =>
+        `Filament ${filamentId} needs ${material}, but no loaded slot holds ${material}.`,
+      filament_ambiguous: (filamentId: string, material: string) =>
+        `Filament ${filamentId} (${material}) matches more than one slot. Choose a slot by hand.`,
+      filament_material_mismatch: (filamentId: string, expected: string, actual: string) =>
+        `Filament ${filamentId} needs ${expected}, but the chosen slot holds ${actual}.`,
+      filament_target_empty: (filamentId: string) =>
+        `The chosen slot for filament ${filamentId} has no spool loaded.`,
+      external_spool_multi_filament: 'The external spool can only be used for single-filament prints.',
+    },
+    warnings: {
+      color_mismatch: (filamentId: string, expected: string, actual: string) =>
+        `Filament ${filamentId} asks for ${expected}, but the chosen slot has ${actual}.`,
+      low_filament: (required: string, remaining: string) =>
+        `This print needs about ${required} g, but only ${remaining} g remain on the spool.`,
+      external_spool_unverified:
+        'The external spool holder has no sensor. Make sure the spool is loaded before starting.',
+    },
+  },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {},
 };
