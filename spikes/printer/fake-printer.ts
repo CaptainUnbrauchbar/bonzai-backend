@@ -52,6 +52,8 @@ function port(server: { address(): AddressInfo | string | null }): number {
 export interface FakeMqtt {
   port: number;
   requests: unknown[];
+  /** Publishes a report as the printer would (used by the slots server test). */
+  publish(payload: unknown): void;
   close(): Promise<void>;
 }
 
@@ -132,6 +134,7 @@ export async function startFakeMqtt(cert: TestCert, serial: string, accessCode: 
   return {
     port: port(server),
     requests,
+    publish,
     close: () =>
       new Promise<void>((resolve) => {
         clearInterval(ticker);
