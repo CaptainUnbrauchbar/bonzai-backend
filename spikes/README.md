@@ -605,6 +605,11 @@ machine. Nothing is printed; the only message to the printer is `pushall` after 
 bridge reports – live, while OrcaSlicer runs – so the owner no longer picks the filaments by hand. Bambu's
 network plug-in stays out (the owner's decision). Colours per slot are a nice-to-have.
 
+> **Live test (2026-12-17):** spike E's own preset sync (the script capability on its own, with the Bambu
+> network plug-in out) was not tried separately; the live test ran spike E2, which includes this capability and
+> OrcaSlicer's own AMS sync (see "Findings to note (E2)"). Spike E's live test is superseded by E2 where E2
+> covers it; the items below that only E can answer stay open.
+
 How it works: `orca-plugin/slots-server.ts` stands in for the bridge's `GET /api/printer` (same shape as
 `PrinterSnapshot` in `src/shared/printer.ts`, same `Authorization: Bearer <token>`) until the bridge reads the
 printer itself (phase 1); the plug-in then talks to the bridge unchanged. The plug-in
@@ -640,7 +645,11 @@ otherwise the slot stays as it is and the reason is logged. Only presets the slo
 4. Its *Config* tab (a JSON editor): set `bridge_url` (`http://<server address>:8790`) and `key` (the test key);
    `printer_preset_match` (default `Bridge`) must be part of the printer preset's name (`Bambu Lab P2S Bridge`);
    `poll_seconds` (default 5), `include_external_spool` (default `true`), `apply_on_start` (default `true`).
-   Save. The config stays in OrcaSlicer's data folder, never in the repository.
+   Save. The config stays in OrcaSlicer's data folder, never in the repository. **Pitfall (seen 2026-12-17):** the
+   config is saved only as a complete, valid JSON document, in the Config tab of the capability **Bonzai filament
+   sync** (the printer agent reads that config; its own is empty). A fragment is silently not saved (no
+   `orca_plugins\config.json` appears), the agent then logs `no bridge_url in the config`, and OrcaSlicer's sync
+   answers "There are no filaments on the printer".
 5. Its *Permissions* tab: add the network target `http://<server address>:8790`. Without it the first request is
    refused, and OrcaSlicer offers the permission in a prompt afterwards (see "To verify").
 6. Select the printer preset **Bambu Lab P2S Bridge** (select it again if it is already active): the plug-in
@@ -685,13 +694,19 @@ exist).
 | Events | `on_lifecycle_event(event, ctx)`; `PresetSelected` (`ctx.msg` = `printer`/`filament`, `ctx.name`) from `Tab::select_preset`, `NewProject`, `ProjectOpened`, `PresetSaved` – on the UI thread | `PythonPluginBridge.cpp`, `Tab.cpp`, `Plater.cpp` | source |
 | Status window | `orca.host.ui.create_window(html=…, on_message=…, on_close=…)`; page: `orca.postMessage`, `orca.onMessage`, `orca.close()`; `on_message` on the UI thread | `PluginHostUi.cpp`, demo | source |
 | Notifications | `orca.host.ui.push_notification(orca.host.ui.NotificationLevel.…, text)` from any thread | `PluginHostUi.cpp` | source |
+| Live test 2026-12-17 | confirmed in E2 (OrcaSlicer 2.5.4, stealth mode on, no Bambu plug-in): install from *File → Plugins → Install local plugin*, thread permission asked and granted, the network target added by hand in the *Permissions* tab, the config saved only as complete JSON; the capability dialog and the log lines as described | live | confirmed |
 | `tray_now` | `254` = external spool, `255` = nothing loaded | OpenBambuAPI; not seen on the P2S | assumption |
 
 ### Findings to note
 
-- [ ] Install from the Plugins dialog worked; label of the button: ______; prompts at load: ______
-- [ ] Config tab: JSON editor as expected, values kept after a restart: ______
-- [ ] Network permission: prompt at the first request (and saved?) or added by hand: ______
+Live test 2026-12-17 (spike E2's run; the script capability's own preset sync was not tried separately):
+
+- [x] Install from the Plugins dialog worked; label of the button: **File → Plugins → Install local plugin**;
+      prompts at load: **the thread permission, asked and granted**
+- [x] Config tab: JSON editor as expected; saved only as a complete, valid JSON document (a fragment was silently
+      not saved, see the pitfall in step 4); values kept after a restart: not yet tried
+- [x] Network permission: prompt at the first request (and saved?) or added by hand: **added by hand in the
+      Permissions tab**
 - [ ] Which API calls worked in 2.5.4 (the log): reading the presets ______; `begin_update` from the poller thread
       ______ and from *Run* ______; notifications ______; the status window ______
 - [ ] Events seen (log lines `preset selected`, `new project`, `project opened`): ______; any lifecycle event off
@@ -700,16 +715,21 @@ exist).
       preset each ______; slots left unmapped and why ______
 - [ ] Colour: does a slot take the preset's default colour when the plug-in selects it? ______ (setting it is not
       possible in 2.5.4)
-- [ ] Bambu preset with a third-party print host: does the sync work on it, does the upload still work afterwards:
-      ______
-- [ ] Stealth mode (on/off, from the log): ______; any effect: ______
-- [ ] More filaments in the project than spools: what stays ______; fewer slots than spools: notification and
-      log say how many to add ______
-- [ ] A slot changed by hand stays until the AMS changes: ______; an opened project keeps its list: ______
+- [x] Bambu preset with a third-party print host: does the sync work on it, does the upload still work afterwards:
+      **yes**, the preset "Bambu Lab P2S Bridge" with the printer agent "Bonzai Bridge" (OrcaSlicer's own sync, spike
+      E2); the upload was unchanged
+- [x] Stealth mode (on/off, from the log): **on**; any effect: none noticed; the plug-in works without Bambu's
+      network plug-in
+- [ ] More filaments in the project than spools: what stays not yet tried; fewer slots than spools: notification
+      and log say how many to add not yet tried (OrcaSlicer's Overwrite / Map)
+- [ ] A slot changed by hand stays until the AMS changes: not yet tried; an opened project keeps its list: not yet
+      tried
 - [ ] Unsaved-changes dialog during a sync (when and how often): ______
 - [ ] Time from an AMS change to the list in OrcaSlicer (the AMS line of the slots server vs. the `sync` line of
-      the plug-in): ______ s
-- [ ] Verdict: ______
+      the plug-in): not measured. The agent pushed the new AMS state when a spool changed while OrcaSlicer ran (the
+      slots changed between two looks that evening, and the next sync showed the new state)
+- [ ] Verdict: open for the script capability's own sync (not tried alone); the route through OrcaSlicer's own
+      sync is E2, see below
 
 ### What the snapshot contract lacks
 
@@ -781,7 +801,9 @@ config of its own and reads this one).
 1. Install the plug-in again from `spikes/orca-plugin/bonzai_filament_sync.py` (*File → Plugins*, local
    install) so 0.2.0 replaces the copy in `%APPDATA%\OrcaSlicer\orca_plugins\bonzai_filament_sync\`; restart
    OrcaSlicer if the dialog still shows 0.1.0. The plug-in now lists two capabilities: **Bonzai filament sync**
-   (script) and **Bonzai bridge printer agent** (printer connection). Both enabled.
+   (script) and **Bonzai bridge printer agent** (printer connection). Both enabled. The config of spike E must be
+   saved as a complete, valid JSON document in the Config tab of **Bonzai filament sync** (see the pitfall in
+   spike E step 4); the agent has none of its own.
 2. *Preferences*: **Use printer agents instead of print hosts** stays **off** (otherwise the Print button opens
    Bambu's send dialog instead of the upload). Note what *stealth mode* is set to.
 3. Printer preset **Bambu Lab P2S Bridge** → *Printer settings › Basic information › Advanced*: *Use 3rd-party
@@ -833,23 +855,56 @@ config of its own and reads this one).
 | Filament ids | profiles carry `OF…` ids; Bambu's `GF…` ids map through `resources/printers/bambu_filament_ids.json` (100 rows in the installed 2.5.4); plug-ins may read the resources folder | `docs/HLSD/filament_id.md`, `PluginAuditManager` (resources as read-only root), installed file | source and install, high |
 | Order | OrcaSlicer's sync ends with `select_preset` in the filament tab → `PresetSelected` (`filament`) for plug-ins | `Sidebar::sync_ams_list`, `Tab::select_preset` | source, medium |
 | Colours kept | `begin_update(slot, name)` sets the slot's preset (`set_filament_preset`) and never writes `filament_colour` | `PluginHostPresets.cpp`, `Plater::on_filament_change` | source, medium (the filament tab's own reload not traced) |
+| Live test 2026-12-17 | confirmed: the agent in the dropdown, `switch_printer_agent: printer agent switched to bonzai-bridge`, `select_machine: created or adopted machine dev_id=<print host>:<port>`, the connect, the map of 100 rows loaded, status every 5 s, the sync button next to + and −, one click setting four slots with the right colours, the upload unchanged. Not confirmed: the upgrade to user presets and keeping the colours during it (no user preset with those ids, the slots server sends no `slicer_preset`) | live | confirmed, upgrade open |
 | Upload | Print still calls `send_gcode_legacy` while `use_bbl_network()` is false and `use_printer_agents` is off | `Plater::priv::on_action_print_plate`, `PresetBundle::use_bbl_network`, `AppConfig` default | source, high |
 
 #### Findings to note (E2)
 
-- [ ] (1) The agent in the dropdown of the Bambu P2S Bridge preset, label ______; selected and saved: ______;
-      log `printer agent switched to bonzai-bridge`: ______; stealth mode on/off: ______
-- [ ] (2) The AMS sync icon next to + and −: ______ (screenshot); seconds until `connected` / first `status to`
-      line: ______
-- [ ] (3) Click: dialog or direct ______; slots afterwards (count, preset, colour each) ______; Ext included
-      ______; unknown-filament notice for ______; mapping mode tried: ______
-- [ ] (4) Upgrade by the script: slots switched to a user preset ______; colours unchanged ______; slot changed
-      by hand stays ______; repeated syncs ______
-- [ ] (5) Print to the bridge (OctoPrint upload, `.gcode.3mf`, plate) still works: ______; any Bambu send dialog
-      instead: ______
-- [ ] Python errors (`Printer agent plugin '…' failed`), hangs or crashes: ______
-- [ ] Device tab with the agent: what it shows ______
-- [ ] Verdict E2 (keep the agent, fall back to the Moonraker route, or drop): ______
+Run on 2026-12-17: the slots server on the home server, live from the printer over MQTT; OrcaSlicer 2.5.4 in
+stealth mode on the owner's PC, no Bambu network plug-in in use; plug-in 0.2.0, both capabilities enabled. The
+preference "Use printer agents instead of print hosts" stayed off.
+
+- [x] (1) The agent in the dropdown of the Bambu P2S Bridge preset, label **Bonzai Bridge**; selected and saved:
+      yes (Bambu preset, third-party print host on); log `printer agent switched to bonzai-bridge`: yes, and
+      `select_machine: created or adopted machine dev_id=<print host>:<port>`; stealth mode on/off: **on**
+- [x] (2) The AMS sync icon next to + and −: **yes**, in the filament header; seconds until `connected` / first
+      `status to` line: not measured. The agent connected, loaded `bambu_filament_ids.json` (100 rows) and pushed
+      the status every 5 s
+- [x] (3) Click: on a new project **directly**; slots afterwards: **four filament slots with the right colours** –
+      1 Generic PCTG black (AMS A1), 2 Generic PCTG black (A2), 3 Bambu PETG Matte white (A4), 4 PETG Matte white
+      (external spool); Ext included: yes; the empty slot A3 is skipped, so the project's numbers do not match the
+      AMS slots, and identical spools appear twice; unknown-filament notice: not noted; mapping mode tried: not
+      yet (Overwrite / Map with a non-empty project)
+- [ ] (4) Upgrade by the script: the capability's upgrade step ran after the native sync and logged "nothing to
+      upgrade" – correct, because the owner has no own presets with those filament ids and the slots server sends
+      no `slicer_preset` yet. The upgrade to user presets and keeping the colours during it are **not yet
+      tested**; slot changed by hand stays: not yet tried; repeated syncs: not yet tried
+- [x] (5) Print to the bridge (OctoPrint upload, `.gcode.3mf`, plate) still works: **yes**, unchanged. Sliced and
+      uploaded with "Upload"; the endpoint received `POST /api/files/local` with `print=false`, `path=""`,
+      `plateindex=1` and a `.gcode.3mf`, answer 201. `slice_info` named only the filament actually used (id 3,
+      PETG, #FFFFFF, 0.35 g); `project_settings` carried all four synced filaments and colours; any Bambu send
+      dialog instead: none
+- [x] Python errors (`Printer agent plugin '…' failed`), hangs or crashes: none reported. One pitfall: the config
+      as a fragment was not saved (see spike E step 4)
+- [x] Device tab with the agent: not looked at on its own; with the print host's "Device UI" field
+      (`print_host_webui`; in the print host dialog under "Hostname, IP or URL", opened by the Wi-Fi icon in the
+      Printer header of the Prepare tab) set to a URL of the slots server, the Device tab became a web view of that
+      URL. The top-level page load carried **no** API key (the slots server answered `token_required`):
+      OrcaSlicer adds the preset's API key only to requests the page itself makes, as the header `X-API-Key`. The
+      printer agent stayed connected and the native AMS sync **still worked** with "Device UI" set. The field was
+      emptied afterwards
+- [x] File name: `basic_cube_-_1mm_PCTG_17m2s.gcode.3mf` although the object used filament 3 (PETG): OrcaSlicer's
+      default filename format `{input_filename_base}_{filament_type[0]}_{print_time}.gcode` takes the **first**
+      filament of the list. Cosmetic; the bridge never reads the file name (it reads `slice_info`)
+- [x] Owner's decision on the duplicates and shifted numbers (2026-12-17): keep it – one entry per spool,
+      duplicates and shifted numbers accepted. The bridge's pre-flight (AP-23) maps the file's filaments to slots
+      by material and colour at the start, so the number chosen in OrcaSlicer does not matter; duplicates are
+      OrcaSlicer's normal behaviour, and merging them would mean showing OrcaSlicer an AMS that does not exist
+      (OrcaSlicer's "Map" sync mode would then be wrong); with two identical spools the bridge can pick the fuller one
+- [ ] Not yet tried: a slot changed by hand (should stay); projects with more and with fewer filaments than
+      spools (Overwrite / Map); the time from a spool change to the list (see spike E's findings)
+- [x] Verdict E2: **keep the agent.** OrcaSlicer's own sync sets slot count and colours, which a script plug-in
+      cannot in 2.5.4; the script part only upgrades presets, and that part is still to be tested
 
 ### The fallback route (not built)
 
