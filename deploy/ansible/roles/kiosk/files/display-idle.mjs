@@ -24,8 +24,8 @@
 //   KIOSK_IDLE_INPUT_MATCH   substring of the touchscreen name in /proc/bus/input/devices (default Waveshare)
 //   KIOSK_SCALE              Wayland output scale restored in wlr-randr mode (default 1.5)
 
-import { execFile } from 'node:child_process';
-import { createReadStream, readFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { createIdleController, findTouchEventDevices, parseDdcBus } from './display-idle-lib.mjs';
 
@@ -87,7 +87,7 @@ async function setVcp(code, value) {
     if (bus !== null) args.push('--bus', String(bus));
     // Omit `--noverify`: ddcutil 2.2.0-dev logs "Both --verify and --noverify specified" on it, and already skips
     // readback verification for VCP 0xD6 internally. `--disable-dynamic-sleep` keeps it off ~/.cache/ddcutil/dsa.
-    args.push('--disable-dynamic-sleep', '--sleep-multiplier', '0.4', 'setvcp', code, String(value));
+    args.push('--disable-dynamic-sleep', '--sleep-multiplier', '0.25', 'setvcp', code, String(value));
     await execFileAsync('ddcutil', args, { timeout: DDC_TIMEOUT_MS });
   };
   try {
@@ -146,22 +146,30 @@ async function setWaylandPower(on) {
 async function applyHardwareState(target, previous) {
   if (target === 'active') {
     let wokeFromOff = false;
-    if (offMode === 'wlr-randr' && (previous === 'off' || previous === null)) {
-      if (previous === 'off') {
+    let brightnessRestored = false;
+    if (offMode === 'wlr-randr' && previous === 'off') {
+      // Restore brightness *before* re-enabling HDMI so the panel wakes straight into active brightness instead
+      // of flashing dimmed/dark for ~0.5 s while DDC catches up. Active HDMI sync wakes the Waveshare out of
+      // VCP 0xD6 = 4 on its own, so no redundant D6 = 1 round-trip is needed here.
+      try {
+        await setVcp('10', brightnessActive);
+        brightnessRestored = true;
+      } catch {
+        // Fallback below for panels whose I2C bus only responds once HDMI is active again.
+      }
+      await setWaylandPower(true);
+      wokeFromOff = true;
+    } else if (offMode === 'wlr-randr' && previous === null) {
+      try {
+        // Recover if the daemon restarted while the output was disabled; ignore if cage is still starting at boot.
         await setWaylandPower(true);
-        wokeFromOff = true;
-      } else {
-        try {
-          // Recover if the daemon restarted while the output was disabled; ignore if cage is still starting at boot.
-          await setWaylandPower(true);
-        } catch {
-          // Ignore at boot while cage has not opened its Wayland socket yet.
-        }
+      } catch {
+        // Ignore at boot while cage has not opened its Wayland socket yet.
       }
       try {
         await setVcp('D6', 1);
       } catch {
-        // Active HDMI sync wakes the panel as well; brightness restore runs below.
+        // Ignore on startup if panel does not accept VCP 0xD6 right away.
       }
     } else if (dpmsSupported && (previous === 'off' || previous === null)) {
       try {
@@ -171,13 +179,15 @@ async function applyHardwareState(target, previous) {
         // Ignore on startup if panel does not implement VCP 0xD6; brightness restore still runs below.
       }
     }
-    try {
-      await setVcp('10', brightnessActive);
-    } catch (error) {
-      if (!wokeFromOff) throw error;
-      // Some panels need a brief moment after HDMI/DPMS wake before accepting VCP 0x10.
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      await setVcp('10', brightnessActive);
+    if (!brightnessRestored) {
+      try {
+        await setVcp('10', brightnessActive);
+      } catch (error) {
+        if (!wokeFromOff) throw error;
+        // Some panels need a brief moment after HDMI/DPMS wake before accepting VCP 0x10.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await setVcp('10', brightnessActive);
+      }
     }
     console.log(`kiosk-idle: display active (brightness ${brightnessActive})`);
     return;
@@ -237,8 +247,10 @@ const controller = createIdleController({
 });
 
 // --- touchscreen /dev/input/event* watcher --------------------------------------------------------------------
+// Uses `dd` over a pipe instead of `fs.createReadStream`: a blocking libuv threadpool read() on evdev hangs
+// `process.exit()` on SIGTERM until systemd's 90 s kill timeout, whereas `dd`'s pipe uses epoll and dies in <20 ms.
 
-const openStreams = new Map();
+const openReaders = new Map();
 let lastActivePing = 0;
 
 function onTouchData() {
@@ -258,32 +270,38 @@ function scanInputDevices() {
   }
   const paths = findTouchEventDevices(content, inputMatch);
   for (const devicePath of paths) {
-    if (openStreams.has(devicePath)) continue;
+    if (openReaders.has(devicePath)) continue;
     try {
-      const stream = createReadStream(devicePath, { highWaterMark: 24 * 16 });
-      stream.on('data', onTouchData);
-      stream.on('error', (error) => {
-        console.error(`kiosk-idle: input stream ${devicePath} closed (${error.code ?? 'error'})`);
-        openStreams.delete(devicePath);
-        stream.destroy();
+      // 384 bytes = 16 x 24-byte amd64 input_event structs; evdev returns immediately on the first complete event.
+      const reader = spawn('dd', [`if=${devicePath}`, 'bs=384', 'status=none'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
       });
-      stream.on('close', () => {
-        openStreams.delete(devicePath);
+      reader.stdout.on('data', onTouchData);
+      reader.on('error', (error) => {
+        console.error(`kiosk-idle: input reader ${devicePath} failed (${error.code ?? 'error'})`);
+        openReaders.delete(devicePath);
       });
-      openStreams.set(devicePath, stream);
+      reader.on('close', (code, signal) => {
+        openReaders.delete(devicePath);
+        if (!shuttingDown && signal !== 'SIGTERM') {
+          console.error(`kiosk-idle: input reader ${devicePath} exited (code=${code ?? 'none'})`);
+        }
+      });
+      openReaders.set(devicePath, reader);
       console.log(`kiosk-idle: watching touch input ${devicePath}`);
     } catch (error) {
-      console.error(`kiosk-idle: cannot open ${devicePath} (${error.code ?? 'error'})`);
+      console.error(`kiosk-idle: cannot watch ${devicePath} (${error.code ?? 'error'})`);
     }
   }
 }
 
 // --- startup & clean shutdown ---------------------------------------------------------------------------------
 
+let shuttingDown = false;
 await detectBus();
 scanInputDevices();
 const rescanTimer = setInterval(() => {
-  if (openStreams.size === 0) scanInputDevices();
+  if (openReaders.size === 0) scanInputDevices();
 }, RESCAN_MS);
 rescanTimer.unref();
 
@@ -292,13 +310,12 @@ console.log(
 );
 await controller.start();
 
-let shuttingDown = false;
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(rescanTimer);
-  for (const stream of openStreams.values()) stream.destroy();
-  openStreams.clear();
+  for (const reader of openReaders.values()) reader.kill('SIGTERM');
+  openReaders.clear();
   try {
     await controller.stop();
   } catch {
