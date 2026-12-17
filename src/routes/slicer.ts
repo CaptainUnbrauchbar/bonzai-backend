@@ -8,6 +8,7 @@
 import { createRoute } from '@hono/zod-openapi';
 import { allow } from '../lib/auth.ts';
 import { validationError } from '../lib/errors.ts';
+import { requestMessages } from '../lib/language.ts';
 import type { Logger } from '../lib/log.ts';
 import { parseStreamingMultipartUpload } from '../lib/multipart.ts';
 import { createRouter, errorResponses, jsonContent } from '../lib/openapi.ts';
@@ -16,6 +17,7 @@ import type { JobFileStore } from '../services/queue/files.ts';
 import { queueSlicerUpload } from '../services/queue/intake.ts';
 import { serializeJob } from '../services/queue/serialize.ts';
 import type { QueueService } from '../services/queue/service.ts';
+import type { Language } from '../shared/i18n/core.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 import {
   OCTOPRINT_API_VERSION,
@@ -30,6 +32,8 @@ export type SlicerRouteDeps = {
   files: JobFileStore;
   printer: PrinterService;
   log: Logger;
+  /** The language of texts in the job when the request names none. */
+  defaultLanguage: Language;
 };
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
@@ -61,7 +65,7 @@ function displayLogicalPath(rawPath: string | undefined, filename: string): stri
   return segments.length > 0 ? `${segments.join('/')}/${filename}` : filename;
 }
 
-export function slicerRoutes({ queue, files, printer, log }: SlicerRouteDeps) {
+export function slicerRoutes({ queue, files, printer, log, defaultLanguage }: SlicerRouteDeps) {
   const app = createRouter();
 
   app.openapi(
@@ -166,7 +170,7 @@ export function slicerRoutes({ queue, files, printer, log }: SlicerRouteDeps) {
       const { job } = await queueSlicerUpload({
         queue,
         files,
-        snapshot: printer.snapshot(),
+        snapshot: () => printer.snapshot(),
         saved,
         plate,
         printRequested,
@@ -195,7 +199,7 @@ export function slicerRoutes({ queue, files, printer, log }: SlicerRouteDeps) {
           done: true as const,
           effectiveSelect: false as const,
           effectivePrint: false as const,
-          job: serializeJob(job),
+          job: serializeJob(job, requestMessages(c, defaultLanguage)),
         },
         201,
       );

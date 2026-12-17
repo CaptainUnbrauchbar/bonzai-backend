@@ -7,12 +7,13 @@
 // others, and it must act on a cancel that `cancel` only notes.
 
 import type { Database } from '../../db/database.ts';
-import { conflict, notFound } from '../../lib/errors.ts';
+import { AppError, conflict, notFound } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { PlateType } from '../../shared/plate.ts';
-import type { PrintAmsMapping } from '../../shared/preflight.ts';
+import type { PreflightResult, PrintAmsMapping, StoredPreflightResult } from '../../shared/preflight.ts';
+import { formatPreflightBlocker } from '../preflight/check.ts';
 import { samePrintMapping } from '../preflight/mapping.ts';
 import {
   canDelete,
@@ -60,6 +61,12 @@ import {
 export const MOVES = ['top', 'up', 'down', 'bottom'] as const;
 export type Move = (typeof MOVES)[number];
 
+/**
+ * Runs the release pre-flight (phase `release`) of a job against the printer as it is now. Called inside the
+ * transaction of the change, so it must be synchronous and must not open a transaction of its own.
+ */
+export type PreflightCheck = (job: JobRecord) => PreflightResult;
+
 export type NewJob = {
   filename: string;
   filePath: string;
@@ -78,7 +85,17 @@ export type QueueService = {
 
   // What a person does. A refusal is an `AppError`.
   add(job: NewJob): JobRecord;
-  release(id: number): JobRecord;
+  /**
+   * Releases a queued job whose pre-flight passed. With `check` the pre-flight runs again first and its result is
+   * kept whatever comes of the release: a job that is now blocked, or whose filament mapping changed, is refused
+   * (409) and keeps the new result.
+   */
+  release(id: number, check?: PreflightCheck): JobRecord;
+  /**
+   * Runs the release pre-flight of a queued job again and keeps its result: status, mapping (by the rules of
+   * `setPreflight`) and the whole result. Refused (409) for a job that is not queued.
+   */
+  checkPreflight(id: number, check: PreflightCheck): JobRecord;
   hold(id: number): JobRecord;
   move(id: number, to: Move): JobRecord;
   remove(id: number): void;
@@ -95,6 +112,7 @@ export type QueueService = {
   /**
    * Takes the result of the job's release pre-flight (phase `release`) and the filament mapping it produced, kept
    * for the start to compare with. A released job whose pre-flight passes with another mapping goes back on hold.
+   * A bare status keeps no full result (`preflightResult` becomes `null`); `checkPreflight` keeps one.
    */
   setPreflight(id: number, preflight: Preflight, printMapping?: PrintAmsMapping | null): JobRecord;
   /** One look at the printer. */
@@ -108,6 +126,31 @@ export type QueueService = {
 };
 
 export type QueueDeps = { db: Database; log: Logger; now?: () => string };
+
+/** The whole result of a pre-flight as a job keeps it. */
+function storedResult(result: PreflightResult, checkedAt: string): StoredPreflightResult {
+  return {
+    phase: result.phase,
+    status: result.status,
+    checked_at: checkedAt,
+    blockers: result.blockers,
+    warnings: result.warnings,
+    print_mapping: result.print_mapping,
+  };
+}
+
+/** 409 for a release whose fresh pre-flight is blocked: each blocker in `details` as `preflight.<code>`. */
+function preflightNotPassed(result: StoredPreflightResult | null): AppError {
+  return new AppError(
+    'conflict',
+    409,
+    (m) => m.queue.refusals.preflight_not_passed,
+    (result?.blockers ?? []).map((blocker) => ({
+      path: `preflight.${blocker.code}`,
+      message: (m: ApiMessages) => formatPreflightBlocker(blocker, m),
+    })),
+  );
+}
 
 const refusalText =
   (refusal: Refusal) =>
@@ -218,6 +261,33 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
       view,
     });
 
+  /**
+   * Takes a pre-flight result of a job by the rule `setPreflight`: a blocked job, and a released one whose mapping
+   * changed, go back on hold. Only a mapping that differs from one there was counts as changed: the first one is
+   * what gets released. `null` when the job is not queued.
+   */
+  const keepPreflight = (
+    job: JobRecord,
+    preflight: Preflight,
+    printMapping: PrintAmsMapping | null,
+    preflightResult: StoredPreflightResult | null,
+  ): JobRecord | null => {
+    const mappingChanged =
+      job.printMapping !== null && printMapping !== null && !samePrintMapping(job.printMapping, printMapping);
+    const result = setPreflightRule(core(job), preflight, { mappingChanged });
+    if (!result.ok) return null;
+    return store({ ...job, printMapping, preflightResult }, result.value);
+  };
+
+  /** Runs the check on a queued job and keeps its result; a refusal towards a person for any other job. */
+  const recheck = (job: JobRecord, check: PreflightCheck): JobRecord => {
+    if (job.status !== 'QUEUED') throw conflict(refusalText('job_not_queued'));
+    const result = check(job);
+    const kept = keepPreflight(job, result.status, result.print_mapping, storedResult(result, now()));
+    if (!kept) throw conflict(refusalText('job_not_queued'));
+    return kept;
+  };
+
   // A start of the bridge.
   db.transaction(() => {
     setPlate(PLATE_AFTER_BRIDGE_START);
@@ -247,11 +317,29 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         ),
       ),
 
-    release: (id) =>
-      db.transaction(() => {
-        const job = mustFind(id);
-        return store(job, allowed(releaseRule(core(job))));
-      }),
+    release: (id, check) => {
+      // The fresh result is kept also when the release is refused: the refusal is thrown after the commit.
+      const outcome = db.transaction(
+        (): { released: JobRecord } | { blocked: JobRecord } | { mappingChanged: JobRecord } => {
+          const job = mustFind(id);
+          if (!check) return { released: store(job, allowed(releaseRule(core(job)))) };
+          const checked = recheck(job, check);
+          if (checked.preflight !== 'passed') return { blocked: checked };
+          // The person releases the mapping they saw: one that changed with this check is shown first.
+          const changed =
+            job.printMapping !== null &&
+            checked.printMapping !== null &&
+            !samePrintMapping(job.printMapping, checked.printMapping);
+          if (changed) return { mappingChanged: checked };
+          return { released: store(checked, allowed(releaseRule(core(checked)))) };
+        },
+      );
+      if ('blocked' in outcome) throw preflightNotPassed(outcome.blocked.preflightResult);
+      if ('mappingChanged' in outcome) throw conflict((m) => m.queue.mappingChanged);
+      return outcome.released;
+    },
+
+    checkPreflight: (id, check) => db.transaction(() => recheck(mustFind(id), check)),
 
     hold: (id) =>
       db.transaction(() => {
@@ -347,15 +435,9 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
     setPreflight: (id, preflight, printMapping = null) =>
       db.transaction(() => {
         const job = mustFind(id);
-        // Only a mapping that differs from one there was counts as changed: the first one is what gets released.
-        const mappingChanged =
-          job.printMapping !== null &&
-          printMapping !== null &&
-          !samePrintMapping(job.printMapping, printMapping);
-        const result = setPreflightRule(core(job), preflight, { mappingChanged });
-        if (!result.ok)
-          throw new Error(`Job ${id} is ${job.status}: a pre-flight result is for a queued job`);
-        return store({ ...job, printMapping }, result.value);
+        const kept = keepPreflight(job, preflight, printMapping, null);
+        if (!kept) throw new Error(`Job ${id} is ${job.status}: a pre-flight result is for a queued job`);
+        return kept;
       }),
 
     printerObserved: (observation) =>

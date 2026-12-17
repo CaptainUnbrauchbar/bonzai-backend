@@ -50,6 +50,16 @@ A queued job also has:
   sends it). A person releases the mapping they saw: a pre-flight that passes with another mapping (a spool was
   moved) puts a released job back on hold, and the start sends nothing unless the pre-flight right before it maps
   the filaments the same way (AP-24).
+- **the whole result of that pre-flight** (`preflightResult`, served as `preflight_result`): phase, status, when it
+  ran, the blockers and warnings with their parameters and the mapping. The texts are built per request, in the
+  language of `Accept-Language`. `null` until a pre-flight ran.
+
+**When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), on
+`POST /api/jobs/{id}/preflight` (a person asks for it again, for instance after setting the plate type), and on
+every `POST /api/jobs/{id}/release`. `POST /api/jobs` runs none: its job stays `pending` until one of the other
+two. Each run is one transaction over the live snapshot and the database, and its result is always kept – also
+when the release is then refused. So a job blocked at the upload (the plate type was not set yet) can still be
+released, and a stale `passed` is never trusted: the release decides on a fresh result.
 
 ### Transitions
 
@@ -81,7 +91,8 @@ Nothing is tried again: an upload that failed, a start that timed out and a prin
 
 | Action | Allowed when |
 | --- | --- |
-| Release | The job is `QUEUED` and its pre-flight passed |
+| Release | The job is `QUEUED` and the pre-flight that the release runs first passes with the mapping kept before (or the job had none) |
+| Run the pre-flight again | The job is `QUEUED` |
 | Put on hold | The job is `QUEUED` |
 | Move in the queue | The job is `QUEUED` |
 | Cancel | The job is active |
@@ -163,7 +174,7 @@ starts. A job that nobody released never starts, whatever the state of plate and
 ## How it is stored
 
 Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql` and
-`migrations/0003_job_print_mapping.sql`): `jobs`, and `plate`
+`migrations/0003_job_print_mapping.sql` and `migrations/0004_job_preflight_result.sql`): `jobs`, and `plate`
 with its one row. The service changes them in transactions: a step that fails half-way leaves nothing behind.
 
 - **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate
@@ -188,10 +199,18 @@ with its one row. The service changes them in transactions: a step that fails ha
   `type` also flow straight into `GET /api/printer` and `GET /api/printer/live`.
 - **Queue and jobs (`src/routes/jobs.ts`):**
   - `admin` and `panel`: `GET /api/queue` (plate, decision, jobs), `GET /api/jobs`, `GET /api/jobs/{id}`,
-    `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel`.
+    `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` (runs the
+    release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases).
+  - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
+    print_mapping }`, each blocker and warning with `code`, `scope`, its parameters and `message` in the language
+    of the request.
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
     plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
-    queued on hold), `POST /api/jobs/{id}/release`, `POST /api/jobs/{id}/hold`, `POST /api/jobs/{id}/move`,
+    queued on hold), `POST /api/jobs/{id}/release` (runs the release pre-flight first and keeps its result; 409
+    `conflict` with the blockers in `details` as `preflight.<code>` when it is blocked, 409 when it passes with
+    another mapping than the one kept before – the job stays on hold so that a person sees the new mapping, and
+    a second release releases it – and 409 for a job that is not `QUEUED`), `POST /api/jobs/{id}/hold`,
+    `POST /api/jobs/{id}/move`,
     `POST /api/jobs/{id}/requeue`, `DELETE /api/jobs/{id}`. The panel never gets file upload or queue management,
     and the slicer gets no queue access here.
 - **OrcaSlicer upload (`src/routes/slicer.ts`, AP-25):** `GET /api/version` and `POST /api/files/local`

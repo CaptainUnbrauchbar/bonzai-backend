@@ -37,6 +37,8 @@ export const de = {
     plateNotInFile: (plate: number, available: string) =>
       `Platte ${plate} ist in dieser Datei nicht enthalten (vorhanden: ${available}).`,
     invalidFormField: (field: string) => `Das Formularfeld \`${field}\` muss eine positive ganze Zahl sein.`,
+    mappingChanged:
+      'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
     refusals: {
       job_not_queued: 'Dieser Job wartet nicht mehr in der Warteschlange.',
       job_is_active: 'Dieser Job wird gerade gestartet oder gedruckt. Brich ihn zuerst ab.',

@@ -3,7 +3,11 @@
 
 import type { Database, SqlValue } from '../../db/database.ts';
 import type { PlateType } from '../../shared/plate.ts';
-import type { PrintAmsMapping } from '../../shared/preflight.ts';
+import {
+  StoredPreflightResultSchema,
+  type PrintAmsMapping,
+  type StoredPreflightResult,
+} from '../../shared/preflight.ts';
 import type { ParsedFilament, ParsedObject } from '../../shared/threemf.ts';
 import type { FailureReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
 
@@ -56,6 +60,11 @@ export type JobRecord = QueueJob &
      * until a pre-flight produced one. The start compares it with the mapping of the phase `start` (AP-24).
      */
     printMapping: PrintAmsMapping | null;
+    /**
+     * The whole result of the job's last release pre-flight, with the parameters of its blockers and warnings;
+     * `null` until one ran (or for a job stored before it was kept).
+     */
+    preflightResult: StoredPreflightResult | null;
     createdAt: string;
     updatedAt: string;
     startedAt: string | null;
@@ -97,6 +106,7 @@ type JobRow = {
   filaments_json: string | null;
   objects_json: string | null;
   print_mapping_json: string | null;
+  preflight_result_json: string | null;
   created_at: string;
   updated_at: string;
   started_at: string | null;
@@ -113,7 +123,7 @@ type PlateRow = {
 /** Told when a stored list cannot be read; the record then has an empty list there and stays readable. */
 export type CorruptColumn = (
   jobId: number,
-  column: 'filaments_json' | 'objects_json' | 'print_mapping_json',
+  column: 'filaments_json' | 'objects_json' | 'print_mapping_json' | 'preflight_result_json',
 ) => void;
 
 function parseJsonArray<T>(raw: string | null, corrupt: () => void): T[] {
@@ -135,6 +145,19 @@ function parsePrintMapping(raw: string | null, corrupt: () => void): PrintAmsMap
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed))
       return parsed as PrintAmsMapping;
+  } catch {
+    // Reported below.
+  }
+  corrupt();
+  return null;
+}
+
+/** A stored pre-flight result that cannot be read (or no longer fits the schema) counts as none. */
+function parsePreflightResult(raw: string | null, corrupt: () => void): StoredPreflightResult | null {
+  if (raw === null) return null;
+  try {
+    const parsed = StoredPreflightResultSchema.safeParse(JSON.parse(raw));
+    if (parsed.success) return parsed.data;
   } catch {
     // Reported below.
   }
@@ -169,6 +192,9 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     filaments: parseJsonArray<ParsedFilament>(row.filaments_json, () => corrupt?.(row.id, 'filaments_json')),
     objects: parseJsonArray<ParsedObject>(row.objects_json, () => corrupt?.(row.id, 'objects_json')),
     printMapping: parsePrintMapping(row.print_mapping_json, () => corrupt?.(row.id, 'print_mapping_json')),
+    preflightResult: parsePreflightResult(row.preflight_result_json, () =>
+      corrupt?.(row.id, 'preflight_result_json'),
+    ),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     startedAt: row.started_at,
@@ -250,7 +276,8 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
   db.run(
     `UPDATE jobs
      SET status = ?, queue_position = ?, on_hold = ?, preflight = ?, print_ref = ?, cancel_requested = ?,
-         failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?, print_mapping_json = ?
+         failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?, print_mapping_json = ?,
+         preflight_result_json = ?
      WHERE id = ?`,
     job.status,
     job.queuePosition,
@@ -264,6 +291,7 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     job.finishedAt,
     now,
     job.printMapping === null ? null : JSON.stringify(job.printMapping),
+    job.preflightResult === null ? null : JSON.stringify(job.preflightResult),
     job.id,
   );
   return findJob(db, job.id) as JobRecord;

@@ -8,7 +8,7 @@ import type { PrinterSnapshot } from '../../shared/printer.ts';
 import { preflightPrinterFromSnapshot, runPreflight } from '../preflight/index.ts';
 import { extractThreeMfThumbnail, parseThreeMf } from '../threemf/index.ts';
 import type { JobFileStore, SavedUpload } from './files.ts';
-import type { QueueService } from './service.ts';
+import type { PreflightCheck, QueueService } from './service.ts';
 import type { JobRecord } from './store.ts';
 
 export type QueueSavedInput = {
@@ -118,10 +118,19 @@ export function evaluateJobReleasePreflight(job: JobRecord, snapshot: PrinterSna
   );
 }
 
+/**
+ * The release pre-flight against the printer as it is at the moment of the check (`snapshot` is asked inside the
+ * queue's transaction, so the plate type it reads is the one stored then).
+ */
+export function releasePreflightCheck(snapshot: () => PrinterSnapshot): PreflightCheck {
+  return (job) => evaluateJobReleasePreflight(job, snapshot());
+}
+
 export type SlicerUploadInput = {
   queue: QueueService;
   files: JobFileStore;
-  snapshot: PrinterSnapshot;
+  /** The live printer snapshot, asked when the pre-flight runs. */
+  snapshot: () => PrinterSnapshot;
   saved: SavedUpload;
   plate?: number;
   printRequested: boolean;
@@ -145,12 +154,11 @@ export async function queueSlicerUpload({
   printRequested,
   selectRequested,
   log,
-}: SlicerUploadInput): Promise<{ job: JobRecord; preflight: PreflightResult }> {
+}: SlicerUploadInput): Promise<{ job: JobRecord }> {
   const added = await queueSavedThreeMf({ queue, files, saved, plate, requestId: null });
-  const preflight = evaluateJobReleasePreflight(added, snapshot);
-  // `setPreflight` records `passed` or `blocked` while keeping `onHold: true` (machine.ts invariant), and the
-  // mapping of this release pre-flight, which the start compares with its own (AP-24).
-  const job = queue.setPreflight(added.id, preflight.status, preflight.print_mapping);
+  // `checkPreflight` records `passed` or `blocked` while keeping `onHold: true` (machine.ts invariant), the
+  // mapping of this release pre-flight, which the start compares with its own (AP-24), and the whole result.
+  const job = queue.checkPreflight(added.id, releasePreflightCheck(snapshot));
 
   log.info(
     printRequested
@@ -165,7 +173,7 @@ export async function queueSlicerUpload({
     },
   );
 
-  return { job, preflight };
+  return { job };
 }
 
 /**

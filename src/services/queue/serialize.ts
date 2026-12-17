@@ -1,6 +1,10 @@
-// Maps internal queue records to public snake_case API shapes (never exposing internal file paths).
+// Maps internal queue records to public snake_case API shapes (never exposing internal file paths). Texts for
+// people (the pre-flight's blockers and warnings) are built here, in the language of the request.
 
+import type { ApiMessages } from '../../shared/i18n/api/index.ts';
+import type { JobPreflightResult, StoredPreflightResult } from '../../shared/preflight.ts';
 import type { Job, PlateStatus, QueueDecision } from '../../shared/queue.ts';
+import { formatPreflightBlocker, formatPreflightWarning } from '../preflight/check.ts';
 import type { Decision } from './machine.ts';
 import type { JobRecord, PlateRecord } from './store.ts';
 
@@ -19,7 +23,19 @@ export function serializeDecision(decision: Decision<number>): QueueDecision {
     : { action: 'wait', reason: decision.reason };
 }
 
-export function serializeJob(job: JobRecord): Job {
+export function serializePreflightResult(result: StoredPreflightResult, m: ApiMessages): JobPreflightResult {
+  return {
+    phase: result.phase,
+    status: result.status,
+    checked_at: result.checked_at,
+    blockers: result.blockers.map((blocker) => ({ ...blocker, message: formatPreflightBlocker(blocker, m) })),
+    warnings: result.warnings.map((warning) => ({ ...warning, message: formatPreflightWarning(warning, m) })),
+    print_mapping: result.print_mapping,
+  };
+}
+
+/** A job for the API; `m` is the catalog of the request's language. */
+export function serializeJob(job: JobRecord, m: ApiMessages): Job {
   return {
     id: job.id,
     request_id: job.requestId,
@@ -29,6 +45,7 @@ export function serializeJob(job: JobRecord): Job {
     queue_position: job.queuePosition,
     on_hold: job.onHold,
     preflight: job.preflight,
+    preflight_result: job.preflightResult && serializePreflightResult(job.preflightResult, m),
     cancel_requested: job.cancelRequested,
     failure_reason: job.failureReason,
     outcome: job.outcome,

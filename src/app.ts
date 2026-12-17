@@ -82,8 +82,11 @@ export function createApp(
   app.route('/', healthRoutes(config));
   app.route('/', printerRoutes({ printer, live, control, tickets, log }));
   app.route('/', plateRoutes({ queue }));
-  app.route('/', jobRoutes({ queue, files: jobFiles }));
-  app.route('/', slicerRoutes({ queue, files: jobFiles, printer, log }));
+  app.route('/', jobRoutes({ queue, files: jobFiles, printer, defaultLanguage: config.defaultLanguage }));
+  app.route(
+    '/',
+    slicerRoutes({ queue, files: jobFiles, printer, log, defaultLanguage: config.defaultLanguage }),
+  );
   app.route('/', cameraRoutes({ camera, tickets, log }));
   // The page for OrcaSlicer's Device tab, outside /api and without a token; its requests to /api carry one.
   app.route('/', deviceRoutes());

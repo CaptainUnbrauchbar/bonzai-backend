@@ -33,6 +33,8 @@ export const en = {
     plateNotInFile: (plate: number, available: string) =>
       `Plate ${plate} is not in this file (available: ${available}).`,
     invalidFormField: (field: string) => `The form field \`${field}\` must be a positive whole number.`,
+    mappingChanged:
+      'The filaments would now come from other slots than the last pre-flight check showed. Check the job and release it again.',
     /** Why something a person wanted to do with a job is refused. */
     refusals: {
       job_not_queued: 'This job is no longer waiting in the queue.',
