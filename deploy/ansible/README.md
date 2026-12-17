@@ -83,10 +83,12 @@ sudo nano /etc/bonzai-bridge/bridge.env
 
 - `MOCK_HARDWARE=false`, and `PRINTER_HOST` (the printer's fixed IP address), `PRINTER_SERIAL`,
   `PRINTER_ACCESS_CODE` – from the printer's screen (main repository, `docs/SETUP.md`, section 2);
-- `APP_ORIGINS`: the origin of the app, for example `https://<app-domain>`.
+- `APP_ORIGINS`: the origin of the app, for example `https://<app-domain>`, and the bridge's own address in the
+  tailnet, `https://<server>.<tailnet>.ts.net`, for the page in OrcaSlicer's Device tab (`/device`), comma-separated.
 
 Then `sudo systemctl restart bonzai-bridge`, and `ansible-playbook site.yml --tags go2rtc` so that the camera gets
-the new address and access code. Read a token for the app or the slicer with
+the new address and access code. In OrcaSlicer, the bridge's printer preset takes `SLICER_TOKEN` as its API key and
+`https://<server>.<tailnet>.ts.net/device` as its "Device UI". Read a token for the app or the slicer with
 `sudo grep ^ADMIN_TOKEN= /etc/bonzai-bridge/bridge.env`; never paste it into a repository, an issue or a chat.
 
 ## What the roles change

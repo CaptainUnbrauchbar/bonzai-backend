@@ -46,6 +46,7 @@ Every request needs one of the tokens from `.env`:
 
 ```bash
 curl -H "Authorization: Bearer <ADMIN_TOKEN>" http://127.0.0.1:8787/api/health
+curl -H "X-API-Key: <SLICER_TOKEN>" http://127.0.0.1:8787/api/printer
 ```
 
 `GET /api/openapi.json` describes the API.
@@ -64,8 +65,13 @@ All settings come from `.env`; `.env.example` explains each one. The bridge chec
 what is missing or malformed. It listens on loopback only by default.
 
 There are three kinds of token: `admin` (the app, everything), `panel` (the touch panel: no file upload, no G-code,
-no settings) and `slicer` (the upload from OrcaSlicer only). A browser is only served when the page comes from
-one of the origins in `APP_ORIGINS`.
+no settings) and `slicer` (OrcaSlicer: the upload, and reading the printer and watching the camera for the status
+page in its Device tab). A token goes in `Authorization: Bearer <token>` or in `X-API-Key: <token>`. A browser is
+only served when the page comes from one of the origins in `APP_ORIGINS`.
+
+`GET /device` is a read-only page with the camera and the print status for OrcaSlicer's Device tab: enter its
+address as "Device UI" of the bridge's printer preset, whose API key is the slicer token. It needs no token itself;
+OrcaSlicer adds the key to its requests.
 
 ## Stack
 
