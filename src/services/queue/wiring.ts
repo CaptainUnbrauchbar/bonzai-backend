@@ -24,12 +24,13 @@ const GCODE_STATE_OF: Record<PrinterStateName, string | null> = {
 /**
  * Identifies a print across status reports (`printRef` in `docs/QUEUE.md`).
  * Spike B confirmed on the P2S that `task_id` is echoed from `project_file` throughout the print and kept on
- * `FINISH` and `FAILED`; falls back to `subtask_name` when `task_id` is absent or `"0"`.
+ * `FINISH` and `FAILED`. Without a real `task_id` (absent or `"0"`, as for a print started at the printer's screen)
+ * the print has no name: `subtask_name` is a file name, and the same file printed again at the screen during an
+ * outage would look like the same print – no proof that nothing was printed meanwhile.
  */
 export function printRefOf(status: PrinterStatus): string | null {
   const taskId = status.job?.task_id ?? null;
-  if (taskId !== null && taskId !== '0') return taskId;
-  return status.job?.name ?? null;
+  return taskId !== null && taskId !== '0' ? taskId : null;
 }
 
 /**

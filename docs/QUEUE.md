@@ -113,7 +113,9 @@ that was just laid on the bed is empty (decided by the owner on 2026-12-14). It 
 **Out of sight.** While the bridge has no connection to the printer, somebody can start a print at its screen.
 When the connection comes back and the printer is printing, the plate is `occupied`. When it is not printing,
 the bridge needs proof that nothing was printed meanwhile: either the gap was too short for a print to begin and
-end (30 seconds, `MAX_UNSEEN_MS`), or the printer still names the same print as before.
+end (30 seconds, `MAX_UNSEEN_MS`), or the printer still names the same print as before. A print counts as named
+only by a real `task_id`; a print without one (such as one started at the printer's screen, `task_id` `"0"`)
+proves nothing, because its file name stays the same when the same file is printed again.
 
 ## What a report means for the active job
 
@@ -210,7 +212,10 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 ## Settled at the hardware and still open
 
 - **Settled (spike B, 2026-12-16/17):** `task_id` from `project_file` is echoed throughout the print and kept on
-  `FINISH` and `FAILED`, so `printRef` uses `task_id` (falling back to `subtask_name` when absent or `"0"`).
+  `FINISH` and `FAILED`, so `printRef` is the `task_id`. When it is absent or `"0"` the print has no `printRef`
+  (`null`): `subtask_name` is a file name and no proof that nothing was printed during an outage. Prints the
+  bridge starts carry a real `task_id`; how the P2S reports a print started at its screen has not been seen at the
+  printer yet.
   A cancelled/stopped print ends as `FAILED` in the report (`print_error` 50348044), matching `machine.ts`.
 - **Still open:** the 30 seconds (`MAX_UNSEEN_MS`) a printer may be out of sight (an assumption about how short
   a print can be), and the time limit of a start (belongs to AP-24).

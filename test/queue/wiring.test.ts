@@ -200,6 +200,57 @@ function fullReport(gcodeState: string, taskId?: string, name = 'bracket') {
   return { print: { command: 'push_status', gcode_state: gcodeState, ...job } };
 }
 
+/** The printer, the store and the wiring, with a clock the test moves. */
+function wiredPrinter(q: QueueService = queue) {
+  const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
+  const clock = { ms: 1_000 };
+  const handle = wirePrinterStoreToQueue(store, q, { log: silentLogger, monotonicMs: () => clock.ms });
+  const at = '2026-12-17T10:00:00Z';
+  return {
+    store,
+    clock,
+    handle,
+    connect: () => handle({ type: 'connected', at }),
+    report: (payload: unknown) => handle({ type: 'message', at, payload }),
+    /** The connection drops and comes back after `gapMs`. */
+    outage: (gapMs: number) => {
+      handle({ type: 'disconnected', at });
+      clock.ms += gapMs;
+      handle({ type: 'connected', at });
+    },
+  };
+}
+
+describe('the plate after an outage', () => {
+  it('takes no proof from a screen print (task_id "0"): the same file printed again during a long gap', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('FINISH', '0', 'Benchy'));
+    queue.confirmPlate();
+    expect(queue.plate().state).toBe('clear');
+
+    // Ten minutes out of sight; somebody printed Benchy again at the screen and took nothing off.
+    printer.outage(10 * 60_000);
+    printer.report(fullReport('FINISH', '0', 'Benchy'));
+
+    expect(queue.plate().state).toBe('unknown');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_unknown' });
+  });
+
+  it('keeps the clear plate of a screen print over a short gap', () => {
+    const printer = wiredPrinter();
+    printer.connect();
+    printer.report(fullReport('FINISH', '0', 'Benchy'));
+    queue.confirmPlate();
+
+    printer.outage(5_000);
+    printer.report(fullReport('FINISH', '0', 'Benchy'));
+
+    expect(queue.plate().state).toBe('clear');
+  });
+});
+
 describe('an error of the queue', () => {
   it('is logged once and does not reach the printer connection', () => {
     const { log, lines } = capturingLogger();
