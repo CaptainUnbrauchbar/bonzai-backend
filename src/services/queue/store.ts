@@ -103,13 +103,22 @@ type PlateRow = {
   plate_type: PlateType | null;
 };
 
-function parseJsonArray<T>(raw: string | null): T[] {
+/** Told when a stored list cannot be read; the record then has an empty list there and stays readable. */
+export type CorruptColumn = (jobId: number, column: 'filaments_json' | 'objects_json') => void;
+
+function parseJsonArray<T>(raw: string | null, corrupt: () => void): T[] {
   if (raw === null) return [];
-  const parsed: unknown = JSON.parse(raw);
-  return Array.isArray(parsed) ? (parsed as T[]) : [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed as T[];
+  } catch {
+    // Reported below.
+  }
+  corrupt();
+  return [];
 }
 
-function toRecord(row: JobRow): JobRecord {
+function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
   return {
     id: row.id,
     requestId: row.request_id,
@@ -133,8 +142,8 @@ function toRecord(row: JobRow): JobRecord {
     printerModelId: row.printer_model_id,
     printerModel: row.printer_model,
     md5: row.md5,
-    filaments: parseJsonArray<ParsedFilament>(row.filaments_json),
-    objects: parseJsonArray<ParsedObject>(row.objects_json),
+    filaments: parseJsonArray<ParsedFilament>(row.filaments_json, () => corrupt?.(row.id, 'filaments_json')),
+    objects: parseJsonArray<ParsedObject>(row.objects_json, () => corrupt?.(row.id, 'objects_json')),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     startedAt: row.started_at,
@@ -182,31 +191,33 @@ export function insertJob(db: Database, fields: NewJobFields, now: string): JobR
   return findJob(db, lastInsertRowid) as JobRecord;
 }
 
-export function findJob(db: Database, id: number): JobRecord | undefined {
+export function findJob(db: Database, id: number, corrupt?: CorruptColumn): JobRecord | undefined {
   const row = db.get<JobRow>('SELECT * FROM jobs WHERE id = ?', id);
-  return row && toRecord(row);
+  return row && toRecord(row, corrupt);
 }
 
 /** The job that is being uploaded, started or printed. The schema allows at most one. */
-export function findActiveJob(db: Database): JobRecord | undefined {
+export function findActiveJob(db: Database, corrupt?: CorruptColumn): JobRecord | undefined {
   const row = db.get<JobRow>(`SELECT * FROM jobs WHERE status IN ${ACTIVE}`);
-  return row && toRecord(row);
+  return row && toRecord(row, corrupt);
 }
 
 /** The waiting jobs in the order of the queue. */
-export function listQueuedJobs(db: Database): JobRecord[] {
-  return db.all<JobRow>("SELECT * FROM jobs WHERE status = 'QUEUED' ORDER BY queue_position").map(toRecord);
+export function listQueuedJobs(db: Database, corrupt?: CorruptColumn): JobRecord[] {
+  return db
+    .all<JobRow>("SELECT * FROM jobs WHERE status = 'QUEUED' ORDER BY queue_position")
+    .map((row) => toRecord(row, corrupt));
 }
 
 /** All jobs: the active one, then the queue in its order, then the ended ones, the latest first. */
-export function listJobs(db: Database): JobRecord[] {
+export function listJobs(db: Database, corrupt?: CorruptColumn): JobRecord[] {
   return db
     .all<JobRow>(
       `SELECT * FROM jobs
        ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 WHEN status = 'QUEUED' THEN 1 ELSE 2 END,
                 queue_position, finished_at DESC, id DESC`,
     )
-    .map(toRecord);
+    .map((row) => toRecord(row, corrupt));
 }
 
 /** Writes the fields the queue changes. The row keeps everything else. */

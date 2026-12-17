@@ -49,6 +49,7 @@ import {
   savePlate,
   setQueueOrder,
   type JobMetadata,
+  type CorruptColumn,
   type JobRecord,
   type PlateRecord,
   type PrintOutcome,
@@ -127,8 +128,17 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
   /** What the printer was last seen doing. Not stored: after a restart nothing is known. */
   let view: PrinterView | null = null;
 
+  /** A stored list of a job that cannot be read is logged once per job and column; the job stays visible. */
+  const reportedCorrupt = new Set<string>();
+  const corrupt: CorruptColumn = (jobId, column) => {
+    const key = `${jobId}:${column}`;
+    if (reportedCorrupt.has(key)) return;
+    reportedCorrupt.add(key);
+    log.warn('A stored list of a job cannot be read and counts as empty', { job: jobId, column });
+  };
+
   const mustFind = (id: number): JobRecord => {
-    const job = findJob(db, id);
+    const job = findJob(db, id, corrupt);
     if (!job) throw notFound((m) => m.queue.jobNotFound(id));
     return job;
   };
@@ -169,7 +179,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
   const closeRanks = (): void => {
     setQueueOrder(
       db,
-      listQueuedJobs(db).map((job) => job.id),
+      listQueuedJobs(db, corrupt).map((job) => job.id),
     );
   };
 
@@ -195,7 +205,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
 
   const currentDecision = (): Decision<number> =>
     decide({
-      jobs: listJobs(db)
+      jobs: listJobs(db, corrupt)
         .filter((job) => !isFinal(job.status))
         .map((job) => ({ id: job.id, job: core(job) })),
       plate: readPlate(db).state,
@@ -205,12 +215,12 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
   // A start of the bridge.
   db.transaction(() => {
     setPlate(PLATE_AFTER_BRIDGE_START);
-    const active = findActiveJob(db);
+    const active = findActiveJob(db, corrupt);
     if (active) apply(active, { type: 'bridge_restarted' });
   });
 
   return {
-    jobs: () => listJobs(db),
+    jobs: () => listJobs(db, corrupt),
     job: mustFind,
     plate: () => readPlate(db),
     decision: currentDecision,
@@ -247,7 +257,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
       db.transaction(() => {
         const job = mustFind(id);
         allowed(canMove(core(job)));
-        const order = listQueuedJobs(db).map((queued) => queued.id);
+        const order = listQueuedJobs(db, corrupt).map((queued) => queued.id);
         const from = order.indexOf(id);
         const target = { top: 0, up: from - 1, down: from + 1, bottom: order.length - 1 }[to];
         const index = Math.max(0, Math.min(order.length - 1, target));
@@ -305,14 +315,14 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
 
     confirmPlate: (outcome) =>
       db.transaction(() => {
-        const active = findActiveJob(db);
+        const active = findActiveJob(db, corrupt);
         const result = confirmPlateRule(view, active ? core(active) : null);
         if (!result.ok)
           throw conflict((m: ApiMessages) => m.queue.plateRefusals[result.refusal as PlateRefusal]);
 
         // The outcome belongs to the job whose print was on the plate. It is asked once.
         const before = readPlate(db);
-        const last = before.lastJobId === null ? undefined : findJob(db, before.lastJobId);
+        const last = before.lastJobId === null ? undefined : findJob(db, before.lastJobId, corrupt);
         if (outcome && last && isFinal(last.status)) saveJob(db, { ...last, outcome }, now());
         return setPlate(result.value, null);
       }),
@@ -339,7 +349,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
 
     printerObserved: (observation) =>
       db.transaction(() => {
-        const active = findActiveJob(db);
+        const active = findActiveJob(db, corrupt);
         const plate = readPlate(db);
         const observed = observe(view, observation, plate.state, active ? core(active) : null);
         view = observed.view;

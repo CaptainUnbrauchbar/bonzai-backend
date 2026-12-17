@@ -647,6 +647,25 @@ describe('the database', () => {
     expect(() => queue.startSent(1, 'ref')).toThrow(/plate row is missing/);
     expect(queue.job(1).status).toBe('UPLOADING');
   });
+
+  it('keeps a job with an unreadable stored list visible and logs it once', () => {
+    const { log, lines } = capturingLogger();
+    queue = createQueueService({ db, log, now });
+    queue.add({ ...file('a'), metadata: { md5: 'ABC' } });
+    queue.add(file('b'));
+    db.run('UPDATE jobs SET filaments_json = ?, objects_json = ? WHERE id = 1', '[{"id":1', '{"id":42}');
+
+    expect(queue.jobs()).toHaveLength(2);
+    expect(queue.job(1)).toMatchObject({ md5: 'ABC', filaments: [], objects: [] });
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+
+    const warnings = lines.filter((line) => line.level === 'warn');
+    expect(warnings).toEqual([
+      expect.objectContaining({ job: 1, column: 'filaments_json' }),
+      expect.objectContaining({ job: 1, column: 'objects_json' }),
+    ]);
+    expect(JSON.stringify(warnings)).not.toContain('[{"id":1');
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------
