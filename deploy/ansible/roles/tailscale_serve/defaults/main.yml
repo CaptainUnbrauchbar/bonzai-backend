@@ -1,0 +1,9 @@
+---
+# Tailscale Serve terminates HTTPS on the server's tailnet name (https://<server>.<tailnet>.ts.net) and passes the
+# requests to the bridge on loopback. Only devices in the tailnet reach it. The role neither installs Tailscale nor
+# logs in (docs/SETUP.md of the main repository, section 8) and needs no auth key.
+#
+# Kept small on purpose (decision E3 of the main repository, the way out to Headscale): another reverse proxy with
+# a certificate of its own can replace this role without a change to the bridge.
+tailscale_serve_https_port: 443
+tailscale_serve_target: 'http://{{ bridge_host }}:{{ bridge_port }}'

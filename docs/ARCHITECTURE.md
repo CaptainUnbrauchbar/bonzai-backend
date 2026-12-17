@@ -142,6 +142,34 @@ when they need it. Read the section of the area you change; keep it current in t
 - The bridge also serves a small touch-panel page for the display on the server, shown by Chromium in `cage`
   (kiosk) over loopback: bilingual, without text input (`cage` has no on-screen keyboard), with a token of its own
   that cannot upload files, send G-code or change settings.
-- Deployment: the server is provisioned with an Ansible playbook in this repo (not written yet), run on the server
-  itself – Windows cannot be an Ansible control node. The bridge and go2rtc run as plain systemd services, without
-  containers (`../docs/DECISIONS.md`).
+- Deployment (steps 1.11 and 1.12; details and commands in `deploy/ansible/README.md`): the server is provisioned
+  with the Ansible playbook in `deploy/ansible/`, run on the server itself – Windows cannot be an Ansible control
+  node – from a checkout brought over as a git bundle, because the server has no GitHub credentials. The bridge and
+  go2rtc run as plain systemd services, without containers (`../docs/DECISIONS.md`). Node.js 24 comes from
+  NodeSource's package source (B10). The playbook exports the requested commit from the checkout into
+  `/opt/bonzai-bridge/releases/<commit>/`, builds it there as an account of its own (`npm ci`, build,
+  `npm prune --omit=dev`) and links it as `current` (B11). The service runs as `bonzai` on `127.0.0.1:8787`,
+  hardened (read-only except `DATA_DIR` = `/var/lib/bonzai-bridge`), and restarts after any exit. Its
+  configuration is `/etc/bonzai-bridge/bridge.env`, read by systemd: created once with random tokens, the printer's
+  values entered by hand on the server, never in a repository. Logs go to the journal, whose size the `base` role
+  limits. Tailscale Serve publishes the bridge at `https://<server>.<tailnet>.ts.net/` in the tailnet; the bridge
+  knows nothing of it (`../docs/DECISIONS.md`, E3). A timer copies `bridge.sqlite` every night with SQLite's
+  online backup into `/var/backups/bonzai-bridge` and keeps 14 copies – on the server only, no copy elsewhere yet.
+- Camera (step 1.12, decided 2026-12-17): go2rtc holds the printer's one RTSPS connection (`rtspx://`, port 322) and
+  passes H.264 through without transcoding. Its API and web page have no authentication, so they listen on loopback
+  only and are **never published** – not through Tailscale Serve, not in the home network. **The app reaches the
+  camera through the bridge:** a route of the bridge relays go2rtc's WebSocket (`/api/ws?src=printer` on
+  `127.0.0.1:1984`) for the one configured stream, behind the bridge's token check and `Origin` check like every
+  other route. Over that WebSocket go the WebRTC signalling (offer, answer, candidates) and, as the fallback, MSE
+  video. With WebRTC the video itself flows directly between the browser and go2rtc's port 8555 (TCP and UDP, all
+  interfaces): go2rtc offers its addresses in the home network and in the tailnet, and no public STUN server is
+  used. Where that port cannot be reached, MSE carries the video (about 1.8 Mbit/s) through the bridge and
+  Tailscale Serve. So the "stream address for the app" is not a separate address: it is the bridge's own address
+  (B6) plus the camera route, `wss://<server>.<tailnet>.ts.net/api/camera/ws` (name to be fixed with the route).
+  The camera page of the OrcaSlicer device tab (to-do `orca-device-tab-page`) uses the same route. Rejected:
+  Tailscale Serve on a path straight to go2rtc (anyone in the tailnet could add streams or restart go2rtc), and
+  go2rtc's own basic authentication (a second secret in the app, no token kinds). **Follow-up, not built yet**
+  (to-do `camera-relay-route`): the relay route, once 1.10 has the WebSocket and B5 the token on a WebSocket; the
+  variables `GO2RTC_URL` (default `http://127.0.0.1:1984`) and `GO2RTC_STREAM` (default `printer`) in
+  `src/config.ts`; which token kinds may watch (admin, and the slicer's key for the OrcaSlicer page). The playbook
+  already sets go2rtc up this way (`deploy/ansible/README.md`, role `go2rtc`).

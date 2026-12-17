@@ -1,0 +1,30 @@
+# Managed by Ansible (role go2rtc). No secrets in this file: go2rtc reads ${PRINTER_HOST} and
+# ${PRINTER_ACCESS_CODE} from its systemd credentials ({{ go2rtc_config_dir }}/credentials/, root only).
+
+log:
+  format: text
+  level: info
+
+api:
+  # No authentication: loopback only. Never publish this port or put it behind Tailscale Serve.
+  listen: '{{ go2rtc_api_listen }}'
+
+rtsp:
+  listen: '{{ go2rtc_rtsp_listen }}'
+
+srtp:
+  # HomeKit only; off.
+  listen: ''
+
+webrtc:
+  listen: '{{ go2rtc_webrtc_listen }}'
+  # No public STUN servers: browsers reach go2rtc by its addresses in the home network and the tailnet.
+  ice_servers: []
+
+{% if go2rtc_printer_configured %}
+streams:
+  {{ go2rtc_stream_name }}: '{{ go2rtc_stream_source }}'
+{% else %}
+# The printer's PRINTER_HOST and PRINTER_ACCESS_CODE are not set in {{ bridge_env_file }} yet: no stream.
+streams: {}
+{% endif %}

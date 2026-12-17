@@ -1,0 +1,35 @@
+#!/bin/sh
+# Managed by Ansible (role backup). Copies the bridge's database with SQLite's online backup, checks the copy,
+# compresses it and keeps the newest {{ backup_keep }}. Runs as {{ bridge_user }} from {{ backup_unit }}.service.
+set -eu
+
+db='{{ bridge_data_dir }}/bridge.sqlite'
+dir='{{ backup_dir }}'
+keep={{ backup_keep | int }}
+
+if [ ! -f "$db" ]; then
+  echo "No database at $db yet: nothing to back up."
+  exit 0
+fi
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+tmp="$dir/.bridge-$stamp.sqlite"
+trap 'rm -f "$tmp" "$tmp-wal" "$tmp-shm" "$tmp.gz"' EXIT
+
+sqlite3 -bail "$db" '.timeout 10000' ".backup '$tmp'"
+check=$(sqlite3 "$tmp" 'PRAGMA integrity_check;')
+if [ "$check" != ok ]; then
+  echo "The copy failed SQLite's integrity check: $check" >&2
+  exit 1
+fi
+
+gzip -9 -n "$tmp"
+mv "$tmp.gz" "$dir/bridge-$stamp.sqlite.gz"
+echo "Backup written: $dir/bridge-$stamp.sqlite.gz"
+
+# The names sort by time; delete all but the newest $keep.
+ls -1 "$dir" | grep -E '^bridge-[0-9]{8}T[0-9]{6}Z\.sqlite\.gz$' | sort -r | tail -n +$((keep + 1)) |
+  while read -r old; do
+    rm -f -- "$dir/$old"
+    echo "Old backup removed: $old"
+  done

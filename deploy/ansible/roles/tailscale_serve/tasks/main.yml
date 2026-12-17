@@ -1,0 +1,58 @@
+---
+- name: Read the state of Tailscale
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_serve_status_raw
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Check that Tailscale runs, is logged in and may use HTTPS certificates
+  ansible.builtin.assert:
+    that:
+      - tailscale_serve_status_raw.rc == 0
+      - (tailscale_serve_status_raw.stdout | from_json).BackendState == 'Running'
+      - (tailscale_serve_status_raw.stdout | from_json).CertDomains | default([], true) | length > 0
+    fail_msg: >-
+      Tailscale must be installed, logged in (`sudo tailscale up`) and have HTTPS certificates enabled in the admin
+      console (DNS: MagicDNS and HTTPS Certificates), see docs/SETUP.md of the main repository, section 8.
+      `tailscale status` says more.
+    quiet: true
+
+- name: Read the current Serve configuration
+  ansible.builtin.command: tailscale serve status --json
+  register: tailscale_serve_config_raw
+  changed_when: false
+  check_mode: false
+
+# Without any configuration the command may print nothing or a sentence instead of JSON.
+- name: Note the tailnet name and the configured web handlers
+  ansible.builtin.set_fact:
+    tailscale_serve_name: "{{ (tailscale_serve_status_raw.stdout | from_json).Self.DNSName | regex_replace('[.]$', '') }}"
+    tailscale_serve_web: >-
+      {{ (((tailscale_serve_config_raw.stdout | trim) if (tailscale_serve_config_raw.stdout | trim).startswith('{')
+          else '{}') | from_json).Web | default({}) }}
+
+- name: Read the target of the root path on the HTTPS port
+  ansible.builtin.set_fact:
+    tailscale_serve_current: >-
+      {{ ((tailscale_serve_web.get(tailscale_serve_name ~ ':' ~ tailscale_serve_https_port, {})).Handlers
+          | default({})).get('/', {}).Proxy | default('') }}
+
+# Serve keeps its configuration in tailscaled's state, so it survives restarts and reboots.
+- name: Publish the bridge with Tailscale Serve
+  ansible.builtin.command:
+    argv:
+      - tailscale
+      - serve
+      - --bg
+      - '--https={{ tailscale_serve_https_port }}'
+      - '{{ tailscale_serve_target }}'
+  when: tailscale_serve_current != tailscale_serve_target
+  changed_when: true
+
+- name: Show the bridge's address in the tailnet
+  ansible.builtin.debug:
+    msg: >-
+      The bridge is published at https://{{ tailscale_serve_name }}{{ '' if tailscale_serve_https_port | int == 443
+      else ':' ~ tailscale_serve_https_port }}/ for devices in the tailnet. The app is given this address; the
+      bridge's APP_ORIGINS names the app's own origin.

@@ -1,0 +1,11 @@
+# Managed by Ansible (role backup).
+[Unit]
+Description=Nightly backup of the bonzai bridge's database
+
+[Timer]
+OnCalendar={{ backup_on_calendar }}
+RandomizedDelaySec={{ backup_randomized_delay }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
