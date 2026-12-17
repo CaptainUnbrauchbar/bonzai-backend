@@ -61,17 +61,28 @@ export function observationFromPrinterEvent(
   };
 }
 
+/**
+ * How the simulation's own prints are named: they have no `task_id`, so name and start time stand in for one. A
+ * print that the control mock started is named by its `task_id` instead (`printRefOf` of the mock).
+ */
+export function simulatedPrintRef(reading: PrinterReading): string | null {
+  return reading.job ? `${reading.job.name ?? ''}|${reading.job.started_at ?? ''}` : null;
+}
+
 /** Turns a `PrinterReading` (used for the clock-driven simulation) into a `PrinterObservation`. */
-export function observationFromReading(reading: PrinterReading, atMs: number): PrinterObservation {
+export function observationFromReading(
+  reading: PrinterReading,
+  atMs: number,
+  printRefOf: (reading: PrinterReading) => string | null = simulatedPrintRef,
+): PrinterObservation {
   if (!reading.connection.reachable) {
     return { at: atMs, connected: false, gcodeState: null, printRef: null };
   }
-  const printRef = reading.job ? `${reading.job.name ?? ''}|${reading.job.started_at ?? ''}` : null;
   return {
     at: atMs,
     connected: true,
     gcodeState: GCODE_STATE_OF[reading.state],
-    printRef,
+    printRef: printRefOf(reading),
   };
 }
 
@@ -128,14 +139,42 @@ export function wirePrinterStoreToQueue(
 export function watchSourceForQueue(
   source: PrinterStateSource,
   queue: QueueService,
-  options: { intervalMs?: number; monotonicMs?: () => number } = {},
+  options: {
+    intervalMs?: number;
+    monotonicMs?: () => number;
+    /** How a reading names its print; the control mock names its own prints by their `task_id`. */
+    printRefOf?: (reading: PrinterReading) => string | null;
+  } = {},
 ): { stop(): void } {
   const intervalMs = options.intervalMs ?? 1_000;
   const monotonicMs = options.monotonicMs ?? (() => Math.floor(performance.now()));
-  const tick = () => queue.printerObserved(observationFromReading(source.current(), monotonicMs()));
+  const tick = () =>
+    queue.printerObserved(observationFromReading(source.current(), monotonicMs(), options.printRefOf));
 
   tick();
   const timer = setInterval(tick, intervalMs);
   timer.unref();
   return { stop: () => clearInterval(timer) };
+}
+
+/** Whether a status report itself carries the stick's free space (`ipcam` or `device.cam`, as the model reads it). */
+function carriesStickSpace(report: Record<string, unknown>): boolean {
+  const holders = [report.ipcam, (report.device as Record<string, unknown> | undefined)?.cam];
+  return holders.some(
+    (holder) => typeof holder === 'object' && holder !== null && Object.hasOwn(holder, 'tl_external_free_kb'),
+  );
+}
+
+/**
+ * When the last report that carried the USB stick's free space arrived. The store merges reports and keeps the
+ * free space of an older one; the FTPS adapter trusts it only while this time is recent (`FREE_SPACE_MAX_AGE_MS`).
+ */
+export function trackStickSpaceReports(store: PrinterStateStore): () => Date | null {
+  let at: Date | null = null;
+  store.subscribe((update) => {
+    if (!update.isStatusReport || update.event.type !== 'message') return;
+    const message = classifyMessage(update.event.payload);
+    if (message.kind === 'status' && carriesStickSpace(message.report)) at = new Date(update.event.at);
+  });
+  return () => at;
 }

@@ -36,6 +36,8 @@ export type JobRouteDeps = {
   printer: PrinterService;
   /** The language of texts in a job when the request names none. */
   defaultLanguage: Language;
+  /** The cancel as the queue runner does it (it stops the printer); `queue.cancel` unless given. */
+  cancel?: (id: number) => Promise<JobRecord>;
 };
 
 const JobIdParams = z.object({
@@ -58,7 +60,13 @@ function parseOptionalPositiveInt(value: string | File | null, field: string): n
   return n;
 }
 
-export function jobRoutes({ queue, files, printer, defaultLanguage }: JobRouteDeps) {
+export function jobRoutes({
+  queue,
+  files,
+  printer,
+  defaultLanguage,
+  cancel = async (id) => queue.cancel(id),
+}: JobRouteDeps) {
   const app = createRouter();
   /** A job for the response, its texts in the language of the request. */
   const jobOf = (c: Context) => {
@@ -356,18 +364,22 @@ export function jobRoutes({ queue, files, printer, defaultLanguage }: JobRouteDe
       summary: 'Cancel the active job',
       description:
         'Cancels an `UPLOADING` job immediately, or marks a `STARTING`/`PRINTING`/`PAUSED` job as cancel ' +
-        'requested so it ends as `CANCELLED` once the printer stops.',
+        'requested so it ends as `CANCELLED` once the printer stops. The bridge sends the printer `stop` and ' +
+        'waits for a report to confirm it (a job that is starting: once the printer shows its print). When the ' +
+        'stop fails (503, 504), the cancel stays noted and cancelling again sends the stop again.',
       request: { params: JobIdParams },
       responses: {
         200: jsonContent(JobSchema, 'Cancelled or cancelling job'),
         400: errorResponses[400],
         404: errorResponses[404],
         409: errorResponses[409],
+        503: errorResponses[503],
+        504: errorResponses[504],
       },
     }),
-    (c) => {
+    async (c) => {
       const { id } = c.req.valid('param');
-      return c.json(jobOf(c)(queue.cancel(id)), 200);
+      return c.json(jobOf(c)(await cancel(id)), 200);
     },
   );
 

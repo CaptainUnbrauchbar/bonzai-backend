@@ -15,6 +15,8 @@ import { createWebSocketServer } from './lib/websocket.ts';
 import { isoNow } from './lib/time.ts';
 import type { PrinterConnection } from './adapters/printer/connection.ts';
 import { createSimulatedPrinterControl } from './adapters/printer/control-mock.ts';
+import { createFtpsUploader, type PrinterFileUploader } from './adapters/printer/ftps.ts';
+import { createMockFtpsUploader } from './adapters/printer/ftps-mock.ts';
 import { createMqttPrinterConnection } from './adapters/printer/mqtt.ts';
 import { readRecording, type RecordedMessage } from './adapters/printer/recording.ts';
 import { createPrinterReplay } from './adapters/printer/replay.ts';
@@ -31,8 +33,13 @@ import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
 import { createPrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
+import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
-import { watchSourceForQueue, wirePrinterStoreToQueue } from './services/queue/wiring.ts';
+import {
+  trackStickSpaceReports,
+  watchSourceForQueue,
+  wirePrinterStoreToQueue,
+} from './services/queue/wiring.ts';
 import { VERSION } from './version.ts';
 
 /** How long stopping may take before the process exits anyway. systemd waits 90 s by default. */
@@ -109,16 +116,21 @@ function loadRecording(path: string): RecordedMessage[] {
   }
 }
 
+/** What the queue runner needs of the printer; `null` when the printer is read-only (the replay). */
+type RunnerPrinter = { uploader: PrinterFileUploader; look: () => PrinterLook } | null;
+
 function openPrinter(): {
   source: PrinterStateSource;
   connection: PrinterConnection | null;
   control: PrinterControlService;
   watcher: { stop(): void } | null;
+  runnerPrinter: RunnerPrinter;
 } {
   const startedAt = isoNow();
   if (config.printer) {
     const store = createPrinterStateStore({ kind: 'printer', startedAt });
     const onEvent = wirePrinterStoreToQueue(store, queue, { log });
+    const stickReportedAt = trackStickSpaceReports(store);
     const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent });
     connection.start();
     const control = createPrinterControlService({
@@ -127,7 +139,9 @@ function openPrinter(): {
       plate: () => queue.plate(),
       log,
     });
-    return { source: store, connection, control, watcher: null };
+    const uploader = createFtpsUploader({ printer: config.printer, log });
+    const look = () => ({ reading: store.current(), stickReportedAt: stickReportedAt() });
+    return { source: store, connection, control, watcher: null, runnerPrinter: { uploader, look } };
   }
   if (config.mockPrinter?.kind === 'replay') {
     const { recording, speed } = config.mockPrinter;
@@ -137,22 +151,38 @@ function openPrinter(): {
     const connection = createPrinterReplay({ messages, speed, onEvent });
     log.info('Replaying a printer recording', { messages: messages.length, speed });
     connection.start();
-    return { source: store, connection, control: createReadOnlyPrinterControl(log), watcher: null };
+    return {
+      source: store,
+      connection,
+      control: createReadOnlyPrinterControl(log),
+      watcher: null,
+      runnerPrinter: null,
+    };
   }
   const simulated = createSimulatedPrinterControl({
     source: createPrinterSimulation(),
     plate: () => queue.plate(),
     log,
   });
-  // The queue watches the simulation as the control mock changes it, as it would watch the real printer.
-  const watcher = watchSourceForQueue(simulated.source, queue);
-  return { source: simulated.source, connection: null, control: simulated.control, watcher };
+  // The queue watches the simulation as the control mock changes it, as it would watch the real printer; a print
+  // the mock started is named by its task_id, as the P2S names it.
+  const watcher = watchSourceForQueue(simulated.source, queue, { printRefOf: simulated.printRefOf });
+  // The simulation has no stick report: the mock uploader takes every file.
+  const look = () => ({ reading: simulated.source.current(), stickReportedAt: null });
+  return {
+    source: simulated.source,
+    connection: null,
+    control: simulated.control,
+    watcher,
+    runnerPrinter: { uploader: createMockFtpsUploader(), look },
+  };
 }
 const {
   source: printerSource,
   connection: printerConnection,
   control: printerControl,
   watcher: queueWatcher,
+  runnerPrinter,
 } = openPrinter();
 const printer = createPrinterService({
   source: printerSource,
@@ -168,7 +198,29 @@ const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
   : null;
 const jobFiles = createJobFileStore(config.dataDir);
-const app = createApp(config, { log, printer, live, queue, jobFiles, control: printerControl, camera });
+// The queue runner starts released jobs (AP-24). The replay is read-only: it starts nothing there.
+const runner = runnerPrinter
+  ? createQueueRunner({
+      queue,
+      control: printerControl,
+      uploader: runnerPrinter.uploader,
+      files: jobFiles,
+      printer: runnerPrinter.look,
+      log,
+      autostart: config.queueAutostart,
+    })
+  : null;
+if (!runner) log.info('The queue runner is off: the replay of a recording is read-only');
+const app = createApp(config, {
+  log,
+  printer,
+  live,
+  queue,
+  jobFiles,
+  control: printerControl,
+  camera,
+  runner,
+});
 
 const websocket = { server: createWebSocketServer() };
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port, websocket }, (info) => {
@@ -189,6 +241,7 @@ const shutdown = createShutdown({
     { name: 'live connections', run: () => live.close() },
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
     { name: 'http server', run: () => closeServer(server) },
+    ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
     { name: 'database', run: () => db.close() },

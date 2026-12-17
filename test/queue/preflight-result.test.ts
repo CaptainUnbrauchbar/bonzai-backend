@@ -180,7 +180,10 @@ describe('preflight_result on jobs', () => {
       '2026-12-16T09:00:00Z',
     );
 
-    expect(migrate(db).map(({ version, name }) => [version, name])).toEqual([[4, 'job_preflight_result']]);
+    expect(migrate(db).map(({ version, name }) => [version, name])).toEqual([
+      [4, 'job_preflight_result'],
+      [5, 'job_start'],
+    ]);
     openApp();
 
     expect(await getJob(1)).toMatchObject({
@@ -279,7 +282,7 @@ describe('POST /api/jobs/{id}/preflight', () => {
     expect((await post(`/api/jobs/${uploaded.id}/release`)).status).toBe(409);
     expect(queue.job(uploaded.id)).toEqual(before);
 
-    queue.uploadFailed(uploaded.id);
+    queue.cancel(uploaded.id);
     expect((await post(`/api/jobs/${uploaded.id}/preflight`)).status).toBe(409);
     expect((await post(`/api/jobs/${uploaded.id}/release`)).status).toBe(409);
   });

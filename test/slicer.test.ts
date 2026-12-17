@@ -365,6 +365,37 @@ describe('POST /api/files/local (OrcaSlicer streaming upload)', () => {
     expect(countStored('files')).toBe(0);
   });
 
+  it('answers a full disk of the bridge with a logged 500, not with 400 "could not be read"', async () => {
+    const { log, lines } = capturingLogger();
+    // The disk fills up while the file is written: the write stream fails with ENOSPC, as Node reports it.
+    const fullDisk: JobFileStore = {
+      ...jobFiles,
+      saveNodeUpload: async (stream) => {
+        stream.resume();
+        throw Object.assign(new Error('ENOSPC: no space left on device, write'), {
+          code: 'ENOSPC',
+          errno: -28,
+          syscall: 'write',
+        });
+      },
+    };
+    const app = testApp({}, log, undefined, { queue, jobFiles: fullDisk });
+    const mp = buildMultipart([
+      { kind: 'file', name: 'file', filename: 'cube.gcode.3mf', data: makeOrcaThreeMf([1]) },
+    ]);
+
+    const res = await app.request('/api/files/local', {
+      method: 'POST',
+      headers: { 'X-API-Key': TEST_TOKENS.slicer, 'Content-Type': mp.contentType },
+      body: new Uint8Array(mp.body),
+    });
+
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as ErrorResponse).error.code).toBe('internal');
+    expect(lines.some((line) => line.msg === 'Unexpected error')).toBe(true);
+    expect(queue.jobs()).toHaveLength(0);
+  });
+
   it('documents GET /api/version and POST /api/files/local in OpenAPI', async () => {
     const app = testApp({}, undefined, undefined, { queue, jobFiles });
     const doc = (await (await app.request('/api/openapi.json', { headers: as('admin') })).json()) as {

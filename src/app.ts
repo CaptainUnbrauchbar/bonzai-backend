@@ -22,6 +22,7 @@ import { createReadOnlyPrinterControl, type PrinterControlService } from './serv
 import type { PrinterLive } from './services/printer/live.ts';
 import type { PrinterService } from './services/printer/snapshot.ts';
 import type { JobFileStore } from './services/queue/files.ts';
+import type { QueueRunner } from './services/queue/runner.ts';
 import type { QueueService } from './services/queue/service.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
 import { VERSION } from './version.ts';
@@ -46,6 +47,11 @@ export type AppDeps = {
   control?: PrinterControlService;
   /** The machine queue and plate state (AP-22). */
   queue: QueueService;
+  /**
+   * The queue runner (AP-24): a cancel of a printing job and the printer's stop go through it, so that the printer
+   * stops and the job ends CANCELLED. Without one (tests, the read-only replay) the queue only notes a cancel.
+   */
+  runner?: Pick<QueueRunner, 'cancel' | 'stopPrinter'> | null;
   /** Local storage for uploaded `.gcode.3mf` files and thumbnails. */
   jobFiles: JobFileStore;
   /** Tickets for WebSockets, in memory; a fresh store unless given (tests pass one with a clock). */
@@ -66,6 +72,7 @@ export function createApp(
     control = createReadOnlyPrinterControl(log),
     tickets = createTicketStore(),
     camera = null,
+    runner = null,
   }: AppDeps,
 ) {
   const app = createRouter();
@@ -80,9 +87,28 @@ export function createApp(
   app.use('/api/*', authenticate(config.tokens, tickets));
 
   app.route('/', healthRoutes(config));
-  app.route('/', printerRoutes({ printer, live, control, tickets, log }));
+  app.route(
+    '/',
+    printerRoutes({
+      printer,
+      live,
+      control,
+      tickets,
+      log,
+      stop: runner ? () => runner.stopPrinter() : undefined,
+    }),
+  );
   app.route('/', plateRoutes({ queue }));
-  app.route('/', jobRoutes({ queue, files: jobFiles, printer, defaultLanguage: config.defaultLanguage }));
+  app.route(
+    '/',
+    jobRoutes({
+      queue,
+      files: jobFiles,
+      printer,
+      defaultLanguage: config.defaultLanguage,
+      cancel: runner ? (id) => runner.cancel(id) : undefined,
+    }),
+  );
   app.route(
     '/',
     slicerRoutes({ queue, files: jobFiles, printer, log, defaultLanguage: config.defaultLanguage }),

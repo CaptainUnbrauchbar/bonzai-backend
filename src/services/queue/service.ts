@@ -3,8 +3,9 @@
 // restart nothing is known of it, and the plate is `unknown` for the same reason.
 //
 // This service does not talk to the printer. Uploading a file, sending the start or the stop command and reading
-// reports is the work of the printer adapter; it calls `beginStart`, `startSent`, `printerObserved` and the
-// others, and it must act on a cancel that `cancel` only notes.
+// reports is the work of the queue runner (`runner.ts`) and the printer wiring; they call `beginStart`,
+// `startSent`, `printerObserved` and the others, and the runner acts on a cancel that `cancel` only notes. Every
+// change is told to the listeners of `subscribe` after its transaction, so that the runner can look again.
 
 import type { Database } from '../../db/database.ts';
 import { AppError, conflict, notFound } from '../../lib/errors.ts';
@@ -31,6 +32,7 @@ import {
   setPreflight as setPreflightRule,
   transition,
   type Decision,
+  type HoldReason,
   type JobEvent,
   type Outcome,
   type PlateState,
@@ -47,6 +49,7 @@ import {
   insertJob,
   listJobs,
   listQueuedJobs,
+  nextQueuePosition,
   readPlate,
   saveJob,
   savePlate,
@@ -82,6 +85,12 @@ export type QueueService = {
   plate(): PlateRecord;
   /** Whether a job may start now, and which – or why not. */
   decision(): Decision<number>;
+  /** The job that is being uploaded, started or printed, if there is one. */
+  activeJob(): JobRecord | null;
+  /** What the queue last saw of the printer; `null` until its first look since the start of the bridge. */
+  printerView(): PrinterView | null;
+  /** Calls `listener` after every change (also a look at the printer); returns the unsubscribe. */
+  subscribe(listener: () => void): () => void;
 
   // What a person does. A refusal is an `AppError`.
   add(job: NewJob): JobRecord;
@@ -119,9 +128,21 @@ export type QueueService = {
   printerObserved(observation: PrinterObservation): void;
   /** Takes the job that may start, if any, and marks it as being uploaded. */
   beginStart(): { started: JobRecord } | { waiting: Decision<number> & { action: 'wait' } };
-  uploadFailed(id: number): JobRecord;
-  /** The file is on the printer and the start command is out. From now on the plate is occupied. */
-  startSent(id: number, printRef: string | null): JobRecord;
+  /**
+   * The start failed before its command was sent: the job goes back on hold at the front of the queue, with the
+   * reason. `remoteName`: the file is on the stick already. `preflight`: the result of the pre-flight of phase
+   * `start` that refused it, kept as the job's pre-flight result; the released mapping stays as it was.
+   */
+  startAborted(
+    id: number,
+    reason: HoldReason,
+    details?: { remoteName?: string | null; preflight?: PreflightResult },
+  ): JobRecord;
+  /**
+   * The file is on the printer as `remoteName` and the start command is about to go out. From now on the plate is
+   * occupied.
+   */
+  startSent(id: number, printRef: string | null, remoteName?: string | null): JobRecord;
   startTimedOut(id: number): JobRecord;
 };
 
@@ -166,6 +187,7 @@ function core(job: JobRecord): QueueJob {
     printRef: job.printRef,
     cancelRequested: job.cancelRequested,
     failureReason: job.failureReason,
+    holdReason: job.holdReason,
   };
 }
 
@@ -201,26 +223,35 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
   const store = (before: JobRecord, after: QueueJob): JobRecord => {
     const at = now();
     const leavesQueue = before.status === 'QUEUED' && after.status !== 'QUEUED';
+    const entersQueue = before.status !== 'QUEUED' && after.status === 'QUEUED';
     const saved = saveJob(
       db,
       {
         ...before,
         ...after,
-        queuePosition: leavesQueue ? null : before.queuePosition,
+        queuePosition: leavesQueue ? null : entersQueue ? nextQueuePosition(db) : before.queuePosition,
         startedAt: before.startedAt ?? (after.status === 'PRINTING' || after.status === 'PAUSED' ? at : null),
         finishedAt: before.finishedAt ?? (isFinal(after.status) ? at : null),
       },
       at,
     );
     if (leavesQueue) closeRanks();
+    // A job back from a start that failed goes in front: it was the next one, and a person should see it first.
+    if (entersQueue) {
+      const others = listQueuedJobs(db, corrupt)
+        .map((job) => job.id)
+        .filter((id) => id !== saved.id);
+      setQueueOrder(db, [saved.id, ...others]);
+    }
     if (before.status !== saved.status) {
       log.info('Job changed', {
         job: saved.id,
         from: before.status,
         to: saved.status,
-        reason: saved.failureReason,
+        reason: saved.failureReason ?? saved.holdReason,
       });
     }
+    if (entersQueue) return findJob(db, saved.id, corrupt) as JobRecord;
     return saved;
   };
 
@@ -288,6 +319,28 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
     return kept;
   };
 
+  const listeners = new Set<() => void>();
+  /** Tells the listeners after a change; a listener's error never reaches the caller of the change. */
+  const notify = (): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        log.error('A listener of the queue failed', { err: error });
+      }
+    }
+  };
+  /** Runs a change and tells the listeners afterwards, also when it was refused half-way. */
+  const changing =
+    <A extends unknown[], R>(run: (...args: A) => R) =>
+    (...args: A): R => {
+      try {
+        return run(...args);
+      } finally {
+        notify();
+      }
+    };
+
   // A start of the bridge.
   db.transaction(() => {
     setPlate(PLATE_AFTER_BRIDGE_START);
@@ -295,11 +348,19 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
     if (active) apply(active, { type: 'bridge_restarted' });
   });
 
-  return {
+  const service: QueueService = {
     jobs: () => listJobs(db, corrupt),
     job: mustFind,
     plate: () => readPlate(db),
     decision: currentDecision,
+    activeJob: () => findActiveJob(db, corrupt) ?? null,
+    printerView: () => view,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
 
     add: (job) =>
       db.transaction(() =>
@@ -462,17 +523,56 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         return { started: apply(mustFind(decision.jobId), { type: 'begin_start' }) };
       }),
 
-    uploadFailed: (id) => db.transaction(() => apply(mustFind(id), { type: 'upload_failed' })),
-
-    startSent: (id, printRef) =>
+    startAborted: (id, reason, details = {}) =>
       db.transaction(() => {
-        const job = apply(mustFind(id), { type: 'start_sent', printRef });
+        const job = mustFind(id);
+        const preflight = details.preflight;
+        const withDetails: JobRecord = {
+          ...job,
+          remoteName: details.remoteName ?? job.remoteName,
+          ...(preflight
+            ? { preflight: preflight.status, preflightResult: storedResult(preflight, now()) }
+            : {}),
+        };
+        return apply(withDetails, { type: 'start_aborted', reason });
+      }),
+
+    startSent: (id, printRef, remoteName = null) =>
+      db.transaction(() => {
+        const before = mustFind(id);
+        const job = apply(
+          { ...before, remoteName: remoteName ?? before.remoteName },
+          { type: 'start_sent', printRef },
+        );
         setPlate(PLATE_AFTER_START_SENT, job.id);
         return job;
       }),
 
     startTimedOut: (id) => db.transaction(() => apply(mustFind(id), { type: 'start_timed_out' })),
   };
+
+  // Every change is told to the listeners once its transaction is over (reading is not a change).
+  const MUTATIONS = [
+    'add',
+    'release',
+    'checkPreflight',
+    'hold',
+    'move',
+    'remove',
+    'requeue',
+    'cancel',
+    'confirmPlate',
+    'setPlateType',
+    'setPreflight',
+    'printerObserved',
+    'beginStart',
+    'startAborted',
+    'startSent',
+    'startTimedOut',
+  ] as const satisfies readonly (keyof QueueService)[];
+  const notified: Record<string, unknown> = { ...service };
+  for (const name of MUTATIONS) notified[name] = changing(service[name] as (...args: unknown[]) => unknown);
+  return notified as QueueService;
 }
 
 type PlateRefusal = keyof ApiMessages['queue']['plateRefusals'];

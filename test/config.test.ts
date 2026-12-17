@@ -41,8 +41,18 @@ describe('loadConfig', () => {
       },
       appOrigins: [],
       camera: { url: 'http://127.0.0.1:1984', stream: 'printer' },
+      queueAutostart: true,
       logLevel: 'info',
     });
+  });
+
+  it('lets the queue start jobs unless QUEUE_AUTOSTART=false', () => {
+    expect(loadConfig({ ...PRINTER, QUEUE_AUTOSTART: 'false' }).queueAutostart).toBe(false);
+    expect(loadConfig({ ...PRINTER, QUEUE_AUTOSTART: 'true' }).queueAutostart).toBe(true);
+    expect(loadConfig({ ...PRINTER, QUEUE_AUTOSTART: '' }).queueAutostart).toBe(true);
+    expect(problemsOf({ ...PRINTER, QUEUE_AUTOSTART: 'no' })).toEqual([
+      'QUEUE_AUTOSTART: must be true or false',
+    ]);
   });
 
   it('needs no printer with MOCK_HARDWARE=true and does not read one', () => {

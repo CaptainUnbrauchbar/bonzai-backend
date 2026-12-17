@@ -46,6 +46,7 @@ export function serializeJob(job: JobRecord, m: ApiMessages): Job {
     on_hold: job.onHold,
     preflight: job.preflight,
     preflight_result: job.preflightResult && serializePreflightResult(job.preflightResult, m),
+    hold_reason: job.holdReason,
     cancel_requested: job.cancelRequested,
     failure_reason: job.failureReason,
     outcome: job.outcome,
