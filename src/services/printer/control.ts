@@ -38,6 +38,7 @@ import {
 } from '../preflight/check.ts';
 import { samePrintMapping, type SpoolRemainingInfo } from '../preflight/mapping.ts';
 import type { PlateState } from '../queue/machine.ts';
+import type { JobRecord } from '../queue/store.ts';
 import {
   buildLightCommand,
   buildPrintControlCommand,
@@ -64,6 +65,43 @@ export type StartPrintInput = Omit<ProjectFileParams, 'bedType' | 'mapping'> & {
   /** The mapping of the release pre-flight the person released (`JobRecord.printMapping`); `null` blocks. */
   releasedMapping: PrintAmsMapping | null;
 };
+
+/**
+ * The start input for a job of the queue: its parsed file data, its plate and MD5, and the mapping it was released
+ * with. `fileName` is the name on the stick (`remoteFileNameForJob` of the FTPS adapter), `taskId` a fresh one
+ * (`newTaskId()`).
+ */
+export function startInputForJob(
+  job: Pick<
+    JobRecord,
+    | 'plate'
+    | 'md5'
+    | 'printerModelId'
+    | 'printerModel'
+    | 'nozzleDiameter'
+    | 'plateType'
+    | 'filaments'
+    | 'printMapping'
+  >,
+  fileName: string,
+  taskId: string,
+): StartPrintInput {
+  return {
+    fileName,
+    plate: job.plate,
+    // A job without an MD5 fails the builder's check (400): nothing is sent.
+    md5: job.md5 ?? '',
+    taskId,
+    file: {
+      printer_model_id: job.printerModelId,
+      printer_model: job.printerModel,
+      nozzle_diameter: job.nozzleDiameter,
+      plate_type: job.plateType,
+      filaments: job.filaments,
+    },
+    releasedMapping: job.printMapping,
+  };
+}
 
 /**
  * Called once, synchronously, after every check passed and right before `project_file` is published. The queue's

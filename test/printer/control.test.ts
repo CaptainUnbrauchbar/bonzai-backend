@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Timers } from '../../src/adapters/printer/connection.ts';
 import { createSimulatedPrinterControl } from '../../src/adapters/printer/control-mock.ts';
+import { remoteFileNameForJob } from '../../src/adapters/printer/ftps.ts';
 import { createMqttPrinterConnection, type MqttPrinterConnection } from '../../src/adapters/printer/mqtt.ts';
 import { createPrinterSimulation, SIMULATION_TIMELINE as T } from '../../src/adapters/printer/simulation.ts';
 import { openDatabase } from '../../src/db/database.ts';
@@ -11,6 +12,7 @@ import {
   createPrinterControlService,
   createReadOnlyPrinterControl,
   REPORT_STALE_MS,
+  startInputForJob,
   type PlateView,
   type StartPrintInput,
 } from '../../src/services/printer/control.ts';
@@ -331,7 +333,18 @@ describe('print start over MQTT (fake printer)', () => {
       log: silentLogger,
     });
 
-    const added = queue.add({ filename: 'bonzai-7-cube.gcode.3mf', filePath: 'files/x.gcode.3mf', plate: 1 });
+    const added = queue.add({
+      filename: 'cube (final).gcode.3mf',
+      filePath: 'files/x.gcode.3mf',
+      plate: 1,
+      metadata: {
+        md5: VALID_MD5,
+        printerModel: 'Fake P2S',
+        nozzleDiameter: 0.4,
+        plateType: 'textured_plate',
+        filaments: sampleStart.file.filaments.map((filament) => ({ ...filament })),
+      },
+    });
     queue.setPreflight(added.id, 'passed', SLOT_0);
     queue.release(added.id);
     queue.confirmPlate();
@@ -340,14 +353,18 @@ describe('print start over MQTT (fake printer)', () => {
     if (!('started' in begun)) throw new Error(`nothing started: ${begun.waiting.reason}`);
     const job = begun.started;
 
-    const pending = control.startPrint(
-      { ...sampleStart, releasedMapping: job.printMapping },
-      () => void queue.startSent(job.id, TASK_ID),
+    // What the runner will do: the name the FTPS adapter gave the file on the stick, the job's own data.
+    const remoteName = remoteFileNameForJob(job.id, job.filename);
+    const pending = control.startPrint(startInputForJob(job, remoteName, TASK_ID), () =>
+      queue.startSent(job.id, TASK_ID),
     );
     expect(queue.job(job.id).status).toBe('STARTING');
     expect(queue.plate().state).toBe('occupied');
 
     await waitFor(() => expect(projectFiles(fake!)).toHaveLength(1));
+    expect(projectFiles(fake!)[0]).toMatchObject({
+      print: { url: `ftp:///${remoteName}`, md5: VALID_MD5, task_id: TASK_ID, ams_mapping: [0] },
+    });
     // The previous print's FINISH says nothing about this job; its own task_id does.
     fake.report(readyReport({ gcode_state: 'FINISH', task_id: '123456789' }));
     await settle();
