@@ -60,6 +60,8 @@ describe('the printer snapshot', () => {
     expect(broken((s) => Object.assign(s.ams[0]?.trays[0] ?? {}, { color_hex: '#FFAA0080' }))).toBe(true);
     expect(broken((s) => Object.assign(s.ams[0]?.trays[0] ?? {}, { remain_percent: -1 }))).toBe(false);
     expect(broken((s) => Object.assign(s.plate, { state: 'empty' }))).toBe(false);
+    expect(broken((s) => Object.assign(s.plate, { type: 'textured_plate' }))).toBe(true);
+    expect(broken((s) => Object.assign(s.plate, { type: 'unknown_plate' }))).toBe(false);
   });
 });
 
@@ -96,7 +98,7 @@ describe('GET /api/printer', () => {
       'x-roles': ['admin', 'panel'],
       tags: ['Printer'],
     });
-    // A schema that may be null (the job, the external spool) is written out where it is used.
+    // A schema that may be null (the job, the external spool, the plate type) is written out where it is used.
     for (const name of [
       'PrinterSnapshot',
       'PrinterConnection',
@@ -107,5 +109,17 @@ describe('GET /api/printer', () => {
     ]) {
       expect(doc.components.schemas, name).toHaveProperty(name);
     }
+    const plateSchema = doc.components.schemas.Plate as {
+      properties: { type: { enum?: unknown[] } };
+    };
+    expect(plateSchema.properties.type.enum).toEqual([
+      'cool_plate',
+      'eng_plate',
+      'hot_plate',
+      'textured_plate',
+      'textured_cool_plate',
+      'supertack_plate',
+      null,
+    ]);
   });
 });

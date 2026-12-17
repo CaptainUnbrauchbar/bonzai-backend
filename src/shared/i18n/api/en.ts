@@ -39,6 +39,15 @@ export const en = {
       printer_printing: 'The printer is printing. The plate cannot be confirmed now.',
     },
   },
+  threemf: {
+    invalidArchive: 'This file is not a valid .gcode.3mf archive.',
+    notSliced: 'This file contains no sliced plates. Export it from the slicer as a .gcode.3mf.',
+    missingSliceInfo: 'This file is missing slice metadata (Metadata/slice_info.config).',
+    corruptMetadata: (entry: string) => `The metadata entry ${entry} in this file is unreadable or broken.`,
+    entryTooLarge: (entry: string) => `The entry ${entry} in this file is larger than allowed.`,
+    tooManyEntries: 'This archive contains more entries than allowed.',
+    invalidThumbnail: (plate: number) => `The thumbnail for plate ${plate} is not a valid PNG image.`,
+  },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {},
 };

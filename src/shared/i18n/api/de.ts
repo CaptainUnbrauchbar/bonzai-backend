@@ -42,5 +42,15 @@ export const de = {
       printer_printing: 'Der Drucker druckt gerade. Die Platte kann jetzt nicht bestätigt werden.',
     },
   },
+  threemf: {
+    invalidArchive: 'Diese Datei ist kein gültiges .gcode.3mf-Archiv.',
+    notSliced: 'Diese Datei enthält keine geslicten Druckplatten. Exportiere sie im Slicer als .gcode.3mf.',
+    missingSliceInfo: 'In dieser Datei fehlen die Slice-Metadaten (Metadata/slice_info.config).',
+    corruptMetadata: (entry: string) =>
+      `Der Metadaten-Eintrag ${entry} in dieser Datei ist unlesbar oder beschädigt.`,
+    entryTooLarge: (entry: string) => `Der Eintrag ${entry} in dieser Datei ist größer als erlaubt.`,
+    tooManyEntries: 'Dieses Archiv enthält mehr Einträge als erlaubt.',
+    invalidThumbnail: (plate: number) => `Das Vorschaubild für Platte ${plate} ist kein gültiges PNG-Bild.`,
+  },
   validation: {},
 } satisfies ApiMessages;

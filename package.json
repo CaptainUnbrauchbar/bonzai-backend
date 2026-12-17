@@ -22,14 +22,17 @@
   "dependencies": {
     "@hono/node-server": "^2.1.11",
     "@hono/zod-openapi": "^1.6.4",
+    "fast-xml-parser": "^5.12.1",
     "hono": "^5.0.2",
     "mqtt": "^5.18.0",
     "ws": "^8.23.3",
+    "yauzl": "^3.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
+    "@types/yauzl": "^3.4.0",
     "aedes": "^2.1.0",
     "prettier": "^3.10.2",
     "selfsigned": "^5.5.0",
