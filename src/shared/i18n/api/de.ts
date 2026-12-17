@@ -10,8 +10,9 @@ export const de = {
     unsupportedContentType: 'Die Anfrage braucht den Header Content-Type: application/json.',
     requestFailed: 'Die Anfrage ist fehlgeschlagen.',
     internal: 'In der Bridge ist etwas schiefgegangen. Details stehen in ihrem Log.',
-    tokenRequired: 'Diese Anfrage braucht ein Token: Authorization: Bearer <Token>.',
+    tokenRequired: 'Diese Anfrage braucht ein Token: Authorization: Bearer <Token> oder X-API-Key: <Token>.',
     invalidToken: 'Das Token ist nicht gültig.',
+    conflictingTokens: 'Authorization und X-API-Key tragen verschiedene Tokens. Schick ein Token.',
     tokenNotAllowed: 'Mit dieser Art von Token geht das nicht.',
     originNotAllowed: 'Anfragen von dieser Webseite werden nicht angenommen.',
     invalidTicket:

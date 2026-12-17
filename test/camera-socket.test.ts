@@ -16,7 +16,7 @@ import { CameraStatusSchema } from '../src/shared/camera.ts';
 import { LiveTicketSchema } from '../src/shared/live.ts';
 import type { Role } from '../src/shared/roles.ts';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
-import { APP_ORIGIN, as, capturingLogger, testApp, testPrinter } from './helpers.ts';
+import { APP_ORIGIN, as, capturingLogger, TEST_TOKENS, testApp, testPrinter } from './helpers.ts';
 
 const SDP = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\n';
 const MIME = 'video/mp4; codecs="avc1.640029"';
@@ -153,9 +153,9 @@ const closeOf = (socket: WebSocket) =>
 const send = (viewer: Viewer, message: unknown) => viewer.socket.send(JSON.stringify(message));
 
 describe('whether there is a camera', () => {
-  it('is answered to the admin and the panel', async () => {
+  it('is answered to the admin, the panel and the slicer', async () => {
     const { camera } = await start();
-    for (const role of ['admin', 'panel'] as const) {
+    for (const role of ['admin', 'panel', 'slicer'] as const) {
       const on = await testApp({}, silentLogger, testPrinter(), { camera }).request('/api/camera', {
         headers: as(role),
       });
@@ -164,23 +164,21 @@ describe('whether there is a camera', () => {
     const off = await testApp().request('/api/camera', { headers: as() });
     expect(await off.json()).toEqual({ available: false });
   });
-
-  it('is refused to the slicer', async () => {
-    expect((await testApp().request('/api/camera', { headers: as('slicer') })).status).toBe(403);
-  });
 });
 
 describe('the ticket for the camera WebSocket', () => {
-  it('is issued to the admin and the panel, and refused to the slicer', async () => {
+  it('is issued to the admin, the panel and the slicer (with X-API-Key, as OrcaSlicer sends it)', async () => {
     const { base } = await start();
 
     await fetchTicket(base, 'admin');
     await fetchTicket(base, 'panel');
+    await fetchTicket(base, 'slicer');
     const res = await fetch(`http://${base}/api/camera/live/ticket`, {
       method: 'POST',
-      headers: as('slicer'),
+      headers: { 'X-API-Key': TEST_TOKENS.slicer, Origin: APP_ORIGIN },
     });
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+    expect((await fetch(`http://${base}/api/camera/live/ticket`, { method: 'POST' })).status).toBe(401);
   });
 
   it('is not issued without a camera (503)', async () => {
@@ -324,20 +322,24 @@ describe('the camera WebSocket', () => {
     viewer.socket.close();
   });
 
-  it('refuses without a token or ticket (401), the slicer (403) and a page of another origin (403)', async () => {
+  it('refuses without a token or ticket (401) and a page of another origin (403)', async () => {
     const tickets = createTicketStore();
     const { base } = await start({ tickets });
 
     await expect(connect(base, {})).rejects.toThrow('HTTP 401');
-    await expect(connect(base, { headers: as('slicer') })).rejects.toThrow('HTTP 403');
     const ticket = await fetchTicket(base);
     await expect(connect(base, { ticket, headers: { Origin: 'https://evil.example' } })).rejects.toThrow(
       'HTTP 403',
     );
     expect(tickets.size).toBe(1);
-    // A ticket the slicer could never fetch, issued here by hand: its kind decides.
-    const { ticket: slicer } = tickets.issue('slicer', '/api/camera/live');
-    await expect(connect(base, { ticket: slicer })).rejects.toThrow('HTTP 403');
+  });
+
+  it("opens for the slicer's ticket: the page in OrcaSlicer's Device tab", async () => {
+    const { base } = await start();
+
+    const viewer = await connect(base, { ticket: await fetchTicket(base, 'slicer') });
+
+    viewer.socket.close();
   });
 
   it('refuses a ticket a second time', async () => {

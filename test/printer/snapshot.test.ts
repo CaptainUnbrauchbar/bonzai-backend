@@ -78,11 +78,11 @@ describe('GET /api/printer', () => {
     });
   });
 
-  it('is open to the touch panel and closed to the slicer', async () => {
+  it("is open to the touch panel and to the slicer (the page in OrcaSlicer's Device tab)", async () => {
     const app = testApp();
 
     expect((await app.request('/api/printer', { headers: as('panel') })).status).toBe(200);
-    expect((await app.request('/api/printer', { headers: as('slicer') })).status).toBe(403);
+    expect((await app.request('/api/printer', { headers: as('slicer') })).status).toBe(200);
   });
 
   it('is described in the OpenAPI document with its schema', async () => {
@@ -93,7 +93,7 @@ describe('GET /api/printer', () => {
     };
 
     expect(doc.paths['/api/printer']?.get).toMatchObject({
-      'x-roles': ['admin', 'panel'],
+      'x-roles': ['admin', 'panel', 'slicer'],
       tags: ['Printer'],
     });
     // A schema that may be null (the job, the external spool) is written out where it is used.
