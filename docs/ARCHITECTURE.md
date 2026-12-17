@@ -27,11 +27,16 @@ when they need it. Read the section of the area you change; keep it current in t
   other kinds with 403 and writes `x-roles` into the OpenAPI document. `test/access.test.ts` walks the document:
   a route without `x-roles`, or one that lets a kind in that it does not name, fails the test; so does a route
   that is missing from the document. Give a new route the fewest kinds it needs – the panel never gets file
-  upload, G-code or settings.
+  upload, G-code or settings. A WebSocket handshake from a browser cannot carry `Authorization`; it carries a
+  ticket instead (`?ticket=…`, `src/lib/tickets.ts`, B5): fetched over REST with a token, 256 random bits, valid
+  for 30 s, once, for the path it was issued for, and of the kind of the token that fetched it, so `allow(...)`
+  decides on the WebSocket as on any route. `authenticate` takes a ticket only in a handshake (`Upgrade:
+  websocket`) and only without an `Authorization` header; tickets live in memory, at most 64 waiting.
 - Origins: `src/lib/origin.ts` answers CORS preflights and refuses any request with an `Origin` header that is
   neither in `APP_ORIGINS` nor the bridge's own loopback address (the touch panel). Requests without the header
-  (scripts, the slicer) pass and need a token like all others. A WebSocket is not covered by CORS: its handshake
-  must check `Origin` itself.
+  (scripts, the slicer) pass and need a token like all others. A WebSocket is not covered by CORS, so its handshake
+  has to check `Origin` itself: it does, because the handshake runs through the Hono app like any request – the
+  same guard refuses another origin with 403 before the ticket is looked at.
 - Database: SQLite through the built-in `node:sqlite`. `src/db/database.ts` is the only file that knows the driver;
   everything else uses its `Database` interface (`run`, `get`, `all`, `exec`, `transaction`). SQL stands in the
   services, always with bound parameters. The schema is numbered SQL files in `migrations/` (rules in its README):
@@ -44,7 +49,8 @@ when they need it. Read the section of the area you change; keep it current in t
   replaced as a second line of defence. `src/lib/requestLog.ts` writes one line per request.
 - Start and stop: `src/index.ts` builds configuration, logger, database and server, in that order, and
   `createShutdown` (`src/lib/shutdown.ts`) stops them in reverse on SIGINT and SIGTERM, with a time limit. A new
-  long-lived resource gets a step there (the printer connection has one, after the HTTP server). An uncaught fault is logged and
+  long-lived resource gets a step there (the live connections have one before the HTTP server, which an open
+  WebSocket would keep from closing; the printer connection one after it). An uncaught fault is logged and
   ends the process; systemd starts a fresh one.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
   clock or database: the transitions of a job as one table, the rules of the plate, and `decide`, which says
@@ -110,7 +116,27 @@ when they need it. Read the section of the area you change; keep it current in t
   start) into the same state store as the MQTT adapter, so it shows what the bridge shows at the printer: the reports
   at their recorded gaps divided by `MOCK_PRINTER_SPEED` (default 1; one gap at most 30 s), the events stamped with
   the time of playback; at the end it is "disconnected" for 5 s and starts again. The snapshot's `source` is
-  `replay`. Changes over a WebSocket follow with 1.10.
+  `replay`.
+- Live printer API (step 1.10): the snapshot over REST (`GET /api/printer`), its changes over a WebSocket
+  (`GET /api/printer/live`, admin and panel). B4: `upgradeWebSocket` of `@hono/node-server` with `ws` as the
+  WebSocket server (`src/lib/websocket.ts`, `noServer`, no compression, at most 4 KiB per message from a client –
+  the feed expects none – larger closes with 1009). The handshake goes through the Hono app like any request:
+  request log (path only, never the query with the ticket), origin guard, token or ticket, `allow(...)`, and only
+  then the route upgrades; a plain GET gets 426 `upgrade_required`, a full feed 503 `unavailable`. A refused
+  handshake has no body; a browser sees close code 1006. A browser fetches a ticket first:
+  `POST /api/printer/live/ticket` (admin, panel) answers `{ ticket, expires_at, expires_in_seconds }`, and the
+  client opens `wss://…/api/printer/live?ticket=…`, with a new ticket for every connection. Messages
+  (`src/shared/live.ts`, documented in the OpenAPI document under the 101 answer of the route) are JSON texts with a
+  `type`; a reader ignores a type it does not know: `{"type":"snapshot","snapshot":{…}}`, the whole snapshot of
+  `GET /api/printer` with its own `schema_version`, first right after the connection opens and then whenever it
+  changed (`generated_at` alone is no change); `{"type":"heartbeat","sent_at":"…"}` after 30 s without another
+  message. The feed (`src/services/printer/live.ts`, no Hono) reads the snapshot every 250 ms while a client is
+  connected – the same path for MQTT, replay, simulation and the plate of the queue – and sends a client the new
+  one when it differs from its last and that one is at least 1 s old: a first change goes out within 250 ms, a burst
+  is coalesced into one message a second, the last state always arrives. It pings every 30 s and cuts off a client
+  that did not answer the previous ping or has over 1 MiB waiting to be sent; at most 16 connections (close 1013
+  for one that slips past the check of the handshake). At the stop it closes every connection with 1001, waits up
+  to 1 s for the answers and cuts off the rest.
 - One host, one process setup: printer connection, queue, database, API and the local hardware all run on the
   home server.
 - The bridge also serves a small touch-panel page for the display on the server, shown by Chromium in `cage`
