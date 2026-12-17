@@ -1,0 +1,306 @@
+---
+# Accounts and folders ------------------------------------------------------------------------------------------
+
+- name: Install the packages the deployment needs
+  ansible.builtin.apt:
+    # acl: lets Ansible hand temporary files to the build user if pipelining is not possible.
+    name: [acl, git, tar]
+    state: present
+
+- name: Create the service account
+  ansible.builtin.user:
+    name: '{{ bridge_user }}'
+    system: true
+    shell: /usr/sbin/nologin
+    home: '{{ bridge_data_dir }}'
+    create_home: false
+    comment: bonzai bridge
+
+- name: Create the build account
+  ansible.builtin.user:
+    name: '{{ bridge_build_user }}'
+    system: true
+    shell: /usr/sbin/nologin
+    home: '{{ bridge_build_home }}'
+    create_home: true
+    comment: bonzai bridge build
+
+- name: Read the list of groups
+  ansible.builtin.getent:
+    database: group
+
+- name: Let the service account use the card reader
+  ansible.builtin.user:
+    name: '{{ bridge_user }}'
+    groups: '{{ bridge_nfc_group }}'
+    append: true
+    create_home: false
+  when: bridge_nfc_group in getent_group
+  notify: Restart the bridge
+
+- name: Create the data folder
+  ansible.builtin.file:
+    path: '{{ bridge_data_dir }}'
+    state: directory
+    owner: '{{ bridge_user }}'
+    group: '{{ bridge_user }}'
+    mode: '0750'
+
+- name: Create the configuration folder
+  ansible.builtin.file:
+    path: '{{ bridge_config_dir }}'
+    state: directory
+    owner: root
+    group: '{{ bridge_user }}'
+    mode: '0750'
+
+- name: Create the code folders
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - '{{ bridge_install_dir }}'
+    - '{{ bridge_install_dir }}/releases'
+
+# The release (decision B11) ----------------------------------------------------------------------------------
+# The checkout belongs to the login that runs the playbook; safe.directory on the command line lets root read it.
+
+- name: Find the commit of the requested version
+  ansible.builtin.command:
+    argv:
+      - git
+      - -c
+      - 'safe.directory={{ bridge_source_dir | realpath }}'
+      - -C
+      - '{{ bridge_source_dir | realpath }}'
+      - rev-parse
+      - --verify
+      - '{{ bridge_version }}^{commit}'
+  register: bridge_commit
+  changed_when: false
+  check_mode: false
+
+- name: Note the release folder
+  ansible.builtin.set_fact:
+    bridge_release_dir: '{{ bridge_install_dir }}/releases/{{ bridge_commit.stdout | trim }}'
+
+- name: Look for a finished build of this commit
+  ansible.builtin.stat:
+    path: '{{ bridge_release_dir }}/.release-complete'
+  register: bridge_release_marker
+
+- name: Say which release check mode would build
+  ansible.builtin.debug:
+    msg: 'A real run builds the release {{ bridge_commit.stdout | trim }} ({{ bridge_version }}).'
+  when: ansible_check_mode and not bridge_release_marker.stat.exists
+
+- name: Build the release
+  when: not bridge_release_marker.stat.exists and not ansible_check_mode
+  block:
+    - name: Remove a half-built release of this commit
+      ansible.builtin.file:
+        path: '{{ bridge_release_dir }}'
+        state: absent
+
+    - name: Create the release folder for the build
+      ansible.builtin.file:
+        path: '{{ bridge_release_dir }}'
+        state: directory
+        owner: '{{ bridge_build_user }}'
+        group: '{{ bridge_build_user }}'
+        mode: '0755'
+
+    - name: Create a temporary folder for the archive
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .bridge
+      register: bridge_tmp
+
+    - name: Export the commit from the checkout
+      ansible.builtin.command:
+        argv:
+          - git
+          - -c
+          - 'safe.directory={{ bridge_source_dir | realpath }}'
+          - -C
+          - '{{ bridge_source_dir | realpath }}'
+          - archive
+          - --format=tar
+          - '--output={{ bridge_tmp.path }}/source.tar'
+          - '{{ bridge_commit.stdout | trim }}'
+        creates: '{{ bridge_tmp.path }}/source.tar'
+
+    - name: Unpack the commit into the release folder
+      ansible.builtin.unarchive:
+        src: '{{ bridge_tmp.path }}/source.tar'
+        dest: '{{ bridge_release_dir }}'
+        remote_src: true
+        owner: '{{ bridge_build_user }}'
+        group: '{{ bridge_build_user }}'
+
+    # TypeScript is a development dependency, so the build needs the full install; prune removes it afterwards.
+    - name: Install the dependencies, build and drop the development dependencies
+      ansible.builtin.command:
+        cmd: '{{ item }}'
+        chdir: '{{ bridge_release_dir }}'
+      loop:
+        - npm ci --no-audit --no-fund
+        - npm run build
+        - npm prune --omit=dev --no-audit --no-fund
+      become: true
+      become_user: '{{ bridge_build_user }}'
+      environment:
+        HOME: '{{ bridge_build_home }}'
+        NODE_ENV: development
+        npm_config_update_notifier: 'false'
+      changed_when: true
+
+    - name: Hand the release to root
+      ansible.builtin.file:
+        path: '{{ bridge_release_dir }}'
+        state: directory
+        owner: root
+        group: root
+        recurse: true
+
+    - name: Mark the release as complete
+      ansible.builtin.copy:
+        dest: '{{ bridge_release_dir }}/.release-complete'
+        content: "{{ bridge_version }} {{ bridge_commit.stdout | trim }}\n"
+        owner: root
+        group: root
+        mode: '0644'
+
+  always:
+    - name: Remove the temporary folder
+      ansible.builtin.file:
+        path: '{{ bridge_tmp.path }}'
+        state: absent
+      when: bridge_tmp.path is defined
+
+# The environment file -----------------------------------------------------------------------------------------
+# Created once from the release's .env.example with three random tokens, like `npm run env:init`; never
+# overwritten. The printer's values are entered by hand on the server (README.md). Nothing of it is logged.
+
+- name: Look for the environment file
+  ansible.builtin.stat:
+    path: '{{ bridge_env_file }}'
+  register: bridge_env_stat
+
+- name: Create the environment file
+  when: not bridge_env_stat.stat.exists and not ansible_check_mode
+  block:
+    - name: Read .env.example of the release
+      ansible.builtin.slurp:
+        src: '{{ bridge_release_dir }}/.env.example'
+      register: bridge_env_example
+
+    # 43 letters and digits: about 256 bits each. A lookup on /dev/null stores nothing.
+    - name: Draw three random tokens
+      ansible.builtin.set_fact:
+        bridge_new_tokens:
+          ADMIN_TOKEN: "{{ lookup('ansible.builtin.password', '/dev/null', length=43, chars=['ascii_letters', 'digits']) }}"
+          PANEL_TOKEN: "{{ lookup('ansible.builtin.password', '/dev/null', length=43, chars=['ascii_letters', 'digits']) }}"
+          SLICER_TOKEN: "{{ lookup('ansible.builtin.password', '/dev/null', length=43, chars=['ascii_letters', 'digits']) }}"
+      no_log: true
+
+    - name: Write the environment file with the tokens
+      ansible.builtin.copy:
+        dest: '{{ bridge_env_file }}'
+        content: >-
+          {{ bridge_env_example.content | b64decode
+             | regex_replace('(?m)^ADMIN_TOKEN=$', 'ADMIN_TOKEN=' ~ bridge_new_tokens.ADMIN_TOKEN)
+             | regex_replace('(?m)^PANEL_TOKEN=$', 'PANEL_TOKEN=' ~ bridge_new_tokens.PANEL_TOKEN)
+             | regex_replace('(?m)^SLICER_TOKEN=$', 'SLICER_TOKEN=' ~ bridge_new_tokens.SLICER_TOKEN) }}
+        owner: root
+        group: '{{ bridge_user }}'
+        mode: '0640'
+        force: false
+      no_log: true
+      diff: false
+
+# The role's own values: Tailscale Serve, the backup and the unit's ReadWritePaths depend on them.
+- name: Keep the listen address, port and data folder in the environment file
+  ansible.builtin.lineinfile:
+    path: '{{ bridge_env_file }}'
+    regexp: '^{{ item.key }}='
+    line: '{{ item.key }}={{ item.value }}'
+  loop:
+    - { key: HOST, value: '{{ bridge_host }}' }
+    - { key: PORT, value: '{{ bridge_port }}' }
+    - { key: DATA_DIR, value: '{{ bridge_data_dir }}' }
+  loop_control:
+    label: '{{ item.key }}'
+  diff: false
+  when: bridge_env_stat.stat.exists or not ansible_check_mode
+  notify: Restart the bridge
+
+- name: Keep the environment file readable for root and the service only
+  ansible.builtin.file:
+    path: '{{ bridge_env_file }}'
+    owner: root
+    group: '{{ bridge_user }}'
+    mode: '0640'
+  when: bridge_env_stat.stat.exists or not ansible_check_mode
+
+# Service ------------------------------------------------------------------------------------------------------
+
+- name: Point current at the release
+  ansible.builtin.file:
+    src: '{{ bridge_release_dir }}'
+    dest: '{{ bridge_install_dir }}/current'
+    state: link
+    force: true
+  notify: Restart the bridge
+
+- name: Install the systemd unit
+  ansible.builtin.template:
+    src: bridge.service.j2
+    dest: '/etc/systemd/system/{{ bridge_service }}.service'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the bridge
+
+- name: Enable and start the bridge
+  ansible.builtin.systemd_service:
+    name: '{{ bridge_service }}'
+    enabled: true
+    state: started
+    daemon_reload: true
+  # In check mode on a fresh system the unit file was not really written.
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Apply a pending restart now
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for the bridge to listen
+  ansible.builtin.wait_for:
+    host: '{{ bridge_host }}'
+    port: '{{ bridge_port }}'
+    timeout: '{{ bridge_start_timeout }}'
+    msg: >-
+      The bridge does not listen on {{ bridge_host }}:{{ bridge_port }}. Look at `journalctl -u {{ bridge_service }}`:
+      a value in {{ bridge_env_file }} may be missing or wrong.
+  when: not ansible_check_mode
+
+# Old releases -------------------------------------------------------------------------------------------------
+
+- name: Find the releases
+  ansible.builtin.find:
+    paths: '{{ bridge_install_dir }}/releases'
+    file_type: directory
+  register: bridge_releases
+
+- name: Remove releases beyond bridge_keep_releases
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: absent
+  loop: >-
+    {{ (bridge_releases.files | rejectattr('path', 'equalto', bridge_release_dir)
+        | sort(attribute='mtime', reverse=true))[bridge_keep_releases | int:] }}
+  loop_control:
+    label: '{{ item.path | basename }}'

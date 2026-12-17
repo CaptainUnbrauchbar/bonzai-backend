@@ -1,0 +1,32 @@
+---
+# The version of the bridge to install: a tag, branch or commit of the checkout this playbook runs from
+# (decision B11). HEAD is the commit the checkout stands on, so the playbook and the bridge come from the same
+# commit. Bring a new version over as a git bundle (README.md, "Update the bridge"), then run the playbook,
+# optionally with -e bridge_version=<tag>.
+bridge_version: HEAD
+
+# The git checkout to export the version from: the repository this playbook is part of.
+bridge_source_dir: '{{ playbook_dir }}/../..'
+
+# Code: one folder per commit under releases/, the running one linked as current. Owned by root after the build.
+bridge_install_dir: /opt/bonzai-bridge
+
+# How many releases to keep besides the current one, for a quick way back.
+bridge_keep_releases: 3
+
+# Unprivileged account that runs `npm ci` and the build, so that the install scripts of dependencies run neither
+# as root nor as the service account that can read the tokens and the database. Its home holds the npm cache.
+bridge_build_user: bonzai-build
+bridge_build_home: /var/cache/bonzai-build
+
+# Folder of the environment file (bridge_env_file in group_vars/all.yml).
+bridge_config_dir: /etc/bonzai-bridge
+
+# Upper limit of the service's memory; systemd stops it beyond (and starts it again).
+bridge_memory_max: 512M
+
+# Seconds the play waits for the bridge's port after a (re)start.
+bridge_start_timeout: 30
+
+# Group of the card reader (role nfc). If it exists, the service account is added to it.
+bridge_nfc_group: pcsc-access

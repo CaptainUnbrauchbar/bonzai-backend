@@ -21,3 +21,6 @@ data/
 # Operating system
 .DS_Store
 Thumbs.db
+
+# git bundles that carry the repository to the server
+*.bundle

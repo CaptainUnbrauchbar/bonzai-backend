@@ -10,3 +10,5 @@
       tags: [nfc]
     - role: node
       tags: [node]
+    - role: bridge
+      tags: [bridge]
