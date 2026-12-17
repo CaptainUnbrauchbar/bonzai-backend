@@ -4,45 +4,90 @@ Sets up the home server at the printer: a Debian 13 "trixie" amd64 machine witho
 **on the server itself** against localhost (`ansible_connection=local`); the Windows development machine cannot be
 an Ansible control node. Services are plain systemd services, no containers.
 
-Roles today: `base` and `nfc`. More (Node.js, the bridge, go2rtc, Tailscale, kiosk, backup) will be added as
-further folders under `roles/` and entries in `site.yml`.
+Roles, in the order of `site.yml`: `base`, `nfc`, `node`, `bridge`, `tailscale_serve`, `backup`, `go2rtc`. Still to
+come as further roles: Bluetooth, the kiosk.
+
+## Get the checkout onto the server
+
+The repository is private and the server has no GitHub credentials, and gets none. The checkout comes over as a
+**git bundle** from the development machine; the `bridge` role then installs the bridge from that checkout
+(decision B11 in `docs/DEVELOPMENT_PLAN.md`), and npm fetches the dependencies from the public registry.
+
+On the development machine, in the main repository:
+
+```sh
+git -C bonzai-backend fetch origin
+git -C bonzai-backend bundle create bb.bundle origin/main
+scp bonzai-backend/bb.bundle <user>@<server>:/tmp/
+```
+
+On the server, the first time (later only the last two commands):
+
+```sh
+git init -b main ~/bonzai-backend
+git -C ~/bonzai-backend fetch --update-head-ok /tmp/bb.bundle refs/remotes/origin/main:refs/heads/main
+git -C ~/bonzai-backend reset --hard main
+```
+
+`git` and `ansible-core` are installed by the answer file of the Debian installer (main repository, `server/`);
+otherwise `sudo apt install git ansible-core`. The roles use built-in modules only.
 
 ## Run it
 
-On a fresh Debian 13:
-
 ```sh
-sudo apt install git ansible-core
-git clone <url of this repository>
-cd <repository>/deploy/ansible
+cd ~/bonzai-backend/deploy/ansible
+ansible-playbook site.yml --check --diff   # look first, change nothing
+ansible-playbook site.yml                  # all roles
+ansible-playbook site.yml --tags bridge    # one role by its tag
 ```
 
-`ansible-core` is enough: the roles use built-in modules only. The answer file for the Debian installer in the main
-repository installs both packages already.
+The play uses `become: true`; add `-K` (`--ask-become-pass`) if sudo asks for a password. A second run must report
+`changed=0` (exception: the apt cache refresh counts as a change when the cache is older than an hour).
 
-Look first, change nothing:
-
-```sh
-ansible-playbook site.yml --check --diff
-```
-
-On a fresh system, check mode cannot see what an earlier task would install: the task that starts
-`pcscd.socket` then shows an error marked `...ignoring`. That is expected; the real run installs the package first.
-
-Full run, then a single role by its tag:
-
-```sh
-ansible-playbook site.yml
-ansible-playbook site.yml --tags base
-ansible-playbook site.yml --tags nfc
-```
-
-The play uses `become: true`; run it as a user with sudo rights and add `--ask-become-pass` if sudo asks for a
-password. A second run must report `changed=0` (exception: the apt cache refresh counts as a change when the cache
-is older than `*_apt_cache_valid_time`, one hour by default).
+Check mode cannot see what an earlier task would install. On a fresh system it shows errors marked `...ignoring`
+for units that do not exist yet (`pcscd.socket`, `bonzai-bridge`, the backup timer, `go2rtc`) and for the go2rtc
+download into a folder not yet created; the real run creates them first. Check mode does not build the bridge: it
+says which commit a real run would build.
 
 Variables are documented in `roles/<role>/defaults/main.yml`; shared ones in `group_vars/all.yml`. Override with
-`-e name=value`, for example `-e '{"nfc_access_users": ["mylogin"]}'`.
+`-e name=value`. No secret is a variable: the tokens and the printer's values live only in the bridge's env file on
+the server (below), so neither the repository nor the inventory holds one, and `ansible-vault` is not needed.
+
+### First run on the server of 2026-12-16
+
+That server has `base` and `nfc` applied, Node 24 installed by hand in `/opt/node`, and Tailscale logged in. Run the
+roles in this order, each checked before the next:
+
+1. `ansible-playbook site.yml --tags node`: Node.js from NodeSource replaces `/opt/node` (see the role below).
+   `node --version` prints `v24.…` and `command -v node` prints `/usr/bin/node`.
+2. `ansible-playbook site.yml --tags bridge`: the bridge runs with `MOCK_HARDWARE=true` and fresh tokens. Enter
+   the printer's values (next section), then `sudo systemctl restart bonzai-bridge`.
+3. `ansible-playbook site.yml --tags tailscale_serve`: the bridge in the tailnet over HTTPS.
+4. `ansible-playbook site.yml --tags backup,go2rtc`: the nightly backup and the camera, which takes the printer's
+   values from the env file.
+5. `ansible-playbook site.yml`: everything once more; expect `changed=0`.
+
+## The bridge's env file
+
+`/etc/bonzai-bridge/bridge.env` (owner root, group `bonzai`, mode 0640). The `bridge` role creates it once from the
+release's `.env.example` with three random tokens (43 letters and digits each) and never overwrites it. It keeps
+three lines in it: `HOST`, `PORT` and `DATA_DIR` (from `group_vars/all.yml`), because Tailscale Serve, the backup
+and the unit's write permissions depend on them. systemd reads the file (`EnvironmentFile=`): one `KEY=value` per
+line, no `export`, no spaces around `=`; `#` starts a comment.
+
+The owner enters, on the server:
+
+```sh
+sudo nano /etc/bonzai-bridge/bridge.env
+```
+
+- `MOCK_HARDWARE=false`, and `PRINTER_HOST` (the printer's fixed IP address), `PRINTER_SERIAL`,
+  `PRINTER_ACCESS_CODE` – from the printer's screen (main repository, `docs/SETUP.md`, section 2);
+- `APP_ORIGINS`: the origin of the app, for example `https://<app-domain>`.
+
+Then `sudo systemctl restart bonzai-bridge`, and `ansible-playbook site.yml --tags go2rtc` so that the camera gets
+the new address and access code. Read a token for the app or the slicer with
+`sudo grep ^ADMIN_TOKEN= /etc/bonzai-bridge/bridge.env`; never paste it into a repository, an issue or a chat.
 
 ## What the roles change
 
@@ -53,7 +98,7 @@ Variables are documented in `roles/<role>/defaults/main.yml`; shared ones in `gr
 - `/etc/apt/apt.conf.d/20auto-upgrades`: daily package list update and unattended upgrades.
 - `/etc/apt/apt.conf.d/52unattended-upgrades-local`: automatic reboot off (`base_unattended_reboot`).
 - `/etc/systemd/journald.conf.d/50-bridge-limit.conf`: journal limited to `base_journal_max_use` (200M); restarts
-  `systemd-journald`.
+  `systemd-journald`. This is the log rotation of the bridge, go2rtc and the backup, which all log to the journal.
 - Service `systemd-timesyncd`: enabled and started.
 
 Not done on purpose: SSH hardening, users, firewall, locale, timezone. The installer and the owner set those.
@@ -66,10 +111,131 @@ Not done on purpose: SSH hardening, users, firewall, locale, timezone. The insta
 - `/etc/polkit-1/rules.d/49-pcsc-access.rules`: members of that group may use pcscd and cards
   (`org.debian.pcsc-lite.access_pcsc`, `org.debian.pcsc-lite.access_card`), also from a systemd service or SSH.
 - Members of the group: only the logins in `nfc_access_users` (default none). A login that does not exist stops
-  the play with a message. The service account `bridge_user` (`bonzai`) is not added here and need not exist.
+  the play with a message. The service account is added by the `bridge` role.
 
 To undo by hand: remove the files above, `systemctl disable --now pcscd.socket`, `groupdel pcsc-access`, and
 `apt remove` the packages if wanted.
+
+### node
+
+Decision B10: Node.js from NodeSource's package source for one LTS line (`node_major`, 24).
+
+- `/etc/apt/keyrings/nodesource.asc`: NodeSource's signing key, kept in this repository
+  (`roles/node/files/`, fingerprint in `defaults/main.yml`) – never downloaded at run time.
+- `/etc/apt/sources.list.d/nodesource.sources`: `https://deb.nodesource.com/node_24.x`, suite `nodistro`.
+- `/etc/apt/preferences.d/nodesource`: `nodejs` from NodeSource with priority 600, never Debian's Node 20.
+- `/etc/apt/apt.conf.d/52unattended-upgrades-nodesource`: unattended-upgrades also installs new 24.x releases
+  (`node_unattended_upgrades`). A running bridge keeps the old version until its next restart; nothing restarts it
+  automatically, because a restart during a print locks the queue until the plate is confirmed.
+- Package `nodejs` (with npm), checked to be of the configured line.
+- The Node.js installed by hand for the spikes (`node_remove_manual_install`, on by default): links in
+  `/usr/local/bin` (`node`, `npm`, `npx`, `corepack`) are removed only if they point into `/opt/node`, and
+  `/opt/node` only if it holds `bin/node` and `include/node/node.h`, as the nodejs.org archive does. Globally
+  installed npm packages in `/opt/node` go with it. By hand instead: `-e node_remove_manual_install=false`, then
+  `sudo rm /usr/local/bin/{node,npm,npx,corepack}` (only the links into `/opt/node`) and `sudo rm -r /opt/node`.
+
+To undo: remove the four files above, `apt remove nodejs`.
+
+### bridge
+
+Decision B11: the bridge is built on the server from the checkout the playbook runs from.
+
+- Accounts: `bonzai` (the service; no login, home is the data folder) and `bonzai-build` (runs `npm ci` and the
+  build, home `/var/cache/bonzai-build` with the npm cache), both system accounts. `bonzai` joins `pcsc-access` if
+  the group exists.
+- Packages: `acl`, `git`, `tar`.
+- `/var/lib/bonzai-bridge` (`bonzai`, 0750): the data folder with `bridge.sqlite`.
+- `/etc/bonzai-bridge/` (root:`bonzai`, 0750) with `bridge.env` (above).
+- `/opt/bonzai-bridge/releases/<commit>/`: the version `bridge_version` (default `HEAD`, the commit of the checkout;
+  a tag or commit works as well), exported with `git archive`, then `npm ci`, `npm run build` and
+  `npm prune --omit=dev` as `bonzai-build` (TypeScript is a development dependency, so the build needs the full
+  install), then handed to root. A file `.release-complete` marks a finished build; a commit that has one is not
+  built again. `/opt/bonzai-bridge/current` links the running release. The newest `bridge_keep_releases` (3)
+  releases besides the current one stay, older ones are removed.
+- `/etc/systemd/system/bonzai-bridge.service`, enabled and started: `node --enable-source-maps dist/index.js` as
+  `bonzai`, on `127.0.0.1:8787` only. It restarts after any exit (2 s, growing to 60 s, never giving up). Limits
+  and hardening: `MemoryMax=512M`, `NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths` for the data
+  folder only, `PrivateTmp`, `PrivateDevices`, `ProtectHome`, no capabilities, a system call filter
+  (`systemd-analyze security bonzai-bridge`: 1.4, "OK"). `MemoryDenyWriteExecute` is off: V8 needs it off.
+- Logs: JSON lines on stdout into the journal (`journalctl -u bonzai-bridge`), size limit from `base`.
+
+The play waits until the bridge listens; if it does not, a value in the env file is missing or wrong and
+`journalctl -u bonzai-bridge` names it.
+
+**Update:** bring a new bundle over and reset the checkout (above), then `ansible-playbook site.yml --tags bridge`.
+**Back to an earlier version:** `ansible-playbook site.yml --tags bridge -e bridge_version=<commit or tag>`; a
+release that is still there is only linked, not built again. A newer version may have migrated the database, and
+the bridge refuses to start on a database from a newer version: then restore the backup taken before the update.
+
+To undo: `systemctl disable --now bonzai-bridge`, remove the unit, `/opt/bonzai-bridge`, `/etc/bonzai-bridge`, the
+two accounts, and `/var/lib/bonzai-bridge` only if the data may go.
+
+### tailscale_serve
+
+- Checks that Tailscale runs, is logged in and may use HTTPS certificates (MagicDNS and HTTPS in the admin
+  console); it neither installs Tailscale nor logs in, and needs no auth key (main repository, `docs/SETUP.md`,
+  section 8).
+- Runs `tailscale serve --bg --https=443 http://127.0.0.1:8787` unless the root path on port 443 already points
+  there, and prints the address: `https://<server>.<tailnet>.ts.net/`. tailscaled keeps the configuration across
+  restarts. Only devices in the tailnet reach it; nothing is opened to the internet (no Funnel).
+
+Kept small on purpose (decision E3 of the main repository): another reverse proxy with its own certificate can take
+its place without a change to the bridge. To undo: `sudo tailscale serve --https=443 off`.
+
+### backup
+
+- Packages: `sqlite3`, `gzip`.
+- `/var/backups/bonzai-bridge` (`bonzai`, 0750).
+- `/usr/local/libexec/bonzai-bridge-backup`: SQLite's online backup of `bridge.sqlite` (consistent while the bridge
+  writes), `PRAGMA integrity_check` on the copy, gzip, then all but the newest `backup_keep` (14) copies deleted.
+  Named `bridge-<UTC time>.sqlite.gz`.
+- `bonzai-bridge-backup.service` (as `bonzai`, no network, read-only except the data and backup folders) and
+  `bonzai-bridge-backup.timer`: nightly at 03:30 with up to 15 minutes' random delay; a run missed while the server
+  was off follows at the next start.
+
+**Local only.** A copy off the server (another disk, another machine) is not part of this role; the copies are lost
+with the server's disk. Only the database is copied, not the uploaded files that will come later.
+
+Run one now: `sudo systemctl start bonzai-bridge-backup`, then `journalctl -u bonzai-bridge-backup`.
+Restore:
+
+```sh
+sudo systemctl stop bonzai-bridge
+sudo rm -f /var/lib/bonzai-bridge/bridge.sqlite-wal /var/lib/bonzai-bridge/bridge.sqlite-shm
+sudo sh -c 'gunzip -c /var/backups/bonzai-bridge/bridge-<time>.sqlite.gz > /var/lib/bonzai-bridge/bridge.sqlite'
+sudo chown bonzai:bonzai /var/lib/bonzai-bridge/bridge.sqlite
+sudo systemctl start bonzai-bridge
+```
+
+### go2rtc
+
+Step 1.12: go2rtc passes the printer's camera through without transcoding.
+
+- Account `go2rtc` (system, no login).
+- `/usr/local/lib/go2rtc/go2rtc-1.10.0`: the release binary `go2rtc_linux_amd64`, checked against the SHA-256 in
+  `defaults/main.yml` (the digest GitHub lists for the asset). A new version: change `go2rtc_version` and
+  `go2rtc_sha256` together.
+- `/etc/go2rtc/go2rtc.yaml` (root:`go2rtc`, 0640), without secrets: the API and web page on `127.0.0.1:1984` (they
+  have no authentication), the RTSP re-stream on `127.0.0.1:8554`, WebRTC on port 8555 TCP and UDP on all
+  interfaces (home network and tailnet), no public STUN servers, HomeKit's SRTP off. The stream `printer` is
+  `rtspx://bblp:${PRINTER_ACCESS_CODE}@${PRINTER_HOST}:322/streaming/live/1`; while the two values are empty the
+  file has no stream and the play says so.
+- `/etc/go2rtc/credentials/PRINTER_HOST` and `PRINTER_ACCESS_CODE` (root, 0600): copied from the bridge's env file
+  at every run, so the owner enters them in one place. systemd hands them to go2rtc as credentials
+  (`LoadCredential=`), and go2rtc fills in `${…}` from them; it masks both values in its logs and API answers.
+- `/etc/systemd/system/go2rtc.service`, enabled and started, with the bridge's hardening (no write access at all;
+  `systemd-analyze security go2rtc`: 1.4). `MemoryDenyWriteExecute` is off: the release binary is packed with UPX
+  and dies with it at once.
+
+Never publish port 1984, and never put it behind Tailscale Serve. How the app reaches the camera:
+`docs/ARCHITECTURE.md`, "Camera".
+
+Check on the server: `curl -s http://127.0.0.1:1984/api/streams` lists `printer`. To see the picture from the
+development machine without opening the API: `ssh -L 1984:127.0.0.1:1984 <user>@<server>`, then open
+`http://localhost:1984/stream.html?src=printer` there; the video comes over WebRTC on port 8555 of the server.
+The printer needs "LAN Only Liveview"; it allows one camera connection, which go2rtc holds.
+
+To undo: `systemctl disable --now go2rtc`, remove the unit, `/etc/go2rtc`, `/usr/local/lib/go2rtc` and the account.
 
 ## If the reader is not detected
 
@@ -84,12 +250,23 @@ The role neither blacklists kernel modules nor changes libccid; the hardware tes
 
 ## Tested
 
-On the server (Debian 13, kernel 6.12, the reader attached), 2026-12-16: check mode `failed=0` with two expected
-"ignoring" lines, the real run `failed=0`, a second run `changed=0`. With the role `nfc` applied, pcscd found the
-reader with the ACS driver (spike C in `spikes/README.md`).
+On the server (Debian 13, kernel 6.12, the reader attached), 2026-12-16, roles `base` and `nfc`: check mode
+`failed=0` with two expected "ignoring" lines, the real run `failed=0`, a second run `changed=0`. With the role
+`nfc` applied, pcscd found the reader with the ACS driver (spike C in `spikes/README.md`).
 
-Checked on the development machine (2026-12-14): `ansible-playbook --syntax-check`, `yamllint` and `ansible-lint`
-pass, with ansible-core 2.22 – newer than the 2.19 of Debian 13. Checked in the Debian 13 sources: `pcscd` depends
-on `polkitd`; its policy admits active local sessions only, so the rule is needed for a service and for SSH;
-`polkitd` creates `/etc/polkit-1/rules.d`; `libacsccid1` is a driver package in its own right (it provides
-`pcsc-ifd-handler`).
+Roles `node`, `bridge`, `tailscale_serve`, `backup` and `go2rtc`, 2026-12-17, **not on the server yet**: in a
+Debian 13 container with systemd (ansible-core 2.19.11 as in Debian 13), on top of `base` and `nfc` and a mock of
+the hand-installed Node in `/opt/node`. Check mode `failed=0`; the real run `failed=0`; the bridge answered
+`/api/health` with the generated admin token; a backup was written and checked; a second run on the same commit
+`changed=0` apart from `systemd-timesyncd`, which systemd does not start in a container; a new commit was built as
+a new release, and an earlier one was linked again without a build. `tailscale_serve` ran against a stand-in for
+the `tailscale` command (not logged in, first run, second run, a changed target). systemd credentials do not work in
+that container, so go2rtc reading them was tried separately with a transient unit on a Debian 13 with systemd 257:
+it connected to the address from the credential, over TLS. `ansible-playbook --syntax-check` and `ansible-lint`
+(26.11, production profile) pass. Not tried: a real Tailscale, the printer's camera through the role, Secure Boot
+and Wi-Fi of the real server.
+
+Checked on the development machine (2026-12-14), roles `base` and `nfc`: `ansible-playbook --syntax-check`,
+`yamllint` and `ansible-lint` pass. Checked in the Debian 13 sources: `pcscd` depends on `polkitd`; its policy
+admits active local sessions only, so the rule is needed for a service and for SSH; `polkitd` creates
+`/etc/polkit-1/rules.d`; `libacsccid1` is a driver package in its own right (it provides `pcsc-ifd-handler`).
