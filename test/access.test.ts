@@ -368,6 +368,30 @@ describe('the camera, its WebSocket and its ticket', () => {
   });
 });
 
+describe('queue and plate routes', () => {
+  it('never grant the panel file upload or queue management, and never grant the slicer queue access', async () => {
+    const doc = await documentOf(testApp());
+
+    // Admin only: upload and queue management
+    expect(doc.paths['/api/jobs']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/jobs/{id}']?.delete?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/jobs/{id}/release']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/jobs/{id}/hold']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/jobs/{id}/move']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/jobs/{id}/requeue']?.post?.['x-roles']).toEqual(['admin']);
+
+    // Admin and panel: reading queue/jobs/plate, confirming plate, setting plate type, cancelling active job
+    expect(doc.paths['/api/plate']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/plate/confirm']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/plate/type']?.put?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/queue']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/jobs']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/jobs/{id}']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/jobs/{id}/thumbnail']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/jobs/{id}/cancel']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+  });
+});
+
 describe('routes outside the OpenAPI document', () => {
   it('do not exist, apart from the document itself and the device page', async () => {
     const app = testApp();

@@ -8,6 +8,7 @@
 // was – and a change that could break a reader raises `PRINTER_SNAPSHOT_VERSION`.
 import { z } from 'zod';
 import { PLATE_STATES } from '../services/queue/machine.ts';
+import { PlateTypeSchema } from './plate.ts';
 
 /** Raised with every change of the snapshot that an existing reader could misread. Adding a field is no such change. */
 export const PRINTER_SNAPSHOT_VERSION = 1;
@@ -261,6 +262,17 @@ export const PrinterReadingSchema = z.object({
         'The front door is open. Read from a status bit of the P2S (not a documented field), confirmed at the ' +
         `printer by opening and closing the door. ${unknownNote}`,
     }),
+  nozzle_diameter: z
+    .number()
+    .positive()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'Installed nozzle diameter in millimetres as reported by the printer (e.g. `0.4`). Added after ' +
+        `schema_version 1. ${unknownNote}`,
+      example: 0.4,
+    }),
 });
 export type PrinterReading = z.infer<typeof PrinterReadingSchema>;
 
@@ -272,14 +284,11 @@ export const PlateInfoSchema = z
         '`unknown` after a start of the bridge and whenever the bridge lost track. See docs/QUEUE.md',
     }),
     since: timestamp().meta({ description: 'Since when the plate has had this state, ISO 8601 in UTC' }),
-    type: z
-      .string()
-      .nullable()
-      .meta({
-        description:
-          'Which plate lies on the bed, as a person set it; `null` until set. The values are the plate types the ' +
-          'slicer writes into a file and are fixed with the file parser (AP-20); not settable yet.',
-      }),
+    type: PlateTypeSchema.nullable().meta({
+      description:
+        'Which plate lies on the bed, as a person set it; `null` until set. Uses the canonical plate types fixed ' +
+        'with the file parser (AP-20, B16); not settable yet.',
+    }),
   })
   .meta({ id: 'Plate' });
 export type PlateInfo = z.infer<typeof PlateInfoSchema>;

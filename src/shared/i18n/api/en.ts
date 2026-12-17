@@ -6,6 +6,7 @@ export const en = {
     unknownPath: (method: string, path: string) => `There is no ${method} ${path}.`,
     invalidInput: (details: string) => `Invalid input: ${details}`,
     invalidJson: 'The request body is not valid JSON.',
+    bodyTooLarge: 'The request body is too large.',
     unsupportedContentType: 'The request needs the header Content-Type: application/json.',
     requestFailed: 'The request failed.',
     internal: 'Something went wrong in the bridge. Its log has the details.',
@@ -22,7 +23,16 @@ export const en = {
   },
   queue: {
     jobNotFound: (id: number) => `There is no job ${id}.`,
+    thumbnailNotFound: (id: number) => `Job ${id} has no thumbnail.`,
     notCancellable: 'Only a job that is being started or printed can be cancelled.',
+    multipartRequired: 'The request must use Content-Type: multipart/form-data.',
+    fileRequired: 'A .gcode.3mf file is required in the `file` form field.',
+    fileTooLarge: (maxMb: number) => `The uploaded file exceeds the limit of ${maxMb} MiB.`,
+    plateRequired: (available: string) =>
+      `This file contains several plates (${available}). Choose one in the \`plate\` field.`,
+    plateNotInFile: (plate: number, available: string) =>
+      `Plate ${plate} is not in this file (available: ${available}).`,
+    invalidFormField: (field: string) => `The form field \`${field}\` must be a positive whole number.`,
     /** Why something a person wanted to do with a job is refused. */
     refusals: {
       job_not_queued: 'This job is no longer waiting in the queue.',
@@ -38,6 +48,62 @@ export const en = {
       printer_unknown:
         'The bridge does not see the state of the printer, so the plate cannot be confirmed now.',
       printer_printing: 'The printer is printing. The plate cannot be confirmed now.',
+    },
+  },
+  threemf: {
+    invalidArchive: 'This file is not a valid .gcode.3mf archive.',
+    notSliced: 'This file contains no sliced plates. Export it from the slicer as a .gcode.3mf.',
+    missingSliceInfo: 'This file is missing slice metadata (Metadata/slice_info.config).',
+    corruptMetadata: (entry: string) => `The metadata entry ${entry} in this file is unreadable or broken.`,
+    entryTooLarge: (entry: string) => `The entry ${entry} in this file is larger than allowed.`,
+    tooManyEntries: 'This archive contains more entries than allowed.',
+    invalidThumbnail: (plate: number) => `The thumbnail for plate ${plate} is not a valid PNG image.`,
+  },
+  preflight: {
+    blockers: {
+      printer_unreachable: 'The bridge has no connection to the printer.',
+      printer_busy: 'The printer is busy with another print.',
+      printer_state_unknown: 'The bridge does not recognise the current state of the printer.',
+      plate_not_confirmed: 'Confirm that the build plate is clear before starting.',
+      plate_occupied: 'The build plate is occupied. Remove the print and confirm the plate is clear.',
+      usb_stick_missing: 'No USB stick is inserted in the printer.',
+      usb_stick_unknown: 'The bridge cannot verify whether a USB stick is inserted in the printer.',
+      printer_model_unknown_in_file: 'The file does not state which printer model it was sliced for.',
+      printer_model_unknown_on_printer: 'The bridge does not know the printer model yet.',
+      printer_model_mismatch: (expected: string, actual: string) =>
+        `This file was sliced for ${expected}, but the printer is ${actual}.`,
+      nozzle_unknown_in_file: 'The file does not state a nozzle diameter.',
+      nozzle_unknown_on_printer: 'The bridge does not know the nozzle diameter installed on the printer.',
+      nozzle_mismatch: (expected: string, actual: string) =>
+        `This file requires a ${expected} mm nozzle, but the printer has ${actual} mm.`,
+      bed_plate_type_unset: 'No build plate type is set on the printer yet. Set which plate is on the bed.',
+      file_plate_type_unknown: 'The file does not state which build plate type it was sliced for.',
+      plate_type_mismatch: (expected: string, actual: string) =>
+        `This file requires plate ${expected}, but ${actual} is set on the bed.`,
+      no_filaments_in_file: 'The file declares no used filaments for this plate.',
+      filament_no_matching_material: (filamentId: string, material: string) =>
+        `Filament ${filamentId} needs ${material}, but no loaded slot holds ${material}.`,
+      filament_ambiguous: (filamentId: string, material: string) =>
+        `Filament ${filamentId} (${material}) matches more than one slot. Choose a slot by hand.`,
+      filament_material_mismatch: (filamentId: string, expected: string, actual: string) =>
+        `Filament ${filamentId} needs ${expected}, but the chosen slot holds ${actual}.`,
+      filament_target_empty: (filamentId: string) =>
+        `The chosen slot for filament ${filamentId} has no spool loaded.`,
+      external_spool_multi_filament: 'The external spool can only be used for single-filament prints.',
+    },
+    warnings: {
+      color_mismatch: (filamentId: string, expected: string, actual: string) =>
+        `Filament ${filamentId} asks for ${expected}, but the chosen slot has ${actual}.`,
+      color_unknown: (filamentId: string, expected: string) =>
+        `Filament ${filamentId} asks for ${expected}, but the colour of the chosen slot is unknown.`,
+      low_filament: (required: string, remaining: string) =>
+        `This print needs about ${required} g, but only ${remaining} g remain on the spool.`,
+      external_spool_unverified:
+        'The external spool holder has no sensor. Make sure the spool is loaded before starting.',
+      external_spool_loaded:
+        'A spool is loaded from the external holder, but this print uses the AMS. Unload it before starting.',
+      override_filament_not_used: (filamentId: string) =>
+        `Filament ${filamentId} is not used on this plate. The slot chosen for it is ignored.`,
     },
   },
   /** Texts for the schemas' own zod messages, by key. */

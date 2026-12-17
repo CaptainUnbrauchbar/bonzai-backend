@@ -2,34 +2,67 @@
 // No rules here – they are in machine.ts, and service.ts applies them.
 
 import type { Database, SqlValue } from '../../db/database.ts';
+import type { PlateType } from '../../shared/plate.ts';
+import type { ParsedFilament, ParsedObject } from '../../shared/threemf.ts';
 import type { FailureReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
 
 export const PRINT_OUTCOMES = ['good', 'bad'] as const;
 /** What a person said about a print when confirming the plate. */
 export type PrintOutcome = (typeof PRINT_OUTCOMES)[number];
 
-export type JobRecord = QueueJob & {
-  id: number;
-  requestId: number | null;
-  filename: string;
-  /** Where the uploaded file lies, relative to the data folder. Never leaves the bridge. */
-  filePath: string;
-  plate: number;
-  /** Place among the queued jobs, from 1; `null` for a job that is not queued. */
-  queuePosition: number | null;
-  outcome: PrintOutcome | null;
-  requeuedFrom: number | null;
-  createdAt: string;
-  updatedAt: string;
-  startedAt: string | null;
-  finishedAt: string | null;
+/** Parsed `.gcode.3mf` metadata stored with a job (AP-20). */
+export type JobMetadata = {
+  /** Where the extracted thumbnail PNG lies, relative to the data folder. Never leaves the bridge. */
+  thumbnailPath: string | null;
+  estimatedTimeSeconds: number | null;
+  weightGrams: number | null;
+  plateType: string | null;
+  nozzleDiameter: number | null;
+  printerModelId: string | null;
+  printerModel: string | null;
+  md5: string | null;
+  filaments: ParsedFilament[];
+  objects: ParsedObject[];
 };
+
+export const EMPTY_JOB_METADATA: JobMetadata = {
+  thumbnailPath: null,
+  estimatedTimeSeconds: null,
+  weightGrams: null,
+  plateType: null,
+  nozzleDiameter: null,
+  printerModelId: null,
+  printerModel: null,
+  md5: null,
+  filaments: [],
+  objects: [],
+};
+
+export type JobRecord = QueueJob &
+  JobMetadata & {
+    id: number;
+    requestId: number | null;
+    filename: string;
+    /** Where the uploaded file lies, relative to the data folder. Never leaves the bridge. */
+    filePath: string;
+    plate: number;
+    /** Place among the queued jobs, from 1; `null` for a job that is not queued. */
+    queuePosition: number | null;
+    outcome: PrintOutcome | null;
+    requeuedFrom: number | null;
+    createdAt: string;
+    updatedAt: string;
+    startedAt: string | null;
+    finishedAt: string | null;
+  };
 
 export type PlateRecord = {
   state: PlateState;
   since: string;
   /** The job whose print is on the plate or was the last one on it; `null` for a print the queue did not start. */
   lastJobId: number | null;
+  /** Which plate lies on the bed, as a person set it (B16); `null` until set. Survives restarts. */
+  type: PlateType | null;
 };
 
 type JobRow = {
@@ -47,15 +80,45 @@ type JobRow = {
   failure_reason: FailureReason | null;
   outcome: PrintOutcome | null;
   requeued_from: number | null;
+  thumbnail_path: string | null;
+  estimated_time_s: number | null;
+  weight_grams: number | null;
+  plate_type: string | null;
+  nozzle_diameter: number | null;
+  printer_model_id: string | null;
+  printer_model: string | null;
+  md5: string | null;
+  filaments_json: string | null;
+  objects_json: string | null;
   created_at: string;
   updated_at: string;
   started_at: string | null;
   finished_at: string | null;
 };
 
-type PlateRow = { state: PlateState; since: string; last_job_id: number | null };
+type PlateRow = {
+  state: PlateState;
+  since: string;
+  last_job_id: number | null;
+  plate_type: PlateType | null;
+};
 
-function toRecord(row: JobRow): JobRecord {
+/** Told when a stored list cannot be read; the record then has an empty list there and stays readable. */
+export type CorruptColumn = (jobId: number, column: 'filaments_json' | 'objects_json') => void;
+
+function parseJsonArray<T>(raw: string | null, corrupt: () => void): T[] {
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed as T[];
+  } catch {
+    // Reported below.
+  }
+  corrupt();
+  return [];
+}
+
+function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
   return {
     id: row.id,
     requestId: row.request_id,
@@ -71,6 +134,16 @@ function toRecord(row: JobRow): JobRecord {
     failureReason: row.failure_reason,
     outcome: row.outcome,
     requeuedFrom: row.requeued_from,
+    thumbnailPath: row.thumbnail_path,
+    estimatedTimeSeconds: row.estimated_time_s,
+    weightGrams: row.weight_grams,
+    plateType: row.plate_type,
+    nozzleDiameter: row.nozzle_diameter,
+    printerModelId: row.printer_model_id,
+    printerModel: row.printer_model,
+    md5: row.md5,
+    filaments: parseJsonArray<ParsedFilament>(row.filaments_json, () => corrupt?.(row.id, 'filaments_json')),
+    objects: parseJsonArray<ParsedObject>(row.objects_json, () => corrupt?.(row.id, 'objects_json')),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     startedAt: row.started_at,
@@ -80,50 +153,71 @@ function toRecord(row: JobRow): JobRecord {
 
 const ACTIVE = "('UPLOADING', 'STARTING', 'PRINTING', 'PAUSED')";
 
-export type NewJobFields = Pick<JobRecord, 'filename' | 'filePath' | 'plate' | 'requestId' | 'requeuedFrom'>;
+export type NewJobFields = Pick<
+  JobRecord,
+  'filename' | 'filePath' | 'plate' | 'requestId' | 'requeuedFrom'
+> & {
+  metadata?: Partial<JobMetadata>;
+};
 
 /** Adds a job at the end of the queue: queued, on hold, pre-flight pending. */
 export function insertJob(db: Database, fields: NewJobFields, now: string): JobRecord {
+  const meta: JobMetadata = { ...EMPTY_JOB_METADATA, ...fields.metadata };
   const { lastInsertRowid } = db.run(
     `INSERT INTO jobs (request_id, filename, file_path, plate, status, queue_position, requeued_from,
+                       thumbnail_path, estimated_time_s, weight_grams, plate_type, nozzle_diameter,
+                       printer_model_id, printer_model, md5, filaments_json, objects_json,
                        created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'QUEUED', (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs), ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, 'QUEUED', (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs), ?,
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     fields.requestId,
     fields.filename,
     fields.filePath,
     fields.plate,
     fields.requeuedFrom,
+    meta.thumbnailPath,
+    meta.estimatedTimeSeconds,
+    meta.weightGrams,
+    meta.plateType,
+    meta.nozzleDiameter,
+    meta.printerModelId,
+    meta.printerModel,
+    meta.md5,
+    meta.filaments.length > 0 ? JSON.stringify(meta.filaments) : null,
+    meta.objects.length > 0 ? JSON.stringify(meta.objects) : null,
     now,
     now,
   );
   return findJob(db, lastInsertRowid) as JobRecord;
 }
 
-export function findJob(db: Database, id: number): JobRecord | undefined {
+export function findJob(db: Database, id: number, corrupt?: CorruptColumn): JobRecord | undefined {
   const row = db.get<JobRow>('SELECT * FROM jobs WHERE id = ?', id);
-  return row && toRecord(row);
+  return row && toRecord(row, corrupt);
 }
 
 /** The job that is being uploaded, started or printed. The schema allows at most one. */
-export function findActiveJob(db: Database): JobRecord | undefined {
+export function findActiveJob(db: Database, corrupt?: CorruptColumn): JobRecord | undefined {
   const row = db.get<JobRow>(`SELECT * FROM jobs WHERE status IN ${ACTIVE}`);
-  return row && toRecord(row);
+  return row && toRecord(row, corrupt);
 }
 
 /** The waiting jobs in the order of the queue. */
-export function listQueuedJobs(db: Database): JobRecord[] {
-  return db.all<JobRow>("SELECT * FROM jobs WHERE status = 'QUEUED' ORDER BY queue_position").map(toRecord);
+export function listQueuedJobs(db: Database, corrupt?: CorruptColumn): JobRecord[] {
+  return db
+    .all<JobRow>("SELECT * FROM jobs WHERE status = 'QUEUED' ORDER BY queue_position")
+    .map((row) => toRecord(row, corrupt));
 }
 
 /** All jobs: the active one, then the queue in its order, then the ended ones, the latest first. */
-export function listJobs(db: Database): JobRecord[] {
+export function listJobs(db: Database, corrupt?: CorruptColumn): JobRecord[] {
   return db
     .all<JobRow>(
       `SELECT * FROM jobs
        ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 WHEN status = 'QUEUED' THEN 1 ELSE 2 END,
                 queue_position, finished_at DESC, id DESC`,
     )
-    .map(toRecord);
+    .map((row) => toRecord(row, corrupt));
 }
 
 /** Writes the fields the queue changes. The row keeps everything else. */
@@ -166,16 +260,17 @@ export function setQueueOrder(db: Database, ids: readonly number[]): void {
 }
 
 export function readPlate(db: Database): PlateRecord {
-  const row = db.get<PlateRow>('SELECT state, since, last_job_id FROM plate WHERE id = 1');
+  const row = db.get<PlateRow>('SELECT state, since, last_job_id, plate_type FROM plate WHERE id = 1');
   if (!row) throw new Error('The plate row is missing: the database was not migrated');
-  return { state: row.state, since: row.since, lastJobId: row.last_job_id };
+  return { state: row.state, since: row.since, lastJobId: row.last_job_id, type: row.plate_type };
 }
 
 export function savePlate(db: Database, plate: PlateRecord): void {
   db.run(
-    'UPDATE plate SET state = ?, since = ?, last_job_id = ? WHERE id = 1',
+    'UPDATE plate SET state = ?, since = ?, last_job_id = ?, plate_type = ? WHERE id = 1',
     plate.state,
     plate.since,
     plate.lastJobId,
+    plate.type,
   );
 }

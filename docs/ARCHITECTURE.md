@@ -69,10 +69,25 @@ when they need it. Read the section of the area you change; keep it current in t
   has ended never starts again. Never build a path around these two functions, not for a slicer upload, not for
   a test, not for convenience. Names that come from the printer are looked up in a `Map`, never in an object.
   `service.ts` next to it applies these rules to the database (`store.ts` has the SQL; tables `jobs` and `plate`
-  from migration 0001) – one transaction per change. Creating the service *is* a start of the bridge: the plate
-  becomes `unknown` and a cut-off upload has failed. A refusal towards a person is an `AppError` (409) with a
-  text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
-  repeats the rules that must never break (one active job, one plate); keep it that way in later migrations.
+  from migration `0001_queue.sql`, extended with `plate.plate_type` (B16) and parsed `.gcode.3mf` metadata columns
+  in `0002_queue_metadata.sql`) – one transaction per change. Creating the service *is* a start of the bridge: the
+  plate becomes `unknown` (keeping `plate_type`) and a cut-off upload has failed. Setting `plate_type`
+  (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
+  a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
+  repeats the rules that must never break (one active job, one plate, valid `plate_type` values); keep it that way
+  in later migrations. `POST /api/jobs` reads the multipart body in memory, cut off by Hono's `bodyLimit` at the
+  file limit (256 MiB by default) plus 64 KiB for the form, also when it comes chunked (413 `payload_too_large`);
+  `files.ts` and `intake.ts` write the file to `DATA_DIR/files/` (held to the file limit), parse it with AP-20,
+  extract plate thumbnails to `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted;
+  internal paths never leave the bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
+  `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
+  `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
+  not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. REST routes
+  live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type` – admin,
+  panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
+  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel` – admin, panel; `POST /api/jobs`, `release`,
+  `hold`, `move`, `requeue`, `DELETE` – admin only). `plate.type` flows into `GET /api/printer` and
+  `GET /api/printer/live`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in
@@ -270,3 +285,80 @@ when they need it. Read the section of the area you change; keep it current in t
   browser) stops the page with one line saying that it belongs in OrcaSlicer's Device tab with the slicer key in
   the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Not tried inside OrcaSlicer yet; in
   Chromium through a proxy that adds `X-API-Key` as OrcaSlicer does, against the simulation.
+- `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
+  `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
+  types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,
+  `supertack_plate` – also the enum of `Plate.type` in the printer snapshot and OpenAPI). `yauzl` 3.x (MIT, B7)
+  reads only the ZIP central directory and the small metadata entries (`Metadata/slice_info.config`, optional
+  `Metadata/model_settings.config`, `Metadata/project_settings.config`, `Metadata/plate_N.json` and
+  `Metadata/plate_N.gcode.md5`); large entries (`Metadata/plate_N.gcode`, `3D/3dmodel.model`) are never read or
+  decompressed into memory. XML is parsed with `fast-xml-parser` (MIT) after well-formedness validation and a
+  refusal of `<!DOCTYPE` / `<!ENTITY` declarations; caps guard against archive abuse (`MAX_ARCHIVE_ENTRIES` 2000,
+  `MAX_METADATA_BYTES` 4 MiB, `MAX_MD5_BYTES` 1 KiB, `MAX_THUMBNAIL_BYTES` 4 MiB). Only plates with both a
+  non-empty `Metadata/plate_N.gcode` and a matching `<plate>` in `slice_info.config` are returned – an OrcaSlicer
+  upload of one plate from a multi-plate project carries thumbnails of all plates (spike A), so thumbnails never
+  count as sliced plates. Precedence per plate: `plate_type` from `plate_N.json` → `model_settings.config` →
+  `project_settings.config` (normalised from OrcaSlicer's display names to canonical `PlateType`, `auto`/`unknown`
+  as `null`, unknown non-empty names kept trimmed so pre-flight never drops a future plate type); `nozzle_diameter`
+  from `slice_info.config` → `plate_N.json` → `project_settings.config`; objects from `slice_info.config`
+  (`identify_id` for `skip_objects`) enriched with `bbox` from `plate_N.json`. `extractThreeMfThumbnail` streams
+  only the single thumbnail PNG (`thumbnail_file` from `model_settings.config` → `Metadata/plate_N.png` →
+  `Metadata/plate_N_small.png`), checks the PNG signature and returns `null` when absent (CLI without Xvfb).
+  Non-ZIP, unsliced, missing-metadata, corrupt or oversized files throw `AppError` (`validation_error`, 400) with
+  texts in both catalogs (`en`, `de`).
+- Pre-flight check and AMS mapping (AP-23): pure, deterministic functions in `src/services/preflight/`
+  (`check.ts`, `mapping.ts`, `models.ts`, no I/O, no clock, no Hono), with schemas in `src/shared/preflight.ts`
+  and localised blocker/warning texts in `en.ts` and `de.ts`. `PrinterReading` / `PrinterSnapshot` gained the
+  additive optional field `nozzle_diameter` (`p.nozzle_diameter`, fallback `p.device.nozzle.info[0].diameter`;
+  `schema_version` stays 1) so pre-flight reads both the printer model (`firmware.modules` `ota.product`) and the
+  installed nozzle directly from the live snapshot (`preflightPrinterFromSnapshot`). Every check must pass or the
+  result is `blocked` with typed blockers: printer reachable and ready (`idle`, `finished`, `failed`), plate
+  confirmed `clear`, USB stick present (addition 2), printer model match (`N7` ↔ `Bambu Lab P2S` etc.), nozzle
+  diameter match, plate type of the file vs. the plate set on the bed (addition 20, B16 – fails while unset), and
+  every used filament mapped to a loaded tray or the external spool.
+- **Scope and phase:** every blocker and warning carries a `scope`, fixed per code (`PREFLIGHT_BLOCKER_SCOPES`,
+  `PREFLIGHT_WARNING_SCOPES` in `src/shared/preflight.ts`): `job` – does the job fit the printer (model, nozzle,
+  plate type, filament mapping and its warnings); `moment` – can it start right now (printer reachable and ready,
+  plate `clear`, USB stick, `external_spool_unverified`). `runPreflight(input, { phase })` answers one of two
+  questions and names it in `result.phase`: `release` evaluates the job scope only and is what a job's stored
+  pre-flight (`passed`/`blocked`) holds, so a compatible job can be released while another one prints; `start`
+  (the default) evaluates everything, right before the start.
+- **AMS filament mapping rule (AP-23):**
+  1. **Match by material type and colour, never by filament ID (`tray_info_idx` / `filament_id`).** OrcaSlicer
+     2.5.4 writes its own minted `OF…` filament IDs into `slice_info.config` while the AMS reports Bambu `GF…`
+     IDs, so comparing IDs would fail on valid spools. Materials are compared case-insensitively as exact types
+     (`PLA` ≠ `PLA-CF`, `PLA` ≠ `PETG`); colours are compared by 6-digit RGB hex ignoring alpha (`#FFFFFF` =
+     `#FFFFFFFF`).
+  2. **Used filaments only:** a filament with `used_grams === 0` (and `used_meters === 0` or `null`) is padded as
+     unused (`-1` / `{ ams_id: 255, slot_id: 255 }`) in `ams_mapping`/`ams_mapping2`; a filament without usage
+     numbers is conservatively treated as used.
+  3. **Automatic candidate pool:** loaded AMS trays (`present === true` with a material) plus, for single-filament
+     prints only, the external spool **only when proven loaded (`present === true`)** – never from stale
+     `vir_slot` settings while unloaded. A tray chosen by a manual override is taken out of the pool.
+  4. **Resolution & ambiguity:**
+     - Zero matching-material candidates → blocked (`filament_no_matching_material`).
+     - Exactly one exact RGB colour match → mapped automatically (`auto_exact`, no warning).
+     - Multiple exact RGB colour matches → **ambiguous** (`filament_ambiguous`, listing all candidates): not
+       started, waits in the queue until a person chooses a slot by hand.
+     - No exact colour match and exactly one loaded slot with the material, not taken by an override → mapped
+       automatically (`auto_material`) with a non-blocking `color_mismatch` warning.
+     - No exact colour match and several loaded slots with the material (counting those taken by overrides) →
+       **ambiguous** (`filament_ambiguous`): a slot left over after an override is a guess, not a match.
+     - An auto-mapped filament sharing a physical tray with any other filament → **ambiguous**
+       (`filament_ambiguous`); only deliberate manual overrides may map two filaments to the same AMS tray.
+  5. **Manual overrides:** a person can override any used filament's target to an AMS tray or (for single-filament
+     prints only) the external spool. Wrong material (`filament_material_mismatch`), empty target
+     (`filament_target_empty`) and external spool on multi-filament prints (`external_spool_multi_filament`)
+     always block; colour difference (`color_mismatch`), a matched slot without a colour (`color_unknown`),
+     unverified external spool presence (`external_spool_unverified`), insufficient remaining grams
+     (`low_filament`, from inventory grams when present or Bambu `remain_percent` × 1000 g estimate), an override
+     for a filament the plate does not use (`override_filament_not_used`, ignored) and a spool loaded from the
+     external holder while the print maps to the AMS (`external_spool_loaded`, unverified how the P2S starts then)
+     warn without blocking.
+  6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
+     `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
+     external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.
+  7. **Rule for the start (AP-24, not built yet):** `print_mapping` is returned also when the result is
+     `blocked` (for display); the start sends it only from a result of phase `start` that `passed`. It compares
+     that `print_mapping` with the one of the phase `release` the person released, and blocks when they differ
+     (a spool changed after the release).
