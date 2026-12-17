@@ -12,6 +12,8 @@ import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { PlateType } from '../../shared/plate.ts';
+import type { PrintAmsMapping } from '../../shared/preflight.ts';
+import { samePrintMapping } from '../preflight/mapping.ts';
 import {
   canDelete,
   canMove,
@@ -90,7 +92,11 @@ export type QueueService = {
   setPlateType(type: PlateType | null): PlateRecord;
 
   // What the bridge does. Misuse is a programming error and throws a plain `Error`.
-  setPreflight(id: number, preflight: Preflight): JobRecord;
+  /**
+   * Takes the result of the job's release pre-flight (phase `release`) and the filament mapping it produced, kept
+   * for the start to compare with. A released job whose pre-flight passes with another mapping goes back on hold.
+   */
+  setPreflight(id: number, preflight: Preflight, printMapping?: PrintAmsMapping | null): JobRecord;
   /** One look at the printer. */
   printerObserved(observation: PrinterObservation): void;
   /** Takes the job that may start, if any, and marks it as being uploaded. */
@@ -338,13 +344,18 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         return after;
       }),
 
-    setPreflight: (id, preflight) =>
+    setPreflight: (id, preflight, printMapping = null) =>
       db.transaction(() => {
         const job = mustFind(id);
-        const result = setPreflightRule(core(job), preflight);
+        // Only a mapping that differs from one there was counts as changed: the first one is what gets released.
+        const mappingChanged =
+          job.printMapping !== null &&
+          printMapping !== null &&
+          !samePrintMapping(job.printMapping, printMapping);
+        const result = setPreflightRule(core(job), preflight, { mappingChanged });
         if (!result.ok)
           throw new Error(`Job ${id} is ${job.status}: a pre-flight result is for a queued job`);
-        return store(job, result.value);
+        return store({ ...job, printMapping }, result.value);
       }),
 
     printerObserved: (observation) =>

@@ -3,6 +3,7 @@
 
 import type { Database, SqlValue } from '../../db/database.ts';
 import type { PlateType } from '../../shared/plate.ts';
+import type { PrintAmsMapping } from '../../shared/preflight.ts';
 import type { ParsedFilament, ParsedObject } from '../../shared/threemf.ts';
 import type { FailureReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
 
@@ -50,6 +51,11 @@ export type JobRecord = QueueJob &
     queuePosition: number | null;
     outcome: PrintOutcome | null;
     requeuedFrom: number | null;
+    /**
+     * The filament mapping of the job's release pre-flight (phase `release`), as sent in `project_file`; `null`
+     * until a pre-flight produced one. The start compares it with the mapping of the phase `start` (AP-24).
+     */
+    printMapping: PrintAmsMapping | null;
     createdAt: string;
     updatedAt: string;
     startedAt: string | null;
@@ -90,6 +96,7 @@ type JobRow = {
   md5: string | null;
   filaments_json: string | null;
   objects_json: string | null;
+  print_mapping_json: string | null;
   created_at: string;
   updated_at: string;
   started_at: string | null;
@@ -104,7 +111,10 @@ type PlateRow = {
 };
 
 /** Told when a stored list cannot be read; the record then has an empty list there and stays readable. */
-export type CorruptColumn = (jobId: number, column: 'filaments_json' | 'objects_json') => void;
+export type CorruptColumn = (
+  jobId: number,
+  column: 'filaments_json' | 'objects_json' | 'print_mapping_json',
+) => void;
 
 function parseJsonArray<T>(raw: string | null, corrupt: () => void): T[] {
   if (raw === null) return [];
@@ -116,6 +126,20 @@ function parseJsonArray<T>(raw: string | null, corrupt: () => void): T[] {
   }
   corrupt();
   return [];
+}
+
+/** A stored mapping that cannot be read counts as none: a start then finds it different and is blocked. */
+function parsePrintMapping(raw: string | null, corrupt: () => void): PrintAmsMapping | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed))
+      return parsed as PrintAmsMapping;
+  } catch {
+    // Reported below.
+  }
+  corrupt();
+  return null;
 }
 
 function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
@@ -144,6 +168,7 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     md5: row.md5,
     filaments: parseJsonArray<ParsedFilament>(row.filaments_json, () => corrupt?.(row.id, 'filaments_json')),
     objects: parseJsonArray<ParsedObject>(row.objects_json, () => corrupt?.(row.id, 'objects_json')),
+    printMapping: parsePrintMapping(row.print_mapping_json, () => corrupt?.(row.id, 'print_mapping_json')),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     startedAt: row.started_at,
@@ -225,7 +250,7 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
   db.run(
     `UPDATE jobs
      SET status = ?, queue_position = ?, on_hold = ?, preflight = ?, print_ref = ?, cancel_requested = ?,
-         failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?
+         failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?, print_mapping_json = ?
      WHERE id = ?`,
     job.status,
     job.queuePosition,
@@ -238,6 +263,7 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     job.startedAt,
     job.finishedAt,
     now,
+    job.printMapping === null ? null : JSON.stringify(job.printMapping),
     job.id,
   );
   return findJob(db, job.id) as JobRecord;

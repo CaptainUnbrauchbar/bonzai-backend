@@ -45,6 +45,10 @@ A queued job also has:
 - **the result of its pre-flight check:** `pending`, `passed` or `blocked`. Only a job that passed can be
   released. A job whose pre-flight turns `blocked` or `pending` goes back on hold. This result is the phase
   `release` of the check: whether the job fits the printer, not whether the printer is free right now (AP-23).
+- **the filament mapping of that pre-flight** (`printMapping`: which slot feeds which filament, as `project_file`
+  sends it). A person releases the mapping they saw: a pre-flight that passes with another mapping (a spool was
+  moved) puts a released job back on hold, and the start sends nothing unless the pre-flight right before it maps
+  the filaments the same way (AP-24).
 
 ### Transitions
 
@@ -157,7 +161,8 @@ starts. A job that nobody released never starts, whatever the state of plate and
 
 ## How it is stored
 
-Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql`): `jobs`, and `plate`
+Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql` and
+`migrations/0003_job_print_mapping.sql`): `jobs`, and `plate`
 with its one row. The service changes them in transactions: a step that fails half-way leaves nothing behind.
 
 - **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate
@@ -228,7 +233,7 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   `FAILED` – `SLICING` is treated as printing; anything else as unrecognised (a `clear` plate becomes `unknown`,
   the confirmation is refused, the active job waits). AP-01. How the P2S reports a print started at its screen
   (see above). The 30 seconds (`MAX_UNSEEN_MS`) a printer may be out of sight (an assumption about how short a
-  print can be), and the time limit of a start (belongs to AP-24).
+  print can be). The time limit of a start is 20 s (AP-24; the P2S showed `RUNNING` within seconds in spike B).
 
 ## Not built yet
 
