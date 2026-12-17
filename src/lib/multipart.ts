@@ -3,6 +3,10 @@
 // Streams the uploaded file part straight to disk through `JobFileStore.saveNodeUpload` without buffering the
 // whole archive in memory. Enforces both the file size limit and a total-body cap (for chunked transfers without
 // `Content-Length`), and removes any partial or saved file on every failure path.
+//
+// A request that cannot be read is the caller's fault (400). An error of the bridge's own disk while the file is
+// written (a full disk, `ENOSPC`; a folder it may not write) is not: it is thrown as it is, so that `app.onError`
+// logs it and answers 500.
 
 import { Readable, Transform } from 'node:stream';
 import type { ReadableStream as NodeWebStream } from 'node:stream/web';
@@ -27,6 +31,17 @@ export type StreamingMultipartResult = {
   saved: SavedUpload;
   fields: Map<string, string>;
 };
+
+/** An error of the file system while the upload is written (Node's system errors carry the failed `syscall`). */
+function isDiskError(err: unknown): err is Error {
+  return err instanceof Error && typeof (err as NodeJS.ErrnoException).syscall === 'string';
+}
+
+/** What a failed save becomes: an `AppError` stays, a disk error is thrown as it is, anything else is a bad request. */
+function saveFailure(err: unknown): Error {
+  if (err instanceof AppError || isDiskError(err)) return err;
+  return validationError((m) => m.slicer.invalidMultipart);
+}
 
 export async function parseStreamingMultipartUpload({
   body,
@@ -58,7 +73,7 @@ export async function parseStreamingMultipartUpload({
   const fields = new Map<string, string>();
   let savePromise: Promise<SavedUpload> | null = null;
   let savedFile: SavedUpload | null = null;
-  let failure: AppError | null = null;
+  let failure: Error | null = null;
 
   const source = Readable.fromWeb(body as unknown as NodeWebStream<Uint8Array>);
   let totalRead = 0;
@@ -91,7 +106,7 @@ export async function parseStreamingMultipartUpload({
     throw new AppError('validation_error', 415, (m) => m.queue.multipartRequired);
   }
 
-  const fail = (err: AppError) => {
+  const fail = (err: Error) => {
     if (!failure) failure = err;
     source.destroy();
     totalLimiter.destroy();
@@ -151,7 +166,7 @@ export async function parseStreamingMultipartUpload({
       });
       // Prevent unhandled rejection if `saveNodeUpload` rejects before we await it after `close`.
       savePromise.catch((err: unknown) => {
-        fail(err instanceof AppError ? err : validationError((m) => m.slicer.invalidMultipart));
+        fail(saveFailure(err));
       });
     });
 
@@ -188,7 +203,7 @@ export async function parseStreamingMultipartUpload({
     saved = await savePromise;
   } catch (err) {
     await cleanupSaved();
-    throw err instanceof AppError ? err : validationError((m) => m.slicer.invalidMultipart);
+    throw saveFailure(err);
   }
 
   // Re-check in case a late limit/error fired while the write stream flushed.
