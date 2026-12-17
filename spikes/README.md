@@ -265,7 +265,7 @@ certificate chain, so it needs the printer's CA file (`--cafile`) – not prepar
 | Print start URL for a file on the stick | `ftp:///<name>` | BambuLab-P2S-Automation `main.py`; P2S report of bambu-mcp. Its captured log shows `ftp://<name>` → `--url` | Confirmed: `ftp:///<name>` was accepted and the print ran |
 | `md5` | from `Metadata/plate_N.gcode.md5`; empty allowed with a warning | bambu-mcp (accepted lower case). Does the P2S check it? | Sent from `Metadata/plate_1.gcode.md5`; whether the printer needs it is still open |
 | `ams_mapping` form | one entry per filament, global tray index, plus `ams_mapping2` `{ams_id, slot_id}` | bambu-mcp on a P2S; OpenBambuAPI describes a 5-element right-aligned array instead | Confirmed: `ams_mapping` `[0]` plus `ams_mapping2` `{ams_id 0, slot_id 0}` was accepted |
-| External spool in `project_file` | `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{255, 0}]` | BambuLab-P2S-Automation capture | Not yet tried |
+| External spool in `project_file` | `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{255, 0}]` | BambuLab-P2S-Automation capture | Confirmed in run 2: accepted, the print ran from the external spool; the report carried `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{255, 0}]` |
 | Bed levelling, flow calibration | `bed_leveling` (bool) + `auto_bed_leveling` 0/1/2; `flow_cali` + `extrude_cali_flag` 0/1/2 | P2S capture shows 2; meaning 0 off / 1 on / 2 auto is our reading | Not examined separately |
 | `nozzle_offset_cali: 2`, `cfg: "0"`, `bed_type` | copied from the P2S capture; `bed_type` default `auto` | capture used `textured_plate`; OpenBambuAPI and ha-bambulab `auto` | Not examined separately; the print started with `bed_type` `textured_plate` |
 | `ams_filament_setting` fields | exactly the seven of the scope | ha-bambulab/OpenSpoolMan add `setting_id: ""`; bambu-printer-manager adds `slot_id` (`--with-slot-id`) | Confirmed: exactly the seven fields worked; `--with-slot-id` was not needed |
@@ -274,10 +274,10 @@ certificate chain, so it needs the printer's CA file (`--cafile`) – not prepar
 | `ledctrl` | `led_mode` on/off, `loop_times 0` | ha-bambulab; BambuLab-P2S-Automation sends `on` for "off" (bug there) | Confirmed: `chamber_light` off and on answered success |
 | AMS 2 Pro ids | first AMS = `ams_id 0`, trays 0–3 | a P2S report with an AMS 2 Pro (bambu-mcp fixture) shows `id "0"`, module `n3f/0`. AMS HT would have ids from 128 | Confirmed: `ams_id` 0, trays 0–3 |
 | AMS 2 Pro report fields | only recorded | it reports drying and humidity fields (`dry_time`, `humidity_raw`, `info`); no drying commands here | Not examined |
-| External spool in reports | `vir_slot` (id `"255"`) | P2S reports carry `vir_slot`, older printers `vt_tray` | Not examined |
-| Slot occupancy in reports | only recorded (step 9) | `tray_exist_bits`, `tray_reading_bits`, `tray_read_done_bits`, `tray_is_bbl_bits`: neither OpenBambuAPI nor bambu-printer-manager says what they mean; "one bit per slot, bit 0 = slot 0" is our reading of one example | Not yet tried (step 9) |
-| Spool without a Bambu tag in reports | only recorded (step 9) | community captures show `tag_uid` all zeros and `remain: -1` (one report says `0`). No value is known that tells "a tag that is not Bambu's" from "no tag" | Seen once: a third-party spool pushed into slot 1 showed `tag_uid` zeros and `remain` -1; `tray_exist_bits` went from `c` to `d` |
-| Plate detection | not switched by the scripts; `--bed-type` is passed on | OpenBambuAPI lists `xcam.buildplate_marker_detector` and `xcam_control_set` (from X1 captures). No report field for the plate the printer saw is known, nor the error code of a mismatch | Only `xcam.buildplate_marker_detector` seen (`true`); the mismatch is not yet tried |
+| External spool in reports | `vir_slot` (id `"255"`) | P2S reports carry `vir_slot`, older printers `vt_tray` | Run 2: with the external spool loaded `ams.tray_now` shows `"0"` (lower byte only); `device.extruder.info[0].snow` `65280` (0xFF00) identifies the external spool. `vir_slot` itself was not examined |
+| Slot occupancy in reports | only recorded (step 9) | `tray_exist_bits`, `tray_reading_bits`, `tray_read_done_bits`, `tray_is_bbl_bits`: neither OpenBambuAPI nor bambu-printer-manager says what they mean; "one bit per slot, bit 0 = slot 0" is our reading of one example | Run 2: the four fields are per-slot bit masks (bit 0 = slot 0), as read. **`tray_is_bbl_bits` mirrors `tray_read_done_bits` and is 1 for third-party spools too: it cannot tell a Bambu spool.** A non-zero `tag_uid` (and `tray_uuid`) does. `tray_reading_bits` is non-zero only while a slot is being read |
+| Spool without a Bambu tag in reports | only recorded (step 9) | community captures show `tag_uid` all zeros and `remain: -1` (one report says `0`). No value is known that tells "a tag that is not Bambu's" from "no tag" | Run 1 saw it once: a third-party spool pushed into slot 1 showed `tag_uid` zeros and `remain` -1; `tray_exist_bits` went from `c` to `d`. Confirmed in run 2: after the read the tray shows `tag_uid` all zeros and `remain` -1, also with our NFC tag on the spool; the slot's manual settings are kept |
+| Plate detection | not switched by the scripts; `--bed-type` is passed on | OpenBambuAPI lists `xcam.buildplate_marker_detector` and `xcam_control_set` (from X1 captures). No report field for the plate the printer saw is known, nor the error code of a mismatch | `xcam.buildplate_marker_detector` is `true`; the screen offers a plain on/off checkbox. Run 2: overriding only `bed_type` in `project_file` (`cool_plate`, the file sliced for a textured PEI plate) gave no warning, no pause, no `hms`, `print_error` 0; the printer's own plate detection (`M972 S19 P0`) ran and returned success. The report carries the detected plate in `device.plate` (`cur_id` `"P0101"`, `base` 4, `mat` 1; one plate seen only). The error code of a real mismatch is still unknown |
 | Temperatures | `nozzle_temper`/`bed_temper`; fallback decodes `device.extruder.info[0].temp` as target<<16 \| current (marked `*`) | decoding inferred from one sample only | Not examined |
 | Partial reports | merged anyway | bambu-mcp saw only full reports (~1/s) on a P2S; scope assumes partial ones | Seen: only full reports, about one per second, in about an hour; partial ones not ruled out, the merge stays |
 | Camera path | `/streaming/live/1` on 322 | BambuLab-P2S-Automation `go2rtc.yaml`; forum | Confirmed: `/streaming/live/1` on 322; the report also names the address itself (`ipcam.rtsp_url`) |
@@ -289,14 +289,24 @@ certificate chain, so it needs the printer's CA file (`--cafile`) – not prepar
 Run on 2026-12-16: the server (Debian 13, Node 24) against the printer. The recordings are in `spikes/printer/raw` on
 the server, unscrubbed.
 
+Run 2 on 2026-12-16/17: the same setup; steps 7, 8, 9, 10 and 5 (step 4b was skipped: the owner has no third-party
+spool with a K profile of its own). All AMS slot settings were restored and checked by a final `pushall`; the
+external slot was left as PETG, because PETG is now loaded there. The recordings are on the server, unscrubbed.
+
 - [x] Printer settings switched on (LAN Only, developer mode, Liveview), stick inserted: all on; stick FAT32,
       about 115 GiB
 - [x] Firmware confirmed by `get-version` (table above): yes, all three as expected
 - [x] `report` messages arrive; rate; full or partial reports: yes; about one per second; full reports only, no
       partial ones
 - [x] `pushall` returns the full state (number of keys): yes, 99 keys in `print`
-- [ ] Recordings saved (file labels): whole print `print-ams`; filament change open: not yet tried. Also `session`
-      and `filament-setting`
+- [x] Recordings saved (file labels): `session`, `filament-setting`, whole print `print-ams`; run 2:
+      `pause-resume-stop`, `filament-change`, `slot-insert`, `plate-check`, whole print `print-external`,
+      plus one capture per command sent
+- [x] Filament change through the screen (step 8, run 2): the screen showed its normal load / unload assistant. The
+      unload of slot 0 took about 65 s (`ams_status` 0, 258..260, 0; `tray_now` 255 at the end), the load of slot 3
+      about 155 s (`ams_status` 0, 261..263, 768). `ams_select_slot` answered `success` both times;
+      `ams_change_filament` answered `success` for the unload and `fail` (`errno` 0) for the load, which went on
+      anyway. `gcode_state` stayed `FAILED` and `stg_cur` -1 throughout
 - [x] MQTT.js: TLS without verification and no SNI worked; reconnect seen (if the connection dropped): yes, it worked;
       no reconnect was seen
 - [x] FTPS with basic-ftp: TLS version control channel TLSv1.2 (vsFTPd 3.0.5), data channel TLSv1.3; session
@@ -304,8 +314,13 @@ the server, unscrubbed.
       outside the root: `553 Could not create file` for a path outside the root of the stick (no run without a
       stick); `AVBL`: unknown to the printer (500) – the free space is in the report (`ipcam.tl_external_free_kb`
       and `tl_external_total_kb`)
-- [ ] `project_file` external spool: accepted (`result`), URL form, md5 needed?, started within ___ s: not yet tried
-      (step 5)
+- [x] `project_file` external spool (run 2): `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{255, 0}]`, URL
+      `ftp:///<name>`, `md5` from `Metadata/plate_1.gcode.md5`, accepted with SUCCESS; RUNNING after 1.5 s; the print
+      ran from the external spool and finished after about 16.5 min including the air purification (below). Whether
+      the `md5` is needed is still open. A first start while the load purge of the external spool was still running
+      (`ams_status` 263) was refused: `result` FAIL, `reason` "ERROR STATE", `err_code` 84033549. After the purge
+      (`ams_status` 768) the same start worked. The air purification at the end of the print (`stg_cur` 66) kept
+      `gcode_state` RUNNING at 64 % for about 3 min before FINISH and 100 %
 - [x] `project_file` with AMS: mapping used, accepted, started: URL `ftp:///<name>`, `md5` from
       `Metadata/plate_1.gcode.md5`, `ams_mapping` `[0]` plus `ams_mapping2` `{ams_id 0, slot_id 0}`, `bed_type`
       `textured_plate`; answered SUCCESS, RUNNING within seconds, finished after about 15 min (the slicer said
@@ -316,13 +331,36 @@ the server, unscrubbed.
       way; `cali_idx` stayed -1 (recording `filament-setting`)
 - [ ] `extrusion_cali_get`: answered? number of profiles: yes, one profile (`cali_idx` 0, `GFG00`);
       `extrusion_cali_sel`: not yet tried (step 4; only with a third-party spool that has a fitting K profile of
-      its own; open: whether `cali_idx` -1 can be set back)
-- [ ] Pause / resume / stop: states seen: not yet tried (step 7)
-- [ ] Spool pushed into a slot: not yet tried with times, with our NFC tag, with a Bambu spool or during a print
-      (step 9). The session recording holds one third-party spool pushed into slot 1: `tray_exist_bits` went from
-      `c` to `d`; `tag_uid` zeros, `remain` -1
-- [ ] Plate check: `xcam.buildplate_marker_detector` in `pushall` `true`; mismatch: not yet tried (step 10 with a
-      wrong bed type)
+      its own; open: whether `cali_idx` -1 can be set back; run 2 skipped it: no such spool, the screen's own
+      `extrusion_cali_sel` with `cali_idx` -1 was answered `success`)
+- [x] Pause / resume / stop (step 7, run 2), all three answered SUCCESS with `err_code` 0. Pause: `gcode_state`
+      PAUSE after 1.2 s, `mc_print_stage` 3, `nozzle_target_temper` 40 after 2.5 s (the bed stays heated). Resume:
+      RUNNING after 0.8 s, `mc_print_stage` 2 after 1.8 s, `nozzle_target_temper` 255 after 4.9 s. Stop: `gcode_state`
+      FAILED after 2.3 s; the heaters were switched off only after about 18 s; `mc_percent` and `layer_num` reset to 0
+      after about 19 s; `print_error` and `fail_reason` become 50348044 (the code of a stopped print, after about 19
+      and 20 s). The filament stays loaded after a stop (`tray_now` unchanged). A transient `hms` entry during the
+      nozzle cleaning stage cleared itself after about a minute. What the screen said was not observed
+- [x] Spool pushed into a slot (step 9, run 2). Per-tray `state` sequence: 10 (empty), 1 / 17 (inserted), 5 / 21
+      (reading), 27 (read, fill-level estimation), 11 (idle, ready). A pulled slot is cleared at once (bits and
+      state); `tray_exist_bits`, `tray_read_done_bits` and `tray_is_bbl_bits` drop together.
+      Third-party spool without a tag, extruder empty: `tray_reading_bits` is set about 2.5 s after the push, the
+      read is done after about 21 s and the slot's old manual settings come back (`tag_uid` zeros, `remain` -1); the
+      same after a manual re-read from the screen (about 20 s, settings kept all along). While another slot is loaded
+      in the extruder (`tray_now` 3) no RFID read happens (`tray_reading_bits` stays 0): done and `tray_is_bbl_bits`
+      are set after about 1 s, the old settings return with `remain` 0, then -1 after 2 s; the screen's manual re-read
+      says that a filament is loaded. The same during a running print: no read, `state` 3, 27, 11, `remain` back to
+      -1 after about 7 s, manual re-read disabled on the screen. Our NFC tag on the flange, slot 1, in both
+      orientations (0 and 180 degrees): no difference from a spool without a tag (read of about 23 s, `tag_uid`
+      zeros, `remain` -1); the AMS does not see our tag. Original Bambu spool (PETG Matte): read of about 16 s, then
+      `tag_uid` (16 hex), `tray_uuid` (32 hex), `GFG03` and the name filled in; `remain` stays -1 while the AMS
+      rotates the spool to estimate the fill level (`state` 27, seen by the owner), 73 after about 34 s, `state` 11
+      after about 36 s. Which field tells a Bambu spool: see "Slot occupancy in reports" above
+- [ ] Plate check (step 10, run 2): `xcam.buildplate_marker_detector` `true`; start with `--bed-type cool_plate` for
+      a file sliced for a textured PEI plate: the printer's plate detection ran, answered success and raised no
+      warning, no pause, no `hms`, `print_error` 0 (the print was stopped by hand). Overriding only `bed_type` in
+      `project_file` does not trigger a mismatch. The report carries the detected plate in `device.plate`. Open: a
+      mismatch with a file actually sliced for another plate, to capture the screen text and the `print_error` /
+      `hms` entries
 - [x] Camera in the browser through go2rtc (WebRTC / MSE), codec shown in go2rtc: `rtsps` on 322
       `/streaming/live/1` through go2rtc 1.10.0 (`rtspx`); H.264 High 4.1, 1080p, about 1.8 Mbit/s, passed
       through; WebRTC and MSE both smooth with minimal delay; CPU load idle / 1 viewer / 2 viewers: about 3 % /
