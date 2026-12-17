@@ -31,6 +31,8 @@ export type PrinterRouteDeps = {
   control: PrinterControlService;
   tickets: TicketStore;
   log: Logger;
+  /** The stop as the queue runner sends it (a job of the queue then ends CANCELLED); `control.stop` unless given. */
+  stop?: () => ReturnType<PrinterControlService['stop']>;
 };
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
@@ -38,7 +40,14 @@ const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 // The app, the touch panel, and the page in OrcaSlicer's Device tab (`/device`), which carries the slicer's key.
 const READERS = ['admin', 'panel', 'slicer'] as const;
 
-export function printerRoutes({ printer, live, control, tickets, log }: PrinterRouteDeps) {
+export function printerRoutes({
+  printer,
+  live,
+  control,
+  tickets,
+  log,
+  stop = () => control.stop(),
+}: PrinterRouteDeps) {
   const app = createRouter();
 
   app.openapi(
@@ -202,6 +211,7 @@ export function printerRoutes({ printer, live, control, tickets, log }: PrinterR
       summary: 'Stop the active print',
       description:
         'Sends `stop` to cancel an active print and waits until a status report confirms `failed` or `idle`. ' +
+        'A job of the queue that it stops ends as `CANCELLED`. ' +
         'Fails with `timeout` (504) if the printer does not confirm in time.',
       responses: {
         200: jsonContent(PrinterControlResultSchema, 'The printer confirmed the stop'),
@@ -210,7 +220,7 @@ export function printerRoutes({ printer, live, control, tickets, log }: PrinterR
         504: errorResponses[504],
       },
     }),
-    async (c) => c.json(await control.stop(), 200),
+    async (c) => c.json(await stop(), 200),
   );
 
   app.openapi(

@@ -87,6 +87,8 @@ export type QueueService = {
   decision(): Decision<number>;
   /** The job that is being uploaded, started or printed, if there is one. */
   activeJob(): JobRecord | null;
+  /** What the queue last saw of the printer; `null` until its first look since the start of the bridge. */
+  printerView(): PrinterView | null;
   /** Calls `listener` after every change (also a look at the printer); returns the unsubscribe. */
   subscribe(listener: () => void): () => void;
 
@@ -352,6 +354,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
     plate: () => readPlate(db),
     decision: currentDecision,
     activeJob: () => findActiveJob(db, corrupt) ?? null,
+    printerView: () => view,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {

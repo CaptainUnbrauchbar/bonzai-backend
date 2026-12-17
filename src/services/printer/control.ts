@@ -28,7 +28,7 @@ import type {
   StartPrintResult,
 } from '../../shared/control.ts';
 import type { PlateType } from '../../shared/plate.ts';
-import type { ManualFilamentMapping, PrintAmsMapping } from '../../shared/preflight.ts';
+import type { ManualFilamentMapping, PreflightResult, PrintAmsMapping } from '../../shared/preflight.ts';
 import type { PrinterReading, SpeedLevel } from '../../shared/printer.ts';
 import {
   formatPreflightBlocker,
@@ -149,6 +149,36 @@ export type PrinterControlOptions = {
 const ACTIVE_STATES = new Set(['preparing', 'printing', 'paused']);
 
 /**
+ * Whether the printer may take a command by its connection: reachable, and a status report since the connection was
+ * made and within `REPORT_STALE_MS`. The queue runner starts nothing from an older look either.
+ */
+export function reportIsFresh(
+  connection: { reachable: boolean; since: string | null; last_report_at: string | null },
+  nowMs: number,
+): boolean {
+  if (!connection.reachable) return false;
+  const reportMs = connection.last_report_at === null ? NaN : Date.parse(connection.last_report_at);
+  const sinceMs = connection.since === null ? -Infinity : Date.parse(connection.since);
+  return reportMs >= sinceMs && nowMs - reportMs <= REPORT_STALE_MS;
+}
+
+/**
+ * The start's own pre-flight refused it: blocked (`preflight_blocked`), or passed with another mapping than the
+ * released one (`mapping_changed`). Carries the result, so that the queue can show a person why. Nothing was sent.
+ */
+export class StartRefusedError extends AppError {
+  readonly reason: 'preflight_blocked' | 'mapping_changed';
+  readonly preflight: PreflightResult;
+
+  constructor(reason: StartRefusedError['reason'], preflight: PreflightResult, error: AppError) {
+    super(error.code, error.status, error.text, error.details);
+    this.name = 'StartRefusedError';
+    this.reason = reason;
+    this.preflight = preflight;
+  }
+}
+
+/**
  * The gate of a print start, shared by the real service and the simulation: runs the pre-flight of phase `start`
  * against the printer as it is now and returns the `project_file` command built from its mapping. Throws an
  * `AppError` when anything is against the start.
@@ -171,18 +201,26 @@ export function prepareStart(
   );
   const bedType = printer.plate.type;
   if (result.status !== 'passed' || result.print_mapping === null || bedType === null) {
-    throw new AppError(
-      'conflict',
-      409,
-      (m) => m.control.preflightBlocked,
-      result.blockers.map((blocker) => ({
-        path: `preflight.${blocker.code}`,
-        message: (m) => formatPreflightBlocker(blocker, m),
-      })),
+    throw new StartRefusedError(
+      'preflight_blocked',
+      result,
+      new AppError(
+        'conflict',
+        409,
+        (m) => m.control.preflightBlocked,
+        result.blockers.map((blocker) => ({
+          path: `preflight.${blocker.code}`,
+          message: (m) => formatPreflightBlocker(blocker, m),
+        })),
+      ),
     );
   }
   if (!samePrintMapping(result.print_mapping, input.releasedMapping)) {
-    throw conflict((m) => m.control.mappingChanged);
+    throw new StartRefusedError(
+      'mapping_changed',
+      result,
+      conflict((m) => m.control.mappingChanged),
+    );
   }
 
   const {
@@ -217,12 +255,11 @@ export function createPrinterControlService({
   /** The printer, if it may take a command now: connected, and a report since the connect within the limit. */
   function requireReachable(): PrinterState {
     const current = store.state();
-    const { reachable, since, last_report_at: lastReport } = current.connection;
-    if (!reachable) throw unavailable((m) => m.control.printerUnreachable);
-    const reportMs = lastReport === null ? NaN : Date.parse(lastReport);
-    const sinceMs = since === null ? -Infinity : Date.parse(since);
-    if (!(reportMs >= sinceMs) || nowMs() - reportMs > REPORT_STALE_MS || current.status === null) {
-      log.warn('Printer command refused: no recent status report', { last_report_at: lastReport });
+    if (!current.connection.reachable) throw unavailable((m) => m.control.printerUnreachable);
+    if (!reportIsFresh(current.connection, nowMs()) || current.status === null) {
+      log.warn('Printer command refused: no recent status report', {
+        last_report_at: current.connection.last_report_at,
+      });
       throw unavailable((m) => m.control.printerSilent);
     }
     return current;

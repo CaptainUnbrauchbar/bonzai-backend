@@ -1,0 +1,374 @@
+// The queue runner (AP-24): turns the queue's decision "start job N" into a print, exactly once. No Hono imports.
+//
+// One run: the queue's `decide` names a released job, the printer is in sight (connected, a report within
+// `REPORT_STALE_MS`), `beginStart` takes the job (UPLOADING), the FTPS adapter puts its file on the USB stick,
+// and `control.startPrint` runs the pre-flight of phase `start` and sends `project_file` – with the queue's
+// `startSent` as the hook right before the send, so that the plate is occupied from then on. The rules of the start
+// are the control's and the queue's; this module only puts them in order (docs/QUEUE.md, "The queue runner").
+//
+// When it looks: after every change of the queue (a release, a move, a confirmed plate, a look at the printer – the
+// queue tells its subscribers), and once at the start of the bridge. Calls are debounced, and one run at a time:
+// a call during a run makes one more run afterwards, never a second one at once.
+//
+// What it never does: start a job the queue did not name, start from a stale look at the printer, try a failed
+// start again by itself, or consider the plate clear again. It logs codes only (no host, access code or message).
+
+import type { Timers } from '../../adapters/printer/connection.ts';
+import { nodeTimers } from '../../adapters/printer/connection.ts';
+import {
+  remoteFileNameForJob,
+  type PrinterActivity,
+  type PrinterFileUploader,
+  type StickSpaceInfo,
+} from '../../adapters/printer/ftps.ts';
+import { AppError } from '../../lib/errors.ts';
+import type { Logger } from '../../lib/log.ts';
+import type { PrinterControlResult } from '../../shared/control.ts';
+import type { PreflightResult } from '../../shared/preflight.ts';
+import type { PrinterReading } from '../../shared/printer.ts';
+import { newTaskId } from '../printer/commands.ts';
+import {
+  DEFAULT_START_TIMEOUT_MS,
+  reportIsFresh,
+  startInputForJob,
+  StartRefusedError,
+  type PrinterControlService,
+} from '../printer/control.ts';
+import type { JobFileStore } from './files.ts';
+import type { HoldReason } from './machine.ts';
+import type { QueueService } from './service.ts';
+import type { JobRecord } from './store.ts';
+
+/** How long the runner waits after a call before it looks, so that a burst of changes makes one run. */
+export const RUNNER_DEBOUNCE_MS = 200;
+
+/** What the runner sees of the printer. */
+export type PrinterLook = {
+  reading: PrinterReading;
+  /** When the report that carried the stick's free space arrived; `null` when none did. */
+  stickReportedAt: Date | null;
+};
+
+export type QueueRunnerOptions = {
+  queue: QueueService;
+  control: PrinterControlService;
+  uploader: PrinterFileUploader;
+  files: Pick<JobFileStore, 'resolvePath'>;
+  printer: () => PrinterLook;
+  log: Logger;
+  /** `false` (`QUEUE_AUTOSTART=false`): the runner starts no job; it still stops after a cancel. */
+  autostart?: boolean;
+  timers?: Timers;
+  /** Wall clock in milliseconds, compared with the times of the reports. */
+  nowMs?: () => number;
+  debounceMs?: number;
+  /** The time limit of a start: the control's, counted from the send. */
+  startTimeoutMs?: number;
+  taskId?: () => string;
+};
+
+export type QueueRunner = {
+  /** Look again soon. */
+  poke(): void;
+  /**
+   * A person cancels a job. One that is printing or paused – or starting, once the printer shows it – gets the
+   * `stop` command, report-confirmed; it ends CANCELLED when the printer has stopped. Errors of the stop reach
+   * the caller; the cancel stays noted, and cancelling again sends the stop again.
+   */
+  cancel(id: number): Promise<JobRecord>;
+  /** The printer's stop (`POST /api/printer/stop`): a job of the queue it stops ends CANCELLED, not FAILED. */
+  stopPrinter(): Promise<PrinterControlResult>;
+  /** Resolves once no run is under way and none is waiting. */
+  settled(): Promise<void>;
+  /** Looks no more; resolves once a run under way has ended (an upload is not cut off). */
+  close(): Promise<void>;
+};
+
+const SHOWS_PRINT = new Set(['preparing', 'printing', 'paused']);
+
+/** What the log may say about an error: its code, never its message (it may name the printer's address). */
+function errorFields(error: unknown): Record<string, string | number> {
+  if (error instanceof AppError) return { code: error.code, status: error.status };
+  const code = (error as { code?: unknown } | null)?.code;
+  return { err_code: typeof code === 'string' ? code : 'UNKNOWN' };
+}
+
+export function createQueueRunner({
+  queue,
+  control,
+  uploader,
+  files,
+  printer,
+  log,
+  autostart = true,
+  timers = nodeTimers,
+  nowMs = () => Date.now(),
+  debounceMs = RUNNER_DEBOUNCE_MS,
+  startTimeoutMs = DEFAULT_START_TIMEOUT_MS,
+  taskId = newTaskId,
+}: QueueRunnerOptions): QueueRunner {
+  let closed = false;
+  let running = false;
+  /** A call came during the run: look once more afterwards. */
+  let again = false;
+  let debounce: unknown = null;
+  /** Until when the start of the job may go unseen; set at the send (or, after a restart, when the printer is seen). */
+  let deadline: { jobId: number; at: number } | null = null;
+  let deadlineTimer: unknown = null;
+  /** A stop is under way (the runner's or a person's). */
+  let stopping = false;
+  /** The job the runner sent a stop for by itself: once per job. */
+  let autoStopped: number | null = null;
+  let waiters: (() => void)[] = [];
+
+  const idle = () => !running && debounce === null;
+  const flushWaiters = () => {
+    const ready = waiters;
+    waiters = [];
+    for (const resolve of ready) resolve();
+  };
+
+  function poke(): void {
+    if (closed) return;
+    if (running) {
+      again = true;
+      return;
+    }
+    if (debounce !== null) return;
+    debounce = timers.setTimeout(() => {
+      debounce = null;
+      void run();
+    }, debounceMs);
+  }
+
+  async function run(): Promise<void> {
+    if (closed) return flushWaiters();
+    running = true;
+    try {
+      await look();
+    } catch (error) {
+      // Errors of the upload and the printer are handled in `start`; what is left is the queue's or a mistake here.
+      log.error('The queue runner failed', { err: error });
+    } finally {
+      running = false;
+      if (again && !closed) {
+        again = false;
+        poke();
+      }
+      if (idle()) flushWaiters();
+    }
+  }
+
+  /** The printer is in sight: the queue has seen it connected, and its last report is fresh. */
+  function printerInSight(reading: PrinterReading): boolean {
+    return queue.printerView()?.connected === true && reportIsFresh(reading.connection, nowMs());
+  }
+
+  function armDeadline(at: number, jobId: number): void {
+    deadline = { jobId, at };
+    if (deadlineTimer !== null) timers.clearTimeout(deadlineTimer);
+    deadlineTimer = timers.setTimeout(
+      () => {
+        deadlineTimer = null;
+        poke();
+      },
+      Math.max(0, at - nowMs()) + 1,
+    );
+  }
+
+  function clearDeadline(): void {
+    deadline = null;
+    if (deadlineTimer !== null) timers.clearTimeout(deadlineTimer);
+    deadlineTimer = null;
+  }
+
+  async function look(): Promise<void> {
+    const active = queue.activeJob();
+    if (active) return watchActive(active);
+    clearDeadline();
+    if (!autostart) return;
+
+    const decision = queue.decision();
+    if (decision.action !== 'start') return;
+    const { reading } = printer();
+    if (!printerInSight(reading)) {
+      log.debug('The queue runner waits: no fresh report of the printer');
+      return;
+    }
+    const begun = queue.beginStart();
+    if (!('started' in begun)) return;
+    await start(begun.started);
+  }
+
+  /** The active job: the time limit of its start, and the stop after a cancel. */
+  function watchActive(job: JobRecord): void {
+    const { reading } = printer();
+    const inSight = printerInSight(reading);
+
+    if (job.status === 'STARTING') {
+      if (deadline === null || deadline.jobId !== job.id) {
+        // After a restart of the bridge: the time limit counts from the first fresh look at the printer.
+        if (inSight) armDeadline(nowMs() + startTimeoutMs, job.id);
+      } else if (nowMs() >= deadline.at && inSight) {
+        clearDeadline();
+        log.warn('No report showed the start of the job in time', { job: job.id });
+        queue.startTimedOut(job.id);
+        return;
+      }
+    } else {
+      clearDeadline();
+    }
+
+    if (job.cancelRequested && inSight && SHOWS_PRINT.has(reading.state) && !stopping) {
+      if (autoStopped === job.id) return;
+      autoStopped = job.id;
+      void sendStop(job.id).then(
+        () => log.info('The printer stopped the cancelled job', { job: job.id }),
+        (error: unknown) =>
+          log.warn('The stop of a cancelled job failed', { job: job.id, ...errorFields(error) }),
+      );
+    }
+  }
+
+  async function sendStop(jobId: number | null): Promise<PrinterControlResult> {
+    stopping = true;
+    try {
+      return await control.stop();
+    } finally {
+      stopping = false;
+      if (jobId !== null) poke();
+    }
+  }
+
+  function stickOf(look: PrinterLook): StickSpaceInfo {
+    return {
+      usb_stick: look.reading.usb_stick,
+      free_bytes: look.reading.usb_stick_space?.free_bytes ?? null,
+      reported_at: look.stickReportedAt,
+    };
+  }
+
+  /** What the printer does, for the stick: the file of a queue job that is starting or printing is never touched. */
+  function activity(look: PrinterLook): PrinterActivity {
+    const active = queue.activeJob();
+    const printing = active !== null && active.status !== 'UPLOADING' ? active.remoteName : null;
+    return { state: look.reading.state, activeFile: printing };
+  }
+
+  /** The start failed before anything was sent: the job goes back on hold with the reason, the plate stays clear. */
+  function abort(
+    job: JobRecord,
+    reason: HoldReason,
+    error: unknown,
+    details: { remoteName?: string | null; preflight?: PreflightResult } = {},
+  ): void {
+    const current = queue.job(job.id);
+    if (current.status !== 'UPLOADING') {
+      // Cancelled meanwhile: the queue refused the send, and the job has ended as the person wanted.
+      log.info('The start of a cancelled job was dropped before the send', {
+        job: job.id,
+        status: current.status,
+      });
+      return;
+    }
+    log.warn('The start of a job failed before the send; it is back on hold', {
+      job: job.id,
+      reason,
+      ...errorFields(error),
+    });
+    queue.startAborted(job.id, reason, details);
+  }
+
+  async function start(job: JobRecord): Promise<void> {
+    let remoteName: string;
+    try {
+      remoteName = remoteFileNameForJob(job.id, job.filename);
+    } catch (error) {
+      return abort(job, 'start_refused', error);
+    }
+    log.info('Starting a job of the queue', { job: job.id, remote_name: remoteName });
+
+    try {
+      const current = printer();
+      await uploader.upload({
+        localPath: files.resolvePath(job.filePath),
+        remoteName,
+        stick: stickOf(current),
+        printer: activity(current),
+        protectedNames: queue
+          .jobs()
+          .filter((other) => other.status === 'QUEUED' && other.remoteName !== null)
+          .map((other) => other.remoteName as string),
+      });
+    } catch (error) {
+      return abort(job, 'upload_failed', error);
+    }
+
+    const id = taskId();
+    let sent = false;
+    try {
+      await control.startPrint(startInputForJob(job, remoteName, id), () => {
+        // Throws when the job was cancelled during the upload: then nothing is sent.
+        queue.startSent(job.id, id, remoteName);
+        sent = true;
+        armDeadline(nowMs() + startTimeoutMs, job.id);
+      });
+      log.info('The printer confirmed the start', { job: job.id });
+    } catch (error) {
+      if (!sent) {
+        const refused = error instanceof StartRefusedError ? error : null;
+        return abort(job, refused?.reason ?? 'start_refused', error, {
+          remoteName,
+          preflight: refused?.preflight,
+        });
+      }
+      // The command is out: the printer may print it. A report showing it decides, else the time limit.
+      log.warn('The printer did not confirm the start', { job: job.id, ...errorFields(error) });
+    }
+  }
+
+  const unsubscribe = queue.subscribe(poke);
+  if (!autostart) log.info('The queue runner starts no job: QUEUE_AUTOSTART=false');
+  // The start of the bridge is a change too.
+  poke();
+
+  return {
+    poke,
+
+    async cancel(id) {
+      const job = queue.cancel(id);
+      // An upload ends at once; a job that is starting waits for the printer to show it.
+      if (!job.cancelRequested || stopping || !SHOWS_PRINT.has(printer().reading.state)) {
+        poke();
+        return job;
+      }
+      await sendStop(id);
+      return queue.job(id);
+    },
+
+    async stopPrinter() {
+      const active = queue.activeJob();
+      if (active && active.status !== 'UPLOADING') queue.cancel(active.id);
+      return sendStop(active?.id ?? null);
+    },
+
+    settled: () =>
+      new Promise<void>((resolve) => {
+        if (idle()) resolve();
+        else waiters.push(resolve);
+      }),
+
+    close() {
+      closed = true;
+      unsubscribe();
+      if (debounce !== null) timers.clearTimeout(debounce);
+      debounce = null;
+      clearDeadline();
+      if (!running) flushWaiters();
+      return new Promise<void>((resolve) => {
+        if (!running) resolve();
+        else waiters.push(resolve);
+      });
+    },
+  };
+}

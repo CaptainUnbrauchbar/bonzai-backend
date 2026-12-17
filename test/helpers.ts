@@ -35,6 +35,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     tokens: TEST_TOKENS,
     appOrigins: [APP_ORIGIN],
     camera: null,
+    queueAutostart: true,
     logLevel: 'info',
     ...overrides,
   };
@@ -84,6 +85,7 @@ export function testApp(
     camera?: AppDeps['camera'];
     queue?: QueueService;
     jobFiles?: JobFileStore;
+    runner?: AppDeps['runner'];
   } = {},
 ) {
   const queue = extra.queue ?? testQueue(log);
@@ -113,6 +115,7 @@ export function testApp(
     jobFiles,
     tickets: extra.tickets,
     camera: extra.camera,
+    runner: extra.runner,
   });
 }
 
