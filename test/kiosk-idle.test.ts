@@ -171,6 +171,49 @@ describe('kiosk display-idle two-stage controller (30 s dim, +60 s off, touch wa
     }
   });
 
+  it('retries a failed wake on the next touch, from the state that really reached the display', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: Array<{ target: string; prev: string | null }> = [];
+      let failWake = false;
+      const errors: string[] = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        applyState: async (target: string, prev: string | null) => {
+          calls.push({ target, prev });
+          if (target === 'active' && failWake) throw new Error('ddc timeout');
+        },
+        onError: (_error: unknown, target: string) => errors.push(target),
+      });
+
+      await controller.start();
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+
+      // The first wake fails (bus busy): no tight loop, the display is still known to be off.
+      failWake = true;
+      controller.activity();
+      await controller.flush();
+      expect(errors).toEqual(['active']);
+      expect(controller.appliedState).toBe('off');
+      const attempts = calls.length;
+
+      // The next touch tries again, waking from `off` (so the off mode's own wake path runs).
+      failWake = false;
+      controller.activity();
+      await controller.flush();
+      expect(calls.length).toBe(attempts + 1);
+      expect(calls.at(-1)).toEqual({ target: 'active', prev: 'off' });
+      expect(controller.appliedState).toBe('active');
+
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('restores active brightness on stop() if stopped while dimmed or off', async () => {
     vi.useFakeTimers();
     try {

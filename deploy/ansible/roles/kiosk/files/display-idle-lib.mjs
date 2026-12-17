@@ -107,6 +107,9 @@ export function createIdleController({
   let applied = null;
   let running = false;
   let stopped = false;
+  // Set when applyState failed: the pump stops instead of tight-looping on a broken bus, `applied` keeps the last
+  // state that really reached the display, and the next touch or stage change tries again.
+  let stalled = false;
   let timer = null;
   let drainPromise = Promise.resolve();
 
@@ -143,7 +146,7 @@ export function createIdleController({
     running = true;
     drainPromise = (async () => {
       try {
-        while (applied !== desired) {
+        while (applied !== desired && !stalled) {
           const target = desired;
           const prev = applied;
           try {
@@ -151,9 +154,7 @@ export function createIdleController({
             applied = target;
           } catch (error) {
             onError(error, target);
-            // Record the failed attempt as settled for now so we do not tight-loop on a broken bus; the next
-            // state change (e.g. touch wake or next stage) retries cleanly.
-            applied = target;
+            stalled = true;
           }
         }
       } finally {
@@ -166,6 +167,7 @@ export function createIdleController({
   const transitionTo = (next) => {
     if (stopped) return;
     desired = next;
+    stalled = false;
     scheduleNext();
     void pump();
   };
@@ -182,14 +184,18 @@ export function createIdleController({
       stopped = false;
       desired = 'active';
       applied = null;
+      stalled = false;
       scheduleNext();
       return pump();
     },
     /** Called on every touch event: wakes immediately if dimmed/off and restarts the idle timer. */
     activity() {
       if (stopped) return;
-      if (desired !== 'active') {
+      const retry = applied !== desired;
+      if (desired !== 'active' || retry) {
+        // Wake, or retry a wake (or dim) that failed: a touch on a dark screen must always reach the display.
         desired = 'active';
+        stalled = false;
         scheduleNext();
         void pump();
       } else {
@@ -205,6 +211,7 @@ export function createIdleController({
       stopped = true;
       clearPendingTimer();
       desired = 'active';
+      stalled = false;
       await pump();
     },
   };
