@@ -1,4 +1,4 @@
-// Entry point: configuration, logger, database, HTTP server – and stopping them in order.
+// Entry point: configuration, logger, database, HTTP server with its WebSocket – and stopping them in order.
 
 import { existsSync } from 'node:fs';
 import { serve, type ServerType } from '@hono/node-server';
@@ -11,12 +11,14 @@ import { openBridgeDatabase } from './db/index.ts';
 import { MigrationError } from './db/migrate.ts';
 import { createLogger, type Logger } from './lib/log.ts';
 import { createShutdown } from './lib/shutdown.ts';
+import { createWebSocketServer } from './lib/websocket.ts';
 import { isoNow } from './lib/time.ts';
 import type { PrinterConnection } from './adapters/printer/connection.ts';
 import { createMqttPrinterConnection } from './adapters/printer/mqtt.ts';
 import { readRecording, type RecordedMessage } from './adapters/printer/recording.ts';
 import { createPrinterReplay } from './adapters/printer/replay.ts';
 import { createPrinterSimulation } from './adapters/printer/simulation.ts';
+import { createPrinterLive } from './services/printer/live.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
 import { createPrinterStateStore } from './services/printer/state.ts';
@@ -124,9 +126,12 @@ const printer = createPrinterService({
     return { state, since, type: null };
   },
 });
-const app = createApp(config, { log, printer });
+// Changes of the snapshot over a WebSocket (step 1.10).
+const live = createPrinterLive({ printer, log });
+const app = createApp(config, { log, printer, live });
 
-const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
+const websocket = { server: createWebSocketServer() };
+const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port, websocket }, (info) => {
   log.info('Listening', {
     version: VERSION,
     address: info.address,
@@ -139,6 +144,8 @@ const shutdown = createShutdown({
   log,
   timeoutMs: SHUTDOWN_TIMEOUT_MS,
   steps: [
+    // First: an open WebSocket would keep the HTTP server from closing.
+    { name: 'live connections', run: () => live.close() },
     { name: 'http server', run: () => closeServer(server) },
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
     { name: 'database', run: () => db.close() },

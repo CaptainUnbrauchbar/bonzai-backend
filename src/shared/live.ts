@@ -1,0 +1,59 @@
+// The live printer API (step 1.10): the snapshot of `GET /api/printer`, and then every change of it, over a
+// WebSocket. Pure zod, no Hono; the single source for the types and the OpenAPI document.
+//
+// Every message is one JSON object with a `type`. A reader ignores a `type` it does not know: new kinds of message
+// may appear without notice. The snapshot inside a `snapshot` message is the same contract as the REST answer, with
+// its own `schema_version`.
+import { z } from 'zod';
+import { PrinterSnapshotSchema } from './printer.ts';
+
+/** The path of the WebSocket. A ticket is valid for this path only. */
+export const PRINTER_LIVE_PATH = '/api/printer/live';
+
+const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-17T14:03:00Z' });
+
+export const LiveTicketSchema = z
+  .object({
+    ticket: z.string().meta({
+      description:
+        'Opens one WebSocket on `GET /api/printer/live?ticket=…`, once, for the kind of token that fetched it',
+      example: 'pXr0b3Jx3m2hVb8fJ2kq1Zl7Wc9yT4nA6dEeF5gHiJk',
+    }),
+    expires_at: timestamp().meta({ description: 'Unused after this time, the ticket is void' }),
+    expires_in_seconds: z
+      .number()
+      .int()
+      .positive()
+      .meta({ description: 'The same as seconds from now, for clients whose clock is off' }),
+  })
+  .meta({ id: 'LiveTicket' });
+export type LiveTicket = z.infer<typeof LiveTicketSchema>;
+
+export const PrinterLiveSnapshotMessageSchema = z
+  .object({
+    type: z.literal('snapshot'),
+    snapshot: PrinterSnapshotSchema,
+  })
+  .meta({
+    id: 'PrinterLiveSnapshotMessage',
+    description:
+      'The whole snapshot: first right after the connection opens, then whenever it changed (`generated_at` ' +
+      'alone is no change), at most one per second',
+  });
+
+export const PrinterLiveHeartbeatMessageSchema = z
+  .object({
+    type: z.literal('heartbeat'),
+    sent_at: timestamp(),
+  })
+  .meta({
+    id: 'PrinterLiveHeartbeatMessage',
+    description:
+      'Sent every 30 s when no other message went out in that time, so that a client can tell a quiet printer ' +
+      'from a dead connection',
+  });
+
+export const PrinterLiveMessageSchema = z
+  .discriminatedUnion('type', [PrinterLiveSnapshotMessageSchema, PrinterLiveHeartbeatMessageSchema])
+  .meta({ id: 'PrinterLiveMessage' });
+export type PrinterLiveMessage = z.infer<typeof PrinterLiveMessageSchema>;
