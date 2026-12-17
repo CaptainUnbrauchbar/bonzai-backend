@@ -81,7 +81,7 @@ export interface PrinterFileUploader {
 }
 
 const VALID_ROOT_NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,119}$/;
-const JOB_ID_PREFIX_RE = /^bonzai-(\d+)-/;
+const BRIDGE_FILE_RE = /^bonzai-(\d+)-.+\.gcode\.3mf$/;
 const CONNECTION_ERROR_CODES = new Set([
   'ECONNREFUSED',
   'ECONNRESET',
@@ -94,39 +94,52 @@ const CONNECTION_ERROR_CODES = new Set([
   'ERR_SOCKET_CLOSED',
 ]);
 
-/** Ensures `name` is a safe plain file name in the root of the USB stick (anything with a path gets 553). */
+/**
+ * Ensures `name` is a safe plain file name in the root of the USB stick (anything with a path gets 553). Refuses
+ * instead of repairing: a leading or trailing space or a trailing dot would be stripped by FAT32, so the stick would
+ * hold a different name than the bridge records.
+ */
 export function validateRemoteRootName(name: string): string {
-  const trimmed = name.trim();
   if (
-    trimmed === '' ||
-    trimmed.includes('/') ||
-    trimmed.includes('\\') ||
-    trimmed.includes('..') ||
-    !VALID_ROOT_NAME.test(trimmed)
+    name.includes('/') ||
+    name.includes('\\') ||
+    name.includes('..') ||
+    /[. ]$/.test(name) ||
+    !VALID_ROOT_NAME.test(name)
   ) {
     throw validationError((m) => m.ftps.invalidRemoteName);
   }
-  return trimmed;
+  return name;
 }
 
-/** Builds a FAT32-safe root filename for a job, marked with `bonzai-` so cleanup only touches bridge files. */
+/**
+ * Builds a FAT32-safe root filename for a job: `bonzai-<job id>-<stem>.gcode.3mf`. The job id is the upload
+ * sequence that cleanup orders by (higher = newer); the stem falls back to the job id when nothing usable is left.
+ */
 export function remoteFileNameForJob(jobId: number, originalFilename: string): string {
-  const base = basename(originalFilename.replace(/\\/g, '/'))
-    .replace(/\.gcode\.3mf$/i, '')
-    .replace(/\.3mf$/i, '')
-    .replace(/[^A-Za-z0-9._-]+/g, '_')
-    .replace(/^[._-]+|[._-]+$/g, '');
-  const stem = (base || 'print').slice(0, 48);
+  if (!Number.isSafeInteger(jobId) || jobId < 0) throw validationError((m) => m.ftps.invalidRemoteName);
+  const trimEdges = (value: string) => value.replace(/^[._-]+|[._-]+$/g, '');
+  const cleaned = trimEdges(
+    basename(originalFilename.replace(/\\/g, '/'))
+      .replace(/\.gcode\.3mf$/i, '')
+      .replace(/\.3mf$/i, '')
+      .replace(/[^A-Za-z0-9._-]+/g, '_')
+      .replace(/\.{2,}/g, '.'),
+  );
+  const stem = trimEdges(cleaned.slice(0, 48)) || String(jobId);
   return validateRemoteRootName(`${BRIDGE_FILE_PREFIX}${jobId}-${stem}.gcode.3mf`);
 }
 
-/** Only files uploaded by the bridge carry this prefix and extension; user files and directories stay untouched. */
+/**
+ * Only files the bridge uploaded match `bonzai-<job id>-<stem>.gcode.3mf`; user files (also `bonzai-notes.gcode.3mf`)
+ * and directories stay untouched.
+ */
 export function isBridgeManagedFile(name: string): boolean {
-  return name.startsWith(BRIDGE_FILE_PREFIX) && name.toLowerCase().endsWith('.gcode.3mf');
+  return BRIDGE_FILE_RE.test(name);
 }
 
 function jobIdFromName(name: string): number {
-  const m = JOB_ID_PREFIX_RE.exec(name);
+  const m = BRIDGE_FILE_RE.exec(name);
   return m?.[1] ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
 }
 

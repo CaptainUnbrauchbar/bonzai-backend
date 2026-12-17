@@ -66,6 +66,38 @@ describe('filename and cleanup policy (pure)', () => {
     expect(isBridgeManagedFile('bonzai-note.txt')).toBe(false);
   });
 
+  it('collapses runs of dots in the stem and falls back to the job id only when the stem is empty', () => {
+    expect(remoteFileNameForJob(5, 'a..b.3mf')).toBe('bonzai-5-a.b.gcode.3mf');
+    expect(remoteFileNameForJob(6, 'v1..2 final.gcode.3mf')).toBe('bonzai-6-v1.2_final.gcode.3mf');
+    expect(remoteFileNameForJob(7, '...gcode.3mf')).toBe('bonzai-7-7.gcode.3mf');
+    expect(remoteFileNameForJob(8, '(  ).3mf')).toBe('bonzai-8-8.gcode.3mf');
+    // A stem cut at 48 characters never ends in a dot (FAT32 would strip it).
+    const long = remoteFileNameForJob(9, `${'x'.repeat(47)}.y.gcode.3mf`);
+    expect(long).toBe(`bonzai-9-${'x'.repeat(47)}.gcode.3mf`);
+    expect(() => remoteFileNameForJob(-1, 'a.3mf')).toThrow(AppError);
+    expect(() => remoteFileNameForJob(1.5, 'a.3mf')).toThrow(AppError);
+  });
+
+  it('counts only bonzai-<job id>-<stem>.gcode.3mf as bridge files', () => {
+    expect(isBridgeManagedFile('bonzai-12-part.gcode.3mf')).toBe(true);
+    for (const name of [
+      'bonzai-notes.gcode.3mf',
+      'bonzai-12-.gcode.3mf',
+      'bonzai-x-part.gcode.3mf',
+      'bonzai-12-part.3mf',
+      'Bonzai-12-part.gcode.3mf',
+    ]) {
+      expect(isBridgeManagedFile(name), name).toBe(false);
+    }
+  });
+
+  it('refuses names that FAT32 would change: trailing dots and leading or trailing spaces', () => {
+    for (const bad of ['part.gcode.3mf.', 'part.gcode.3mf ', ' part.gcode.3mf', 'part. ']) {
+      expect(() => validateRemoteRootName(bad), JSON.stringify(bad)).toThrow(AppError);
+    }
+    expect(validateRemoteRootName('my part.gcode.3mf')).toBe('my part.gcode.3mf');
+  });
+
   it('selects oldest bridge files first, never touches user files, directories or protected files', () => {
     const stickFiles: StickFile[] = [
       { name: 'timelapse', size: 0, isDirectory: true, modifiedAt: new Date('2026-01-01T00:00:00Z') },
