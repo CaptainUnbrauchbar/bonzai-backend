@@ -1,0 +1,252 @@
+// The live printer feed behind the WebSocket (step 1.10): every connected client gets the snapshot at once and then
+// each change of it, throttled per client. No Hono and no `ws` here – the route hands in each connection as a
+// `LiveClient`.
+//
+// Where changes come from: the snapshot service, read every `checkMs` while at least one client is connected. It
+// covers every source alike – the state store fed by MQTT or the replay, the clock-driven simulation, the plate of
+// the queue – and costs one snapshot per tick, nothing while nobody listens. A client gets a snapshot when it
+// differs from the last one it got (`generated_at` aside) and its last one is at least `minIntervalMs` old: the
+// first change after a quiet time goes out within one tick, a burst of changes is coalesced into one message per
+// interval, and the last state always arrives.
+//
+// Dead clients: every `heartbeatMs` each client gets a WebSocket ping; one that has not answered the previous ping
+// is cut off. A client that got nothing else in that time gets a `heartbeat` message, so that a browser – which
+// never sees pings – can tell a quiet printer from a dead connection. A client that does not read (more than
+// `maxBufferedBytes` waiting to be sent) is cut off too.
+
+import type { Logger } from '../../lib/log.ts';
+import { isoNow } from '../../lib/time.ts';
+import type { PrinterLiveMessage } from '../../shared/live.ts';
+import type { PrinterSnapshot } from '../../shared/printer.ts';
+import type { PrinterService } from './snapshot.ts';
+
+export const LIVE_DEFAULTS = {
+  /** How often the snapshot is compared with what the clients have. */
+  checkMs: 250,
+  /** At most one snapshot per client in this time. */
+  minIntervalMs: 1000,
+  /** Ping and heartbeat. A dead client is gone after twice this time at most. */
+  heartbeatMs: 30_000,
+  /** Connections at once; the app, a phone or two and the panel need a handful. */
+  maxClients: 16,
+  /** Bytes waiting to be sent before a client counts as not reading. A snapshot is a few kilobytes. */
+  maxBufferedBytes: 1024 * 1024,
+  /** How long the stop waits for clients to answer the close before cutting them off. */
+  closeGraceMs: 1000,
+};
+
+/** Close codes of RFC 6455 the feed uses. */
+export const LIVE_CLOSE = {
+  /** The bridge stops. */
+  goingAway: 1001,
+  /** Too many connections: try again later. */
+  tryAgainLater: 1013,
+} as const;
+
+/** One WebSocket connection, as the route hands it in. */
+export interface LiveClient {
+  send(text: string): void;
+  ping(): void;
+  close(code: number, reason: string): void;
+  /** Drops the connection without a closing handshake. */
+  terminate(): void;
+  /** Bytes queued and not yet sent. */
+  buffered(): number;
+}
+
+/** What the route reports back about a connection it opened. */
+export interface LiveSession {
+  /** The client answered a ping. */
+  pong(): void;
+  /** The connection is closed, by either side. */
+  closed(): void;
+}
+
+export interface PrinterLive {
+  /** Registers a connection and sends it the snapshot; `null` when full or stopping (the route closes it then). */
+  open(client: LiveClient): LiveSession | null;
+  /** Whether a new connection would be accepted. */
+  accepting(): boolean;
+  /** Connections open now. */
+  readonly size: number;
+  /** Closes every connection (1001) and accepts no new one; resolves when all are gone. */
+  close(): Promise<void>;
+}
+
+export type PrinterLiveOptions = Partial<typeof LIVE_DEFAULTS> & {
+  printer: PrinterService;
+  log: Logger;
+  now?: () => number;
+};
+
+type Entry = {
+  client: LiveClient;
+  /** The snapshot this client has, without `generated_at`. */
+  lastKey: string | null;
+  lastSnapshotAt: number;
+  lastSentAt: number;
+  /** Answered the last ping. */
+  alive: boolean;
+  onGone?: () => void;
+};
+
+/** A snapshot as compared: everything but the time it was put together. */
+function keyOf(snapshot: PrinterSnapshot): string {
+  const { generated_at: _generatedAt, ...rest } = snapshot;
+  return JSON.stringify(rest);
+}
+
+export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
+  const { printer, log, now = Date.now } = options;
+  // A limit given as `undefined` keeps its default.
+  const given = Object.entries(options).filter(([key, value]) => key in LIVE_DEFAULTS && value !== undefined);
+  const o: typeof LIVE_DEFAULTS = { ...LIVE_DEFAULTS, ...Object.fromEntries(given) };
+  const entries = new Set<Entry>();
+  let checkTimer: NodeJS.Timeout | undefined;
+  let heartbeatTimer: NodeJS.Timeout | undefined;
+  let stopping = false;
+
+  function startTimers() {
+    if (checkTimer) return;
+    checkTimer = setInterval(check, o.checkMs);
+    heartbeatTimer = setInterval(heartbeat, o.heartbeatMs);
+  }
+
+  function stopTimers() {
+    clearInterval(checkTimer);
+    clearInterval(heartbeatTimer);
+    checkTimer = undefined;
+    heartbeatTimer = undefined;
+  }
+
+  function remove(entry: Entry) {
+    if (!entries.delete(entry)) return;
+    if (entries.size === 0) stopTimers();
+    entry.onGone?.();
+  }
+
+  function cutOff(entry: Entry, why: string) {
+    log.info('Live client cut off', { why, clients: entries.size - 1 });
+    remove(entry);
+    try {
+      entry.client.terminate();
+    } catch {
+      // Already gone.
+    }
+  }
+
+  /** Sends one message; a client that cannot take it is cut off. */
+  function deliver(entry: Entry, text: string): boolean {
+    if (entry.client.buffered() > o.maxBufferedBytes) {
+      cutOff(entry, 'not reading');
+      return false;
+    }
+    try {
+      entry.client.send(text);
+    } catch {
+      cutOff(entry, 'send failed');
+      return false;
+    }
+    entry.lastSentAt = now();
+    return true;
+  }
+
+  function sendSnapshot(entry: Entry, snapshot: PrinterSnapshot, key: string, text?: string) {
+    const message: PrinterLiveMessage = { type: 'snapshot', snapshot };
+    if (!deliver(entry, text ?? JSON.stringify(message))) return;
+    entry.lastKey = key;
+    entry.lastSnapshotAt = now();
+  }
+
+  function check() {
+    let snapshot: PrinterSnapshot;
+    try {
+      snapshot = printer.snapshot();
+    } catch (err) {
+      log.error('The live feed could not read the printer snapshot', { err });
+      return;
+    }
+    const key = keyOf(snapshot);
+    const at = now();
+    // Serialised once for all clients that are due.
+    let text: string | undefined;
+    for (const entry of entries) {
+      if (entry.lastKey === key || at - entry.lastSnapshotAt < o.minIntervalMs) continue;
+      text ??= JSON.stringify({ type: 'snapshot', snapshot } satisfies PrinterLiveMessage);
+      sendSnapshot(entry, snapshot, key, text);
+    }
+  }
+
+  function heartbeat() {
+    const at = now();
+    const message: PrinterLiveMessage = { type: 'heartbeat', sent_at: isoNow(new Date(at)) };
+    for (const entry of entries) {
+      if (!entry.alive) {
+        cutOff(entry, 'no answer to the ping');
+        continue;
+      }
+      entry.alive = false;
+      try {
+        entry.client.ping();
+      } catch {
+        cutOff(entry, 'ping failed');
+        continue;
+      }
+      if (at - entry.lastSentAt >= o.heartbeatMs) deliver(entry, JSON.stringify(message));
+    }
+  }
+
+  return {
+    open(client) {
+      if (stopping || entries.size >= o.maxClients) return null;
+      const entry: Entry = { client, lastKey: null, lastSnapshotAt: 0, lastSentAt: 0, alive: true };
+      entries.add(entry);
+      startTimers();
+      log.debug('Live client connected', { clients: entries.size });
+      const snapshot = printer.snapshot();
+      sendSnapshot(entry, snapshot, keyOf(snapshot));
+      return {
+        pong: () => {
+          entry.alive = true;
+        },
+        closed: () => {
+          if (entries.has(entry)) log.debug('Live client disconnected', { clients: entries.size - 1 });
+          remove(entry);
+        },
+      };
+    },
+    accepting: () => !stopping && entries.size < o.maxClients,
+    get size() {
+      return entries.size;
+    },
+    async close() {
+      stopping = true;
+      stopTimers();
+      const open = [...entries];
+      if (open.length === 0) return;
+      log.info('Closing live connections', { clients: open.length });
+      await new Promise<void>((resolve) => {
+        let left = open.length;
+        const timer = setTimeout(() => {
+          for (const entry of [...entries]) cutOff(entry, 'no answer to the close');
+          resolve();
+        }, o.closeGraceMs);
+        const gone = () => {
+          left -= 1;
+          if (left === 0) {
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        for (const entry of open) {
+          entry.onGone = gone;
+          try {
+            entry.client.close(LIVE_CLOSE.goingAway, 'The bridge is stopping');
+          } catch {
+            remove(entry);
+          }
+        }
+      });
+    },
+  };
+}

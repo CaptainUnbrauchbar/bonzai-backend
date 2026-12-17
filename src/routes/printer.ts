@@ -1,13 +1,31 @@
-// The printer as the app and the touch panel see it: one snapshot, read on demand. Changes as they happen follow
-// over a WebSocket (step 1.10).
+// The printer as the app and the touch panel see it: one snapshot, read on demand, and the same snapshot live over a
+// WebSocket whenever it changes (step 1.10). A browser fetches a ticket for the WebSocket first (B5).
 
-import { createRoute } from '@hono/zod-openapi';
-import { allow } from '../lib/auth.ts';
+import { upgradeWebSocket } from '@hono/node-server';
+import { createRoute, z } from '@hono/zod-openapi';
+import type { WebSocket } from 'ws';
+import { allow, isWebSocketHandshake } from '../lib/auth.ts';
+import { unavailable, upgradeRequired } from '../lib/errors.ts';
+import type { Logger } from '../lib/log.ts';
 import { createRouter, jsonContent } from '../lib/openapi.ts';
+import type { TicketStore } from '../lib/tickets.ts';
+import { isoNow } from '../lib/time.ts';
+import { LIVE_CLOSE, type LiveSession, type PrinterLive } from '../services/printer/live.ts';
 import type { PrinterService } from '../services/printer/snapshot.ts';
+import { LiveTicketSchema, PRINTER_LIVE_PATH, PrinterLiveMessageSchema } from '../shared/live.ts';
 import { PrinterSnapshotSchema } from '../shared/printer.ts';
+import { ErrorResponseSchema } from '../shared/schemas.ts';
 
-export function printerRoutes(printer: PrinterService) {
+export type PrinterRouteDeps = {
+  printer: PrinterService;
+  live: PrinterLive;
+  tickets: TicketStore;
+  log: Logger;
+};
+
+const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
+
+export function printerRoutes({ printer, live, tickets, log }: PrinterRouteDeps) {
   const app = createRouter();
 
   app.openapi(
@@ -21,10 +39,100 @@ export function printerRoutes(printer: PrinterService) {
         'The state of the printer as the bridge knows it right now: connection, state, current print, ' +
         'temperatures, AMS, external spool, plate, firmware. A value the bridge does not know is `null`. ' +
         '`source` says whether a real printer or a simulation stands behind it; `schema_version` changes with ' +
-        'every change an existing reader could misread; new fields may appear without it.',
+        'every change an existing reader could misread; new fields may appear without it. ' +
+        '`GET /api/printer/live` sends the same snapshot whenever it changes.',
       responses: { 200: jsonContent(PrinterSnapshotSchema, 'The snapshot') },
     }),
     (c) => c.json(printer.snapshot(), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: `${PRINTER_LIVE_PATH}/ticket`,
+      ...allow('admin', 'panel'),
+      tags: ['Printer'],
+      summary: 'Ticket for the live WebSocket',
+      description:
+        'A browser cannot send `Authorization` when it opens a WebSocket, so it fetches a ticket here with its ' +
+        'token and opens `GET /api/printer/live?ticket=…` with it. A ticket opens one connection, within 30 s, ' +
+        'for the kind of token that fetched it; it is void after a restart of the bridge. Fetch a new one for ' +
+        'every connection, also for every reconnect.',
+      responses: { 200: jsonContent(LiveTicketSchema, 'The ticket') },
+    }),
+    (c) => {
+      const { ticket, expiresAt } = tickets.issue(c.get('role'), PRINTER_LIVE_PATH);
+      const seconds = Math.max(1, Math.round((expiresAt - Date.now()) / 1000));
+      return c.json({ ticket, expires_at: isoNow(new Date(expiresAt)), expires_in_seconds: seconds }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: PRINTER_LIVE_PATH,
+      ...allow('admin', 'panel'),
+      tags: ['Printer'],
+      summary: 'Printer snapshot, live (WebSocket)',
+      description:
+        'A WebSocket (`wss://…/api/printer/live`). Opened from a browser with `?ticket=…` from ' +
+        '`POST /api/printer/live/ticket`; a client that can send headers may use `Authorization: Bearer` ' +
+        'instead. The page must be one of the origins the bridge accepts, as for every request. Every message ' +
+        'is a JSON text, one of `PrinterLiveMessage`: first `{"type":"snapshot","snapshot":{…}}` with the ' +
+        'current snapshot (the contract of `GET /api/printer`), then the same whenever the snapshot changed, at ' +
+        'most one per second; `{"type":"heartbeat","sent_at":…}` after 30 s without another message. Ignore a ' +
+        '`type` you do not know. The bridge pings every 30 s and drops a client that does not answer; it expects ' +
+        'no messages and closes the connection for one over 4 KiB (1009). Close codes: 1001 the bridge stops, ' +
+        '1013 too many connections. A refused handshake (401 without or with a void ticket, 403 for the origin ' +
+        'or the kind of token, 503 when full) carries no body; a browser sees a close with 1006. Reconnect with ' +
+        'a new ticket and a growing delay.',
+      request: {
+        query: z.object({
+          ticket: z.string().optional().meta({ description: 'From `POST /api/printer/live/ticket`, once' }),
+        }),
+      },
+      responses: {
+        // OpenAPI has no words for the messages of a WebSocket. They stand here, where a reader looks for them.
+        101: {
+          description:
+            'Switching to the WebSocket. Not a body: the schema is that of every message the WebSocket sends ' +
+            'afterwards, each a JSON text',
+          content: { 'application/json': { schema: PrinterLiveMessageSchema } },
+        },
+        426: { description: 'Not a WebSocket handshake (`upgrade_required`)', content: errorContent },
+        503: { description: 'Too many live connections (`unavailable`)', content: errorContent },
+      },
+    }),
+    async (c) => {
+      if (!isWebSocketHandshake(c)) throw upgradeRequired((m) => m.errors.upgradeRequired);
+      if (!live.accepting()) throw unavailable((m) => m.errors.liveUnavailable);
+
+      let session: LiveSession | null = null;
+      const upgrade = upgradeWebSocket(
+        c,
+        {
+          onOpen: (_event, ws) => {
+            // `ws` of the package `ws`: @hono/node-server hands it in as `raw`.
+            const socket = ws.raw as WebSocket;
+            session = live.open({
+              send: (text) => socket.send(text),
+              ping: () => socket.ping(),
+              close: (code, reason) => socket.close(code, reason),
+              terminate: () => socket.terminate(),
+              buffered: () => socket.bufferedAmount,
+            });
+            // Full since the check above (another handshake was faster), or stopping.
+            if (!session) return socket.close(LIVE_CLOSE.tryAgainLater, 'Too many connections');
+            socket.on('pong', () => session?.pong());
+          },
+          onClose: () => session?.closed(),
+        },
+        { onError: (err) => log.error('Error in a live connection', { err }) },
+      );
+      // The answer is the upgrade itself; the "content" of 101 above documents the messages, not a body, so the
+      // typed answer the route declares does not fit it.
+      return upgrade as Promise<never>;
+    },
   );
 
   return app;
