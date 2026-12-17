@@ -12,6 +12,7 @@
 //   DELETE /api/jobs/{id}            delete a queued or ended job (admin)
 
 import { createRoute, z } from '@hono/zod-openapi';
+import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
@@ -33,6 +34,9 @@ const JobIdParams = z.object({
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
+/** Room in an upload's body for the multipart boundaries, part headers and the small fields beside the file. */
+const MULTIPART_ALLOWANCE_BYTES = 64 * 1024;
+
 function parseOptionalPositiveInt(value: string | File | null, field: string): number | undefined {
   if (value === null) return undefined;
   if (typeof value !== 'string') throw validationError((m) => m.queue.invalidFormField(field));
@@ -46,6 +50,17 @@ function parseOptionalPositiveInt(value: string | File | null, field: string): n
 
 export function jobRoutes({ queue, files }: JobRouteDeps) {
   const app = createRouter();
+
+  // The body of an upload is read in memory before the form is parsed: refuse it at the limit, also when it comes
+  // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved.
+  const maxMb = Math.max(1, Math.round((files.maxUploadBytes / (1024 * 1024)) * 10) / 10);
+  const uploadLimit = bodyLimit({
+    maxSize: files.maxUploadBytes + MULTIPART_ALLOWANCE_BYTES,
+    onError: () => {
+      throw payloadTooLarge((m) => m.queue.fileTooLarge(maxMb));
+    },
+  });
+  const uploader = allow('admin');
 
   app.openapi(
     createRoute({
@@ -87,7 +102,9 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
     createRoute({
       method: 'post',
       path: '/api/jobs',
-      ...allow('admin'),
+      ...uploader,
+      // The token kind first: no body is read for a token that may not upload.
+      middleware: [uploader.middleware, uploadLimit] as const,
       tags: ['Queue'],
       summary: 'Upload a .gcode.3mf and queue a job',
       description:
@@ -126,12 +143,6 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
       const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
       if (!contentType.startsWith('multipart/form-data')) {
         throw new AppError('validation_error', 415, (m) => m.queue.multipartRequired);
-      }
-
-      const contentLength = Number(c.req.header('content-length') ?? '0');
-      if (Number.isFinite(contentLength) && contentLength > files.maxUploadBytes) {
-        const maxMb = Math.max(1, Math.round((files.maxUploadBytes / (1024 * 1024)) * 10) / 10);
-        throw payloadTooLarge((m) => m.queue.fileTooLarge(maxMb));
       }
 
       let form: FormData;

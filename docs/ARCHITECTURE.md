@@ -66,16 +66,19 @@ when they need it. Read the section of the area you change; keep it current in t
   (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
   a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
   repeats the rules that must never break (one active job, one plate, valid `plate_type` values); keep it that way
-  in later migrations. `files.ts` and `intake.ts` stream uploaded `.gcode.3mf` files to `DATA_DIR/files/` (256 MiB
-  default limit, 413 `payload_too_large`), parse them with AP-20, extract plate thumbnails to
-  `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted; internal paths never leave the
-  bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real `task_id` as `printRef`, none
-  without one; after every connect only once a report of that connection names `gcode_state` itself, since the
-  store keeps the values of before an outage; an error of the queue is logged, not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. REST routes live
-  in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type` – admin, panel) and
-  `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`, `GET /api/jobs/{id}/thumbnail`,
-  `POST /api/jobs/{id}/cancel` – admin, panel; `POST /api/jobs`, `release`, `hold`, `move`, `requeue`, `DELETE` –
-  admin only). `plate.type` flows into `GET /api/printer` and `GET /api/printer/live`.
+  in later migrations. `POST /api/jobs` reads the multipart body in memory, cut off by Hono's `bodyLimit` at the
+  file limit (256 MiB by default) plus 64 KiB for the form, also when it comes chunked (413 `payload_too_large`);
+  `files.ts` and `intake.ts` write the file to `DATA_DIR/files/` (held to the file limit), parse it with AP-20,
+  extract plate thumbnails to `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted;
+  internal paths never leave the bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
+  `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
+  `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
+  not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. REST routes
+  live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type` – admin,
+  panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
+  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel` – admin, panel; `POST /api/jobs`, `release`,
+  `hold`, `move`, `requeue`, `DELETE` – admin only). `plate.type` flows into `GET /api/printer` and
+  `GET /api/printer/live`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in

@@ -181,8 +181,9 @@ with its one row. The service changes them in transactions: a step that fails ha
 - **Queue and jobs (`src/routes/jobs.ts`):**
   - `admin` and `panel`: `GET /api/queue` (plate, decision, jobs), `GET /api/jobs`, `GET /api/jobs/{id}`,
     `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel`.
-  - `admin` only: `POST /api/jobs` (`multipart/form-data`, streamed with a 256 MiB limit, parsed with AP-20,
-    always queued on hold), `POST /api/jobs/{id}/release`, `POST /api/jobs/{id}/hold`, `POST /api/jobs/{id}/move`,
+  - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
+    plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
+    queued on hold), `POST /api/jobs/{id}/release`, `POST /api/jobs/{id}/hold`, `POST /api/jobs/{id}/move`,
     `POST /api/jobs/{id}/requeue`, `DELETE /api/jobs/{id}`. The panel never gets file upload or queue management,
     and the slicer gets no queue access here.
 - **Printer wiring (`src/services/queue/wiring.ts`):** every MQTT or replay status event updates the printer

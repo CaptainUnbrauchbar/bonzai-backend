@@ -369,6 +369,56 @@ describe('Job upload and thumbnail API (POST /api/jobs, GET /api/jobs/{id}/thumb
     expect(((await tooBig.json()) as ErrorResponse).error.code).toBe('payload_too_large');
     expect(countStoredFiles('files')).toBe(0);
   });
+
+  /** A multipart body sent chunked, without Content-Length; `pulled()` says how much of it was read. */
+  async function chunkedUpload(form: FormData, chunkBytes = 16 * 1024) {
+    const encoded = new Response(form);
+    const contentType = encoded.headers.get('content-type') ?? '';
+    const bytes = new Uint8Array(await encoded.arrayBuffer());
+    let offset = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= bytes.length) return controller.close();
+        controller.enqueue(bytes.slice(offset, offset + chunkBytes));
+        offset += chunkBytes;
+      },
+    });
+    return {
+      init: {
+        method: 'POST',
+        headers: as('admin', { 'Content-Type': contentType }),
+        body,
+        duplex: 'half',
+      } as RequestInit,
+      total: bytes.length,
+      pulled: () => offset,
+    };
+  }
+
+  it('refuses a chunked oversized upload before reading it whole, and takes one under the limit', async () => {
+    const tinyStore = createJobFileStore(dataDir, { maxUploadBytes: 100 });
+    const tinyApp = testApp({}, silentLogger, undefined, { queue, jobFiles: tinyStore });
+
+    const huge = chunkedUpload(uploadForm(Buffer.alloc(2 * 1024 * 1024, 7), 'huge.gcode.3mf'));
+    const { init, total, pulled } = await huge;
+    expect(init.headers).not.toHaveProperty('Content-Length');
+    const res = await tinyApp.request('/api/jobs', init);
+
+    expect(res.status).toBe(413);
+    const body = (await res.json()) as ErrorResponse;
+    expect(body.error.code).toBe('payload_too_large');
+    expect(body.error.message).toBe('The uploaded file exceeds the limit of 1 MiB.');
+    // Stopped at the limit (100 bytes plus the multipart allowance), not after the whole body.
+    expect(pulled()).toBeLessThan(256 * 1024);
+    expect(pulled()).toBeLessThan(total);
+    expect(countStoredFiles('files')).toBe(0);
+
+    // A chunked upload within the limit goes through the same middleware and is queued.
+    const fine = await chunkedUpload(uploadForm(makeThreeMf([1]), 'fine.gcode.3mf'));
+    const queued = await app.request('/api/jobs', fine.init);
+    expect(queued.status).toBe(201);
+    expect(JobSchema.parse(await queued.json())).toMatchObject({ filename: 'fine.gcode.3mf' });
+  });
 });
 
 describe('Queue actions and file cleanup', () => {
