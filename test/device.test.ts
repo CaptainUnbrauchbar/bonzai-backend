@@ -9,6 +9,8 @@ const ASSETS = [
   ['logic.js', 'text/javascript; charset=utf-8'],
   ['device.css', 'text/css; charset=utf-8'],
   ['video-rtc.js', 'text/javascript; charset=utf-8'],
+  ['inter-latin-wght-normal.woff2', 'font/woff2'],
+  ['jetbrains-mono-latin-wght-normal.woff2', 'font/woff2'],
 ] as const;
 
 function expectStrictHeaders(res: Response) {
@@ -16,6 +18,7 @@ function expectStrictHeaders(res: Response) {
   expect(csp).toContain("default-src 'none'");
   expect(csp).toContain("script-src 'self'");
   expect(csp).toContain("connect-src 'self'");
+  expect(csp).toContain("font-src 'self'");
   expect(csp).toContain("frame-ancestors 'none'");
   expect(csp).not.toContain('unsafe');
   expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
@@ -62,6 +65,27 @@ describe('the device page for OrcaSlicer', () => {
     for (const path of named) expect((await app.request(path)).status, path).toBe(200);
   });
 
+  it('serves the typefaces the stylesheet names, as woff2, and nothing else it names', async () => {
+    const app = testApp();
+    const css = await (await app.request('/device/assets/device.css')).text();
+    const named = [...css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)].map((m) => m[1] as string);
+
+    expect(named.toSorted()).toEqual([
+      'inter-latin-wght-normal.woff2',
+      'jetbrains-mono-latin-wght-normal.woff2',
+    ]);
+    for (const name of named) {
+      const res = await app.request(`/device/assets/${name}`);
+      expect(res.status, name).toBe(200);
+      expect(res.headers.get('Content-Type')).toBe('font/woff2');
+      expect(
+        Buffer.from(await res.arrayBuffer())
+          .subarray(0, 4)
+          .toString('latin1'),
+      ).toBe('wOF2');
+    }
+  });
+
   it('has no inline script or style, which the CSP would block', async () => {
     const html = await (await testApp().request('/device')).text();
 
@@ -98,6 +122,28 @@ describe('the device page for OrcaSlicer', () => {
     expect(notice).toContain('MIT License');
     const sha = /SHA-256: ([0-9a-f]{64})/.exec(notice)?.[1];
     expect(createHash('sha256').update(player).digest('hex')).toBe(sha);
+  });
+
+  it('bundles the typefaces unchanged from their npm packages, as the notice says, with their licences', () => {
+    const dir = new URL('../public/device/vendor/', import.meta.url);
+    const notice = readFileSync(new URL('NOTICE', dir), 'utf8');
+
+    expect(notice).toContain('@fontsource-variable/inter 5.3.2');
+    expect(notice).toContain('@fontsource-variable/jetbrains-mono 5.3.1');
+    for (const file of ['inter-latin-wght-normal.woff2', 'jetbrains-mono-latin-wght-normal.woff2']) {
+      const sha = new RegExp(`${file}[\\s\\S]*?SHA-256: ([0-9a-f]{64})`).exec(notice)?.[1];
+      expect(
+        createHash('sha256')
+          .update(readFileSync(new URL(file, dir)))
+          .digest('hex'),
+        file,
+      ).toBe(sha);
+    }
+    for (const licence of ['OFL-Inter.txt', 'OFL-JetBrainsMono.txt']) {
+      expect(readFileSync(new URL(licence, dir), 'utf8'), licence).toContain(
+        'SIL OPEN FONT LICENSE Version 1.1',
+      );
+    }
   });
 
   it('sends the player nothing but what the camera relay passes: mode webrtc and mse, no STUN server', () => {

@@ -20,17 +20,25 @@ const ASSETS = new Map<string, { file: string; type: string }>([
   ['device.css', { file: 'device.css', type: 'text/css; charset=utf-8' }],
   // go2rtc's player, vendored unchanged (public/device/vendor/NOTICE).
   ['video-rtc.js', { file: 'vendor/video-rtc.js', type: 'text/javascript; charset=utf-8' }],
+  // The two typefaces, Latin subsets, OFL (public/device/vendor/NOTICE): OrcaSlicer runs on Windows, where Inter is
+  // not installed. The stylesheet names them relative to itself, so they are served beside it.
+  ['inter-latin-wght-normal.woff2', { file: 'vendor/inter-latin-wght-normal.woff2', type: 'font/woff2' }],
+  [
+    'jetbrains-mono-latin-wght-normal.woff2',
+    { file: 'vendor/jetbrains-mono-latin-wght-normal.woff2', type: 'font/woff2' },
+  ],
 ]);
 
 /**
  * Only the page's own files; no inline script or style. `connect-src 'self'` covers the same origin's `wss:` in
  * CSP 3 (Chromium, which WebView2 is). `media-src blob:` for the player's MSE (a MediaSource as a blob URL); WebRTC
- * needs no CSP source. No images, no forms, no frames.
+ * needs no CSP source. `font-src 'self'` for the bundled typefaces. No images, no forms, no frames.
  */
 export const DEVICE_CSP = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
+  "font-src 'self'",
   "connect-src 'self'",
   "media-src 'self' blob:",
   "img-src 'self'",

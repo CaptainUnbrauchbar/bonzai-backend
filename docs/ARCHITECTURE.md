@@ -235,9 +235,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `src/routes/device.ts` serves them from a fixed list (`/device`, `/device/`, `/device/assets/<name>`), so no other
   file and no path a request names can be reached; it reads them on every request (a few kilobytes, once per
   view), from `public/` beside `src/` and `dist/`, which a release, exported from the whole commit, has. Headers: a
-  CSP of `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' blob:;
+  CSP of `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; media-src 'self' blob:;
   img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (`connect-src 'self'` covers the
-  same origin's `wss:` in CSP 3, as in Chromium; `blob:` for the player's MSE; WebRTC needs no source; no inline
+  same origin's `wss:` in CSP 3, as in Chromium; `font-src 'self'` for the bundled typefaces; `blob:` for the player's MSE; WebRTC needs no source; no inline
   script or style – the script sets custom properties through the CSSOM), `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, a `Permissions-Policy` without camera, microphone and location, and
   `Cache-Control: no-store` for the page, `no-cache` for its files. The page has no control, no text input, and
