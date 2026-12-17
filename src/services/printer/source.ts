@@ -1,9 +1,9 @@
 // Where the printer state comes from. The snapshot service reads a `PrinterStateSource` and does not know whether
 // a real printer, a simulation or a replay of recordings stands behind it.
 //
-// Sources: the simulation (`src/adapters/printer/simulation.ts`, `MOCK_HARDWARE=true`); the MQTT adapter (step
-// 1.8) and the replay of recordings (step 1.9) follow. Until the MQTT adapter exists, the bridge with real hardware
-// uses `notConnectedSource`: it says honestly that there is no connection to the printer.
+// Sources: the simulation (`src/adapters/printer/simulation.ts`, `MOCK_HARDWARE=true`) and, with real hardware, the
+// state store (`state.ts`) fed by the MQTT adapter (`src/adapters/printer/mqtt.ts`). `notConnectedSource` says
+// that there is no connection to the printer and nothing is known.
 
 import { isoNow } from '../../lib/time.ts';
 import type { PrinterReading, PrinterSourceKind } from '../../shared/printer.ts';
@@ -31,10 +31,7 @@ export function emptyReading(since: string | null): PrinterReading {
   };
 }
 
-/**
- * The source for real hardware until the MQTT adapter (step 1.8) exists: the printer is unreachable since the
- * bridge started, and nothing is known about it.
- */
+/** A source that has no connection: the printer is unreachable since the bridge started, and nothing is known. */
 export function notConnectedSource(startedAt: Date = new Date()): PrinterStateSource {
   const reading = emptyReading(isoNow(startedAt));
   return { kind: 'printer', current: () => structuredClone(reading) };
