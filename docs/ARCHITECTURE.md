@@ -248,17 +248,18 @@ when they need it. Read the section of the area you change; keep it current in t
      numbers is conservatively treated as used.
   3. **Automatic candidate pool:** loaded AMS trays (`present === true` with a material) plus, for single-filament
      prints only, the external spool **only when proven loaded (`present === true`)** – never from stale
-     `vir_slot` settings while unloaded.
+     `vir_slot` settings while unloaded. A tray chosen by a manual override is taken out of the pool.
   4. **Resolution & ambiguity:**
      - Zero matching-material candidates → blocked (`filament_no_matching_material`).
      - Exactly one exact RGB colour match → mapped automatically (`auto_exact`, no warning).
      - Multiple exact RGB colour matches → **ambiguous** (`filament_ambiguous`, listing all candidates): not
        started, waits in the queue until a person chooses a slot by hand.
-     - No exact colour match and exactly one matching-material slot → mapped automatically (`auto_material`) with
-       a non-blocking `color_mismatch` warning.
-     - No exact colour match and multiple matching-material slots → **ambiguous** (`filament_ambiguous`).
-     - Two auto-mapped filaments resolving to the same physical tray → **ambiguous** (`filament_ambiguous`); a
-       deliberate manual override may still map two filaments to the same AMS tray.
+     - No exact colour match and exactly one loaded slot with the material, not taken by an override → mapped
+       automatically (`auto_material`) with a non-blocking `color_mismatch` warning.
+     - No exact colour match and several loaded slots with the material (counting those taken by overrides) →
+       **ambiguous** (`filament_ambiguous`): a slot left over after an override is a guess, not a match.
+     - An auto-mapped filament sharing a physical tray with any other filament → **ambiguous**
+       (`filament_ambiguous`); only deliberate manual overrides may map two filaments to the same AMS tray.
   5. **Manual overrides:** a person can override any used filament's target to an AMS tray or (for single-filament
      prints only) the external spool. Wrong material (`filament_material_mismatch`), empty target
      (`filament_target_empty`) and external spool on multi-filament prints (`external_spool_multi_filament`)

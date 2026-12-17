@@ -299,6 +299,118 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     });
   });
 
+  describe('manual overrides and the automatic match never share a tray silently', () => {
+    const whiteAndBlack = [
+      amsUnit(0, [
+        tray(0, { material: 'PLA', color_hex: '#FFFFFFFF' }),
+        tray(1, { material: 'PLA', color_hex: '#000000FF' }),
+      ]),
+    ];
+
+    it("blocks when an override takes the tray another filament's exact colour sits in", () => {
+      // Filament 1 (white) is sent to the black tray by hand; filament 2 (black) must not follow it there.
+      const res = mapFilaments({
+        filaments: [
+          filament(1, { type: 'PLA', color_hex: '#FFFFFF' }),
+          filament(2, { type: 'PLA', color_hex: '#000000' }),
+        ],
+        ams: whiteAndBlack,
+        external_spool: null,
+        overrides: [{ filament_id: 1, target: { kind: 'ams', unit: 0, slot: 1 } }],
+      });
+
+      expect(res.print_mapping).toBeNull();
+      expect(res.blockers.map((b) => [b.code, b.filament_id])).toEqual([['filament_ambiguous', 2]]);
+      expect(res.entries.map((e) => [e.filament_id, e.status, e.match_kind, e.target])).toEqual([
+        [1, 'mapped', 'manual', { kind: 'ams', unit: 0, slot: 1 }],
+        [2, 'ambiguous', 'unmapped', null],
+      ]);
+    });
+
+    it('blocks when an override takes the tray an automatic exact match would have used', () => {
+      // Filament 2 (red) is sent to the white tray by hand; filament 1 (white) must not share it, nor fall back
+      // to the red tray as a guess.
+      const res = mapFilaments({
+        filaments: [
+          filament(1, { type: 'PLA', color_hex: '#FFFFFF' }),
+          filament(2, { type: 'PLA', color_hex: '#FF0000' }),
+        ],
+        ams: [
+          amsUnit(0, [
+            tray(0, { material: 'PLA', color_hex: '#FFFFFFFF' }),
+            tray(1, { material: 'PLA', color_hex: '#FF0000FF' }),
+          ]),
+        ],
+        external_spool: null,
+        overrides: [{ filament_id: 2, target: { kind: 'ams', unit: 0, slot: 0 } }],
+      });
+
+      expect(res.print_mapping).toBeNull();
+      expect(res.blockers.map((b) => [b.code, b.filament_id])).toEqual([['filament_ambiguous', 1]]);
+      expect(res.entries[0]).toMatchObject({ status: 'ambiguous', target: null });
+      expect(res.entries[1]).toMatchObject({
+        match_kind: 'manual',
+        target: { kind: 'ams', unit: 0, slot: 0 },
+      });
+    });
+
+    it('blocks when the only tray with the material is taken by an override', () => {
+      const res = mapFilaments({
+        filaments: [
+          filament(1, { type: 'PLA', color_hex: '#FFFFFF' }),
+          filament(2, { type: 'PLA', color_hex: '#FFFFFF' }),
+        ],
+        ams: [amsUnit(0, [tray(0, { material: 'PLA', color_hex: '#FFFFFFFF' })])],
+        external_spool: null,
+        overrides: [{ filament_id: 1, target: { kind: 'ams', unit: 0, slot: 0 } }],
+      });
+
+      expect(res.print_mapping).toBeNull();
+      expect(res.blockers).toEqual([
+        {
+          code: 'filament_ambiguous',
+          filament_id: 2,
+          expected: 'PLA',
+          candidates: [{ kind: 'ams', unit: 0, slot: 0 }],
+        },
+      ]);
+    });
+
+    it('still maps the other filament automatically when its exact colour is in a free tray', () => {
+      const res = mapFilaments({
+        filaments: [
+          filament(1, { type: 'PLA', color_hex: '#FFFFFF' }),
+          filament(2, { type: 'PLA', color_hex: '#000000' }),
+        ],
+        ams: whiteAndBlack,
+        external_spool: null,
+        overrides: [{ filament_id: 1, target: { kind: 'ams', unit: 0, slot: 0 } }],
+      });
+
+      expect(res.blockers).toEqual([]);
+      expect(res.entries.map((e) => e.match_kind)).toEqual(['manual', 'auto_exact']);
+      expect(res.print_mapping?.ams_mapping).toEqual([0, 1]);
+    });
+
+    it('lets two deliberate manual overrides share one tray', () => {
+      const res = mapFilaments({
+        filaments: [
+          filament(1, { type: 'PLA', color_hex: '#FFFFFF' }),
+          filament(2, { type: 'PLA', color_hex: '#000000' }),
+        ],
+        ams: whiteAndBlack,
+        external_spool: null,
+        overrides: [
+          { filament_id: 1, target: { kind: 'ams', unit: 0, slot: 0 } },
+          { filament_id: 2, target: { kind: 'ams', unit: 0, slot: 0 } },
+        ],
+      });
+
+      expect(res.blockers).toEqual([]);
+      expect(res.print_mapping?.ams_mapping).toEqual([0, 0]);
+    });
+  });
+
   it('blocks manual overrides that pick a wrong material or an empty slot', () => {
     const ams = [amsUnit(0, [tray(0, { material: 'PETG' }), emptyTray(1)])];
 

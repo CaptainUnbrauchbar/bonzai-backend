@@ -5,9 +5,10 @@
 //     the AMS reports Bambu `GF…` ids.
 //   - Match strictly by material type (case-insensitive exact match) and RGB colour (ignoring alpha).
 //   - Wrong material ALWAYS blocks (including on manual overrides).
-//   - Different colour on an unambiguous single-material slot passes with a `color_mismatch` warning.
+//   - Different colour on the only loaded slot with the material passes with a `color_mismatch` warning.
+//   - A tray chosen by a manual override is taken out of the automatic pool.
 //   - Anything ambiguous (multiple exact colour matches, multiple material-only matches without an exact colour
-//     match, or multiple auto-mapped filaments competing for the same physical tray) blocks with
+//     match, or an auto-mapped filament sharing a physical tray with any other filament) blocks with
 //     `filament_ambiguous` so the job waits in the queue until a person chooses the slot by hand.
 //   - External spool is auto-selected only for single-filament prints when it is proven loaded (`present === true`),
 //     never from stale `vir_slot` settings while unloaded. Manual override to `{ kind: 'external' }` is allowed
@@ -267,16 +268,26 @@ export function mapFilaments({
   const allowExternal = used.length === 1;
   const amsPool = loadedAmsSlots(ams);
   const extLoaded = allowExternal ? loadedExternalSlot(external_spool) : null;
-  const autoPool: LoadedSlot[] = extLoaded ? [...amsPool, extLoaded] : amsPool;
+  const loadedPool: LoadedSlot[] = extLoaded ? [...amsPool, extLoaded] : amsPool;
+  // A tray a person chose for a used filament is theirs: the automatic match never picks it for another filament.
+  const manuallyClaimed = new Set<string>();
+  for (const filament of used) {
+    const manual = overrideMap.get(filament.id);
+    if (manual) manuallyClaimed.add(targetKey(manual));
+  }
+  const autoPool = loadedPool.filter((slot) => !manuallyClaimed.has(targetKey(slot.target)));
 
   const entries: FilamentMappingEntry[] = [];
 
   for (const filament of used) {
     const requiredMaterial = normalizeMaterial(filament.type);
+    // Shown to a person: every loaded slot with the material, also one claimed by an override.
+    const candidateTargets = requiredMaterial
+      ? loadedPool.filter((slot) => slot.material === requiredMaterial).map((slot) => slot.target)
+      : [];
     const matchingCandidates = requiredMaterial
       ? autoPool.filter((slot) => slot.material === requiredMaterial)
       : [];
-    const candidateTargets = matchingCandidates.map((slot) => slot.target);
 
     const manualTarget = overrideMap.get(filament.id);
     if (manualTarget) {
@@ -415,7 +426,8 @@ export function mapFilaments({
     }
 
     // Automatic mapping: match by material type and colour ONLY (never by tray_info_idx / filament_id).
-    if (matchingCandidates.length === 0) {
+    // (When every slot with the material is taken by an override, the filament falls through to "ambiguous".)
+    if (candidateTargets.length === 0) {
       blockers.push({
         code: 'filament_no_matching_material',
         filament_id: filament.id,
@@ -474,8 +486,9 @@ export function mapFilaments({
       continue;
     }
 
-    // No exact colour match: unambiguous only if exactly one loaded slot holds the material.
-    if (matchingCandidates.length === 1) {
+    // No exact colour match: unambiguous only if exactly one loaded slot holds the material at all. A slot that is
+    // left over because an override took the others is a guess, not a match.
+    if (matchingCandidates.length === 1 && candidateTargets.length === 1) {
       const sole = matchingCandidates[0] as LoadedSlot;
       checkColorWarning(filament, sole.target, sole.color_hex, warnings);
       entries.push({
@@ -491,7 +504,7 @@ export function mapFilaments({
       continue;
     }
 
-    // Multiple slots match the material, none matches the exact colour -> ambiguous.
+    // Several slots hold the material, none matches the exact colour -> ambiguous.
     blockers.push({
       code: 'filament_ambiguous',
       filament_id: filament.id,
@@ -510,24 +523,20 @@ export function mapFilaments({
     });
   }
 
-  // Cross-filament conflict check: two auto-mapped filaments must never silently share one physical tray.
-  // (Deliberate manual overrides sharing a tray are permitted.)
-  const autoClaims = new Map<string, FilamentMappingEntry[]>();
+  // Cross-filament conflict check: an automatically mapped filament never silently shares its tray with any other
+  // filament, automatic or manual. Only deliberate manual overrides may put two filaments on one tray.
+  const claimsByTarget = new Map<string, FilamentMappingEntry[]>();
   for (const entry of entries) {
-    if (
-      entry.status === 'mapped' &&
-      entry.target !== null &&
-      (entry.match_kind === 'auto_exact' || entry.match_kind === 'auto_material')
-    ) {
-      const key = targetKey(entry.target);
-      const list = autoClaims.get(key) ?? [];
-      list.push(entry);
-      autoClaims.set(key, list);
-    }
+    if (entry.status !== 'mapped' || entry.target === null) continue;
+    const key = targetKey(entry.target);
+    const list = claimsByTarget.get(key) ?? [];
+    list.push(entry);
+    claimsByTarget.set(key, list);
   }
-  for (const claimed of autoClaims.values()) {
+  for (const claimed of claimsByTarget.values()) {
     if (claimed.length <= 1) continue;
     for (const entry of claimed) {
+      if (entry.match_kind === 'manual') continue;
       const conflictTarget = entry.target as FilamentTarget;
       entry.status = 'ambiguous';
       entry.match_kind = 'unmapped';
