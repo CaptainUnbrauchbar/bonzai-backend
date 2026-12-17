@@ -1,0 +1,150 @@
+// Machine queue and plate API schemas (AP-22). Pure zod, no Hono; single source for validation, types and
+// the OpenAPI document. JSON is snake_case; internal filesystem paths (`file_path`, `thumbnail_path`) never leave
+// the bridge.
+import { z } from 'zod';
+import {
+  FAILURE_REASONS,
+  JOB_STATUSES,
+  PLATE_STATES,
+  PREFLIGHT_STATES,
+  WAIT_REASONS,
+} from '../services/queue/machine.ts';
+import { MOVES } from '../services/queue/service.ts';
+import { PRINT_OUTCOMES } from '../services/queue/store.ts';
+import { PlateTypeSchema } from './plate.ts';
+import { ParsedFilamentSchema, ParsedObjectSchema } from './threemf.ts';
+
+const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-17T14:03:00Z' });
+
+export const PlateStatusSchema = z
+  .object({
+    state: z.enum(PLATE_STATES).meta({
+      description:
+        '`clear` only after a person confirmed the plate empty; `occupied` from the start of a print on; ' +
+        '`unknown` after a start of the bridge and whenever the bridge lost track. See docs/QUEUE.md',
+    }),
+    since: timestamp().meta({ description: 'Since when the plate has had this state, ISO 8601 in UTC' }),
+    type: PlateTypeSchema.nullable().meta({
+      description:
+        'Which build plate lies on the bed, as set by a person (B16); `null` until set. Survives restarts; ' +
+        'changing it never touches `state`.',
+    }),
+    last_job_id: z
+      .number()
+      .int()
+      .min(1)
+      .nullable()
+      .meta({
+        description:
+          'Job whose print is or was last on the plate (asked about `outcome` when confirming); `null` when ' +
+          'no queue job was on the plate',
+      }),
+  })
+  .meta({ id: 'PlateStatus' });
+export type PlateStatus = z.infer<typeof PlateStatusSchema>;
+
+export const ConfirmPlateRequestSchema = z
+  .object({
+    outcome: z.enum(PRINT_OUTCOMES).optional().meta({
+      description: 'Optional outcome of the print that was on the plate: `good` or `bad` (addition 4)',
+    }),
+  })
+  .meta({ id: 'ConfirmPlateRequest' });
+export type ConfirmPlateRequest = z.infer<typeof ConfirmPlateRequestSchema>;
+
+export const SetPlateTypeRequestSchema = z
+  .object({
+    type: PlateTypeSchema.nullable().meta({
+      description: 'Canonical build plate type on the bed, or `null` to clear it',
+    }),
+  })
+  .meta({ id: 'SetPlateTypeRequest' });
+export type SetPlateTypeRequest = z.infer<typeof SetPlateTypeRequestSchema>;
+
+export const JobSchema = z
+  .object({
+    id: z.number().int().min(1),
+    request_id: z
+      .number()
+      .int()
+      .min(1)
+      .nullable()
+      .meta({ description: 'Linked print request id in `printing-queue-app`, if any' }),
+    filename: z.string().meta({ description: 'Original file name', example: 'bracket.gcode.3mf' }),
+    plate: z.number().int().min(1).meta({ description: '1-based plate number inside the file', example: 1 }),
+    status: z.enum(JOB_STATUSES),
+    queue_position: z
+      .number()
+      .int()
+      .min(1)
+      .nullable()
+      .meta({ description: '1-based position among queued jobs without gaps; `null` when not `QUEUED`' }),
+    on_hold: z.boolean().meta({ description: 'Every new job starts on hold until a person releases it' }),
+    preflight: z.enum(PREFLIGHT_STATES),
+    cancel_requested: z.boolean().meta({
+      description:
+        'True after a person asked to cancel an active print that is still stopping on the printer',
+    }),
+    failure_reason: z.enum(FAILURE_REASONS).nullable(),
+    outcome: z.enum(PRINT_OUTCOMES).nullable(),
+    requeued_from: z.number().int().min(1).nullable(),
+    has_thumbnail: z.boolean().meta({
+      description: 'True when `GET /api/jobs/{id}/thumbnail` serves a PNG preview for this job',
+    }),
+    estimated_time_s: z.number().int().min(0).nullable(),
+    weight_grams: z.number().min(0).nullable(),
+    plate_type: z.string().nullable().meta({
+      description: 'Required build plate type parsed from the file; `null` when unknown',
+    }),
+    nozzle_diameter: z.number().positive().nullable(),
+    printer_model_id: z.string().nullable(),
+    printer_model: z.string().nullable(),
+    md5: z.string().nullable(),
+    filaments: z.array(ParsedFilamentSchema),
+    objects: z.array(ParsedObjectSchema),
+    created_at: timestamp(),
+    updated_at: timestamp(),
+    started_at: timestamp().nullable(),
+    finished_at: timestamp().nullable(),
+  })
+  .meta({ id: 'Job' });
+export type Job = z.infer<typeof JobSchema>;
+
+export const JobListSchema = z
+  .object({
+    jobs: z.array(JobSchema),
+  })
+  .meta({ id: 'JobList' });
+export type JobList = z.infer<typeof JobListSchema>;
+
+export const MoveJobRequestSchema = z
+  .object({
+    to: z.enum(MOVES).meta({ description: 'Where to move the queued job: `top`, `up`, `down`, or `bottom`' }),
+  })
+  .meta({ id: 'MoveJobRequest' });
+export type MoveJobRequest = z.infer<typeof MoveJobRequestSchema>;
+
+export const QueueDecisionSchema = z
+  .discriminatedUnion('action', [
+    z.object({
+      action: z.literal('start'),
+      job_id: z.number().int().min(1).meta({ description: 'Next released job that is ready to start' }),
+    }),
+    z.object({
+      action: z.literal('wait'),
+      reason: z
+        .enum(WAIT_REASONS)
+        .meta({ description: 'Why the queue is waiting instead of starting a job' }),
+    }),
+  ])
+  .meta({ id: 'QueueDecision' });
+export type QueueDecision = z.infer<typeof QueueDecisionSchema>;
+
+export const QueueOverviewSchema = z
+  .object({
+    plate: PlateStatusSchema,
+    decision: QueueDecisionSchema,
+    jobs: z.array(JobSchema),
+  })
+  .meta({ id: 'QueueOverview' });
+export type QueueOverview = z.infer<typeof QueueOverviewSchema>;

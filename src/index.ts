@@ -30,7 +30,9 @@ import { createPrinterLive } from './services/printer/live.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
 import { createPrinterStateStore } from './services/printer/state.ts';
+import { createJobFileStore } from './services/queue/files.ts';
 import { createQueueService } from './services/queue/service.ts';
+import { watchSourceForQueue, wirePrinterStoreToQueue } from './services/queue/wiring.ts';
 import { VERSION } from './version.ts';
 
 /** How long stopping may take before the process exits anyway. systemd waits 90 s by default. */
@@ -111,11 +113,13 @@ function openPrinter(): {
   source: PrinterStateSource;
   connection: PrinterConnection | null;
   control: PrinterControlService;
+  watcher: { stop(): void } | null;
 } {
   const startedAt = isoNow();
   if (config.printer) {
     const store = createPrinterStateStore({ kind: 'printer', startedAt });
-    const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent: store.handle });
+    const onEvent = wirePrinterStoreToQueue(store, queue, { log });
+    const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent });
     connection.start();
     const control = createPrinterControlService({
       store,
@@ -123,30 +127,38 @@ function openPrinter(): {
       plate: () => queue.plate(),
       log,
     });
-    return { source: store, connection, control };
+    return { source: store, connection, control, watcher: null };
   }
   if (config.mockPrinter?.kind === 'replay') {
     const { recording, speed } = config.mockPrinter;
     const messages = loadRecording(recording);
     const store = createPrinterStateStore({ kind: 'replay', startedAt });
-    const connection = createPrinterReplay({ messages, speed, onEvent: store.handle });
+    const onEvent = wirePrinterStoreToQueue(store, queue, { log });
+    const connection = createPrinterReplay({ messages, speed, onEvent });
     log.info('Replaying a printer recording', { messages: messages.length, speed });
     connection.start();
-    return { source: store, connection, control: createReadOnlyPrinterControl(log) };
+    return { source: store, connection, control: createReadOnlyPrinterControl(log), watcher: null };
   }
   const simulated = createSimulatedPrinterControl({
     source: createPrinterSimulation(),
     plate: () => queue.plate(),
     log,
   });
-  return { source: simulated.source, connection: null, control: simulated.control };
+  // The queue watches the simulation as the control mock changes it, as it would watch the real printer.
+  const watcher = watchSourceForQueue(simulated.source, queue);
+  return { source: simulated.source, connection: null, control: simulated.control, watcher };
 }
-const { source: printerSource, connection: printerConnection, control: printerControl } = openPrinter();
+const {
+  source: printerSource,
+  connection: printerConnection,
+  control: printerControl,
+  watcher: queueWatcher,
+} = openPrinter();
 const printer = createPrinterService({
   source: printerSource,
   plate: () => {
-    const { state, since } = queue.plate();
-    return { state, since, type: null };
+    const { state, since, type } = queue.plate();
+    return { state, since, type };
   },
 });
 // Changes of the snapshot over a WebSocket (step 1.10).
@@ -155,7 +167,8 @@ const live = createPrinterLive({ printer, log });
 const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
   : null;
-const app = createApp(config, { log, printer, live, control: printerControl, camera });
+const jobFiles = createJobFileStore(config.dataDir);
+const app = createApp(config, { log, printer, live, queue, jobFiles, control: printerControl, camera });
 
 const websocket = { server: createWebSocketServer() };
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port, websocket }, (info) => {
@@ -176,6 +189,7 @@ const shutdown = createShutdown({
     { name: 'live connections', run: () => live.close() },
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
     { name: 'http server', run: () => closeServer(server) },
+    ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
     { name: 'database', run: () => db.close() },
   ],

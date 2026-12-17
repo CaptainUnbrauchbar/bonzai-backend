@@ -1,5 +1,8 @@
 # LF everywhere in the repo and the working tree (matches Prettier), independent of core.autocrlf.
 * text=auto eol=lf
 
+# Fonts are binary
+*.woff2 binary
+
 # Generated files: collapsed in diffs and on GitHub
 package-lock.json linguist-generated=true

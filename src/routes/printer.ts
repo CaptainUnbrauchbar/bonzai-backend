@@ -35,6 +35,9 @@ export type PrinterRouteDeps = {
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
+// The app, the touch panel, and the page in OrcaSlicer's Device tab (`/device`), which carries the slicer's key.
+const READERS = ['admin', 'panel', 'slicer'] as const;
+
 export function printerRoutes({ printer, live, control, tickets, log }: PrinterRouteDeps) {
   const app = createRouter();
 
@@ -42,7 +45,7 @@ export function printerRoutes({ printer, live, control, tickets, log }: PrinterR
     createRoute({
       method: 'get',
       path: '/api/printer',
-      ...allow('admin', 'panel'),
+      ...allow(...READERS),
       tags: ['Printer'],
       summary: 'Printer snapshot',
       description:
@@ -60,11 +63,11 @@ export function printerRoutes({ printer, live, control, tickets, log }: PrinterR
     createRoute({
       method: 'post',
       path: `${PRINTER_LIVE_PATH}/ticket`,
-      ...allow('admin', 'panel'),
+      ...allow(...READERS),
       tags: ['Printer'],
       summary: 'Ticket for the live WebSocket',
       description:
-        'A browser cannot send `Authorization` when it opens a WebSocket, so it fetches a ticket here with its ' +
+        'A browser cannot send a header token when it opens a WebSocket, so it fetches a ticket here with its ' +
         'token and opens `GET /api/printer/live?ticket=…` with it. A ticket opens one connection, within 30 s, ' +
         'for the kind of token that fetched it; it is void after a restart of the bridge. Fetch a new one for ' +
         'every connection, also for every reconnect.',
@@ -81,14 +84,14 @@ export function printerRoutes({ printer, live, control, tickets, log }: PrinterR
     createRoute({
       method: 'get',
       path: PRINTER_LIVE_PATH,
-      ...allow('admin', 'panel'),
+      ...allow(...READERS),
       tags: ['Printer'],
       summary: 'Printer snapshot, live (WebSocket)',
       description:
         'A WebSocket (`wss://…/api/printer/live`). Opened from a browser with `?ticket=…` from ' +
-        '`POST /api/printer/live/ticket`; a client that can send headers may use `Authorization: Bearer` ' +
-        'instead. The page must be one of the origins the bridge accepts, as for every request. Every message ' +
-        'is a JSON text, one of `PrinterLiveMessage`: first `{"type":"snapshot","snapshot":{…}}` with the ' +
+        '`POST /api/printer/live/ticket`; a client that can send headers may use a header token instead ' +
+        '(`Authorization: Bearer` or `X-API-Key`). The page must be one of the origins the bridge accepts, as for ' +
+        'every request. Every message is a JSON text, one of `PrinterLiveMessage`: first `{"type":"snapshot","snapshot":{…}}` with the ' +
         'current snapshot (the contract of `GET /api/printer`), then the same whenever the snapshot changed, at ' +
         'most one per second; `{"type":"heartbeat","sent_at":…}` after 30 s without another message. Ignore a ' +
         '`type` you do not know. The bridge pings every 30 s and drops a client that does not answer; it expects ' +

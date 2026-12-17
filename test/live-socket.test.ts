@@ -93,12 +93,12 @@ describe('the ticket for the live WebSocket', () => {
     }
   });
 
-  it('is refused to the slicer and without a token', async () => {
+  it("is issued to the slicer as well (the page in OrcaSlicer's Device tab), and refused without a token", async () => {
     const app = testApp();
 
     expect(
       (await app.request('/api/printer/live/ticket', { method: 'POST', headers: as('slicer') })).status,
-    ).toBe(403);
+    ).toBe(200);
     expect((await app.request('/api/printer/live/ticket', { method: 'POST' })).status).toBe(401);
   });
 
@@ -187,10 +187,13 @@ describe('the live WebSocket', () => {
     await expect(connect(base, { ticket: 'not-a-ticket' })).rejects.toThrow('HTTP 401');
   });
 
-  it('refuses the slicer token', async () => {
+  it("opens for the slicer's ticket: the page in OrcaSlicer's Device tab", async () => {
     const { base } = await start();
 
-    await expect(connect(base, { headers: as('slicer') })).rejects.toThrow('HTTP 403');
+    const { socket, first } = await connect(base, { ticket: await fetchTicket(base, 'slicer') });
+
+    expect(first.type).toBe('snapshot');
+    socket.close();
   });
 
   it.each(['https://evil.example', 'null', 'http://127.0.0.1:9999'])(

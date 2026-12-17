@@ -21,20 +21,29 @@ when they need it. Read the section of the area you change; keep it current in t
   `createRouter()` (`src/lib/openapi.ts`); `src/app.ts` mounts them. Every route is declared with `createRoute`
   from `@hono/zod-openapi`, with a tag and a summary, so that `GET /api/openapi.json` – the contract with the
   app – is complete. Invalid input becomes a `validation_error` with the fields concerned. JSON is snake_case.
-- Access: every request under `/api/` needs `Authorization: Bearer <token>`. There are three kinds of token
-  (`src/shared/roles.ts`: `admin`, `panel`, `slicer`), all from `.env`. `authenticate` (`src/lib/auth.ts`) answers
-  401 without a valid one. **Every route spreads `...allow('admin', …)` into its `createRoute`**: that refuses the
+- Access: every request under `/api/` needs a token, in `Authorization: Bearer <token>` or, as OctoPrint-style
+  clients such as OrcaSlicer send it, in `X-API-Key: <token>`. A request with both headers must carry the same token
+  in both; two different ones get 401 (`conflictingTokens`) – refusing is safer than letting one header win, as no
+  reader of the request can then take another kind of token from it than the bridge did. Both are compared in
+  constant time, and the OpenAPI document names both schemes (`bearer`, `api_key`) as alternatives. There are three
+  kinds of token (`src/shared/roles.ts`: `admin`, `panel`, `slicer`), all from `.env`. `authenticate`
+  (`src/lib/auth.ts`) answers 401 without a valid one. **Every route spreads `...allow('admin', …)` into its `createRoute`**: that refuses the
   other kinds with 403 and writes `x-roles` into the OpenAPI document. `test/access.test.ts` walks the document:
   a route without `x-roles`, or one that lets a kind in that it does not name, fails the test; so does a route
   that is missing from the document. Give a new route the fewest kinds it needs – the panel never gets file
-  upload, G-code or settings. A WebSocket handshake from a browser cannot carry `Authorization`; it carries a
-  ticket instead (`?ticket=…`, `src/lib/tickets.ts`, B5): fetched over REST with a token, 256 random bits, valid
+  upload, G-code or settings; the slicer may upload, read the printer and watch the camera, and nothing else (a test
+  lists its routes; see "Device page" for why it reads and watches). A WebSocket handshake from a browser cannot
+  carry a header token; it carries a ticket instead (`?ticket=…`, `src/lib/tickets.ts`, B5): fetched over REST with a token, 256 random bits, valid
   for 30 s, once, for the path it was issued for, and of the kind of the token that fetched it, so `allow(...)`
   decides on the WebSocket as on any route. `authenticate` takes a ticket only in a handshake (`Upgrade:
-  websocket`) and only without an `Authorization` header; tickets live in memory, at most 64 waiting.
+  websocket`) and only without a header token (neither `Authorization` nor `X-API-Key`); tickets live in memory, at
+  most 64 waiting.
 - Origins: `src/lib/origin.ts` answers CORS preflights and refuses any request with an `Origin` header that is
   neither in `APP_ORIGINS` nor the bridge's own loopback address (the touch panel). Requests without the header
-  (scripts, the slicer) pass and need a token like all others. A WebSocket is not covered by CORS, so its handshake
+  (scripts, the slicer's upload, a page's same-origin GET) pass and need a token like all others. The bridge's own
+  public address, `https://<server>.<tailnet>.ts.net`, from which OrcaSlicer loads the device page, is not trusted
+  from the `Host` header – a page under another name could send any `Host` (DNS rebinding) – but must stand in
+  `APP_ORIGINS` beside the app's origin: the page's POST for a ticket and its WebSocket handshakes carry `Origin`. A WebSocket is not covered by CORS, so its handshake
   has to check `Origin` itself: it does, because the handshake runs through the Hono app like any request – the
   same guard refuses another origin with 403 before the ticket is looked at.
 - Database: SQLite through the built-in `node:sqlite`. `src/db/database.ts` is the only file that knows the driver;
@@ -60,10 +69,25 @@ when they need it. Read the section of the area you change; keep it current in t
   has ended never starts again. Never build a path around these two functions, not for a slicer upload, not for
   a test, not for convenience. Names that come from the printer are looked up in a `Map`, never in an object.
   `service.ts` next to it applies these rules to the database (`store.ts` has the SQL; tables `jobs` and `plate`
-  from migration 0001) – one transaction per change. Creating the service *is* a start of the bridge: the plate
-  becomes `unknown` and a cut-off upload has failed. A refusal towards a person is an `AppError` (409) with a
-  text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
-  repeats the rules that must never break (one active job, one plate); keep it that way in later migrations.
+  from migration `0001_queue.sql`, extended with `plate.plate_type` (B16) and parsed `.gcode.3mf` metadata columns
+  in `0002_queue_metadata.sql`) – one transaction per change. Creating the service *is* a start of the bridge: the
+  plate becomes `unknown` (keeping `plate_type`) and a cut-off upload has failed. Setting `plate_type`
+  (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
+  a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
+  repeats the rules that must never break (one active job, one plate, valid `plate_type` values); keep it that way
+  in later migrations. `POST /api/jobs` reads the multipart body in memory, cut off by Hono's `bodyLimit` at the
+  file limit (256 MiB by default) plus 64 KiB for the form, also when it comes chunked (413 `payload_too_large`);
+  `files.ts` and `intake.ts` write the file to `DATA_DIR/files/` (held to the file limit), parse it with AP-20,
+  extract plate thumbnails to `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted;
+  internal paths never leave the bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
+  `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
+  `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
+  not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. REST routes
+  live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type` – admin,
+  panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
+  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel` – admin, panel; `POST /api/jobs`, `release`,
+  `hold`, `move`, `requeue`, `DELETE` – admin only). `plate.type` flows into `GET /api/printer` and
+  `GET /api/printer/live`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in
@@ -75,7 +99,7 @@ when they need it. Read the section of the area you change; keep it current in t
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
   switched by `MOCK_HARDWARE=true`. The switch exists in the configuration; the adapters and their mocks arrive
   with their work packages.
-- Printer state: `GET /api/printer` (admin, panel) answers the **printer snapshot**, whose zod schema in
+- Printer state: `GET /api/printer` (admin, panel, slicer) answers the **printer snapshot**, whose zod schema in
   `src/shared/printer.ts` is the contract with the app: connection (reachable since / unreachable since), state,
   current job, temperatures, AMS units with their trays, the external spool, the plate, firmware, USB stick and
   door. It is an abstraction over the MQTT reports, not a copy: our names and units, and `null` for every value the
@@ -118,13 +142,13 @@ when they need it. Read the section of the area you change; keep it current in t
   the time of playback; at the end it is "disconnected" for 5 s and starts again. The snapshot's `source` is
   `replay`.
 - Live printer API (step 1.10): the snapshot over REST (`GET /api/printer`), its changes over a WebSocket
-  (`GET /api/printer/live`, admin and panel). B4: `upgradeWebSocket` of `@hono/node-server` with `ws` as the
+  (`GET /api/printer/live`, admin, panel and slicer). B4: `upgradeWebSocket` of `@hono/node-server` with `ws` as the
   WebSocket server (`src/lib/websocket.ts`, `noServer`, no compression, at most 4 KiB per message from a client –
   the feed expects none – larger closes with 1009). The handshake goes through the Hono app like any request:
   request log (path only, never the query with the ticket), origin guard, token or ticket, `allow(...)`, and only
   then the route upgrades; a plain GET gets 426 `upgrade_required`, a full feed 503 `unavailable`. A refused
   handshake has no body; a browser sees close code 1006. A browser fetches a ticket first:
-  `POST /api/printer/live/ticket` (admin, panel) answers `{ ticket, expires_at, expires_in_seconds }`, and the
+  `POST /api/printer/live/ticket` (admin, panel, slicer) answers `{ ticket, expires_at, expires_in_seconds }`, and the
   client opens `wss://…/api/printer/live?ticket=…`, with a new ticket for every connection. Messages
   (`src/shared/live.ts`, documented in the OpenAPI document under the 101 answer of the route) are JSON texts with a
   `type`; a reader ignores a type it does not know: `{"type":"snapshot","snapshot":{…}}`, the whole snapshot of
@@ -161,7 +185,7 @@ when they need it. Read the section of the area you change; keep it current in t
   camera through the bridge.** Rejected: Tailscale Serve on a path straight to go2rtc (anyone in the tailnet could
   add streams or restart go2rtc), and go2rtc's own basic authentication (a second secret in the app, no token
   kinds). The playbook sets go2rtc up this way (`deploy/ansible/README.md`, role `go2rtc`).
-- Camera relay (to-do `camera-relay-route`): `GET /api/camera/live` (admin, panel) is a WebSocket that speaks
+- Camera relay (to-do `camera-relay-route`): `GET /api/camera/live` (admin, panel, slicer) is a WebSocket that speaks
   go2rtc's own protocol, so go2rtc's player `video-rtc.js` points at it; each viewer gets a WebSocket of its own to
   go2rtc's `/api/ws?src=<GO2RTC_STREAM>` (`src/adapters/camera/go2rtc.ts`), and `src/services/camera/relay.ts`
   (no Hono, no `ws`) joins the two. The viewer never names the stream or a path: the bridge sets `src` itself and
@@ -178,8 +202,8 @@ when they need it. Read the section of the area you change; keep it current in t
   1003, a text that is not such an object with 1007. From go2rtc only `webrtc/answer`, `webrtc/candidate`, `mse`,
   `error` and binary messages; other types are dropped. Access as for the live API: origin guard, token or a
   ticket from `POST /api/camera/live/ticket` (bound to the camera path; a live ticket does not open it, nor the
-  other way round), `allow('admin', 'panel')` – the touch panel shows the camera; the slicer not yet (the
-  OrcaSlicer device page, to-do `orca-device-tab-page`, decides). Limits: 4 viewers at once (each is a consumer of
+  other way round), `allow('admin', 'panel', 'slicer')` – the touch panel shows the camera, and so does the
+  device page in OrcaSlicer, which carries the slicer's key. Limits: 4 viewers at once (each is a consumer of
   go2rtc; 503 in the handshake, 1013 for one that slips past), 64 KiB per message from a viewer (the WebSocket
   server's `maxPayload`, 1009; a browser's offer is a few kilobytes – the live feed keeps its own 4 KiB), 4 MiB per
   message from go2rtc, a viewer with more than 2 MiB waiting to be sent (some 9 s of video) is cut off, at most 32
@@ -188,7 +212,7 @@ when they need it. Read the section of the area you change; keep it current in t
   unreachable or gone closes the viewer with 1014 and the reason "The camera is not reachable" or "The camera
   connection closed" (logged with the error code only, never go2rtc's address); a viewer gone closes go2rtc's
   WebSocket, which ends its consumer. At the stop (a step before the HTTP server) every viewer gets 1001 and
-  go2rtc's side is closed at once. `GET /api/camera` (admin, panel) answers `{ "available": bool }`: whether a
+  go2rtc's side is closed at once. `GET /api/camera` (admin, panel, slicer) answers `{ "available": bool }`: whether a
   camera is set up – a route of its own rather than a snapshot field, because the camera is no printer state and
   its access may differ (the slicer); the snapshot stays as it is. `GO2RTC_URL` (default `http://127.0.0.1:1984`
   with real hardware; with `MOCK_HARDWARE=true` no camera unless it is set; `off`: no camera – an empty value means
@@ -206,6 +230,61 @@ when they need it. Read the section of the area you change; keep it current in t
   `webrtc/answer` and `webrtc/candidate`; for MSE send `{"type":"mse","value":"avc1.640029"}`, create a
   `SourceBuffer` with the MIME type of the `mse` answer and append every binary message. Close codes: 1014 the
   camera is away (retry after a growing delay), 1013 too many viewers.
+- Device page (to-do `orca-device-tab-page`, 2026-12-17): `GET /device` serves a read-only page with the camera
+  and the print status for OrcaSlicer's Device tab. In OrcaSlicer 2.5.4 a Bambu printer preset with a third-party
+  print host turns the Device tab into a web view (WebView2 on Windows) of the host's "Device UI" URL
+  (`print_host_webui`); the owner enters `https://<server>.<tailnet>.ts.net/device` there. Tried on 2026-12-17: the
+  page load itself carries no key, the page's own requests (fetch, XHR) carry the preset's API key as `X-API-Key`,
+  a WebSocket handshake does not. So the page is served outside `/api` without a token, and its requests go to the
+  API like the app's: `GET /api/printer`, `POST /api/printer/live/ticket` and the live WebSocket, `GET /api/camera`,
+  `POST /api/camera/live/ticket` and the camera WebSocket. The preset's API key is the key of the upload, the slicer
+  token, so the slicer kind may read the printer and watch the camera – OrcaSlicer holds one key per printer
+  preset and sends exactly that one, so a read-only kind of its own could not be set up there; nothing that
+  controls anything is open to it. A side effect: the filament-sync plug-in (`spikes/orca-plugin`) can use the
+  slicer token instead of the panel token. The page's origin, the bridge's own tailnet address, must be in
+  `APP_ORIGINS` (see "Origins"); without it the page shows one line naming the variable.
+  Files: `public/device/` – `index.html`, `device.js` (DOM, feed, camera), `logic.js` (pure: texts, language,
+  formatting, the messages of the live API, the reconnect delay; tested in `test/device-logic.test.ts`, types in
+  `logic.d.ts`), `device.css`, and `vendor/video-rtc.js`, go2rtc's player from tag v1.10.0 (the version the
+  go2rtc role pins), unchanged, and the two typefaces (`vendor/*.woff2`, OFL), with their licences and sources in
+  `vendor/NOTICE`. No build step: plain ES modules.
+  `src/routes/device.ts` serves them from a fixed list (`/device`, `/device/`, `/device/assets/<name>`), so no other
+  file and no path a request names can be reached; it reads them on every request (a few kilobytes, once per
+  view), from `public/` beside `src/` and `dist/`, which a release, exported from the whole commit, has. Headers: a
+  CSP of `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; media-src 'self' blob:;
+  img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (`connect-src 'self'` covers the
+  same origin's `wss:` in CSP 3, as in Chromium; `font-src 'self'` for the bundled typefaces; `blob:` for the player's MSE; WebRTC needs no source; no inline
+  script or style – the script sets custom properties through the CSSOM), `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, a `Permissions-Policy` without camera, microphone and location, and
+  `Cache-Control: no-store` for the page, `no-cache` for its files. The page has no control, no text input, and
+  never reads a key from the URL or asks for one.
+  Behaviour: the live feed fetches a ticket and opens `/api/printer/live`; it ignores message types it does not
+  know, takes 60 s without a message as a dead connection, and reconnects after 1 s, 2 s, 4 s … 30 s with a new
+  ticket, polling `GET /api/printer` every 5 s until the WebSocket delivers again; a snapshot whose
+  `schema_version` is not the page's (1) shows a note instead of values. The camera: `GET /api/camera`; with a
+  camera, a subclass of go2rtc's `VideoRTC` with `mode = 'webrtc,mse'`, `media = 'video'` and no ICE servers,
+  whose `onconnect()` fetches a ticket, opens through the original and clears the URL at once, so that no
+  reconnect – the player's own after a close (at most one per 15 s), after a failed WebRTC connection or after the
+  tab was hidden – reuses a spent ticket. States: `live`, `connecting`, `camera off` (none set up), `camera
+  unreachable` (1014), `too many viewers` (1013), `offline`. Texts in English and German (`navigator.language`,
+  which WebView2 takes from the system; `?lang=en|de` overrides), in the design of the main repository's
+  `docs/DESIGN.md` (variant A, the OrcaSlicer look): Orca's greys and teal, the page's ground Orca's window colour
+  (`#FFFFFF` / `#2D2D31`) with outlined boxes only, so that it blends into the tab; Inter for text and labels (sentence
+  case), JetBrains Mono for figures, codes and the bracket states. Theme: `pickTheme` in `logic.js` (tested) takes
+  `?theme=light|dark` of the URL first (it may stand beside `lang`; the owner sets it in the printer's Device UI
+  to match OrcaSlicer's theme, as the web view neither follows it nor, from a remote page, gets Orca's own
+  `data-orca-theme`), then a `data-orca-theme` attribute on `<html>` should Orca ever set one (watched, so also
+  when it comes later), otherwise `prefers-color-scheme`, which WebView2 takes from Windows. `device.js` writes the
+  result to `data-theme` on `<html>` – an attribute, so the CSP needs no inline script or style – and
+  `device.css` keys its tokens on it, with the media query as the fallback for a page whose script did not run.
+  Fonts: OrcaSlicer runs on Windows, where Inter is not installed, so the bridge serves the Latin subsets of Inter
+  (`@fontsource-variable/inter` 5.3.2, 48 kB) and JetBrains Mono (`@fontsource-variable/jetbrains-mono` 5.3.1,
+  40 kB), both variable woff2 under the SIL OFL 1.1, from `public/device/vendor/` with their licence texts and
+  `NOTICE` (not dependencies of the bridge; taken unchanged from the packages), through the same fixed list and
+  `font-src 'self'`. German umlauts and ß are in the subset; no font CDN. A 401 (no key: opened in a plain
+  browser) stops the page with one line saying that it belongs in OrcaSlicer's Device tab with the slicer key in
+  the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Not tried inside OrcaSlicer yet; in
+  Chromium through a proxy that adds `X-API-Key` as OrcaSlicer does, against the simulation.
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,
@@ -227,6 +306,62 @@ when they need it. Read the section of the area you change; keep it current in t
   `Metadata/plate_N_small.png`), checks the PNG signature and returns `null` when absent (CLI without Xvfb).
   Non-ZIP, unsliced, missing-metadata, corrupt or oversized files throw `AppError` (`validation_error`, 400) with
   texts in both catalogs (`en`, `de`).
+- Pre-flight check and AMS mapping (AP-23): pure, deterministic functions in `src/services/preflight/`
+  (`check.ts`, `mapping.ts`, `models.ts`, no I/O, no clock, no Hono), with schemas in `src/shared/preflight.ts`
+  and localised blocker/warning texts in `en.ts` and `de.ts`. `PrinterReading` / `PrinterSnapshot` gained the
+  additive optional field `nozzle_diameter` (`p.nozzle_diameter`, fallback `p.device.nozzle.info[0].diameter`;
+  `schema_version` stays 1) so pre-flight reads both the printer model (`firmware.modules` `ota.product`) and the
+  installed nozzle directly from the live snapshot (`preflightPrinterFromSnapshot`). Every check must pass or the
+  result is `blocked` with typed blockers: printer reachable and ready (`idle`, `finished`, `failed`), plate
+  confirmed `clear`, USB stick present (addition 2), printer model match (`N7` ↔ `Bambu Lab P2S` etc.), nozzle
+  diameter match, plate type of the file vs. the plate set on the bed (addition 20, B16 – fails while unset), and
+  every used filament mapped to a loaded tray or the external spool.
+- **Scope and phase:** every blocker and warning carries a `scope`, fixed per code (`PREFLIGHT_BLOCKER_SCOPES`,
+  `PREFLIGHT_WARNING_SCOPES` in `src/shared/preflight.ts`): `job` – does the job fit the printer (model, nozzle,
+  plate type, filament mapping and its warnings); `moment` – can it start right now (printer reachable and ready,
+  plate `clear`, USB stick, `external_spool_unverified`). `runPreflight(input, { phase })` answers one of two
+  questions and names it in `result.phase`: `release` evaluates the job scope only and is what a job's stored
+  pre-flight (`passed`/`blocked`) holds, so a compatible job can be released while another one prints; `start`
+  (the default) evaluates everything, right before the start.
+- **AMS filament mapping rule (AP-23):**
+  1. **Match by material type and colour, never by filament ID (`tray_info_idx` / `filament_id`).** OrcaSlicer
+     2.5.4 writes its own minted `OF…` filament IDs into `slice_info.config` while the AMS reports Bambu `GF…`
+     IDs, so comparing IDs would fail on valid spools. Materials are compared case-insensitively as exact types
+     (`PLA` ≠ `PLA-CF`, `PLA` ≠ `PETG`); colours are compared by 6-digit RGB hex ignoring alpha (`#FFFFFF` =
+     `#FFFFFFFF`).
+  2. **Used filaments only:** a filament with `used_grams === 0` (and `used_meters === 0` or `null`) is padded as
+     unused (`-1` / `{ ams_id: 255, slot_id: 255 }`) in `ams_mapping`/`ams_mapping2`; a filament without usage
+     numbers is conservatively treated as used.
+  3. **Automatic candidate pool:** loaded AMS trays (`present === true` with a material) plus, for single-filament
+     prints only, the external spool **only when proven loaded (`present === true`)** – never from stale
+     `vir_slot` settings while unloaded. A tray chosen by a manual override is taken out of the pool.
+  4. **Resolution & ambiguity:**
+     - Zero matching-material candidates → blocked (`filament_no_matching_material`).
+     - Exactly one exact RGB colour match → mapped automatically (`auto_exact`, no warning).
+     - Multiple exact RGB colour matches → **ambiguous** (`filament_ambiguous`, listing all candidates): not
+       started, waits in the queue until a person chooses a slot by hand.
+     - No exact colour match and exactly one loaded slot with the material, not taken by an override → mapped
+       automatically (`auto_material`) with a non-blocking `color_mismatch` warning.
+     - No exact colour match and several loaded slots with the material (counting those taken by overrides) →
+       **ambiguous** (`filament_ambiguous`): a slot left over after an override is a guess, not a match.
+     - An auto-mapped filament sharing a physical tray with any other filament → **ambiguous**
+       (`filament_ambiguous`); only deliberate manual overrides may map two filaments to the same AMS tray.
+  5. **Manual overrides:** a person can override any used filament's target to an AMS tray or (for single-filament
+     prints only) the external spool. Wrong material (`filament_material_mismatch`), empty target
+     (`filament_target_empty`) and external spool on multi-filament prints (`external_spool_multi_filament`)
+     always block; colour difference (`color_mismatch`), a matched slot without a colour (`color_unknown`),
+     unverified external spool presence (`external_spool_unverified`), insufficient remaining grams
+     (`low_filament`, from inventory grams when present or Bambu `remain_percent` × 1000 g estimate), an override
+     for a filament the plate does not use (`override_filament_not_used`, ignored) and a spool loaded from the
+     external holder while the print maps to the AMS (`external_spool_loaded`, unverified how the P2S starts then)
+     warn without blocking.
+  6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
+     `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
+     external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.
+  7. **Rule for the start (AP-24, not built yet):** `print_mapping` is returned also when the result is
+     `blocked` (for display); the start sends it only from a result of phase `start` that `passed`. It compares
+     that `print_mapping` with the one of the phase `release` the person released, and blocks when they differ
+     (a spool changed after the release).
 - Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
   (`project_file`, `pause`, `resume`, `stop`, `print_speed`, `ledctrl`, compact JSON without whitespace per scope
   section 4 item 2; never importing from `spikes/`). `project_file` sends `param: "Metadata/plate_N.gcode"`,

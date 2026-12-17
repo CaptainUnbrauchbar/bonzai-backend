@@ -7,11 +7,13 @@ export const de = {
     unknownPath: (method: string, path: string) => `${method} ${path} gibt es nicht.`,
     invalidInput: (details: string) => `Ungültige Eingabe: ${details}`,
     invalidJson: 'Der Inhalt der Anfrage ist kein gültiges JSON.',
+    bodyTooLarge: 'Der Inhalt der Anfrage ist zu groß.',
     unsupportedContentType: 'Die Anfrage braucht den Header Content-Type: application/json.',
     requestFailed: 'Die Anfrage ist fehlgeschlagen.',
     internal: 'In der Bridge ist etwas schiefgegangen. Details stehen in ihrem Log.',
-    tokenRequired: 'Diese Anfrage braucht ein Token: Authorization: Bearer <Token>.',
+    tokenRequired: 'Diese Anfrage braucht ein Token: Authorization: Bearer <Token> oder X-API-Key: <Token>.',
     invalidToken: 'Das Token ist nicht gültig.',
+    conflictingTokens: 'Authorization und X-API-Key tragen verschiedene Tokens. Schick ein Token.',
     tokenNotAllowed: 'Mit dieser Art von Token geht das nicht.',
     originNotAllowed: 'Anfragen von dieser Webseite werden nicht angenommen.',
     invalidTicket:
@@ -25,7 +27,16 @@ export const de = {
   },
   queue: {
     jobNotFound: (id: number) => `Den Job ${id} gibt es nicht.`,
+    thumbnailNotFound: (id: number) => `Job ${id} hat kein Vorschaubild.`,
     notCancellable: 'Abbrechen kannst du nur einen Job, der gerade gestartet oder gedruckt wird.',
+    multipartRequired: 'Die Anfrage muss Content-Type: multipart/form-data verwenden.',
+    fileRequired: 'Im Formularfeld `file` muss eine .gcode.3mf-Datei mitgeschickt werden.',
+    fileTooLarge: (maxMb: number) => `Die hochgeladene Datei ist größer als das Limit von ${maxMb} MiB.`,
+    plateRequired: (available: string) =>
+      `Diese Datei enthält mehrere Druckplatten (${available}). Wähle eine im Feld \`plate\`.`,
+    plateNotInFile: (plate: number, available: string) =>
+      `Platte ${plate} ist in dieser Datei nicht enthalten (vorhanden: ${available}).`,
+    invalidFormField: (field: string) => `Das Formularfeld \`${field}\` muss eine positive ganze Zahl sein.`,
     refusals: {
       job_not_queued: 'Dieser Job wartet nicht mehr in der Warteschlange.',
       job_is_active: 'Dieser Job wird gerade gestartet oder gedruckt. Brich ihn zuerst ab.',
@@ -77,6 +88,55 @@ export const de = {
     timeoutStop: 'Der Drucker hat das Abbrechen nicht rechtzeitig bestätigt.',
     timeoutSpeed: 'Der Drucker hat die neue Geschwindigkeitsstufe nicht rechtzeitig bestätigt.',
     timeoutLight: 'Der Drucker hat das Umschalten der Kammerbeleuchtung nicht rechtzeitig bestätigt.',
+  },
+  preflight: {
+    blockers: {
+      printer_unreachable: 'Die Bridge hat keine Verbindung zum Drucker.',
+      printer_busy: 'Der Drucker ist gerade mit einem anderen Druck beschäftigt.',
+      printer_state_unknown: 'Die Bridge erkennt den aktuellen Zustand des Druckers nicht.',
+      plate_not_confirmed: 'Bestätige zuerst, dass die Druckplatte leer ist.',
+      plate_occupied:
+        'Die Druckplatte ist belegt. Nimm den Druck herunter und bestätige die Platte als leer.',
+      usb_stick_missing: 'Im Drucker steckt kein USB-Stick.',
+      usb_stick_unknown: 'Die Bridge kann nicht prüfen, ob ein USB-Stick im Drucker steckt.',
+      printer_model_unknown_in_file: 'In der Datei steht nicht, für welches Druckermodell sie geslict wurde.',
+      printer_model_unknown_on_printer: 'Die Bridge kennt das Druckermodell noch nicht.',
+      printer_model_mismatch: (expected: string, actual: string) =>
+        `Diese Datei wurde für ${expected} geslict, aber der Drucker ist ein ${actual}.`,
+      nozzle_unknown_in_file: 'In der Datei fehlt der Düsendurchmesser.',
+      nozzle_unknown_on_printer: 'Die Bridge kennt den eingesetzten Düsendurchmesser des Druckers nicht.',
+      nozzle_mismatch: (expected: string, actual: string) =>
+        `Diese Datei braucht eine ${expected}-mm-Düse, eingesetzt ist aber ${actual} mm.`,
+      bed_plate_type_unset: 'Am Drucker ist noch keine Druckplatte eingestellt. Wähle die eingelegte Platte.',
+      file_plate_type_unknown: 'In der Datei fehlt der Typ der Druckplatte.',
+      plate_type_mismatch: (expected: string, actual: string) =>
+        `Diese Datei braucht die Platte ${expected}, eingelegt ist aber ${actual}.`,
+      no_filaments_in_file: 'Die Datei gibt für diese Platte keine verwendeten Filamente an.',
+      filament_no_matching_material: (filamentId: string, material: string) =>
+        `Filament ${filamentId} braucht ${material}, aber kein geladener Slot enthält ${material}.`,
+      filament_ambiguous: (filamentId: string, material: string) =>
+        `Filament ${filamentId} (${material}) passt zu mehreren Slots. Wähle den Slot von Hand.`,
+      filament_material_mismatch: (filamentId: string, expected: string, actual: string) =>
+        `Filament ${filamentId} braucht ${expected}, aber im gewählten Slot liegt ${actual}.`,
+      filament_target_empty: (filamentId: string) =>
+        `Im gewählten Slot für Filament ${filamentId} ist keine Spule geladen.`,
+      external_spool_multi_filament:
+        'Die externe Spule kann nur für Drucke mit einem einzelnen Filament genutzt werden.',
+    },
+    warnings: {
+      color_mismatch: (filamentId: string, expected: string, actual: string) =>
+        `Filament ${filamentId} verlangt ${expected}, im gewählten Slot liegt aber ${actual}.`,
+      color_unknown: (filamentId: string, expected: string) =>
+        `Filament ${filamentId} verlangt ${expected}, die Farbe im gewählten Slot ist aber unbekannt.`,
+      low_filament: (required: string, remaining: string) =>
+        `Dieser Druck braucht etwa ${required} g, auf der Spule sind aber nur noch ${remaining} g.`,
+      external_spool_unverified:
+        'Der externe Spulenhalter hat keinen Sensor. Prüfe vor dem Start, ob die Spule geladen ist.',
+      external_spool_loaded:
+        'Vom externen Spulenhalter ist eine Spule geladen, dieser Druck nutzt aber das AMS. Entlade sie vor dem Start.',
+      override_filament_not_used: (filamentId: string) =>
+        `Filament ${filamentId} wird auf dieser Platte nicht verwendet. Der dafür gewählte Slot wird ignoriert.`,
+    },
   },
   validation: {},
 } satisfies ApiMessages;

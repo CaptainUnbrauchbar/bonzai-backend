@@ -142,6 +142,7 @@ export function readingOf(state: PrinterState): PrinterReading {
     door_open: status.door_open,
     speed_level: status.speed_level,
     chamber_light: status.chamber_light,
+    nozzle_diameter: status.nozzle_diameter,
   };
 }
 

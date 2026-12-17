@@ -280,6 +280,17 @@ export const PrinterReadingSchema = z.object({
     .meta({
       description: `State of the chamber light (\`lights_report\` \`chamber_light\`). Added after schema_version 1. ${unknownNote}`,
     }),
+  nozzle_diameter: z
+    .number()
+    .positive()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'Installed nozzle diameter in millimetres as reported by the printer (e.g. `0.4`). Added after ' +
+        `schema_version 1. ${unknownNote}`,
+      example: 0.4,
+    }),
 });
 export type PrinterReading = z.infer<typeof PrinterReadingSchema>;
 

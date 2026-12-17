@@ -11,6 +11,7 @@ import { conflict, notFound } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
+import type { PlateType } from '../../shared/plate.ts';
 import {
   canDelete,
   canMove,
@@ -47,6 +48,8 @@ import {
   saveJob,
   savePlate,
   setQueueOrder,
+  type JobMetadata,
+  type CorruptColumn,
   type JobRecord,
   type PlateRecord,
   type PrintOutcome,
@@ -55,7 +58,13 @@ import {
 export const MOVES = ['top', 'up', 'down', 'bottom'] as const;
 export type Move = (typeof MOVES)[number];
 
-export type NewJob = { filename: string; filePath: string; plate: number; requestId?: number | null };
+export type NewJob = {
+  filename: string;
+  filePath: string;
+  plate: number;
+  requestId?: number | null;
+  metadata?: Partial<JobMetadata>;
+};
 
 export type QueueService = {
   // What is there
@@ -77,6 +86,8 @@ export type QueueService = {
   cancel(id: number): JobRecord;
   /** A person says that the plate is empty, and optionally how the last print came out. */
   confirmPlate(outcome?: PrintOutcome): PlateRecord;
+  /** Sets which plate lies on the bed (addition 20, B16). Never touches the plate state. */
+  setPlateType(type: PlateType | null): PlateRecord;
 
   // What the bridge does. Misuse is a programming error and throws a plain `Error`.
   setPreflight(id: number, preflight: Preflight): JobRecord;
@@ -117,8 +128,17 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
   /** What the printer was last seen doing. Not stored: after a restart nothing is known. */
   let view: PrinterView | null = null;
 
+  /** A stored list of a job that cannot be read is logged once per job and column; the job stays visible. */
+  const reportedCorrupt = new Set<string>();
+  const corrupt: CorruptColumn = (jobId, column) => {
+    const key = `${jobId}:${column}`;
+    if (reportedCorrupt.has(key)) return;
+    reportedCorrupt.add(key);
+    log.warn('A stored list of a job cannot be read and counts as empty', { job: jobId, column });
+  };
+
   const mustFind = (id: number): JobRecord => {
-    const job = findJob(db, id);
+    const job = findJob(db, id, corrupt);
     if (!job) throw notFound((m) => m.queue.jobNotFound(id));
     return job;
   };
@@ -159,7 +179,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
   const closeRanks = (): void => {
     setQueueOrder(
       db,
-      listQueuedJobs(db).map((job) => job.id),
+      listQueuedJobs(db, corrupt).map((job) => job.id),
     );
   };
 
@@ -176,6 +196,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
       state,
       since: before.state === state ? before.since : now(),
       lastJobId: lastJobId === undefined ? before.lastJobId : lastJobId,
+      type: before.type,
     };
     if (after.state !== before.state || after.lastJobId !== before.lastJobId) savePlate(db, after);
     if (after.state !== before.state) log.info('Plate changed', { from: before.state, to: after.state });
@@ -184,7 +205,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
 
   const currentDecision = (): Decision<number> =>
     decide({
-      jobs: listJobs(db)
+      jobs: listJobs(db, corrupt)
         .filter((job) => !isFinal(job.status))
         .map((job) => ({ id: job.id, job: core(job) })),
       plate: readPlate(db).state,
@@ -194,12 +215,12 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
   // A start of the bridge.
   db.transaction(() => {
     setPlate(PLATE_AFTER_BRIDGE_START);
-    const active = findActiveJob(db);
+    const active = findActiveJob(db, corrupt);
     if (active) apply(active, { type: 'bridge_restarted' });
   });
 
   return {
-    jobs: () => listJobs(db),
+    jobs: () => listJobs(db, corrupt),
     job: mustFind,
     plate: () => readPlate(db),
     decision: currentDecision,
@@ -214,6 +235,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
             plate: job.plate,
             requestId: job.requestId ?? null,
             requeuedFrom: null,
+            metadata: job.metadata,
           },
           now(),
         ),
@@ -235,7 +257,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
       db.transaction(() => {
         const job = mustFind(id);
         allowed(canMove(core(job)));
-        const order = listQueuedJobs(db).map((queued) => queued.id);
+        const order = listQueuedJobs(db, corrupt).map((queued) => queued.id);
         const from = order.indexOf(id);
         const target = { top: 0, up: from - 1, down: from + 1, bottom: order.length - 1 }[to];
         const index = Math.max(0, Math.min(order.length - 1, target));
@@ -267,6 +289,18 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
             plate: job.plate,
             requestId: job.requestId,
             requeuedFrom: job.id,
+            metadata: {
+              thumbnailPath: job.thumbnailPath,
+              estimatedTimeSeconds: job.estimatedTimeSeconds,
+              weightGrams: job.weightGrams,
+              plateType: job.plateType,
+              nozzleDiameter: job.nozzleDiameter,
+              printerModelId: job.printerModelId,
+              printerModel: job.printerModel,
+              md5: job.md5,
+              filaments: job.filaments,
+              objects: job.objects,
+            },
           },
           now(),
         );
@@ -281,16 +315,27 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
 
     confirmPlate: (outcome) =>
       db.transaction(() => {
-        const active = findActiveJob(db);
+        const active = findActiveJob(db, corrupt);
         const result = confirmPlateRule(view, active ? core(active) : null);
         if (!result.ok)
           throw conflict((m: ApiMessages) => m.queue.plateRefusals[result.refusal as PlateRefusal]);
 
         // The outcome belongs to the job whose print was on the plate. It is asked once.
         const before = readPlate(db);
-        const last = before.lastJobId === null ? undefined : findJob(db, before.lastJobId);
+        const last = before.lastJobId === null ? undefined : findJob(db, before.lastJobId, corrupt);
         if (outcome && last && isFinal(last.status)) saveJob(db, { ...last, outcome }, now());
         return setPlate(result.value, null);
+      }),
+
+    setPlateType: (type) =>
+      db.transaction(() => {
+        const before = readPlate(db);
+        if (before.type === type) return before;
+        // Setting the plate type never confirms the plate and never revokes a clear confirmation (docs/QUEUE.md).
+        const after: PlateRecord = { ...before, type };
+        savePlate(db, after);
+        log.info('Plate type changed', { from: before.type, to: after.type });
+        return after;
       }),
 
     setPreflight: (id, preflight) =>
@@ -304,7 +349,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
 
     printerObserved: (observation) =>
       db.transaction(() => {
-        const active = findActiveJob(db);
+        const active = findActiveJob(db, corrupt);
         const plate = readPlate(db);
         const observed = observe(view, observation, plate.state, active ? core(active) : null);
         view = observed.view;

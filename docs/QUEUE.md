@@ -1,15 +1,16 @@
 # The machine queue and the plate
 
-As of 2026-12-14. How jobs move through the queue, when the plate counts as clear, and when the next job may
+As of 2026-12-17. How jobs move through the queue, when the plate counts as clear, and when the next job may
 start. The rules come from the [project scope][scope], section 4 item 7; this page says how the bridge keeps them.
 
 The rules are `src/services/queue/machine.ts`: pure functions without I/O, clock or database. Its tests
 (`test/queue/machine.test.ts`) try every pair of status and event and every rule on this page. **A change here
 is a change there, and the other way round.** `src/services/queue/service.ts` applies the rules to the jobs and
-the plate in the database (section "How it is stored").
+the plate in the database (section "How it is stored"), `src/services/queue/wiring.ts` feeds printer state into
+it, and `src/routes/plate.ts` / `src/routes/jobs.ts` expose the REST API (section "API and wiring").
 
-What exists today is the state machine and its storage. The API, the pre-flight check and the actual start at
-the printer follow (section "Not built yet").
+The pre-flight check (AP-23), FTPS upload (AP-21), print start/stop commands (AP-24) and OrcaSlicer upload
+endpoint (AP-25) follow (section "Not built yet").
 
 ## Three things that always hold
 
@@ -42,7 +43,8 @@ A queued job also has:
 - **on hold or released.** A job on hold stays in the queue and is passed over. **Every new job is on hold** –
   also one that the slicer uploads asking for "print now". Releasing it is a person's decision.
 - **the result of its pre-flight check:** `pending`, `passed` or `blocked`. Only a job that passed can be
-  released. A job whose pre-flight turns `blocked` or `pending` goes back on hold.
+  released. A job whose pre-flight turns `blocked` or `pending` goes back on hold. This result is the phase
+  `release` of the check: whether the job fits the printer, not whether the printer is free right now (AP-23).
 
 ### Transitions
 
@@ -101,16 +103,20 @@ A print that ends leaves the plate `occupied`. Nothing else in this table leads 
 cannot see the printer or does not understand its state. In each case the statement could be overtaken by what
 happens next. A confirmation of a plate that is already `clear` changes nothing.
 
-**Which plate lies on the bed** – textured PEI, smooth PEI and so on – is a second fact about the plate and not
-part of this state. The owner sets it on the touch panel when the plate changes, because the bridge cannot read
-it from the printer; the pre-flight check compares the plate type of a file with it. Setting it leaves the state
-above as it is: it never leads to `clear`, and a plate that was `clear` stays `clear` – a plate that was just
-laid on the bed is empty (decided by the owner on 2026-12-14). It is not built yet (see below).
+**Which plate lies on the bed** – `textured_plate`, `cool_plate`, `eng_plate`, `hot_plate`,
+`textured_cool_plate`, `supertack_plate` (fixed with AP-20, B16) – is a second fact about the plate and not part
+of this state. A person sets it via `PUT /api/plate/type` (admin or panel token), because the bridge cannot read
+it reliably from the printer yet; the pre-flight check compares the plate type of a file with it. Setting it
+leaves the state above as it is: it never leads to `clear`, and a plate that was `clear` stays `clear` – a plate
+that was just laid on the bed is empty (decided by the owner on 2026-12-14). It is stored in `plate.plate_type`
+(`migrations/0002_queue_metadata.sql`) and survives restarts of the bridge.
 
 **Out of sight.** While the bridge has no connection to the printer, somebody can start a print at its screen.
 When the connection comes back and the printer is printing, the plate is `occupied`. When it is not printing,
 the bridge needs proof that nothing was printed meanwhile: either the gap was too short for a print to begin and
-end (30 seconds, `MAX_UNSEEN_MS`), or the printer still names the same print as before.
+end (30 seconds, `MAX_UNSEEN_MS`), or the printer still names the same print as before. A print counts as named
+only by a real `task_id`; a print without one (such as one started at the printer's screen, `task_id` `"0"`)
+proves nothing, because its file name stays the same when the same file is printed again.
 
 ## What a report means for the active job
 
@@ -143,26 +149,53 @@ A job starts only if all of this holds; otherwise the queue waits and says why.
 | A queued job is released and its pre-flight passed | `nothing_released` |
 
 The first released job in the order of the queue is taken. The pre-flight check is run again right before the
-start (AP-23); if it fails then, the job goes back on hold and the queue goes on to the next one.
+start, in the phase `start` (AP-23): a blocker of scope `job` puts the job back on hold and the queue goes on to
+the next one; a blocker of scope `moment` only (say, no USB stick) leaves it released and the queue waits.
 
 So after a print: the plate stays `occupied`; a person takes the part off and confirms; the next released job
 starts. A job that nobody released never starts, whatever the state of plate and printer.
 
 ## How it is stored
 
-Two tables (`migrations/0001_queue.sql`): `jobs`, and `plate` with its one row. The service changes them in
-transactions: a step that fails half-way leaves nothing behind.
+Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql`): `jobs`, and `plate`
+with its one row. The service changes them in transactions: a step that fails half-way leaves nothing behind.
 
 - **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate
-  becomes `unknown`, and a job whose upload was cut off has failed. A job that was printing keeps its status
-  and follows the first report again.
+  becomes `unknown` (keeping `plate_type`), and a job whose upload was cut off has failed. A job that was
+  printing keeps its status and follows the first report again.
 - **What the printer was last seen doing is not stored.** After a restart nothing is known of it – which is why
   the plate cannot be confirmed before the first report has arrived.
 - **The schema repeats the rules that must hold whatever the code does:** at most one active job, a place in the
-  queue for queued jobs only and each place once, a reason for every failed job, and one plate.
+  queue for queued jobs only and each place once, a reason for every failed job, valid `plate_type` values, and
+  one plate.
 - **The outcome of a print** ("came out well" / "failed") can be given with the confirmation of the plate. It is
   kept with the job whose print was on the plate; a print that was started at the printer has no job.
 - **Places in the queue** count from 1 without gaps. A job that starts or is deleted lets the others move up.
+- **Files and thumbnails** live under `DATA_DIR/files/` and `DATA_DIR/thumbnails/` (`src/services/queue/files.ts`,
+  `intake.ts`), addressed by relative paths that never leave the bridge. Deleting a job removes its file and
+  thumbnail once no remaining job (such as a requeued copy) still references them.
+
+## API and wiring
+
+- **Plate (`src/routes/plate.ts`):** `GET /api/plate`, `POST /api/plate/confirm` (optional `{ outcome }`),
+  `PUT /api/plate/type` (`{ type: PlateType | null }`) – all `admin` and `panel`. `plate.state`, `since` and
+  `type` also flow straight into `GET /api/printer` and `GET /api/printer/live`.
+- **Queue and jobs (`src/routes/jobs.ts`):**
+  - `admin` and `panel`: `GET /api/queue` (plate, decision, jobs), `GET /api/jobs`, `GET /api/jobs/{id}`,
+    `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel`.
+  - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
+    plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
+    queued on hold), `POST /api/jobs/{id}/release`, `POST /api/jobs/{id}/hold`, `POST /api/jobs/{id}/move`,
+    `POST /api/jobs/{id}/requeue`, `DELETE /api/jobs/{id}`. The panel never gets file upload or queue management,
+    and the slicer gets no queue access here.
+- **Printer wiring (`src/services/queue/wiring.ts`):** every MQTT or replay status event updates the printer
+  state store and calls `queue.printerObserved(...)`. After every (re)connect the queue hears of the printer only
+  once a status report of this connection has named `gcode_state` itself (in practice the answer to `pushall`):
+  the store merges reports and keeps the last values across an outage, so a partial first report would pass the
+  state and print of before the outage off as fresh. Until then the printer counts as not seen, so a brief
+  reconnect does not reset a `clear` plate either. An error of the queue there is logged, and the bridge keeps
+  running. With `MOCK_PRINTER=simulation`, a 1 s watcher feeds the simulated reading into
+  `queue.printerObserved(...)` and stops cleanly on shutdown.
 
 ## Decisions taken here
 
@@ -183,26 +216,25 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   are; the app's dialog shows the live camera image. Nothing in this file changes: the bridge refuses the
   confirmation while it cannot see the printer.
 
-## Open until the hardware has been seen
+## Settled at the hardware and still open
 
-- **Which field of the report names a print** (`printRef`), and whether the printer keeps it after the print has
-  ended. Candidates from other people's captures: `task_id`, `subtask_name`. AP-01.
-- **Which states the printer reports** besides `IDLE`, `PREPARE`, `RUNNING`, `PAUSE`, `FINISH`, `FAILED` –
-  `SLICING` is treated as printing; anything else as unknown. AP-01.
-- **That a cancelled print ends as `FAILED`** in the report. AP-01.
-- **The 30 seconds** a printer may be out of sight: an assumption about how short a print can be.
-- **The time limit of a start.** It belongs to the code that sends the command (AP-24).
+- **Settled (spike B, 2026-12-16/17):** `task_id` from `project_file` is echoed throughout the print and kept on
+  `FINISH` and `FAILED`, so `printRef` is the `task_id`. When it is absent or `"0"` the print has no `printRef`
+  (`null`): `subtask_name` is a file name and no proof that nothing was printed during an outage. Prints the
+  bridge starts carry a real `task_id`; how the P2S reports a print started at its screen has not been seen at the
+  printer yet.
+  A cancelled/stopped print ends as `FAILED` in the report (`print_error` 50348044), matching `machine.ts`.
+- **Still open:** which states the printer reports besides `IDLE`, `PREPARE`, `RUNNING`, `PAUSE`, `FINISH`,
+  `FAILED` – `SLICING` is treated as printing; anything else as unrecognised (a `clear` plate becomes `unknown`,
+  the confirmation is refused, the active job waits). AP-01. How the P2S reports a print started at its screen
+  (see above). The 30 seconds (`MAX_UNSEEN_MS`) a printer may be out of sight (an assumption about how short a
+  print can be), and the time limit of a start (belongs to AP-24).
 
 ## Not built yet
 
-- The API for the app and the touch panel. Until it exists, nothing outside the bridge can add a job or confirm
-  the plate.
-- Stopping the printer after a cancel: the service only notes the cancel; sending the stop command is the
-  printer adapter's (AP-24).
-- The plate on the bed: a column of the `plate` row in a new migration, empty until somebody sets it, kept over
-  a start of the bridge, written by the admin's and the panel's token. Writing it does not touch the plate
-  state.
-- The pre-flight check (AP-23), the upload (AP-21) and the start command (AP-24).
-- Reading the printer's reports (AP-11): this page only says what a look at the printer means once there is one.
+- Stopping the printer after a cancel: the service notes the cancel; sending the stop command is the printer
+  adapter's (AP-24).
+- The pre-flight check (AP-23), the FTPS upload (AP-21), the start command (AP-24) and the OrcaSlicer upload
+  endpoint (AP-25).
 
 [scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md

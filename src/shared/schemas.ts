@@ -7,6 +7,7 @@ export const ErrorCodeSchema = z.enum([
   'conflict',
   'unauthorized',
   'forbidden',
+  'payload_too_large',
   'upgrade_required',
   'unavailable',
   'timeout',

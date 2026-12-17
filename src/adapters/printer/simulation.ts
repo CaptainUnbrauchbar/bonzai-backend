@@ -190,11 +190,15 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
       in_use: false,
       filament_id: null,
     },
-    firmware: { printer: '01.02.00.00' },
+    firmware: {
+      printer: '01.02.00.00',
+      modules: [{ name: 'ota', product: 'Bambu Lab P2S', version: '01.02.00.00' }],
+    },
     usb_stick: true,
     door_open: state === 'paused',
     speed_level: 'standard',
     chamber_light: true,
+    nozzle_diameter: 0.4,
   };
 }
 

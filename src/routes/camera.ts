@@ -26,9 +26,9 @@ export type CameraRouteDeps = {
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
-// The touch panel shows the camera, so the panel may watch. The slicer may not yet: the OrcaSlicer device page
-// (to-do orca-device-tab-page) decides how it gets the camera.
-const WATCHERS = ['admin', 'panel'] as const;
+// The touch panel shows the camera, and so does the page in OrcaSlicer's Device tab (`/device`), which carries the
+// slicer's key.
+const WATCHERS = ['admin', 'panel', 'slicer'] as const;
 
 export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
   const app = createRouter();
@@ -84,7 +84,8 @@ export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
         "A WebSocket (`wss://…/api/camera/live`) that speaks go2rtc's own protocol for the printer's camera, " +
         "so go2rtc's player `video-rtc.js` can point at it; the bridge relays it to go2rtc for the one stream " +
         'it is set up for. Opened from a browser with `?ticket=…` from `POST /api/camera/live/ticket`; a client ' +
-        'that can send headers may use `Authorization: Bearer` instead. The page must be one of the origins the ' +
+        'that can send headers may use a header token instead (`Authorization: Bearer` or `X-API-Key`). The ' +
+        'page must be one of the origins the ' +
         'bridge accepts. Messages are JSON texts `{"type","value"}` (`CameraMessage`) and, from the bridge, ' +
         'binary MSE video. The viewer sends `webrtc/offer` (its SDP), `webrtc/candidate` and `mse` (the codecs ' +
         'it can play), each with a string value; the bridge answers with `webrtc/answer`, `webrtc/candidate`, ' +

@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- The device page: print status and camera for OrcaSlicer's Device tab (docs/ARCHITECTURE.md, "Device page").
+     Served without a token; its requests carry the slicer key that OrcaSlicer adds as X-API-Key. Read-only. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>bonzai · printer</title>
+    <link rel="stylesheet" href="/device/assets/device.css" />
+    <script type="module" src="/device/assets/device.js"></script>
+  </head>
+  <body>
+    <main class="page">
+      <header class="head">
+        <h1 class="title" data-t="title">printer</h1>
+        <span class="led" id="feed-state"></span>
+        <span class="muted" id="source"></span>
+      </header>
+
+      <p class="notice" id="notice" role="alert" hidden></p>
+
+      <section class="camera" id="camera" aria-labelledby="camera-label">
+        <h2 class="sr-only" id="camera-label" data-t="camera">camera</h2>
+        <span class="led cam-state" id="camera-state"></span>
+      </section>
+
+      <section class="box job" aria-labelledby="status-label">
+        <h2 class="lbl" id="status-label" data-t="status">status</h2>
+        <p class="job-line"><span class="led" id="state"></span> <span class="fig" id="job-facts"></span></p>
+        <p class="job-name" id="job-name"></p>
+        <div class="bar" id="progress-bar" hidden><i></i></div>
+      </section>
+
+      <div class="grid">
+        <section class="box" aria-labelledby="temps-label">
+          <h2 class="lbl" id="temps-label" data-t="temperatures">temperatures</h2>
+          <dl class="facts">
+            <dt data-t="nozzle">nozzle</dt>
+            <dd class="fig" id="t-nozzle"></dd>
+            <dt data-t="bed">bed</dt>
+            <dd class="fig" id="t-bed"></dd>
+            <dt data-t="chamber">chamber</dt>
+            <dd class="fig" id="t-chamber"></dd>
+          </dl>
+        </section>
+
+        <section class="box" aria-labelledby="printer-label">
+          <h2 class="lbl" id="printer-label" data-t="printer">printer</h2>
+          <dl class="facts">
+            <dt data-t="connection">connection</dt>
+            <dd id="f-connection"></dd>
+            <dt data-t="door">door</dt>
+            <dd id="f-door"></dd>
+            <dt data-t="usb">usb stick</dt>
+            <dd id="f-usb"></dd>
+            <dt data-t="plate">plate</dt>
+            <dd id="f-plate"></dd>
+            <dt data-t="firmware">firmware</dt>
+            <dd class="fig" id="f-firmware"></dd>
+          </dl>
+        </section>
+      </div>
+
+      <section class="box" aria-labelledby="ams-label">
+        <h2 class="lbl" id="ams-label" data-t="ams">ams</h2>
+        <div id="ams"></div>
+      </section>
+
+      <section class="box" aria-labelledby="external-label">
+        <h2 class="lbl" id="external-label" data-t="external">external spool</h2>
+        <ul class="slots" id="external"></ul>
+      </section>
+
+      <footer class="foot muted" id="updated"></footer>
+    </main>
+  </body>
+</html>
