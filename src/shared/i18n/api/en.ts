@@ -6,6 +6,7 @@ export const en = {
     unknownPath: (method: string, path: string) => `There is no ${method} ${path}.`,
     invalidInput: (details: string) => `Invalid input: ${details}`,
     invalidJson: 'The request body is not valid JSON.',
+    bodyTooLarge: 'The request body is too large.',
     unsupportedContentType: 'The request needs the header Content-Type: application/json.',
     requestFailed: 'The request failed.',
     internal: 'Something went wrong in the bridge. Its log has the details.',
@@ -21,7 +22,16 @@ export const en = {
   },
   queue: {
     jobNotFound: (id: number) => `There is no job ${id}.`,
+    thumbnailNotFound: (id: number) => `Job ${id} has no thumbnail.`,
     notCancellable: 'Only a job that is being started or printed can be cancelled.',
+    multipartRequired: 'The request must use Content-Type: multipart/form-data.',
+    fileRequired: 'A .gcode.3mf file is required in the `file` form field.',
+    fileTooLarge: (maxMb: number) => `The uploaded file exceeds the limit of ${maxMb} MiB.`,
+    plateRequired: (available: string) =>
+      `This file contains several plates (${available}). Choose one in the \`plate\` field.`,
+    plateNotInFile: (plate: number, available: string) =>
+      `Plate ${plate} is not in this file (available: ${available}).`,
+    invalidFormField: (field: string) => `The form field \`${field}\` must be a positive whole number.`,
     /** Why something a person wanted to do with a job is refused. */
     refusals: {
       job_not_queued: 'This job is no longer waiting in the queue.',

@@ -1,9 +1,15 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createPrinterSimulation } from '../src/adapters/printer/simulation.ts';
 import { createApp, type AppDeps } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
+import { openDatabase } from '../src/db/database.ts';
+import { migrate } from '../src/db/migrate.ts';
 import { createLogger, silentLogger, type LogFields, type Logger } from '../src/lib/log.ts';
 import { createPrinterLive, type PrinterLive } from '../src/services/printer/live.ts';
 import { createPrinterService } from '../src/services/printer/snapshot.ts';
+import { createJobFileStore, type JobFileStore } from '../src/services/queue/files.ts';
+import { createQueueService, type QueueService } from '../src/services/queue/service.ts';
 import type { Role } from '../src/shared/roles.ts';
 
 export const TEST_TOKENS: Record<Role, string> = {
@@ -38,11 +44,29 @@ export function as(role: Role = 'admin', headers: Record<string, string> = {}): 
   return { Authorization: `Bearer ${TEST_TOKENS[role]}`, ...headers };
 }
 
+/** An in-memory migrated queue service for tests. */
+export function testQueue(log: Logger = silentLogger): QueueService {
+  const db = openDatabase(':memory:');
+  migrate(db);
+  return createQueueService({ db, log });
+}
+
 /** The simulated printer as of its start at a fixed time, with an unknown plate. */
-export function testPrinter(now: () => Date = () => new Date('2026-12-16T12:00:00Z')) {
+export function testPrinter(
+  now: () => Date = () => new Date('2026-12-16T12:00:00Z'),
+  plate: () => {
+    state: 'clear' | 'occupied' | 'unknown';
+    since: string;
+    type: ReturnType<QueueService['plate']>['type'];
+  } = () => ({
+    state: 'unknown',
+    since: '2026-12-16T11:59:00Z',
+    type: null,
+  }),
+) {
   return createPrinterService({
     source: createPrinterSimulation({ now }),
-    plate: () => ({ state: 'unknown', since: '2026-12-16T11:59:00Z', type: null }),
+    plate,
     now: () => '2026-12-16T12:00:00Z',
   });
 }
@@ -51,14 +75,31 @@ export function testPrinter(now: () => Date = () => new Date('2026-12-16T12:00:0
 export function testApp(
   overrides: Partial<Config> = {},
   log: Logger = silentLogger,
-  printer: AppDeps['printer'] = testPrinter(),
-  extra: { live?: PrinterLive; tickets?: AppDeps['tickets']; camera?: AppDeps['camera'] } = {},
+  printer?: AppDeps['printer'],
+  extra: {
+    live?: PrinterLive;
+    tickets?: AppDeps['tickets'];
+    camera?: AppDeps['camera'];
+    queue?: QueueService;
+    jobFiles?: JobFileStore;
+  } = {},
 ) {
-  const live = extra.live ?? createPrinterLive({ printer, log });
+  const queue = extra.queue ?? testQueue(log);
+  const resolvedPrinter =
+    printer ??
+    testPrinter(undefined, () => {
+      const { state, since, type } = queue.plate();
+      return { state, since, type };
+    });
+  const live = extra.live ?? createPrinterLive({ printer: resolvedPrinter, log });
+  // Lazy folder creation: tests that never upload create nothing on disk.
+  const jobFiles = extra.jobFiles ?? createJobFileStore(join(tmpdir(), 'bonzai-test-unused'));
   return createApp(testConfig(overrides), {
     log,
-    printer,
+    printer: resolvedPrinter,
     live,
+    queue,
+    jobFiles,
     tickets: extra.tickets,
     camera: extra.camera,
   });

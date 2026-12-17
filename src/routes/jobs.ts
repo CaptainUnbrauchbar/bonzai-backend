@@ -1,0 +1,367 @@
+// Machine queue and job routes (AP-22):
+//   GET    /api/queue                overview: plate, decision, jobs (admin, panel)
+//   GET    /api/jobs                 list jobs (admin, panel)
+//   POST   /api/jobs                 upload .gcode.3mf and queue a job (admin only – panel never uploads)
+//   GET    /api/jobs/{id}            get one job (admin, panel)
+//   GET    /api/jobs/{id}/thumbnail  plate thumbnail PNG (admin, panel)
+//   POST   /api/jobs/{id}/release    release a queued job whose pre-flight passed (admin)
+//   POST   /api/jobs/{id}/hold       put a queued job on hold (admin)
+//   POST   /api/jobs/{id}/move       move a queued job in the queue (admin)
+//   POST   /api/jobs/{id}/cancel     cancel the active job (admin, panel)
+//   POST   /api/jobs/{id}/requeue    queue an ended job again as a new job on hold (admin)
+//   DELETE /api/jobs/{id}            delete a queued or ended job (admin)
+
+import { createRoute, z } from '@hono/zod-openapi';
+import { bodyLimit } from 'hono/body-limit';
+import { allow } from '../lib/auth.ts';
+import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
+import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
+import type { JobFileStore } from '../services/queue/files.ts';
+import { deleteJobWithFiles, queueUploadedThreeMf } from '../services/queue/intake.ts';
+import { serializeDecision, serializeJob, serializePlate } from '../services/queue/serialize.ts';
+import type { QueueService } from '../services/queue/service.ts';
+import { JobListSchema, JobSchema, MoveJobRequestSchema, QueueOverviewSchema } from '../shared/queue.ts';
+import { ErrorResponseSchema } from '../shared/schemas.ts';
+
+export type JobRouteDeps = {
+  queue: QueueService;
+  files: JobFileStore;
+};
+
+const JobIdParams = z.object({
+  id: z.coerce.number().int().min(1).meta({ description: 'Job id' }),
+});
+
+const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
+
+/** Room in an upload's body for the multipart boundaries, part headers and the small fields beside the file. */
+const MULTIPART_ALLOWANCE_BYTES = 64 * 1024;
+
+function parseOptionalPositiveInt(value: string | File | null, field: string): number | undefined {
+  if (value === null) return undefined;
+  if (typeof value !== 'string') throw validationError((m) => m.queue.invalidFormField(field));
+  const trimmed = value.trim();
+  if (trimmed === '') return undefined;
+  if (!/^\d+$/.test(trimmed)) throw validationError((m) => m.queue.invalidFormField(field));
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < 1) throw validationError((m) => m.queue.invalidFormField(field));
+  return n;
+}
+
+export function jobRoutes({ queue, files }: JobRouteDeps) {
+  const app = createRouter();
+
+  // The body of an upload is read in memory before the form is parsed: refuse it at the limit, also when it comes
+  // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved.
+  const maxMb = Math.max(1, Math.round((files.maxUploadBytes / (1024 * 1024)) * 10) / 10);
+  const uploadLimit = bodyLimit({
+    maxSize: files.maxUploadBytes + MULTIPART_ALLOWANCE_BYTES,
+    onError: () => {
+      throw payloadTooLarge((m) => m.queue.fileTooLarge(maxMb));
+    },
+  });
+  const uploader = allow('admin');
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/queue',
+      ...allow('admin', 'panel'),
+      tags: ['Queue'],
+      summary: 'Queue overview',
+      description:
+        'Returns the plate status, whether a job may start now (or why the queue is waiting) and all jobs ' +
+        '(active first, then queued in order, then ended latest first).',
+      responses: { 200: jsonContent(QueueOverviewSchema, 'Queue overview') },
+    }),
+    (c) =>
+      c.json(
+        {
+          plate: serializePlate(queue.plate()),
+          decision: serializeDecision(queue.decision()),
+          jobs: queue.jobs().map(serializeJob),
+        },
+        200,
+      ),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/jobs',
+      ...allow('admin', 'panel'),
+      tags: ['Queue'],
+      summary: 'List jobs',
+      description: 'Active job first, then queued jobs in queue order, then ended jobs latest first.',
+      responses: { 200: jsonContent(JobListSchema, 'Jobs in the queue') },
+    }),
+    (c) => c.json({ jobs: queue.jobs().map(serializeJob) }, 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/jobs',
+      ...uploader,
+      // The token kind first: no body is read for a token that may not upload.
+      middleware: [uploader.middleware, uploadLimit] as const,
+      tags: ['Queue'],
+      summary: 'Upload a .gcode.3mf and queue a job',
+      description:
+        'Accepts a `multipart/form-data` upload with a sliced `.gcode.3mf` in `file`, optional 1-based `plate` ' +
+        '(required when the file holds multiple plates) and optional `request_id`. Parses the file (AP-20), ' +
+        'extracts the plate thumbnail and adds the job on hold with pre-flight `pending`. Never starts by itself.',
+      request: {
+        body: {
+          required: false,
+          content: {
+            'multipart/form-data': {
+              schema: z.object({
+                file: z
+                  .any()
+                  .meta({ type: 'string', format: 'binary', description: 'Sliced `.gcode.3mf` file' }),
+                plate: z.string().optional().meta({
+                  description:
+                    '1-based plate number; required if the file contains more than one sliced plate',
+                }),
+                request_id: z.string().optional().meta({
+                  description: 'Linked print request id in `printing-queue-app`',
+                }),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        201: jsonContent(JobSchema, 'The queued job'),
+        400: errorResponses[400],
+        413: { description: 'File exceeds the upload limit (`payload_too_large`)', content: errorContent },
+        415: { description: 'Not `multipart/form-data` (`validation_error`)', content: errorContent },
+      },
+    }),
+    async (c) => {
+      const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
+      if (!contentType.startsWith('multipart/form-data')) {
+        throw new AppError('validation_error', 415, (m) => m.queue.multipartRequired);
+      }
+
+      let form: FormData;
+      try {
+        form = await c.req.formData();
+      } catch {
+        throw validationError((m) => m.queue.fileRequired);
+      }
+
+      const filePart = form.get('file');
+      if (!filePart || typeof filePart === 'string') {
+        throw validationError((m) => m.queue.fileRequired);
+      }
+
+      const plate = parseOptionalPositiveInt(form.get('plate'), 'plate');
+      const requestId = parseOptionalPositiveInt(form.get('request_id'), 'request_id');
+
+      const job = await queueUploadedThreeMf({
+        queue,
+        files,
+        stream: filePart.stream(),
+        filename: filePart.name || 'upload.gcode.3mf',
+        plate,
+        requestId: requestId ?? null,
+      });
+
+      return c.json(serializeJob(job), 201);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/jobs/{id}',
+      ...allow('admin', 'panel'),
+      tags: ['Queue'],
+      summary: 'Get a job',
+      request: { params: JobIdParams },
+      responses: {
+        200: jsonContent(JobSchema, 'The job'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      return c.json(serializeJob(queue.job(id)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/jobs/{id}/thumbnail',
+      ...allow('admin', 'panel'),
+      tags: ['Queue'],
+      summary: 'Job thumbnail image',
+      description: 'Returns the extracted plate thumbnail PNG for the job, or 404 when the job has none.',
+      request: { params: JobIdParams },
+      responses: {
+        200: {
+          description: 'PNG thumbnail image',
+          content: { 'image/png': { schema: z.any().meta({ type: 'string', format: 'binary' }) } },
+        },
+        400: errorResponses[400],
+        404: errorResponses[404],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      const job = queue.job(id);
+      if (!job.thumbnailPath) throw notFound((m) => m.queue.thumbnailNotFound(id));
+      const bytes = files.readThumbnail(job.thumbnailPath);
+      if (!bytes) throw notFound((m) => m.queue.thumbnailNotFound(id));
+      return c.body(new Uint8Array(bytes), 200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, max-age=3600',
+      });
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/jobs/{id}/release',
+      ...allow('admin'),
+      tags: ['Queue'],
+      summary: 'Release a queued job',
+      description:
+        'Allows the queue to start the job once its pre-flight check has passed and the plate is clear.',
+      request: { params: JobIdParams },
+      responses: {
+        200: jsonContent(JobSchema, 'Released job'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      return c.json(serializeJob(queue.release(id)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/jobs/{id}/hold',
+      ...allow('admin'),
+      tags: ['Queue'],
+      summary: 'Put a queued job on hold',
+      description: 'A job on hold stays in the queue and is passed over by the scheduler.',
+      request: { params: JobIdParams },
+      responses: {
+        200: jsonContent(JobSchema, 'Job on hold'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      return c.json(serializeJob(queue.hold(id)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/jobs/{id}/move',
+      ...allow('admin'),
+      tags: ['Queue'],
+      summary: 'Move a queued job in the queue',
+      request: { params: JobIdParams, body: jsonBody(MoveJobRequestSchema) },
+      responses: {
+        200: jsonContent(JobSchema, 'Moved job'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      const { to } = c.req.valid('json');
+      return c.json(serializeJob(queue.move(id, to)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/jobs/{id}/cancel',
+      ...allow('admin', 'panel'),
+      tags: ['Queue'],
+      summary: 'Cancel the active job',
+      description:
+        'Cancels an `UPLOADING` job immediately, or marks a `STARTING`/`PRINTING`/`PAUSED` job as cancel ' +
+        'requested so it ends as `CANCELLED` once the printer stops.',
+      request: { params: JobIdParams },
+      responses: {
+        200: jsonContent(JobSchema, 'Cancelled or cancelling job'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      return c.json(serializeJob(queue.cancel(id)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/jobs/{id}/requeue',
+      ...allow('admin'),
+      tags: ['Queue'],
+      summary: 'Queue an ended job again',
+      description:
+        'Creates a new `QUEUED` job on hold with a fresh `pending` pre-flight from an ended job. ' +
+        'The ended job itself stays unchanged.',
+      request: { params: JobIdParams },
+      responses: {
+        201: jsonContent(JobSchema, 'The new queued job'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      return c.json(serializeJob(queue.requeue(id)), 201);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'delete',
+      path: '/api/jobs/{id}',
+      ...allow('admin'),
+      tags: ['Queue'],
+      summary: 'Delete a queued or ended job',
+      description:
+        'Deletes the job and removes its stored files if no other job references them. Refuses active jobs.',
+      request: { params: JobIdParams },
+      responses: {
+        204: { description: 'Deleted' },
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      deleteJobWithFiles(queue, files, id);
+      return c.body(null, 204);
+    },
+  );
+
+  return app;
+}

@@ -61,7 +61,7 @@ export type PrinterStatus = {
   /** p.print_error: 50348044 after a stop. 0 when there is none. */
   print_error: number | null;
   /** The print without its start time, which only the tracker knows; `key` tells one print from the next. */
-  job: (Omit<PrinterJob, 'started_at'> & { key: string }) | null;
+  job: (Omit<PrinterJob, 'started_at'> & { key: string; task_id: string | null }) | null;
   temperatures: PrinterReading['temperatures'];
   ams: AmsUnit[];
   external_spool: ExternalSpool | null;
@@ -258,8 +258,10 @@ function decodeJob(p: JsonObject, state: PrinterStateName): PrinterStatus['job']
   const file = str(p.gcode_file);
   const plate = file ? Number(/plate_(\d+)\.gcode$/.exec(file)?.[1] ?? NaN) : NaN;
   const name = str(p.subtask_name);
+  const taskId = str(p.task_id);
   return {
-    key: [str(p.task_id), name, file].join('|'),
+    key: [taskId, name, file].join('|'),
+    task_id: taskId,
     name,
     plate: Number.isInteger(plate) && plate >= 1 ? plate : null,
     progress_percent: percent(p.mc_percent),
