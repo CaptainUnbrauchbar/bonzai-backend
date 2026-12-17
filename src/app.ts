@@ -10,8 +10,10 @@ import { createRouter } from './lib/openapi.ts';
 import { originRules } from './lib/origin.ts';
 import { requestLog } from './lib/requestLog.ts';
 import { createTicketStore, type TicketStore } from './lib/tickets.ts';
+import { cameraRoutes } from './routes/camera.ts';
 import { healthRoutes } from './routes/health.ts';
 import { printerRoutes } from './routes/printer.ts';
+import type { CameraRelay } from './services/camera/relay.ts';
 import type { PrinterLive } from './services/printer/live.ts';
 import type { PrinterService } from './services/printer/snapshot.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
@@ -35,10 +37,15 @@ export type AppDeps = {
   live: PrinterLive;
   /** Tickets for WebSockets, in memory; a fresh store unless given (tests pass one with a clock). */
   tickets?: TicketStore;
+  /** The camera relay; `null` or not given: the bridge offers no camera. `src/index.ts` closes it at the stop. */
+  camera?: CameraRelay | null;
 };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
-export function createApp(config: Config, { log, printer, live, tickets = createTicketStore() }: AppDeps) {
+export function createApp(
+  config: Config,
+  { log, printer, live, tickets = createTicketStore(), camera = null }: AppDeps,
+) {
   const app = createRouter();
   const messages = (c: Context) => requestMessages(c, config.defaultLanguage);
 
@@ -52,6 +59,7 @@ export function createApp(config: Config, { log, printer, live, tickets = create
 
   app.route('/', healthRoutes(config));
   app.route('/', printerRoutes({ printer, live, tickets, log }));
+  app.route('/', cameraRoutes({ camera, tickets, log }));
 
   app.openAPIRegistry.registerComponent('securitySchemes', SECURITY_SCHEME, {
     type: 'http',
@@ -71,7 +79,7 @@ export function createApp(config: Config, { log, printer, live, tickets = create
         'Bridge to a Bambu Lab printer in the home network. Every request needs `Authorization: Bearer <token>`; ' +
         'a token is of the kind admin, panel or slicer, and `x-roles` of an operation names the kinds it accepts ' +
         '(401 without a valid token, 403 for the wrong kind); a WebSocket handshake from a browser carries a ' +
-        'ticket instead (`POST /api/printer/live/ticket`). JSON in snake_case, timestamps as ISO 8601 in UTC. ' +
+        'ticket instead (`POST /api/printer/live/ticket`, `POST /api/camera/live/ticket`). JSON in snake_case, timestamps as ISO 8601 in UTC. ' +
         'Errors as `{ "error": { "code", "message", "details"? } }`, the message in the language of ' +
         '`Accept-Language` (English or German), otherwise in the default language of the instance.',
     },

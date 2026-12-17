@@ -16,7 +16,8 @@ export const LiveTicketSchema = z
   .object({
     ticket: z.string().meta({
       description:
-        'Opens one WebSocket on `GET /api/printer/live?ticket=…`, once, for the kind of token that fetched it',
+        'Opens one WebSocket on the path it was fetched for (`GET /api/printer/live?ticket=…` or ' +
+        '`GET /api/camera/live?ticket=…`), once, for the kind of token that fetched it',
       example: 'pXr0b3Jx3m2hVb8fJ2kq1Zl7Wc9yT4nA6dEeF5gHiJk',
     }),
     expires_at: timestamp().meta({ description: 'Unused after this time, the ticket is void' }),
