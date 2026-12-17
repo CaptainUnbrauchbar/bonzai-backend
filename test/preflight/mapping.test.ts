@@ -171,6 +171,30 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     ]);
   });
 
+  it('never matches PETG with PCTG or PETG-HF, in either direction', () => {
+    const petgFile = mapFilaments({
+      filaments: [filament(1, { type: 'PETG', color_hex: '#161616' })],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PCTG', color_hex: '#161616FF' }),
+          tray(1, { material: 'PETG-HF', color_hex: '#161616FF' }),
+        ]),
+      ],
+      external_spool: null,
+    });
+    expect(petgFile.blockers).toEqual([
+      { code: 'filament_no_matching_material', scope: 'job', filament_id: 1, expected: 'PETG' },
+    ]);
+    expect(petgFile.print_mapping).toBeNull();
+
+    const pctgFile = mapFilaments({
+      filaments: [filament(1, { type: 'PCTG', color_hex: '#161616' })],
+      ams: [amsUnit(0, [tray(0, { material: 'PETG', color_hex: '#161616FF' })])],
+      external_spool: null,
+    });
+    expect(pctgFile.blockers.map((b) => b.code)).toEqual(['filament_no_matching_material']);
+  });
+
   it('warns (does not block) when exactly one loaded tray has the right material in a different colour', () => {
     const ams = [amsUnit(0, [tray(2, { material: 'PLA', color_hex: '#0000FFFF' })])];
 

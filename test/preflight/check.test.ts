@@ -105,6 +105,12 @@ describe('runPreflight', () => {
     expect(res.status).toBe('passed');
   });
 
+  it.each(['preparing', 'printing', 'paused'] as const)('blocks printer state %s as busy', (state) => {
+    const res = runPreflight({ file: okFile(), printer: okPrinter({ state }) });
+    expect(res.status).toBe('blocked');
+    expect(res.blockers).toEqual([{ code: 'printer_busy', scope: 'moment', actual: state }]);
+  });
+
   it('blocks when printer is unreachable, busy or in an unknown state', () => {
     expect(
       runPreflight({ file: okFile(), printer: okPrinter({ reachable: false }) }).blockers.map((b) => b.code),
