@@ -279,3 +279,7 @@ when they need it. Read the section of the area you change; keep it current in t
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
      `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
      external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.
+  7. **Rule for the start (AP-24, not built yet):** `print_mapping` is returned also when the result is
+     `blocked` (for display); the start sends it only from a result of phase `start` that `passed`. It compares
+     that `print_mapping` with the one of the phase `release` the person released, and blocks when they differ
+     (a spool changed after the release).
