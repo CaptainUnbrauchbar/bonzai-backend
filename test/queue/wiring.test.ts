@@ -3,6 +3,7 @@ import { createPrinterSimulation, SIMULATION_TIMELINE } from '../../src/adapters
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
+import type { PrinterEvent } from '../../src/services/printer/state.ts';
 import { createPrinterStateStore } from '../../src/services/printer/state.ts';
 import { MAX_UNSEEN_MS } from '../../src/services/queue/machine.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
@@ -12,6 +13,7 @@ import {
   watchSourceForQueue,
   wirePrinterStoreToQueue,
 } from '../../src/services/queue/wiring.ts';
+import { capturingLogger } from '../helpers.ts';
 import { readRecording, recordingFile } from '../printer/recordings.ts';
 
 let db: Database;
@@ -39,7 +41,7 @@ describe('wiring real P2S recordings into the queue', () => {
     const lines = readRecording(recordingFile('print-ams'));
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     let clock = 0;
-    const handle = wirePrinterStoreToQueue(store, queue, { monotonicMs: () => clock });
+    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
 
     const job1 = readyJob('a');
     readyJob('b');
@@ -83,7 +85,7 @@ describe('wiring real P2S recordings into the queue', () => {
     const lines = readRecording(recordingFile('pause-resume-stop'));
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     let clock = 0;
-    const handle = wirePrinterStoreToQueue(store, queue, { monotonicMs: () => clock });
+    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
 
     const job = readyJob('stop-test');
     handle({ type: 'connected', at: lines[0]?.t ?? '' });
@@ -126,7 +128,7 @@ describe('wiring real P2S recordings into the queue', () => {
     const lines = readRecording(recordingFile('print-ams'));
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     let clock = 0;
-    const handle = wirePrinterStoreToQueue(store, queue, { monotonicMs: () => clock });
+    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
 
     handle({ type: 'connected', at: lines[0]?.t ?? '' });
     const firstMs = Date.parse(lines[0]?.t ?? '0');
@@ -152,7 +154,7 @@ describe('connection drops and non-status events', () => {
   it('ignores connected events until the first status report, preserving a clear plate on brief reconnects', () => {
     const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
     let clock = 1000;
-    const handle = wirePrinterStoreToQueue(store, queue, { monotonicMs: () => clock });
+    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
 
     const idleReport = { print: { command: 'push_status', gcode_state: 'IDLE' } };
     const versionReply = {
@@ -189,6 +191,47 @@ describe('connection drops and non-status events', () => {
     handle({ type: 'connected', at: '2026-12-17T10:00:46Z' });
     handle({ type: 'message', at: '2026-12-17T10:00:46Z', payload: idleReport });
     expect(queue.plate().state).toBe('unknown');
+  });
+});
+
+/** A full status report as the printer answers `pushall`: it names `gcode_state` itself. */
+function fullReport(gcodeState: string, taskId?: string, name = 'bracket') {
+  const job = taskId === undefined ? {} : { task_id: taskId, subtask_name: name };
+  return { print: { command: 'push_status', gcode_state: gcodeState, ...job } };
+}
+
+describe('an error of the queue', () => {
+  it('is logged once and does not reach the printer connection', () => {
+    const { log, lines } = capturingLogger();
+    const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
+    let failing = true;
+    const observed: unknown[] = [];
+    const broken = {
+      ...queue,
+      printerObserved: (observation: unknown) => {
+        if (failing) throw new Error('database is locked');
+        observed.push(observation);
+      },
+    } as QueueService;
+    const handle = wirePrinterStoreToQueue(store, broken, { log, monotonicMs: () => 1_000 });
+    const report: PrinterEvent = {
+      type: 'message',
+      at: '2026-12-17T10:00:01Z',
+      payload: fullReport('IDLE'),
+    };
+
+    handle({ type: 'connected', at: '2026-12-17T10:00:01Z' });
+    expect(() => handle(report)).not.toThrow();
+    expect(() => handle(report)).not.toThrow();
+    const errors = lines.filter((line) => line.level === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ msg: 'The queue could not take a printer report' });
+    expect(JSON.stringify(errors[0])).not.toContain('push_status');
+
+    failing = false;
+    handle(report);
+    expect(observed).toHaveLength(1);
+    expect(store.state().status?.gcode_state).toBe('IDLE');
   });
 });
 

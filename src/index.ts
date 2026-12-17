@@ -111,7 +111,7 @@ function openPrinter(): {
   const startedAt = isoNow();
   if (config.printer) {
     const store = createPrinterStateStore({ kind: 'printer', startedAt });
-    const onEvent = wirePrinterStoreToQueue(store, queue);
+    const onEvent = wirePrinterStoreToQueue(store, queue, { log });
     const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent });
     connection.start();
     return { source: store, connection, watcher: null };
@@ -120,7 +120,7 @@ function openPrinter(): {
     const { recording, speed } = config.mockPrinter;
     const messages = loadRecording(recording);
     const store = createPrinterStateStore({ kind: 'replay', startedAt });
-    const onEvent = wirePrinterStoreToQueue(store, queue);
+    const onEvent = wirePrinterStoreToQueue(store, queue, { log });
     const connection = createPrinterReplay({ messages, speed, onEvent });
     log.info('Replaying a printer recording', { messages: messages.length, speed });
     connection.start();

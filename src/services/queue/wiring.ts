@@ -2,6 +2,7 @@
 // `queue.printerObserved(...)`, so the queue tracks active prints, foreign prints and connection drops.
 // Pure conversion functions + small lifecycle helpers; no Hono imports.
 
+import type { Logger } from '../../lib/log.ts';
 import type { PrinterReading, PrinterStateName } from '../../shared/printer.ts';
 import type { PrinterStatus } from '../printer/model.ts';
 import { classifyMessage } from '../printer/report.ts';
@@ -75,17 +76,31 @@ export function observationFromReading(reading: PrinterReading, atMs: number): P
 
 /**
  * Wraps `store.handle` so every MQTT or replay event updates the printer state store and then notifies the queue.
+ *
+ * An error of the queue is logged and the bridge keeps running: one bad report must not stop the printer
+ * connection.
  */
 export function wirePrinterStoreToQueue(
   store: PrinterStateStore,
   queue: QueueService,
-  options: { monotonicMs?: () => number } = {},
+  options: { log: Logger; monotonicMs?: () => number },
 ): (event: PrinterEvent) => void {
+  const { log } = options;
   const monotonicMs = options.monotonicMs ?? (() => Math.floor(performance.now()));
+  /** The last call of the queue failed: the next failure is not logged again. */
+  let failing = false;
+
   return (event) => {
     store.handle(event);
     const observation = observationFromPrinterEvent(event, store.state(), monotonicMs());
-    if (observation) queue.printerObserved(observation);
+    if (!observation) return;
+    try {
+      queue.printerObserved(observation);
+      failing = false;
+    } catch (error) {
+      if (!failing) log.error('The queue could not take a printer report', { err: error });
+      failing = true;
+    }
   };
 }
 
