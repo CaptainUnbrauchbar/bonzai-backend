@@ -270,9 +270,12 @@ when they need it. Read the section of the area you change; keep it current in t
   5. **Manual overrides:** a person can override any used filament's target to an AMS tray or (for single-filament
      prints only) the external spool. Wrong material (`filament_material_mismatch`), empty target
      (`filament_target_empty`) and external spool on multi-filament prints (`external_spool_multi_filament`)
-     always block; colour difference (`color_mismatch`), unverified external spool presence
-     (`external_spool_unverified`) and insufficient remaining grams (`low_filament`, from inventory grams when
-     present or Bambu `remain_percent` × 1000 g estimate) warn without blocking.
+     always block; colour difference (`color_mismatch`), a matched slot without a colour (`color_unknown`),
+     unverified external spool presence (`external_spool_unverified`), insufficient remaining grams
+     (`low_filament`, from inventory grams when present or Bambu `remain_percent` × 1000 g estimate), an override
+     for a filament the plate does not use (`override_filament_not_used`, ignored) and a spool loaded from the
+     external holder while the print maps to the AMS (`external_spool_loaded`, unverified how the P2S starts then)
+     warn without blocking.
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
      `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
      external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.

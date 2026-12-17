@@ -153,16 +153,22 @@ export type PreflightBlocker = z.infer<typeof PreflightBlockerSchema>;
 
 export const PREFLIGHT_WARNING_CODES = [
   'color_mismatch',
+  'color_unknown',
   'low_filament',
   'external_spool_unverified',
+  'external_spool_loaded',
+  'override_filament_not_used',
 ] as const;
 export type PreflightWarningCode = (typeof PREFLIGHT_WARNING_CODES)[number];
 
 /** The scope of every warning code (see `PREFLIGHT_BLOCKER_SCOPES`). */
 export const PREFLIGHT_WARNING_SCOPES = {
   color_mismatch: 'job',
+  color_unknown: 'job',
   low_filament: 'job',
   external_spool_unverified: 'moment',
+  external_spool_loaded: 'moment',
+  override_filament_not_used: 'job',
 } as const satisfies Record<PreflightWarningCode, PreflightScope>;
 
 export const PreflightWarningSchema = z

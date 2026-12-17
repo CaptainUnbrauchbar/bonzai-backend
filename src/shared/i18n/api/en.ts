@@ -83,10 +83,16 @@ export const en = {
     warnings: {
       color_mismatch: (filamentId: string, expected: string, actual: string) =>
         `Filament ${filamentId} asks for ${expected}, but the chosen slot has ${actual}.`,
+      color_unknown: (filamentId: string, expected: string) =>
+        `Filament ${filamentId} asks for ${expected}, but the colour of the chosen slot is unknown.`,
       low_filament: (required: string, remaining: string) =>
         `This print needs about ${required} g, but only ${remaining} g remain on the spool.`,
       external_spool_unverified:
         'The external spool holder has no sensor. Make sure the spool is loaded before starting.',
+      external_spool_loaded:
+        'A spool is loaded from the external holder, but this print uses the AMS. Unload it before starting.',
+      override_filament_not_used: (filamentId: string) =>
+        `Filament ${filamentId} is not used on this plate. The slot chosen for it is ignored.`,
     },
   },
   /** Texts for the schemas' own zod messages, by key. */

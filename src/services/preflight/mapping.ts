@@ -174,7 +174,10 @@ function checkColorWarning(
 ): void {
   const expectedRgb = rgbKey(filament.color_hex);
   const actualRgb = rgbKey(actualColor);
-  if (expectedRgb !== null && actualRgb !== null && expectedRgb !== actualRgb) {
+  if (expectedRgb !== null && actualRgb === null) {
+    // The slot reports no colour: nothing proves the right one is loaded.
+    warnings.push({ code: 'color_unknown', filament_id: filament.id, target, expected: `#${expectedRgb}` });
+  } else if (expectedRgb !== null && actualRgb !== null && expectedRgb !== actualRgb) {
     warnings.push({
       code: 'color_mismatch',
       filament_id: filament.id,
@@ -265,6 +268,12 @@ export function mapFilaments({
 
   const overrideMap = new Map<number, FilamentTarget>();
   for (const ov of overrides) overrideMap.set(ov.filament_id, ov.target);
+  const usedIds = new Set(used.map((f) => f.id));
+  for (const [filamentId, target] of overrideMap) {
+    if (!usedIds.has(filamentId)) {
+      warnings.push({ code: 'override_filament_not_used', filament_id: filamentId, target });
+    }
+  }
 
   const allowExternal = used.length === 1;
   const amsPool = loadedAmsSlots(ams);
@@ -553,6 +562,15 @@ export function mapFilaments({
 
   // Remaining-filament warnings on all successfully mapped targets.
   checkRemainingWarnings(entries, ams, spools, warnings);
+
+  // A spool fed from the external holder while the print maps to the AMS: how the P2S handles that start is not
+  // verified, so a person should unload it first.
+  if (
+    external_spool?.in_use === true &&
+    entries.some((e) => e.status === 'mapped' && e.target?.kind === 'ams')
+  ) {
+    warnings.push({ code: 'external_spool_loaded', target: { kind: 'external' } });
+  }
 
   const printMapping = blockers.length === 0 ? buildPrintMapping(filaments, entries) : null;
   return {

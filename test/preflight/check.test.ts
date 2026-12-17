@@ -11,7 +11,13 @@ import {
 import { createPrinterService } from '../../src/services/printer/snapshot.ts';
 import { createPrinterStateStore } from '../../src/services/printer/state.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
-import { PreflightResultSchema } from '../../src/shared/preflight.ts';
+import {
+  PREFLIGHT_BLOCKER_CODES,
+  PREFLIGHT_BLOCKER_SCOPES,
+  PREFLIGHT_WARNING_CODES,
+  PREFLIGHT_WARNING_SCOPES,
+  PreflightResultSchema,
+} from '../../src/shared/preflight.ts';
 import { readRecording, recordingFile } from '../printer/recordings.ts';
 
 function okFile(overrides: Partial<PreflightFileInfo> = {}): PreflightFileInfo {
@@ -258,6 +264,19 @@ describe('runPreflight', () => {
         { code: 'external_spool_unverified', scope: 'moment', filament_id: 1, target: { kind: 'external' } },
       ]);
     });
+  });
+
+  it('has a text in both languages and a scope for every blocker and warning code', () => {
+    for (const code of PREFLIGHT_BLOCKER_CODES) {
+      const blocker = { code, scope: PREFLIGHT_BLOCKER_SCOPES[code], filament_id: 1 };
+      expect(formatPreflightBlocker(blocker, API_MESSAGES.en).trim()).not.toBe('');
+      expect(formatPreflightBlocker(blocker, API_MESSAGES.de).trim()).not.toBe('');
+    }
+    for (const code of PREFLIGHT_WARNING_CODES) {
+      const warning = { code, scope: PREFLIGHT_WARNING_SCOPES[code], filament_id: 1 };
+      expect(formatPreflightWarning(warning, API_MESSAGES.en).trim()).not.toBe('');
+      expect(formatPreflightWarning(warning, API_MESSAGES.de).trim()).not.toBe('');
+    }
   });
 
   it('formats every blocker and warning in both English and German', () => {

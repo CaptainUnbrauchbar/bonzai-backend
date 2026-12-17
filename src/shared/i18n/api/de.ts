@@ -89,10 +89,16 @@ export const de = {
     warnings: {
       color_mismatch: (filamentId: string, expected: string, actual: string) =>
         `Filament ${filamentId} verlangt ${expected}, im gewählten Slot liegt aber ${actual}.`,
+      color_unknown: (filamentId: string, expected: string) =>
+        `Filament ${filamentId} verlangt ${expected}, die Farbe im gewählten Slot ist aber unbekannt.`,
       low_filament: (required: string, remaining: string) =>
         `Dieser Druck braucht etwa ${required} g, auf der Spule sind aber nur noch ${remaining} g.`,
       external_spool_unverified:
         'Der externe Spulenhalter hat keinen Sensor. Prüfe vor dem Start, ob die Spule geladen ist.',
+      external_spool_loaded:
+        'Vom externen Spulenhalter ist eine Spule geladen, dieser Druck nutzt aber das AMS. Entlade sie vor dem Start.',
+      override_filament_not_used: (filamentId: string) =>
+        `Filament ${filamentId} wird auf dieser Platte nicht verwendet. Der dafür gewählte Slot wird ignoriert.`,
     },
   },
   validation: {},

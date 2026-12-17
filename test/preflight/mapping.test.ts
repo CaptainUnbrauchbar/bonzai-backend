@@ -415,6 +415,108 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     });
   });
 
+  it('warns when the matched tray reports no colour (automatic and manual)', () => {
+    const ams = [amsUnit(0, [tray(0, { material: 'PLA', color_hex: null })])];
+    const unknownColour = {
+      code: 'color_unknown',
+      scope: 'job',
+      filament_id: 1,
+      target: { kind: 'ams', unit: 0, slot: 0 },
+      expected: '#FFFFFF',
+    };
+
+    const auto = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#FFFFFF' })],
+      ams,
+      external_spool: null,
+    });
+    expect(auto.blockers).toEqual([]);
+    expect(auto.entries[0]?.match_kind).toBe('auto_material');
+    expect(auto.warnings).toEqual([unknownColour]);
+
+    const manual = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#FFFFFF' })],
+      ams,
+      external_spool: null,
+      overrides: [{ filament_id: 1, target: { kind: 'ams', unit: 0, slot: 0 } }],
+    });
+    expect(manual.warnings).toEqual([unknownColour]);
+
+    // No colour in the file either: nothing to compare, no warning.
+    const noneAsked = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: null })],
+      ams,
+      external_spool: null,
+    });
+    expect(noneAsked.warnings).toEqual([]);
+  });
+
+  it('warns (scope moment) when a spool is loaded from the external holder while the print maps to the AMS', () => {
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PCTG', color_hex: '#161616' })],
+      ams: [amsUnit(0, [tray(0, { material: 'PCTG', color_hex: '#161616FF' })])],
+      external_spool: external({ present: true, in_use: true, material: 'PLA', color_hex: '#FFFFFFFF' }),
+    });
+
+    expect(res.blockers).toEqual([]);
+    expect(res.print_mapping?.use_ams).toBe(true);
+    expect(res.warnings).toEqual([
+      { code: 'external_spool_loaded', scope: 'moment', target: { kind: 'external' } },
+    ]);
+
+    // Not loaded, or the print uses the external spool itself: no warning.
+    const notLoaded = mapFilaments({
+      filaments: [filament(1, { type: 'PCTG', color_hex: '#161616' })],
+      ams: [amsUnit(0, [tray(0, { material: 'PCTG', color_hex: '#161616FF' })])],
+      external_spool: external({ present: true, in_use: false, material: 'PLA' }),
+    });
+    expect(notLoaded.warnings).toEqual([]);
+    const usesExternal = mapFilaments({
+      filaments: [filament(1, { type: 'PETG', color_hex: '#112233' })],
+      ams: [],
+      external_spool: external({ present: true, in_use: true, material: 'PETG', color_hex: '#112233FF' }),
+    });
+    expect(usesExternal.print_mapping?.use_ams).toBe(false);
+    expect(usesExternal.warnings).toEqual([]);
+  });
+
+  it('warns about an override for a filament that is not used on the plate, and ignores it', () => {
+    const res = mapFilaments({
+      filaments: [
+        filament(1, { type: 'PLA', color_hex: '#FFFFFF' }),
+        filament(2, { type: 'PLA', color_hex: '#000000', used_grams: 0, used_meters: 0 }),
+      ],
+      ams: [amsUnit(0, [tray(0, { material: 'PLA', color_hex: '#FFFFFFFF' })])],
+      external_spool: null,
+      overrides: [
+        { filament_id: 7, target: { kind: 'ams', unit: 0, slot: 3 } },
+        { filament_id: 2, target: { kind: 'ams', unit: 0, slot: 0 } },
+      ],
+    });
+
+    expect(res.blockers).toEqual([]);
+    expect(res.warnings).toEqual([
+      {
+        code: 'override_filament_not_used',
+        scope: 'job',
+        filament_id: 7,
+        target: { kind: 'ams', unit: 0, slot: 3 },
+      },
+      {
+        code: 'override_filament_not_used',
+        scope: 'job',
+        filament_id: 2,
+        target: { kind: 'ams', unit: 0, slot: 0 },
+      },
+    ]);
+    // The ignored override claims no tray: filament 1 still maps automatically.
+    expect(res.entries[0]).toMatchObject({
+      match_kind: 'auto_exact',
+      target: { kind: 'ams', unit: 0, slot: 0 },
+    });
+    expect(res.print_mapping?.ams_mapping).toEqual([0, -1]);
+  });
+
   it('blocks manual overrides that pick a wrong material or an empty slot', () => {
     const ams = [amsUnit(0, [tray(0, { material: 'PETG' }), emptyTray(1)])];
 
