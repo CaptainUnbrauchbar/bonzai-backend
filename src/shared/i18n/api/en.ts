@@ -48,6 +48,18 @@ export const en = {
     tooManyEntries: 'This archive contains more entries than allowed.',
     invalidThumbnail: (plate: number) => `The thumbnail for plate ${plate} is not a valid PNG image.`,
   },
+  ftps: {
+    invalidRemoteName: 'The remote file name must be a plain name in the root of the USB stick.',
+    localFileMissing: 'The local file to upload could not be read.',
+    noStick: 'No USB stick is inserted in the printer.',
+    noStickOrPathRefused:
+      'The printer refused writing to the USB stick (FTP 553). Check that a USB stick is inserted.',
+    stickFull: 'Not enough free space on the printer USB stick.',
+    authFailed: 'The printer refused the FTPS login. Check the access code and LAN-only mode.',
+    connectionLost: 'The FTPS connection to the printer failed or dropped during the upload.',
+    sizeMismatch: 'The file size on the printer did not match the uploaded file. Try again.',
+    uploadFailed: 'Uploading the file to the printer failed.',
+  },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {},
 };

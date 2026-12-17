@@ -227,3 +227,18 @@ when they need it. Read the section of the area you change; keep it current in t
   `Metadata/plate_N_small.png`), checks the PNG signature and returns `null` when absent (CLI without Xvfb).
   Non-ZIP, unsliced, missing-metadata, corrupt or oversized files throw `AppError` (`validation_error`, 400) with
   texts in both catalogs (`en`, `de`).
+- FTPS upload to the USB stick (AP-21): `src/adapters/printer/ftps.ts` (`basic-ftp` 6.2, MIT) behind the
+  `PrinterFileUploader` interface, with an in-memory mock (`src/adapters/printer/ftps-mock.ts`) for
+  `MOCK_HARDWARE=true`. Connects over implicit TLS on port 990 (`secure: 'implicit'`), user `bblp`, password =
+  access code, self-signed certificate (`rejectUnauthorized: false`), without SNI (no `servername` in
+  `secureOptions`); `basic-ftp` 6.2 resumes the control TLS session on passive data sockets. Writes only to plain
+  FAT32-safe names in the stick root (`validateRemoteRootName`, `remoteFileNameForJob` with prefix `bonzai-`,
+  since anything outside root gets `553` on the P2S). Because this firmware returns `500` on `AVBL` (spike B),
+  free space comes from the printer's MQTT status report (`usb_stick` and `usb_stick_space.free_bytes`); if space
+  is below `localSize + 16 MiB` the adapter first cleans oldest bridge-managed `bonzai-*.gcode.3mf` files
+  (never touching directories, user files or `protectedNames`) and refuses with `stickFull` if still insufficient.
+  Uploads stream directly from disk (`createReadStream`) with progress callbacks, verify the remote byte count via
+  `SIZE` (deleting the remote file on mismatch) and run best-effort housekeeping keeping the latest 5 bridge
+  files. Errors map to localised `unavailable` (503) texts (`en`, `de`); logs record only FTP/error codes and
+  never the host, IP address or access code. Tests run against an in-process implicit-FTPS server on `127.0.0.1`
+  (`test/printer/fake-ftps.ts`, self-signed cert, shared TLS ticket keys verifying session reuse and no SNI).
