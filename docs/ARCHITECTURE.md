@@ -307,20 +307,36 @@ when they need it. Read the section of the area you change; keep it current in t
   Non-ZIP, unsliced, missing-metadata, corrupt or oversized files throw `AppError` (`validation_error`, 400) with
   texts in both catalogs (`en`, `de`).
 - FTPS upload to the USB stick (AP-21): `src/adapters/printer/ftps.ts` (`basic-ftp` 6.2, MIT) behind the
-  `PrinterFileUploader` interface, with an in-memory mock (`src/adapters/printer/ftps-mock.ts`) for
-  `MOCK_HARDWARE=true`. Connects over implicit TLS on port 990 (`secure: 'implicit'`), user `bblp`, password =
-  access code, self-signed certificate (`rejectUnauthorized: false`), without SNI (no `servername` in
-  `secureOptions`); `basic-ftp` 6.2 resumes the control TLS session on passive data sockets. Writes only to plain
-  FAT32-safe names in the stick root (`validateRemoteRootName`, `remoteFileNameForJob` with prefix `bonzai-`,
-  since anything outside root gets `553` on the P2S). Because this firmware returns `500` on `AVBL` (spike B),
-  free space comes from the printer's MQTT status report (`usb_stick` and `usb_stick_space.free_bytes`); if space
-  is below `localSize + 16 MiB` the adapter first cleans oldest bridge-managed `bonzai-*.gcode.3mf` files
-  (never touching directories, user files or `protectedNames`) and refuses with `stickFull` if still insufficient.
-  Uploads stream directly from disk (`createReadStream`) with progress callbacks, verify the remote byte count via
-  `SIZE` (deleting the remote file on mismatch) and run best-effort housekeeping keeping the latest 5 bridge
-  files. Errors map to localised `unavailable` (503) texts (`en`, `de`); logs record only FTP/error codes and
-  never the host, IP address or access code. Tests run against an in-process implicit-FTPS server on `127.0.0.1`
-  (`test/printer/fake-ftps.ts`, self-signed cert, shared TLS ticket keys verifying session reuse and no SNI).
+  `PrinterFileUploader` interface, not wired yet (the queue runner of AP-24 calls it), with an in-memory mock
+  (`src/adapters/printer/ftps-mock.ts`) for tests and for `MOCK_HARDWARE=true` once the runner exists (faults
+  `no_stick`, `stick_full`, `connection_lost`, `size_mismatch`). Connects over implicit TLS on port 990
+  (`secure: 'implicit'`), user `bblp`, password = access code, self-signed certificate (`rejectUnauthorized:
+  false`), without SNI (no `servername` in `secureOptions`). Spike B saw TLS 1.2 on the control and TLS 1.3 on
+  the data channel, working without session reuse; `basic-ftp` offers the control session on the data channel
+  anyway. Writes only plain names in the stick root (`validateRemoteRootName` refuses paths, `..`, leading or
+  trailing spaces and trailing dots, which FAT32 would strip; `remoteFileNameForJob` builds
+  `bonzai-<job id>-<stem>.gcode.3mf`), since anything outside the root gets `553`.
+  - **The file being printed is safe.** `upload`, `remove` and `cleanupOldFiles` take
+    `printer: { state, activeFile }`: the state of the latest snapshot and the stored remote name of the job the
+    printer runs or ran last (never a name from MQTT). While the printer is busy (any state but `idle`,
+    `finished`, `failed`, `unknown` included) nothing is deleted to make room (`stickFull` instead) and
+    `activeFile` is not overwritten (`conflict`); no call ever deletes `activeFile`. `remove` takes only bridge
+    files (`bonzai-<job id>-….gcode.3mf`); user files and directories are never touched.
+  - **Free space:** this firmware answers `500` to `AVBL`, so the caller passes the report's `usb_stick`,
+    `usb_stick_space.free_bytes` and when that report arrived (`reported_at`). A value older than 30 s or not
+    after the uploader's last write or deletion counts as unknown: no room is made, the upload is tried, and a full
+    stick answers `552` (`stickFull`). Below `file size + 16 MiB` the adapter plans the deletions first (oldest job
+    id first) and deletes only when they make enough room; otherwise `stickFull` with nothing deleted.
+  - **Upload:** streams from disk (`createReadStream`) with progress, checks the byte count with `SIZE` (deleting
+    the file on a mismatch), deletes a partial file after any failed transfer (on a fresh connection when the
+    control connection died; best effort), and then keeps the 5 newest bridge files besides the protected ones
+    (the new upload, `activeFile`, `protectedNames`). Age is the job id in the name: `basic-ftp` reads no time
+    from vsFTPd's `LIST`. The calls of one uploader run one after another.
+  - Errors map to localised texts (`en`, `de`): `unavailable` (503) for the printer's refusals and lost
+    connections, `conflict` (409) for the file in use, `validation_error` (400) for names; logs record only
+    FTP/error codes and never the host, IP address or access code. Tests run against an in-process implicit-FTPS
+    server on `127.0.0.1` (`test/printer/fake-ftps.ts`: self-signed certificate, no SNI, TLS 1.2 on both channels
+    with shared ticket keys so that the offered session shows, a partial file left after a dropped transfer).
 - Pre-flight check and AMS mapping (AP-23): pure, deterministic functions in `src/services/preflight/`
   (`check.ts`, `mapping.ts`, `models.ts`, no I/O, no clock, no Hono), with schemas in `src/shared/preflight.ts`
   and localised blocker/warning texts in `en.ts` and `de.ts`. `PrinterReading` / `PrinterSnapshot` gained the

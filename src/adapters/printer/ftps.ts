@@ -1,15 +1,20 @@
-// FTPS upload to the printer's USB stick via `basic-ftp` (AP-21; scope section 4 item 3).
+// FTPS upload to the printer's USB stick via `basic-ftp` (AP-21; scope section 4 item 3). Not wired yet: the queue
+// runner (AP-24) will call it.
 //
-// Protocol rules confirmed on the P2S (spike B, 2026-12-16):
-//   - Implicit TLS on port 990 (`secure: 'implicit'`), user `bblp`, password = access code, self-signed cert
-//     (`rejectUnauthorized: false`), no SNI (never pass `servername` in `secureOptions`).
-//   - TLS session reuse on passive data connections is handled by `basic-ftp` 6.2 (`tls.connect({ session })`).
-//   - Only the root directory of the inserted USB stick is writable; any path outside root gets `553`.
-//   - `AVBL` is NOT supported on this firmware (returns `500`): free space comes from the printer's MQTT status
-//     report (`ipcam.tl_external_free_kb`).
-//   - Streamed directly from disk (`createReadStream`); size verified with `SIZE` afterwards; old bridge-managed
-//     `bonzai-*.gcode.3mf` files cleaned up without touching user files or directories.
-//   - Never logs the host, IP address, access code or raw network error messages that may contain the address.
+// Seen at the P2S in spike B (`spikes/README.md`):
+//   - Implicit TLS on port 990, user `bblp`, password = access code, self-signed certificate; no SNI with an IP
+//     host (never pass `servername` in `secureOptions`).
+//   - Control channel TLS 1.2 (vsFTPd 3.0.5), data channel TLS 1.3, and the data channel worked without TLS session
+//     reuse. `basic-ftp` 6.2 offers the control session on every passive data connection anyway; the fake server
+//     of the tests checks that it is offered, not that the printer needs it.
+//   - Only the root of the stick is writable; any path outside it gets `553`.
+//   - `AVBL` is unknown (`500`): the free space comes from the status report (`ipcam.tl_external_free_kb`).
+//   - The stick is FAT32 (it strips trailing dots and spaces), and `basic-ftp` reads no time from `LIST`.
+//
+// What the adapter does with that: streams from disk (`createReadStream`), checks the size with `SIZE`, deletes a
+// partial file after a failed upload, deletes only bridge files (`bonzai-<job id>-<stem>.gcode.3mf`, oldest job id
+// first) and never the file being printed, runs one call at a time, and never logs the host, IP address, access
+// code or raw network error messages that may contain the address.
 
 import { createReadStream, statSync } from 'node:fs';
 import { basename } from 'node:path';

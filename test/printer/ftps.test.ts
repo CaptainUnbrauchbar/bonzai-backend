@@ -279,7 +279,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     await server.close();
   });
 
-  it('uploads via implicit TLS without SNI, reuses TLS session, streams with progress, verifies size and cleans old files', async () => {
+  it('uploads via implicit TLS without SNI, offers the TLS session on the data channel, streams with progress, verifies size and cleans old files', async () => {
     const { log, lines } = capturingLogger();
     const uploader = createFtpsUploader({
       printer: { host: '127.0.0.1', accessCode: FTPS_TEST_ACCESS_CODE },
@@ -314,7 +314,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     expect(server.files.has('user-print.gcode.3mf')).toBe(true);
     expect(server.files.has('timelapse')).toBe(true);
 
-    // No SNI sent on control or data sockets; TLS session reused on data channel; AVBL never sent.
+    // No SNI on control or data sockets; the session is offered on the data channel (the fake takes it); no AVBL.
     expect(server.controlServerNames.every((s) => !s)).toBe(true);
     expect(server.dataServerNames.every((s) => !s)).toBe(true);
     expect(server.dataSessionReused.some(Boolean)).toBe(true);

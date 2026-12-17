@@ -1,6 +1,8 @@
 // A fake implicit-FTPS server on 127.0.0.1 for testing the `basic-ftp` adapter (AP-21) without touching a real
-// printer. Mimics the P2S vsFTPd 3.0.5 behaviour confirmed in spike B:
-//   - Implicit TLS with a throw-away self-signed certificate and shared TLS ticket keys for session reuse
+// printer. Mimics the P2S vsFTPd 3.0.5 behaviour seen in spike B, with one difference: both channels use TLS 1.2
+// with shared ticket keys, so that the tests can see the adapter offer the session on the data channel (the P2S
+// used TLS 1.3 there and worked without reuse).
+//   - Implicit TLS with a throw-away self-signed certificate
 //   - Records SNI (`servername`) on control and data connections and whether the data channel reused the session
 //   - Enforces user `bblp` + access code, root-only writes (553 for paths with `/`), no `AVBL` (500)
 //   - Supports fault injection: 553 (no stick), 552 (disk full), size mismatch, a mid-upload drop of the data
