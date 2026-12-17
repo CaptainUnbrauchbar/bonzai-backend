@@ -3,8 +3,9 @@
 // bridge does not know is `null` – never a guess. Pure zod, no Hono; the single source for validation, types and
 // the OpenAPI document.
 //
-// Provisional until step 1.7 (the state model built against recordings of the real printer): fields may be
-// added, and a change that could break a reader raises `PRINTER_SNAPSHOT_VERSION`.
+// Built against recordings of the real printer in step 1.7 (`src/services/printer/model.ts` says which report field
+// feeds which value). Fields may be added – optional, so that what a reader of schema_version 1 checks stays as it
+// was – and a change that could break a reader raises `PRINTER_SNAPSHOT_VERSION`.
 import { z } from 'zod';
 import { PLATE_STATES } from '../services/queue/machine.ts';
 
@@ -84,6 +85,16 @@ const filamentFields = {
     .nullable()
     .meta({ description: `The spool carries a Bambu Lab RFID tag. ${unknownNote}` }),
   in_use: z.boolean().meta({ description: 'The printer feeds from this position right now' }),
+  filament_id: z
+    .string()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        "Bambu's filament id of the spool, the slicer's `filament_id` (e.g. `GFG97`): read from a Bambu tag or set " +
+        `for the slot on the printer or by the bridge. Added after schema_version 1. ${unknownNote}`,
+      example: 'GFG97',
+    }),
 };
 
 export const AmsTraySchema = z
@@ -167,6 +178,22 @@ export const PrinterConnectionSchema = z
   .meta({ id: 'PrinterConnection' });
 export type PrinterConnection = z.infer<typeof PrinterConnectionSchema>;
 
+export const FirmwareModuleSchema = z
+  .object({
+    name: z.string().meta({
+      description:
+        "The printer's name for the module: `ota` the printer, `n3f/0` the first AMS 2 Pro, `ahb` the filament buffer",
+      example: 'ota',
+    }),
+    product: z.string().nullable().meta({
+      description: 'What the printer calls the module; `null` when it names none',
+      example: 'Bambu Lab P2S',
+    }),
+    version: z.string().meta({ example: '01.03.00.00' }),
+  })
+  .meta({ id: 'FirmwareModule' });
+export type FirmwareModule = z.infer<typeof FirmwareModuleSchema>;
+
 /**
  * What a source of printer state knows: everything in the snapshot except what the bridge itself owns (the
  * plate) and the envelope (version, time, source).
@@ -200,15 +227,40 @@ export const PrinterReadingSchema = z.object({
       .string()
       .nullable()
       .meta({ description: `Firmware version of the printer. ${unknownNote}`, example: '01.02.00.00' }),
+    modules: z
+      .array(FirmwareModuleSchema)
+      .nullable()
+      .optional()
+      .meta({
+        description:
+          'Every module the printer names when asked for its versions: printer, AMS units, filament buffer and ' +
+          `inner boards. Added after schema_version 1. ${unknownNote}`,
+      }),
   }),
   usb_stick: z
     .boolean()
     .nullable()
     .meta({ description: `A USB stick is in the printer (a print needs one). ${unknownNote}` }),
+  usb_stick_space: z
+    .object({
+      free_bytes: z.number().int().min(0),
+      total_bytes: z.number().int().min(0),
+    })
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'Free and total space of the USB stick as the printer reports it. `null` without a stick or when the ' +
+        'printer does not say. Added after schema_version 1.',
+    }),
   door_open: z
     .boolean()
     .nullable()
-    .meta({ description: `The front door is open. ${unknownNote}` }),
+    .meta({
+      description:
+        'The front door is open. Read from a status bit that flips in the recordings of the P2S, not from a ' +
+        `documented field; to be confirmed at the printer. ${unknownNote}`,
+    }),
 });
 export type PrinterReading = z.infer<typeof PrinterReadingSchema>;
 
@@ -236,7 +288,7 @@ export const PrinterSnapshotSchema = PrinterReadingSchema.extend({
   schema_version: z.literal(PRINTER_SNAPSHOT_VERSION).meta({
     description:
       'Version of this contract. Raised with every change an existing reader could misread; new fields may ' +
-      'appear without it. Provisional until the state model is built against the real printer.',
+      'appear without it.',
   }),
   generated_at: timestamp().meta({
     description: 'When the bridge put this snapshot together, ISO 8601 in UTC',

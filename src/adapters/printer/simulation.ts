@@ -81,7 +81,14 @@ function heater(target: number, at: number, endedAt: number | null): Temperature
 }
 
 function trays(progress: number, feeding: boolean): AmsTray[] {
-  const none = { name: null, color_hex: null, remain_percent: null, bambu_spool: null, material: null };
+  const none = {
+    name: null,
+    color_hex: null,
+    remain_percent: null,
+    bambu_spool: null,
+    material: null,
+    filament_id: null,
+  };
   return [
     {
       slot: 0,
@@ -92,6 +99,7 @@ function trays(progress: number, feeding: boolean): AmsTray[] {
       remain_percent: 80 - Math.floor(progress / 20),
       bambu_spool: true,
       in_use: feeding,
+      filament_id: 'GFA00',
     },
     {
       slot: 1,
@@ -103,6 +111,7 @@ function trays(progress: number, feeding: boolean): AmsTray[] {
       remain_percent: null,
       bambu_spool: false,
       in_use: false,
+      filament_id: 'GFG99',
     },
     {
       slot: 2,
@@ -113,6 +122,7 @@ function trays(progress: number, feeding: boolean): AmsTray[] {
       remain_percent: 35,
       bambu_spool: true,
       in_use: false,
+      filament_id: 'GFA01',
     },
     { slot: 3, present: false, ...none, in_use: false },
   ];
@@ -178,6 +188,7 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
       remain_percent: null,
       bambu_spool: null,
       in_use: false,
+      filament_id: null,
     },
     firmware: { printer: '01.02.00.00' },
     usb_stick: true,

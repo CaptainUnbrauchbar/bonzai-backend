@@ -69,13 +69,26 @@ when they need it. Read the section of the area you change; keep it current in t
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
   switched by `MOCK_HARDWARE=true`. The switch exists in the configuration; the adapters and their mocks arrive
   with their work packages.
-- Printer state (provisional, 2026-12-16, ahead of steps 1.7 and 1.10): `GET /api/printer` (admin, panel)
-  answers the **printer snapshot**, whose zod schema in `src/shared/printer.ts` is the contract with the app:
-  connection (reachable since / unreachable since), state, current job, temperatures, AMS units with their trays,
-  the external spool, the plate, firmware, USB stick and door. It is an abstraction over the MQTT reports, not a
-  copy: our names and units, and `null` for every value the bridge does not know – never a guess.
-  `schema_version` (`PRINTER_SNAPSHOT_VERSION`) is raised with every change an existing reader could misread;
-  a new field does not raise it. `src/services/printer/snapshot.ts` puts the snapshot together from a
+- Printer state: `GET /api/printer` (admin, panel) answers the **printer snapshot**, whose zod schema in
+  `src/shared/printer.ts` is the contract with the app: connection (reachable since / unreachable since), state,
+  current job, temperatures, AMS units with their trays, the external spool, the plate, firmware, USB stick and
+  door. It is an abstraction over the MQTT reports, not a copy: our names and units, and `null` for every value the
+  bridge does not know – never a guess. `schema_version` (`PRINTER_SNAPSHOT_VERSION`) is raised with every change an
+  existing reader could misread; a new field does not raise it and is added as optional (step 1.7 added
+  `filament_id` per filament position, `firmware.modules` and `usb_stick_space`).
+- The state model (step 1.7), pure functions in `src/services/printer/`, tested against the recordings in
+  `test/fixtures/printer/`: `report.ts` tells a status report (`print.command` `push_status`) from the answer to a
+  command – answers carry fields with the names of a report and are never merged – and merges partial reports
+  (objects key by key, arrays whole, so a pulled tray loses its spool); `model.ts` decodes the merged report into
+  typed values and its header names the report field behind each one (Bambu spool by a non-zero `tag_uid` or
+  `tray_uuid`; feed position by `device.extruder.info[0].snow`, because with the external spool loaded the P2S
+  reports `tray_now` "0"; door by bit 0x00800000 of `stat`, inferred from the recordings). Values read but not
+  confirmed (the detected plate, a probable chamber temperature) stay in the model under `unverified` and never
+  reach the snapshot. `state.ts` is the reducer over time: events `connected`, `disconnected` and `message`, each
+  with its own time; it keeps reachable since / unreachable since, the time of the last report, the start of a
+  print the bridge saw begin (`null` for one already running at the first report) and the firmware from the answer
+  to `get_version`. While the printer is unreachable the last values stay and the state is `unknown`.
+  `createPrinterStateStore` wraps the reducer as a `PrinterStateSource`, fed by an adapter. `src/services/printer/snapshot.ts` puts the snapshot together from a
   `PrinterStateSource` (`src/services/printer/source.ts`) and the plate of the queue – the plate never comes
   from the source. Sources: with `MOCK_HARDWARE=true` the **simulation** (`src/adapters/printer/simulation.ts`),
   a clock-driven made-up printer that walks idle → preparing → printing → paused → finished (every second cycle

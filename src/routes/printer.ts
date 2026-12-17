@@ -21,8 +21,7 @@ export function printerRoutes(printer: PrinterService) {
         'The state of the printer as the bridge knows it right now: connection, state, current print, ' +
         'temperatures, AMS, external spool, plate, firmware. A value the bridge does not know is `null`. ' +
         '`source` says whether a real printer or a simulation stands behind it; `schema_version` changes with ' +
-        'every change an existing reader could misread. Provisional until the state model is built against ' +
-        'recordings of the real printer.',
+        'every change an existing reader could misread; new fields may appear without it.',
       responses: { 200: jsonContent(PrinterSnapshotSchema, 'The snapshot') },
     }),
     (c) => c.json(printer.snapshot(), 200),
