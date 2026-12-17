@@ -244,9 +244,9 @@ To undo: `systemctl disable --now go2rtc`, remove the unit, `/etc/go2rtc`, `/usr
 ### kiosk
 
 The touch display on the server: `cage` (a Wayland compositor for one full-screen program) runs Chromium on tty1, and
-Chromium shows the bridge's page through a small loopback proxy that holds the panel token. Until AP-45 the page is
-the device page (`/device`). Set up by hand on 2026-12-17, then turned into this role; findings about the display:
-`../docs/HARDWARE.md` in the main repository.
+Chromium shows the bridge's touch-panel page (`/panel`, AP-45) through a small loopback proxy that holds the panel
+token. Set up by hand on 2026-12-17, then turned into this role; findings about the display: `../docs/HARDWARE.md` in
+the main repository.
 
 - Packages, without recommendations: `cage`, `chromium`, `ddcutil`, `evtest`, `wlr-randr`, `fonts-dejavu-core`.
 - Account `kiosk` (system, no login, home `/var/lib/kiosk` with Chromium's profile), in the groups `video`, `render`
@@ -262,7 +262,7 @@ the device page (`/device`). Set up by hand on 2026-12-17, then turned into this
   forwards WebSocket upgrades without a key (the page uses tickets), and rewrites `Origin` and `Host` to the
   bridge's own loopback address, which the bridge's origin guard accepts. The page never holds the token.
 - `/opt/bonzai-kiosk/session.sh`: runs in cage, scales the first output (`wlr-randr --scale`), then starts Chromium
-  with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/device?lang=de&theme=dark`).
+  with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/panel?lang=de`).
 - `/etc/chromium/policies/managed/bonzai-kiosk.json`: no translation offer (Chromium offered to translate the
   German page), no password manager, no address autofill.
 - `/etc/pam.d/bonzai-kiosk` and `bonzai-kiosk.service`, enabled and started: a login session of `kiosk` on tty1
@@ -273,8 +273,8 @@ Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_url`, `
 `kiosk_user`, `kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives
 about 853x533 CSS pixels ("like a tablet"). Change it with `ansible-playbook site.yml --tags kiosk -e kiosk_scale=1.25`
 (or in the defaults), which restarts Chromium. The output scale of cage is the right way; Chromium's
-`--force-device-scale-factor` is wrong under cage (the page fills a quarter of the screen). The language and theme
-are in `kiosk_url` (`lang=en`, `theme=light`).
+`--force-device-scale-factor` is wrong under cage (the page fills a quarter of the screen). The language is set in
+`kiosk_url` (`lang=de` or `lang=en`; the touch panel is always dark per `docs/DESIGN.md`).
 
 **Get the console back** (there is no keyboard shortcut on the display; do it over SSH):
 
@@ -288,7 +288,7 @@ Chromium) and `journalctl -u bonzai-kiosk-proxy` tell what went wrong; the proxy
 the touch input: `sudo evtest`; the brightness: `sudo ddcutil getvcp 10` (VCP 0x10, 0 to 100).
 
 Not done yet: blanking or dimming the display at night; letting a service account set the brightness (the device
-nodes `/dev/i2c-*` are root only); the panel's own page (AP-45).
+nodes `/dev/i2c-*` are root only).
 
 To undo: disable and stop the two units, remove the files above, `userdel kiosk`, `systemctl enable getty@tty1`.
 

@@ -396,7 +396,7 @@ describe('queue and plate routes', () => {
 });
 
 describe('routes outside the OpenAPI document', () => {
-  it('do not exist, apart from the document itself and the device page', async () => {
+  it('do not exist, apart from the document itself, the device page and the touch panel', async () => {
     const app = testApp();
     const documented = new Set((await operations()).map(({ method, path }) => `${method} ${path}`));
 
@@ -405,12 +405,15 @@ describe('routes outside the OpenAPI document', () => {
       .map((route) => `${route.method} ${route.path.replace(/:([^/]+)/g, '{$1}')}`)
       .filter((route) => !documented.has(route));
 
-    // The device page for OrcaSlicer is no API: outside /api, without a token (test/device.test.ts).
+    // The device page (OrcaSlicer) and the touch panel (kiosk) are no API: outside /api, without a token.
     expect([...new Set(undocumented)].sort()).toEqual([
       'GET /api/openapi.json',
       'GET /device',
       'GET /device/',
       'GET /device/assets/{name}',
+      'GET /panel',
+      'GET /panel/',
+      'GET /panel/assets/{name}',
     ]);
   });
 });

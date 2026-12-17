@@ -1,6 +1,6 @@
 // Loopback proxy between the touch display's Chromium and the bridge (role kiosk of the Ansible playbook).
 //
-// Chromium shows the bridge's pages (today the device page), and those pages call /api/*, which needs a token. The
+// Chromium shows the bridge's touch-panel page (/panel), and that page calls /api/*, which needs a token. The
 // panel's token must never reach the browser, so the proxy adds it: Chromium talks to this proxy, the proxy talks to
 // the bridge.
 //

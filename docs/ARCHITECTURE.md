@@ -172,12 +172,11 @@ when they need it. Read the section of the area you change; keep it current in t
   (kiosk) over loopback: bilingual, without text input (`cage` has no on-screen keyboard), with a token of its own
   that cannot upload files, send G-code or change settings.
 - Kiosk path (role `kiosk`, `deploy/ansible/README.md`): `cage` runs Chromium full screen on tty1 → Chromium loads
-  its page from a loopback proxy (`127.0.0.1:8788`, `proxy.mjs`, its own unit) → the proxy adds the panel token to
-  requests to `/api/*`, forwards WebSocket upgrades without a key (the page gets a ticket first), rewrites `Origin`
-  and `Host` to the bridge's loopback address and talks to the bridge on `127.0.0.1:8787`. **The page never holds
-  the token**: it stays in a root-only file that systemd hands to the proxy as a credential, and the bridge's own
-  rules (`allow(...)`, no upload, G-code or settings for the panel) still apply behind it. Until AP-45 the display
-  shows the device page (`/device`); the panel's own page comes with that work package.
+  `/panel?lang=de` from a loopback proxy (`127.0.0.1:8788`, `proxy.mjs`, its own unit) → the proxy adds the panel
+  token to requests to `/api/*`, forwards WebSocket upgrades without a key (the page gets a ticket first), rewrites
+  `Origin` and `Host` to the bridge's loopback address and talks to the bridge on `127.0.0.1:8787`. **The page never
+  holds the token**: it stays in a root-only file that systemd hands to the proxy as a credential, and the bridge's
+  own rules (`allow(...)`, no upload, G-code or settings for the panel) still apply behind it.
 - Deployment (steps 1.11 and 1.12; details and commands in `deploy/ansible/README.md`): the server is provisioned
   with the Ansible playbook in `deploy/ansible/`, run on the server itself – Windows cannot be an Ansible control
   node – from a checkout brought over as a git bundle, because the server has no GitHub credentials. The bridge and
@@ -297,6 +296,27 @@ when they need it. Read the section of the area you change; keep it current in t
   browser) stops the page with one line saying that it belongs in OrcaSlicer's Device tab with the slicer key in
   the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Not tried inside OrcaSlicer yet; in
   Chromium through a proxy that adds `X-API-Key` as OrcaSlicer does, against the simulation.
+- Touch panel (AP-45, to-do `touch-panel-layout`, B12): `GET /panel` serves the kiosk page for the 8-inch display
+  next to the printer (Waveshare 8DP-CAPLCD, landscape `1280 × 800` at `kiosk_scale: 1.5` → `853 × 533` CSS px).
+  Same serving model as `/device`: outside `/api` and without a token, static files from `public/panel/` (`index.html`,
+  `panel.js`, pure `logic.js` + `logic.d.ts` tested in `test/panel-logic.test.ts`, `panel.css`) served by
+  `src/routes/panel.ts` from a fixed allowlist (`/panel`, `/panel/`, `/panel/assets/<name>`), reusing the single
+  vendored JetBrains Mono woff2 from `public/device/vendor/` (no font CDN, works offline). Strict CSP without
+  `media-src` (no live camera on the panel by default), no inline scripts or styles (only `--p`, `--c` and `--hold`
+  set through the CSSOM), no `<input>`/`<textarea>`/`<select>` (`cage` has no on-screen keyboard). Always dark in
+  the "Konsole" tokens of `../docs/DESIGN.md`; bilingual English and German (`?lang=de|en`, browser fallback; every
+  API request sends `Accept-Language`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s
+  REST fallback) plus `GET /api/queue` on start, on state/plate/job transitions, after every panel action and every
+  10 s. Primary screen switches between printing/preparing/paused (progress, build plate graphic, temperatures,
+  pause/resume, 1.5 s hold-to-cancel via `POST /api/jobs/{id}/cancel` or `POST /api/printer/stop`), plate clearance
+  gate (when reachable, ready, no active job and plate is `occupied` or `unknown`, with a deliberate two-step
+  confirmation modal warning about warm beds and the next released job that will start immediately, optional print
+  outcome when `last_job_id` is present), idle (plate clear), and offline. Header keeps the build plate type picker
+  always visible (`PUT /api/plate/type`, never confirming the plate clear) beside the chamber light toggle
+  (`POST /api/printer/light`). Right column shows AMS units (with multi-unit switcher and external spool strip) and
+  the next queued job (with pre-flight checks/blockers and `POST /api/jobs/{id}/preflight` re-check), switching in
+  plate-clearance mode to Next job + Last print summary when `last_job_id` is known. NFC spool loading (AP-33) and
+  smart plug power control (AP-44) attach later.
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,

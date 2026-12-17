@@ -14,6 +14,7 @@ import { cameraRoutes } from './routes/camera.ts';
 import { deviceRoutes } from './routes/device.ts';
 import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
+import { panelRoutes } from './routes/panel.ts';
 import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
 import { slicerRoutes } from './routes/slicer.ts';
@@ -114,8 +115,9 @@ export function createApp(
     slicerRoutes({ queue, files: jobFiles, printer, log, defaultLanguage: config.defaultLanguage }),
   );
   app.route('/', cameraRoutes({ camera, tickets, log }));
-  // The page for OrcaSlicer's Device tab, outside /api and without a token; its requests to /api carry one.
+  // The pages outside /api and without a token; their requests to /api carry one (OrcaSlicer or the kiosk proxy).
   app.route('/', deviceRoutes());
+  app.route('/', panelRoutes());
 
   app.openAPIRegistry.registerComponent('securitySchemes', SECURITY_SCHEME, {
     type: 'http',

@@ -1,7 +1,6 @@
 ---
 # The touch display on the server: cage (a Wayland kiosk compositor) runs Chromium full screen on tty1, and
-# Chromium shows the bridge's pages through a small loopback proxy that adds the panel token. Until AP-45 the
-# page is the device page.
+# Chromium shows the bridge's touch-panel page (/panel) through a small loopback proxy that adds the panel token.
 
 # Packages, installed without their recommendations (a desktop would come with them).
 # ddcutil sets the display's brightness over DDC/CI, evtest and wlr-randr are for looking at touch and output.
@@ -28,9 +27,8 @@ kiosk_groups: [video, render, input]
 # screen (tried on 2026-12-17).
 kiosk_scale: 1.5
 
-# The page Chromium opens. It goes through the proxy below, never to the bridge directly. lang is de or en,
-# theme dark or light.
-kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/device?lang=de&theme=dark'
+# The page Chromium opens. It goes through the proxy below, never to the bridge directly. lang is de or en.
+kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de'
 
 # The proxy between Chromium and the bridge. Loopback only. The bridge's own address is bridge_host and
 # bridge_port from group_vars/all.yml.
