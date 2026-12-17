@@ -134,6 +134,7 @@ export function readingOf(state: PrinterState): PrinterReading {
     usb_stick: status.usb_stick,
     usb_stick_space: status.usb_stick_space ? { ...status.usb_stick_space } : null,
     door_open: status.door_open,
+    nozzle_diameter: status.nozzle_diameter,
   };
 }
 

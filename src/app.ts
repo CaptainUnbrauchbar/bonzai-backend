@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Config } from './config.ts';
-import { authenticate, SECURITY_SCHEME } from './lib/auth.ts';
+import { API_KEY_HEADER, API_KEY_SCHEME, authenticate, SECURITY_SCHEME } from './lib/auth.ts';
 import { AppError } from './lib/errors.ts';
 import { requestMessages } from './lib/language.ts';
 import type { Logger } from './lib/log.ts';
@@ -11,11 +11,16 @@ import { originRules } from './lib/origin.ts';
 import { requestLog } from './lib/requestLog.ts';
 import { createTicketStore, type TicketStore } from './lib/tickets.ts';
 import { cameraRoutes } from './routes/camera.ts';
+import { deviceRoutes } from './routes/device.ts';
 import { healthRoutes } from './routes/health.ts';
+import { jobRoutes } from './routes/jobs.ts';
+import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
 import type { PrinterLive } from './services/printer/live.ts';
 import type { PrinterService } from './services/printer/snapshot.ts';
+import type { JobFileStore } from './services/queue/files.ts';
+import type { QueueService } from './services/queue/service.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
 import { VERSION } from './version.ts';
 
@@ -35,6 +40,10 @@ export type AppDeps = {
   printer: PrinterService;
   /** The live feed of the printer snapshot behind the WebSocket; `src/index.ts` closes it at the stop. */
   live: PrinterLive;
+  /** The machine queue and plate state (AP-22). */
+  queue: QueueService;
+  /** Local storage for uploaded `.gcode.3mf` files and thumbnails. */
+  jobFiles: JobFileStore;
   /** Tickets for WebSockets, in memory; a fresh store unless given (tests pass one with a clock). */
   tickets?: TicketStore;
   /** The camera relay; `null` or not given: the bridge offers no camera. `src/index.ts` closes it at the stop. */
@@ -44,7 +53,7 @@ export type AppDeps = {
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
 export function createApp(
   config: Config,
-  { log, printer, live, tickets = createTicketStore(), camera = null }: AppDeps,
+  { log, printer, live, queue, jobFiles, tickets = createTicketStore(), camera = null }: AppDeps,
 ) {
   const app = createRouter();
   const messages = (c: Context) => requestMessages(c, config.defaultLanguage);
@@ -59,7 +68,11 @@ export function createApp(
 
   app.route('/', healthRoutes(config));
   app.route('/', printerRoutes({ printer, live, tickets, log }));
+  app.route('/', plateRoutes({ queue }));
+  app.route('/', jobRoutes({ queue, files: jobFiles }));
   app.route('/', cameraRoutes({ camera, tickets, log }));
+  // The page for OrcaSlicer's Device tab, outside /api and without a token; its requests to /api carry one.
+  app.route('/', deviceRoutes());
 
   app.openAPIRegistry.registerComponent('securitySchemes', SECURITY_SCHEME, {
     type: 'http',
@@ -67,6 +80,14 @@ export function createApp(
     description:
       'One of three tokens from the configuration of the bridge: admin, panel or slicer. `x-roles` of an ' +
       'operation names the kinds it accepts.',
+  });
+  app.openAPIRegistry.registerComponent('securitySchemes', API_KEY_SCHEME, {
+    type: 'apiKey',
+    in: 'header',
+    name: API_KEY_HEADER,
+    description:
+      'The same tokens in `X-API-Key`, as OctoPrint-style clients such as OrcaSlicer send them. With both ' +
+      'headers, both must carry the same token (401 otherwise).',
   });
 
   // The contract with the app. Generated from the zod schemas of the routes, in English.
@@ -76,8 +97,8 @@ export function createApp(
       title: 'Bonzai Backend API',
       version: VERSION,
       description:
-        'Bridge to a Bambu Lab printer in the home network. Every request needs `Authorization: Bearer <token>`; ' +
-        'a token is of the kind admin, panel or slicer, and `x-roles` of an operation names the kinds it accepts ' +
+        'Bridge to a Bambu Lab printer in the home network. Every request needs `Authorization: Bearer <token>` ' +
+        'or `X-API-Key: <token>` (with both, the same token in both); a token is of the kind admin, panel or slicer, and `x-roles` of an operation names the kinds it accepts ' +
         '(401 without a valid token, 403 for the wrong kind); a WebSocket handshake from a browser carries a ' +
         'ticket instead (`POST /api/printer/live/ticket`, `POST /api/camera/live/ticket`). JSON in snake_case, timestamps as ISO 8601 in UTC. ' +
         'Errors as `{ "error": { "code", "message", "details"? } }`, the message in the language of ' +
