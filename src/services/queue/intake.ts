@@ -2,35 +2,41 @@
 // Shared by the admin upload endpoint (AP-22) and the OrcaSlicer upload endpoint (AP-25).
 
 import { validationError } from '../../lib/errors.ts';
+import type { Logger } from '../../lib/log.ts';
+import type { PreflightResult } from '../../shared/preflight.ts';
+import type { PrinterSnapshot } from '../../shared/printer.ts';
+import { preflightPrinterFromSnapshot, runPreflight } from '../preflight/index.ts';
 import { extractThreeMfThumbnail, parseThreeMf } from '../threemf/index.ts';
-import type { JobFileStore } from './files.ts';
-import type { QueueService } from './service.ts';
+import type { JobFileStore, SavedUpload } from './files.ts';
+import type { PreflightCheck, QueueService } from './service.ts';
 import type { JobRecord } from './store.ts';
 
-export type QueueUploadInput = {
+export type QueueSavedInput = {
   queue: QueueService;
   files: JobFileStore;
-  stream: ReadableStream<Uint8Array>;
-  filename: string;
+  saved: SavedUpload;
   /** Optional 1-based plate index; required when the file contains more than one sliced plate. */
   plate?: number;
   /** Optional request id in `printing-queue-app`. */
   requestId?: number | null;
 };
 
+export type QueueUploadInput = Omit<QueueSavedInput, 'saved'> & {
+  stream: ReadableStream<Uint8Array>;
+  filename: string;
+};
+
 /**
- * Streams a `.gcode.3mf` upload to disk, parses it (AP-20), extracts the chosen plate's thumbnail and adds a new
- * job to the queue (always `QUEUED`, on hold, pre-flight `pending`). Cleans up written files on any error.
+ * Parses an already-saved `.gcode.3mf` file (AP-20), extracts the chosen plate's thumbnail and adds a new job
+ * to the queue (always `QUEUED`, on hold, pre-flight `pending`). Cleans up written files on any error.
  */
-export async function queueUploadedThreeMf({
+export async function queueSavedThreeMf({
   queue,
   files,
-  stream,
-  filename,
+  saved,
   plate,
   requestId = null,
-}: QueueUploadInput): Promise<JobRecord> {
-  const saved = await files.saveUpload(stream, filename);
+}: QueueSavedInput): Promise<JobRecord> {
   let thumbnailPath: string | null = null;
   try {
     const parsed = await parseThreeMf(saved.fullPath);
@@ -77,6 +83,97 @@ export async function queueUploadedThreeMf({
     if (thumbnailPath) files.removeFile(thumbnailPath);
     throw err;
   }
+}
+
+/**
+ * Streams a `.gcode.3mf` upload to disk, parses it (AP-20), extracts the chosen plate's thumbnail and adds a new
+ * job to the queue (always `QUEUED`, on hold, pre-flight `pending`). Cleans up written files on any error.
+ */
+export async function queueUploadedThreeMf({
+  queue,
+  files,
+  stream,
+  filename,
+  plate,
+  requestId = null,
+}: QueueUploadInput): Promise<JobRecord> {
+  const saved = await files.saveUpload(stream, filename);
+  return queueSavedThreeMf({ queue, files, saved, plate, requestId });
+}
+
+/** Evaluates job-scope pre-flight (`phase: 'release'`) for a queued job against a live printer snapshot. */
+export function evaluateJobReleasePreflight(job: JobRecord, snapshot: PrinterSnapshot): PreflightResult {
+  return runPreflight(
+    {
+      file: {
+        printer_model_id: job.printerModelId,
+        printer_model: job.printerModel,
+        nozzle_diameter: job.nozzleDiameter,
+        plate_type: job.plateType,
+        filaments: job.filaments,
+      },
+      printer: preflightPrinterFromSnapshot(snapshot),
+    },
+    { phase: 'release' },
+  );
+}
+
+/**
+ * The release pre-flight against the printer as it is at the moment of the check (`snapshot` is asked inside the
+ * queue's transaction, so the plate type it reads is the one stored then).
+ */
+export function releasePreflightCheck(snapshot: () => PrinterSnapshot): PreflightCheck {
+  return (job) => evaluateJobReleasePreflight(job, snapshot());
+}
+
+export type SlicerUploadInput = {
+  queue: QueueService;
+  files: JobFileStore;
+  /** The live printer snapshot, asked when the pre-flight runs. */
+  snapshot: () => PrinterSnapshot;
+  saved: SavedUpload;
+  plate?: number;
+  printRequested: boolean;
+  selectRequested: boolean;
+  log: Logger;
+};
+
+/**
+ * Intake for OrcaSlicer uploads (AP-25): parses the file, adds the job on hold, runs `phase: 'release'`
+ * pre-flight against the live printer snapshot and stores the result (`passed` or `blocked`).
+ *
+ * Invariant #5: a slicer upload NEVER releases or starts a job by itself, even when `print=true` and
+ * pre-flight passes and the plate is clear.
+ */
+export async function queueSlicerUpload({
+  queue,
+  files,
+  snapshot,
+  saved,
+  plate,
+  printRequested,
+  selectRequested,
+  log,
+}: SlicerUploadInput): Promise<{ job: JobRecord }> {
+  const added = await queueSavedThreeMf({ queue, files, saved, plate, requestId: null });
+  // `checkPreflight` records `passed` or `blocked` while keeping `onHold: true` (machine.ts invariant), the
+  // mapping of this release pre-flight, which the start compares with its own (AP-24), and the whole result.
+  const job = queue.checkPreflight(added.id, releasePreflightCheck(snapshot));
+
+  log.info(
+    printRequested
+      ? 'Queued slicer upload on hold; print=true ignored until a person releases it'
+      : 'Queued slicer upload on hold',
+    {
+      job_id: job.id,
+      plate: job.plate,
+      preflight: job.preflight,
+      print_requested: printRequested,
+      select_requested: selectRequested,
+    },
+  );
+
+  return { job };
 }
 
 /**

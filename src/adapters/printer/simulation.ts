@@ -196,6 +196,8 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
     },
     usb_stick: true,
     door_open: state === 'paused',
+    speed_level: 'standard',
+    chamber_light: true,
     nozzle_diameter: 0.4,
   };
 }

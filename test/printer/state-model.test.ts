@@ -245,6 +245,33 @@ describe('the state model', () => {
     expect(state.status?.unverified.plate_id).toBe('P0101');
     expect(JSON.stringify(readingOf(state))).not.toContain('P0101');
   });
+
+  it('decodes speed_level, chamber_light and filament_changing from reports', () => {
+    const status = decodeStatus({
+      ...base,
+      spd_lvl: 3,
+      lights_report: [
+        { node: 'chamber_light', mode: 'off' },
+        { node: 'work_light', mode: 'flashing' },
+      ],
+      ams_status: 263,
+    });
+    expect(status.speed_level).toBe('sport');
+    expect(status.chamber_light).toBe(false);
+    expect(status.ams_status).toBe(263);
+    expect(status.filament_changing).toBe(true);
+
+    // spd_lvl 0 is transient and decodes to null; ams_status 768 is loaded/idle, not changing
+    const idle = decodeStatus({
+      ...base,
+      spd_lvl: 0,
+      lights_report: [{ node: 'chamber_light', mode: 'on' }],
+      ams_status: 768,
+    });
+    expect(idle.speed_level).toBeNull();
+    expect(idle.chamber_light).toBe(true);
+    expect(idle.filament_changing).toBe(false);
+  });
 });
 
 describe('the printer state over time', () => {

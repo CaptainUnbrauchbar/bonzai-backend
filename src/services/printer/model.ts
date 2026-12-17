@@ -44,6 +44,7 @@ import type {
   PrinterJob,
   PrinterReading,
   PrinterStateName,
+  SpeedLevel,
   Temperature,
 } from '../../shared/printer.ts';
 import { isObject, type Json, type JsonObject } from './report.ts';
@@ -69,6 +70,14 @@ export type PrinterStatus = {
   usb_stick: boolean | null;
   usb_stick_space: { free_bytes: number; total_bytes: number } | null;
   door_open: boolean | null;
+  /** Active speed level (`p.spd_lvl` 1–4); `null` when 0 or absent. */
+  speed_level: SpeedLevel | null;
+  /** Chamber light state from `p.lights_report` (`node === 'chamber_light'`); `null` when absent. */
+  chamber_light: boolean | null;
+  /** Raw `p.ams_status` (high byte 1 = filament change/load/unload purge in progress). */
+  ams_status: number | null;
+  /** True while `ams_status` reports an active filament change (`(ams_status >> 8) === 1`). */
+  filament_changing: boolean;
   nozzle_diameter: number | null;
   /** Read from the report but not confirmed: never in the snapshot. */
   unverified: { plate_id: string | null; chamber_temperature: number | null };
@@ -90,6 +99,14 @@ const FEED_NONE = 0xffff;
 const EXTERNAL_UNIT = 0xff;
 /** Bit 23 (0x00800000) of `stat`: the door (confirmed at the printer, 2026-12-17). */
 const DOOR_BIT = 23;
+const SPEED_LEVELS_BY_CODE = new Map<number, SpeedLevel>([
+  [1, 'silent'],
+  [2, 'standard'],
+  [3, 'sport'],
+  [4, 'ludicrous'],
+]);
+/** High byte of `ams_status` while the printer loads, unloads or purges filament (confirmed in spike B). */
+const AMS_MAIN_FILAMENT_CHANGE = 1;
 
 function num(value: Json | undefined): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -271,6 +288,22 @@ function decodeJob(p: JsonObject, state: PrinterStateName): PrinterStatus['job']
   };
 }
 
+function decodeSpeedLevel(value: Json | undefined): SpeedLevel | null {
+  const code = int(value);
+  return code === null ? null : (SPEED_LEVELS_BY_CODE.get(code) ?? null);
+}
+
+function decodeChamberLight(lights: Json | undefined): boolean | null {
+  if (!Array.isArray(lights)) return null;
+  for (const entry of lights) {
+    if (!isObject(entry) || str(entry.node) !== 'chamber_light') continue;
+    const mode = str(entry.mode)?.toLowerCase();
+    if (mode === 'on') return true;
+    if (mode === 'off') return false;
+  }
+  return null;
+}
+
 function usbStickSpace(p: JsonObject, stick: boolean | null): PrinterStatus['usb_stick_space'] {
   if (stick !== true) return null;
   for (const holder of [p.ipcam, at(p, 'device', 'cam')]) {
@@ -295,6 +328,7 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
   const feed = decodeFeed(p);
   const stick = bool(p.sdcard);
   const chamber = num(p.chamber_temper);
+  const amsStatus = nonNegativeInt(p.ams_status);
   const nozzleDiameter =
     positiveNum(p.nozzle_diameter) ?? positiveNum(at(p, 'device', 'nozzle', 'info', 0, 'diameter'));
   return {
@@ -318,6 +352,10 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
     usb_stick: stick,
     usb_stick_space: usbStickSpace(p, stick),
     door_open: hexBit(p.stat, DOOR_BIT),
+    speed_level: decodeSpeedLevel(p.spd_lvl),
+    chamber_light: decodeChamberLight(p.lights_report),
+    ams_status: amsStatus,
+    filament_changing: amsStatus !== null && amsStatus >> 8 === AMS_MAIN_FILAMENT_CHANGE,
     nozzle_diameter: nozzleDiameter,
     unverified: {
       plate_id: str(at(p, 'device', 'plate', 'cur_id')),

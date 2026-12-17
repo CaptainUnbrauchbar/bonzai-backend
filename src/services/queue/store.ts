@@ -3,8 +3,13 @@
 
 import type { Database, SqlValue } from '../../db/database.ts';
 import type { PlateType } from '../../shared/plate.ts';
+import {
+  StoredPreflightResultSchema,
+  type PrintAmsMapping,
+  type StoredPreflightResult,
+} from '../../shared/preflight.ts';
 import type { ParsedFilament, ParsedObject } from '../../shared/threemf.ts';
-import type { FailureReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
+import type { FailureReason, HoldReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
 
 export const PRINT_OUTCOMES = ['good', 'bad'] as const;
 /** What a person said about a print when confirming the plate. */
@@ -50,6 +55,18 @@ export type JobRecord = QueueJob &
     queuePosition: number | null;
     outcome: PrintOutcome | null;
     requeuedFrom: number | null;
+    /**
+     * The filament mapping of the job's release pre-flight (phase `release`), as sent in `project_file`; `null`
+     * until a pre-flight produced one. The start compares it with the mapping of the phase `start` (AP-24).
+     */
+    printMapping: PrintAmsMapping | null;
+    /**
+     * The whole result of the job's last release pre-flight, with the parameters of its blockers and warnings;
+     * `null` until one ran (or for a job stored before it was kept).
+     */
+    preflightResult: StoredPreflightResult | null;
+    /** The job's file name on the printer's USB stick, once the file is there; `null` before. Never leaves the bridge. */
+    remoteName: string | null;
     createdAt: string;
     updatedAt: string;
     startedAt: string | null;
@@ -78,6 +95,8 @@ type JobRow = {
   print_ref: string | null;
   cancel_requested: number;
   failure_reason: FailureReason | null;
+  hold_reason: HoldReason | null;
+  remote_name: string | null;
   outcome: PrintOutcome | null;
   requeued_from: number | null;
   thumbnail_path: string | null;
@@ -90,6 +109,8 @@ type JobRow = {
   md5: string | null;
   filaments_json: string | null;
   objects_json: string | null;
+  print_mapping_json: string | null;
+  preflight_result_json: string | null;
   created_at: string;
   updated_at: string;
   started_at: string | null;
@@ -104,7 +125,10 @@ type PlateRow = {
 };
 
 /** Told when a stored list cannot be read; the record then has an empty list there and stays readable. */
-export type CorruptColumn = (jobId: number, column: 'filaments_json' | 'objects_json') => void;
+export type CorruptColumn = (
+  jobId: number,
+  column: 'filaments_json' | 'objects_json' | 'print_mapping_json' | 'preflight_result_json',
+) => void;
 
 function parseJsonArray<T>(raw: string | null, corrupt: () => void): T[] {
   if (raw === null) return [];
@@ -116,6 +140,33 @@ function parseJsonArray<T>(raw: string | null, corrupt: () => void): T[] {
   }
   corrupt();
   return [];
+}
+
+/** A stored mapping that cannot be read counts as none: a start then finds it different and is blocked. */
+function parsePrintMapping(raw: string | null, corrupt: () => void): PrintAmsMapping | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed))
+      return parsed as PrintAmsMapping;
+  } catch {
+    // Reported below.
+  }
+  corrupt();
+  return null;
+}
+
+/** A stored pre-flight result that cannot be read (or no longer fits the schema) counts as none. */
+function parsePreflightResult(raw: string | null, corrupt: () => void): StoredPreflightResult | null {
+  if (raw === null) return null;
+  try {
+    const parsed = StoredPreflightResultSchema.safeParse(JSON.parse(raw));
+    if (parsed.success) return parsed.data;
+  } catch {
+    // Reported below.
+  }
+  corrupt();
+  return null;
 }
 
 function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
@@ -132,6 +183,8 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     printRef: row.print_ref,
     cancelRequested: row.cancel_requested === 1,
     failureReason: row.failure_reason,
+    holdReason: row.hold_reason,
+    remoteName: row.remote_name,
     outcome: row.outcome,
     requeuedFrom: row.requeued_from,
     thumbnailPath: row.thumbnail_path,
@@ -144,6 +197,10 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     md5: row.md5,
     filaments: parseJsonArray<ParsedFilament>(row.filaments_json, () => corrupt?.(row.id, 'filaments_json')),
     objects: parseJsonArray<ParsedObject>(row.objects_json, () => corrupt?.(row.id, 'objects_json')),
+    printMapping: parsePrintMapping(row.print_mapping_json, () => corrupt?.(row.id, 'print_mapping_json')),
+    preflightResult: parsePreflightResult(row.preflight_result_json, () =>
+      corrupt?.(row.id, 'preflight_result_json'),
+    ),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     startedAt: row.started_at,
@@ -202,6 +259,11 @@ export function findActiveJob(db: Database, corrupt?: CorruptColumn): JobRecord 
   return row && toRecord(row, corrupt);
 }
 
+/** The place after the last one in the queue. */
+export function nextQueuePosition(db: Database): number {
+  return db.get<{ next: number }>('SELECT COALESCE(MAX(queue_position), 0) + 1 AS next FROM jobs')?.next ?? 1;
+}
+
 /** The waiting jobs in the order of the queue. */
 export function listQueuedJobs(db: Database, corrupt?: CorruptColumn): JobRecord[] {
   return db
@@ -225,7 +287,8 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
   db.run(
     `UPDATE jobs
      SET status = ?, queue_position = ?, on_hold = ?, preflight = ?, print_ref = ?, cancel_requested = ?,
-         failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?
+         failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?, print_mapping_json = ?,
+         preflight_result_json = ?, hold_reason = ?, remote_name = ?
      WHERE id = ?`,
     job.status,
     job.queuePosition,
@@ -238,6 +301,10 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     job.startedAt,
     job.finishedAt,
     now,
+    job.printMapping === null ? null : JSON.stringify(job.printMapping),
+    job.preflightResult === null ? null : JSON.stringify(job.preflightResult),
+    job.holdReason,
+    job.remoteName,
     job.id,
   );
   return findJob(db, job.id) as JobRecord;

@@ -70,7 +70,11 @@ when they need it. Read the section of the area you change; keep it current in t
   a test, not for convenience. Names that come from the printer are looked up in a `Map`, never in an object.
   `service.ts` next to it applies these rules to the database (`store.ts` has the SQL; tables `jobs` and `plate`
   from migration `0001_queue.sql`, extended with `plate.plate_type` (B16) and parsed `.gcode.3mf` metadata columns
-  in `0002_queue_metadata.sql`) – one transaction per change. Creating the service *is* a start of the bridge: the
+  in `0002_queue_metadata.sql`, the release mapping in `0003_job_print_mapping.sql` and the whole release
+  pre-flight result in `0004_job_preflight_result.sql`, read tolerantly like the stored lists) – one transaction per
+  change. `checkPreflight` and a release run the release pre-flight inside that transaction, over the live snapshot
+  (`docs/QUEUE.md`, "When the release pre-flight runs"); the texts of `preflight_result` are built per request in
+  `serialize.ts`. Creating the service *is* a start of the bridge: the
   plate becomes `unknown` (keeping `plate_type`) and a cut-off upload has failed. Setting `plate_type`
   (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
   a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
@@ -85,7 +89,8 @@ when they need it. Read the section of the area you change; keep it current in t
   not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. REST routes
   live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type` – admin,
   panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
-  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel` – admin, panel; `POST /api/jobs`, `release`,
+  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` – admin, panel;
+  `POST /api/jobs`, `release` (runs the pre-flight first),
   `hold`, `move`, `requeue`, `DELETE` – admin only). `plate.type` flows into `GET /api/printer` and
   `GET /api/printer/live`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
@@ -313,6 +318,37 @@ when they need it. Read the section of the area you change; keep it current in t
   `Metadata/plate_N_small.png`), checks the PNG signature and returns `null` when absent (CLI without Xvfb).
   Non-ZIP, unsliced, missing-metadata, corrupt or oversized files throw `AppError` (`validation_error`, 400) with
   texts in both catalogs (`en`, `de`).
+- FTPS upload to the USB stick (AP-21): `src/adapters/printer/ftps.ts` (`basic-ftp` 6.2, MIT) behind the
+  `PrinterFileUploader` interface, called by the queue runner (`src/services/queue/runner.ts`), with an in-memory
+  mock (`src/adapters/printer/ftps-mock.ts`) for tests and for `MOCK_HARDWARE=true` (faults
+  `no_stick`, `stick_full`, `connection_lost`, `size_mismatch`). Connects over implicit TLS on port 990
+  (`secure: 'implicit'`), user `bblp`, password = access code, self-signed certificate (`rejectUnauthorized:
+  false`), without SNI (no `servername` in `secureOptions`). Spike B saw TLS 1.2 on the control and TLS 1.3 on
+  the data channel, working without session reuse; `basic-ftp` offers the control session on the data channel
+  anyway. Writes only plain names in the stick root (`validateRemoteRootName` refuses paths, `..`, leading or
+  trailing spaces and trailing dots, which FAT32 would strip; `remoteFileNameForJob` builds
+  `bonzai-<job id>-<stem>.gcode.3mf`), since anything outside the root gets `553`.
+  - **The file being printed is safe.** `upload`, `remove` and `cleanupOldFiles` take
+    `printer: { state, activeFile }`: the state of the latest snapshot and the stored remote name of the job the
+    printer runs or ran last (never a name from MQTT). While the printer is busy (any state but `idle`,
+    `finished`, `failed`, `unknown` included) nothing is deleted to make room (`stickFull` instead) and
+    `activeFile` is not overwritten (`conflict`); no call ever deletes `activeFile`. `remove` takes only bridge
+    files (`bonzai-<job id>-….gcode.3mf`); user files and directories are never touched.
+  - **Free space:** this firmware answers `500` to `AVBL`, so the caller passes the report's `usb_stick`,
+    `usb_stick_space.free_bytes` and when that report arrived (`reported_at`). A value older than 30 s or not
+    after the uploader's last write or deletion counts as unknown: no room is made, the upload is tried, and a full
+    stick answers `552` (`stickFull`). Below `file size + 16 MiB` the adapter plans the deletions first (oldest job
+    id first) and deletes only when they make enough room; otherwise `stickFull` with nothing deleted.
+  - **Upload:** streams from disk (`createReadStream`) with progress, checks the byte count with `SIZE` (deleting
+    the file on a mismatch), deletes a partial file after any failed transfer (on a fresh connection when the
+    control connection died; best effort), and then keeps the 5 newest bridge files besides the protected ones
+    (the new upload, `activeFile`, `protectedNames`). Age is the job id in the name: `basic-ftp` reads no time
+    from vsFTPd's `LIST`. The calls of one uploader run one after another.
+  - Errors map to localised texts (`en`, `de`): `unavailable` (503) for the printer's refusals and lost
+    connections, `conflict` (409) for the file in use, `validation_error` (400) for names; logs record only
+    FTP/error codes and never the host, IP address or access code. Tests run against an in-process implicit-FTPS
+    server on `127.0.0.1` (`test/printer/fake-ftps.ts`: self-signed certificate, no SNI, TLS 1.2 on both channels
+    with shared ticket keys so that the offered session shows, a partial file left after a dropped transfer).
 - Pre-flight check and AMS mapping (AP-23): pure, deterministic functions in `src/services/preflight/`
   (`check.ts`, `mapping.ts`, `models.ts`, no I/O, no clock, no Hono), with schemas in `src/shared/preflight.ts`
   and localised blocker/warning texts in `en.ts` and `de.ts`. `PrinterReading` / `PrinterSnapshot` gained the
@@ -365,7 +401,64 @@ when they need it. Read the section of the area you change; keep it current in t
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
      `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
      external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.
-  7. **Rule for the start (AP-24, not built yet):** `print_mapping` is returned also when the result is
-     `blocked` (for display); the start sends it only from a result of phase `start` that `passed`. It compares
-     that `print_mapping` with the one of the phase `release` the person released, and blocks when they differ
-     (a spool changed after the release).
+  7. **Rule for the start (AP-24):** `print_mapping` is returned also when the result is `blocked` (for
+     display); the start sends it only from a result of phase `start` that `passed`. It compares that
+     `print_mapping` with the one of the phase `release` the person released (`jobs.print_mapping_json`, kept by
+     `queue.setPreflight`; a released job whose release pre-flight passes with another mapping goes back on hold),
+     and blocks when they differ (a spool changed after the release).
+- Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
+  (`project_file`, `pause`, `resume`, `stop`, `print_speed`, `ledctrl`, compact JSON without whitespace per scope
+  section 4 item 2; never importing from `spikes/`). `project_file` sends `param: "Metadata/plate_N.gcode"`,
+  `url: "ftp:///<name>"`, `md5` from `Metadata/plate_N.gcode.md5`, `bed_type` = the plate type on the bed, and
+  `use_ams`, `ams_mapping`, `ams_mapping2` exactly as the pre-flight built them (the builder never maps by
+  itself). `task_id` is a decimal number of 1 to 9 digits (`newTaskId()`, random; spike B used 9 digits): the
+  printer echoes it in every report of the print, and it is the queue's `printRef`.
+  `createMqttPrinterConnection` exposes `PrinterCommandTransport.publish(...)` alongside its read loop, and
+  `createPrinterStateStore` exposes `subscribe(...)` delivering both status reports and parsed command replies
+  (`parseCommandReply`, still never merged into `state.report`). The state model and snapshot gain optional
+  `speed_level` (`spd_lvl` 1–4) and `chamber_light` (`lights_report` `chamber_light`) without raising
+  `schema_version`, plus internal `ams_status` / `filament_changing` (`(ams_status >> 8) === 1`).
+  `createPrinterControlService` (`src/services/printer/control.ts`, no Hono):
+  - **Reachable for commands** means connected *and* a status report since that connection, at most 10 s old
+    (`REPORT_STALE_MS`; the P2S reports about once a second). A half-open connection, which MQTT's keepalive
+    finds only after about 90 s, takes no commands (`unavailable`, 503).
+  - **Invariant #8:** every command subscribes before publishing, fails fast on a `result: "FAIL"` reply to its own
+    command and `sequence_id` (`ERROR STATE` → 409, anything else → 503) or on a disconnect (503), and resolves
+    only when a later status report shows the new state: `paused`; `printing`/`preparing` after a resume;
+    `failed`, `idle` or `finished` after a stop; the new `speed_level`; the new `chamber_light`. Otherwise
+    `timeout` (504). A `SUCCESS` reply alone confirms nothing.
+  - **`startPrint(input, beforeSend)`** has no HTTP route. It runs the pre-flight of phase `start` itself against
+    the live state and the queue's plate (one set of rules for the ready states, the plate, the USB stick, model,
+    nozzle, plate type and filaments: `src/services/preflight/`), sends only from a `passed` result, only that
+    result's `print_mapping`, and only when it equals `input.releasedMapping` (the job's `printMapping`). It
+    also refuses during a filament change purge (spike B: the printer answers `ERROR STATE` then) and while
+    another command waits for its confirmation (two starts at once). `beforeSend` runs once all checks passed,
+    right before the publish: the queue's `startSent(id, taskId)` goes there, so the plate is occupied from the
+    sent command on; if it throws, nothing is sent. The start counts as confirmed only by a report of
+    `preparing`/`printing` that names its `task_id` (20 s). After a 503 or 504 the command may have reached the
+    printer: the queue keeps the plate occupied and the job follows the reports (`docs/QUEUE.md`). Its only
+    caller is the queue runner (`src/services/queue/runner.ts`: release → FTPS upload → start; `docs/QUEUE.md`,
+    "The queue runner"), which also sends the stop after a cancel. `QUEUE_AUTOSTART=false` keeps it from starting
+    anything.
+
+  HTTP routes in `src/routes/printer.ts`: `POST /api/printer/pause`, `resume`, `stop`, `light`
+  (`allow('admin', 'panel')`) and `POST /api/printer/speed` (`allow('admin')`); the slicer gets none, and none
+  sends G-code. With `MOCK_HARDWARE=true`, simulation uses `createSimulatedPrinterControl`
+  (`src/adapters/printer/control-mock.ts`) with the same rules and the same start gate (`prepareStart`), and the
+  queue watches the simulation through it; replay uses `createReadOnlyPrinterControl` (503). Tested against the
+  in-process aedes MQTT broker (`test/printer/commands.test.ts`, `test/printer/control.test.ts`).
+- OrcaSlicer upload endpoint (AP-25, OctoPrint subset): `src/routes/slicer.ts` (`GET /api/version`,
+  `POST /api/files/local`) behind `allow('slicer', 'admin')` (accepting `X-API-Key` or `Authorization: Bearer`;
+  the touch panel token is refused with 403), with schemas in `src/shared/slicer.ts`. `GET /api/version` answers
+  `{ api: "0.1", server: "1.10.2", text: "OctoPrint 1.10.2" }` for OrcaSlicer's print-host test button.
+  `POST /api/files/local` streams the `file` part of `multipart/form-data` straight to disk via `busboy` (MIT,
+  `src/lib/multipart.ts`, `JobFileStore.saveNodeUpload`) without buffering the whole archive in memory – declaring
+  the request body as a plain OpenAPI schema object rather than a Zod schema so `@hono/zod-openapi` does not
+  attach a buffering form validator before the stream handler. Both the file size (`maxUploadBytes`, default
+  256 MiB) and the total multipart body (`maxUploadBytes + 64 KiB`, also for chunked transfers without
+  `Content-Length`) are hard-capped with `413 payload_too_large`; every failure deletes partial or saved files.
+  `queueSlicerUpload` (`src/services/queue/intake.ts`) parses the file (AP-20) using `plateindex` when given
+  (never assuming plate 1), extracts the plate thumbnail, queues the job **on hold** (`QUEUED`, `on_hold: true`),
+  and runs `phase: 'release'` pre-flight (AP-23) against the live printer snapshot to store `passed` or `blocked`.
+  Invariant #5: even when OrcaSlicer sends `print=true` ("Upload and Print") and pre-flight passes and the plate
+  is `clear`, the upload never releases or starts the job (`effectiveSelect: false`, `effectivePrint: false`).

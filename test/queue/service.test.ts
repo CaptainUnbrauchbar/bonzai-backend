@@ -134,6 +134,29 @@ describe('what a person may do', () => {
     expect(queue.setPreflight(job.id, 'blocked')).toMatchObject({ onHold: true, preflight: 'blocked' });
   });
 
+  it('keeps the filament mapping of the release pre-flight, and holds a job whose mapping changed', () => {
+    const slot0 = { use_ams: true, ams_mapping: [0], ams_mapping2: [{ ams_id: 0, slot_id: 0 }] };
+    const slot1 = { use_ams: true, ams_mapping: [1], ams_mapping2: [{ ams_id: 0, slot_id: 1 }] };
+    const job = queue.add(file('a'));
+    expect(job.printMapping).toBeNull();
+
+    queue.setPreflight(job.id, 'passed', slot0);
+    expect(queue.release(job.id)).toMatchObject({ onHold: false, printMapping: slot0 });
+    // The same mapping again: still released.
+    expect(queue.setPreflight(job.id, 'passed', { ...slot0 })).toMatchObject({
+      onHold: false,
+      printMapping: slot0,
+    });
+    // The spool moved: the person released another mapping than this one.
+    expect(queue.setPreflight(job.id, 'passed', slot1)).toMatchObject({
+      onHold: true,
+      preflight: 'passed',
+      printMapping: slot1,
+    });
+    // Released again, the new mapping is the one released.
+    expect(queue.release(job.id)).toMatchObject({ onHold: false, printMapping: slot1 });
+  });
+
   it('answers 404 for a job that does not exist', () => {
     for (const action of [
       () => queue.job(99),
@@ -484,13 +507,91 @@ describe('a job on its way', () => {
     expect(statuses()).toEqual(['a:UPLOADING', 'b:QUEUED']);
   });
 
-  it('fails when the upload fails, and leaves the plate clear: nothing was started', () => {
+  it('puts the job back on hold in front when its start fails before the send; the plate stays clear', () => {
     queue.beginStart();
 
-    expect(queue.uploadFailed(1)).toMatchObject({ status: 'FAILED', failureReason: 'upload_failed' });
+    expect(queue.startAborted(1, 'upload_failed')).toMatchObject({
+      status: 'QUEUED',
+      onHold: true,
+      holdReason: 'upload_failed',
+      queuePosition: 1,
+      failureReason: null,
+      printRef: null,
+    });
+    expect(queue.job(2).queuePosition).toBe(2);
     expect(queue.plate().state).toBe('clear');
-    // The failed job is not tried again; the next released one may start.
+    // The job is not tried again by itself; the next released one may start.
     expect(queue.decision()).toEqual({ action: 'start', jobId: 2 });
+
+    // A person releases it again: the reason is gone, and it is the next one.
+    expect(queue.release(1)).toMatchObject({ onHold: false, holdReason: null });
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 1 });
+  });
+
+  it('keeps the file name on the stick and the start pre-flight that refused the start', () => {
+    queue.beginStart();
+    const preflight = {
+      phase: 'start' as const,
+      status: 'blocked' as const,
+      blockers: [{ code: 'usb_stick_missing' as const, scope: 'moment' as const }],
+      warnings: [],
+      filaments: [],
+      print_mapping: null,
+    };
+
+    const back = queue.startAborted(1, 'preflight_blocked', {
+      remoteName: 'bonzai-1-a.gcode.3mf',
+      preflight,
+    });
+
+    expect(back).toMatchObject({
+      status: 'QUEUED',
+      holdReason: 'preflight_blocked',
+      remoteName: 'bonzai-1-a.gcode.3mf',
+      preflight: 'blocked',
+      preflightResult: { phase: 'start', status: 'blocked', blockers: preflight.blockers },
+    });
+    // The released mapping stays: a release compares the next pre-flight with it.
+    expect(back.printMapping).toEqual(queue.job(2).printMapping);
+  });
+
+  it('keeps the file name on the stick from the send on', () => {
+    queue.beginStart();
+
+    expect(queue.startSent(1, 'ref-a', 'bonzai-1-a.gcode.3mf')).toMatchObject({
+      status: 'STARTING',
+      printRef: 'ref-a',
+      remoteName: 'bonzai-1-a.gcode.3mf',
+    });
+  });
+
+  it('ends a start that timed out after a cancel as cancelled; the plate stays occupied', () => {
+    start();
+    queue.cancel(1);
+
+    expect(queue.startTimedOut(1)).toMatchObject({ status: 'CANCELLED', failureReason: null });
+    expect(queue.plate().state).toBe('occupied');
+  });
+
+  it('tells its listeners after every change, and not after a read', () => {
+    let calls = 0;
+    const unsubscribe = queue.subscribe(() => {
+      calls += 1;
+    });
+
+    queue.decision();
+    queue.jobs();
+    expect(calls).toBe(0);
+    queue.hold(2);
+    expect(calls).toBe(1);
+    // Also after a refused change: the listener looks itself.
+    expect(() => queue.move(99, 'top')).toThrow();
+    expect(calls).toBe(2);
+    report('IDLE');
+    expect(calls).toBe(3);
+    unsubscribe();
+    queue.hold(1);
+    expect(calls).toBe(3);
   });
 
   it('fails when the start is not seen in time, and the plate stays occupied: it may have begun', () => {
@@ -516,7 +617,7 @@ describe('a job on its way', () => {
 
   it('refuses an event of the bridge that does not fit, as a mistake in the caller', () => {
     expect(() => queue.startSent(1, 'ref')).toThrow('Job 1 is QUEUED and cannot take the event start_sent');
-    expect(() => queue.uploadFailed(2)).toThrow(/cannot take the event upload_failed/);
+    expect(() => queue.startAborted(2, 'upload_failed')).toThrow(/cannot take the event start_aborted/);
     queue.beginStart();
     expect(() => queue.setPreflight(1, 'passed')).toThrow(/a pre-flight result is for a queued job/);
     expect(statuses()).toEqual(['a:UPLOADING', 'b:QUEUED']);
@@ -629,6 +730,11 @@ describe('the database', () => {
     ['UPDATE jobs SET weight_grams = -0.1 WHERE id = 1', 'negative weight'],
     ['UPDATE jobs SET nozzle_diameter = 0 WHERE id = 1', 'non-positive nozzle diameter'],
     ["INSERT INTO plate (id, state, since) VALUES (2, 'clear', 'x')", 'a second plate'],
+    ["UPDATE jobs SET hold_reason = 'tired' WHERE id = 1", 'a hold reason that does not exist'],
+    [
+      "UPDATE jobs SET status = 'CANCELLED', queue_position = NULL, hold_reason = 'upload_failed' WHERE id = 1",
+      'a hold reason on a job that is not queued',
+    ],
   ])('refuses %s (%s)', (sql) => {
     queue.add(file('a'));
     queue.add(file('b'));
@@ -665,6 +771,18 @@ describe('the database', () => {
       expect.objectContaining({ job: 1, column: 'objects_json' }),
     ]);
     expect(JSON.stringify(warnings)).not.toContain('[{"id":1');
+  });
+
+  it('reads an unreadable stored mapping as none, so a start finds it different', () => {
+    const { log, lines } = capturingLogger();
+    queue = createQueueService({ db, log, now });
+    queue.add(file('a'));
+    db.run('UPDATE jobs SET print_mapping_json = ? WHERE id = 1', '{"use_ams":');
+
+    expect(queue.job(1).printMapping).toBeNull();
+    expect(lines.filter((line) => line.level === 'warn')).toEqual([
+      expect.objectContaining({ job: 1, column: 'print_mapping_json' }),
+    ]);
   });
 });
 

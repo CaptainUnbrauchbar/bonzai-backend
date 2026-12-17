@@ -4,7 +4,8 @@
 //   POST   /api/jobs                 upload .gcode.3mf and queue a job (admin only – panel never uploads)
 //   GET    /api/jobs/{id}            get one job (admin, panel)
 //   GET    /api/jobs/{id}/thumbnail  plate thumbnail PNG (admin, panel)
-//   POST   /api/jobs/{id}/release    release a queued job whose pre-flight passed (admin)
+//   POST   /api/jobs/{id}/preflight  run the release pre-flight of a queued job again (admin, panel)
+//   POST   /api/jobs/{id}/release    run the release pre-flight again; release the job if it passed (admin)
 //   POST   /api/jobs/{id}/hold       put a queued job on hold (admin)
 //   POST   /api/jobs/{id}/move       move a queued job in the queue (admin)
 //   POST   /api/jobs/{id}/cancel     cancel the active job (admin, panel)
@@ -12,20 +13,31 @@
 //   DELETE /api/jobs/{id}            delete a queued or ended job (admin)
 
 import { createRoute, z } from '@hono/zod-openapi';
+import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
+import { requestMessages } from '../lib/language.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
+import type { PrinterService } from '../services/printer/snapshot.ts';
 import type { JobFileStore } from '../services/queue/files.ts';
-import { deleteJobWithFiles, queueUploadedThreeMf } from '../services/queue/intake.ts';
+import { deleteJobWithFiles, queueUploadedThreeMf, releasePreflightCheck } from '../services/queue/intake.ts';
 import { serializeDecision, serializeJob, serializePlate } from '../services/queue/serialize.ts';
 import type { QueueService } from '../services/queue/service.ts';
+import type { JobRecord } from '../services/queue/store.ts';
+import type { Language } from '../shared/i18n/core.ts';
 import { JobListSchema, JobSchema, MoveJobRequestSchema, QueueOverviewSchema } from '../shared/queue.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 
 export type JobRouteDeps = {
   queue: QueueService;
   files: JobFileStore;
+  /** The live printer snapshot, against which the release pre-flight runs. */
+  printer: PrinterService;
+  /** The language of texts in a job when the request names none. */
+  defaultLanguage: Language;
+  /** The cancel as the queue runner does it (it stops the printer); `queue.cancel` unless given. */
+  cancel?: (id: number) => Promise<JobRecord>;
 };
 
 const JobIdParams = z.object({
@@ -48,8 +60,20 @@ function parseOptionalPositiveInt(value: string | File | null, field: string): n
   return n;
 }
 
-export function jobRoutes({ queue, files }: JobRouteDeps) {
+export function jobRoutes({
+  queue,
+  files,
+  printer,
+  defaultLanguage,
+  cancel = async (id) => queue.cancel(id),
+}: JobRouteDeps) {
   const app = createRouter();
+  /** A job for the response, its texts in the language of the request. */
+  const jobOf = (c: Context) => {
+    const m = requestMessages(c, defaultLanguage);
+    return (job: JobRecord) => serializeJob(job, m);
+  };
+  const check = releasePreflightCheck(() => printer.snapshot());
 
   // The body of an upload is read in memory before the form is parsed: refuse it at the limit, also when it comes
   // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved.
@@ -79,7 +103,7 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
         {
           plate: serializePlate(queue.plate()),
           decision: serializeDecision(queue.decision()),
-          jobs: queue.jobs().map(serializeJob),
+          jobs: queue.jobs().map(jobOf(c)),
         },
         200,
       ),
@@ -95,7 +119,7 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
       description: 'Active job first, then queued jobs in queue order, then ended jobs latest first.',
       responses: { 200: jsonContent(JobListSchema, 'Jobs in the queue') },
     }),
-    (c) => c.json({ jobs: queue.jobs().map(serializeJob) }, 200),
+    (c) => c.json({ jobs: queue.jobs().map(jobOf(c)) }, 200),
   );
 
   app.openapi(
@@ -169,7 +193,7 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
         requestId: requestId ?? null,
       });
 
-      return c.json(serializeJob(job), 201);
+      return c.json(jobOf(c)(job), 201);
     },
   );
 
@@ -189,7 +213,7 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
     }),
     (c) => {
       const { id } = c.req.valid('param');
-      return c.json(serializeJob(queue.job(id)), 200);
+      return c.json(jobOf(c)(queue.job(id)), 200);
     },
   );
 
@@ -232,18 +256,58 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
       tags: ['Queue'],
       summary: 'Release a queued job',
       description:
-        'Allows the queue to start the job once its pre-flight check has passed and the plate is clear.',
+        'Runs the release pre-flight (phase `release`) again against the live printer and the plate type set ' +
+        'on the bed, keeps its result (`preflight`, `preflight_result`) and releases the job only if it ' +
+        'passed; the queue then starts it once the plate is clear. A blocked result is refused with 409 ' +
+        '`conflict`, its blockers in `details` (`path`: `preflight.<code>`); a passed one whose filament ' +
+        'mapping differs from the one kept before is refused with 409 too and stays on hold, so that a person ' +
+        'sees the new mapping first. Either way the job keeps the new result. 409 also for a job that is not ' +
+        '`QUEUED`.',
       request: { params: JobIdParams },
       responses: {
         200: jsonContent(JobSchema, 'Released job'),
         400: errorResponses[400],
         404: errorResponses[404],
-        409: errorResponses[409],
+        409: {
+          description:
+            'The job is not `QUEUED`, its fresh pre-flight is blocked (blockers in `details`), or its filament ' +
+            'mapping changed (`conflict`)',
+          content: errorContent,
+        },
       },
     }),
     (c) => {
       const { id } = c.req.valid('param');
-      return c.json(serializeJob(queue.release(id)), 200);
+      return c.json(jobOf(c)(queue.release(id, check)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/jobs/{id}/preflight',
+      ...allow('admin', 'panel'),
+      tags: ['Queue'],
+      summary: 'Run the pre-flight of a queued job again',
+      description:
+        'Runs the release pre-flight (phase `release`: printer model, nozzle, plate type on the bed, filament ' +
+        'mapping) again against the live printer and keeps its result: `preflight`, `preflight_result` and the ' +
+        'filament mapping. A blocked result, and a released job whose mapping changed, go back on hold; a pass ' +
+        'never releases a job. For a job blocked earlier, for example before the plate type was set.',
+      request: { params: JobIdParams },
+      responses: {
+        200: jsonContent(JobSchema, 'The job with its new pre-flight result'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: {
+          description: 'The job is not `QUEUED` (it is being started, printed or has ended) (`conflict`)',
+          content: errorContent,
+        },
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      return c.json(jobOf(c)(queue.checkPreflight(id, check)), 200);
     },
   );
 
@@ -265,7 +329,7 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
     }),
     (c) => {
       const { id } = c.req.valid('param');
-      return c.json(serializeJob(queue.hold(id)), 200);
+      return c.json(jobOf(c)(queue.hold(id)), 200);
     },
   );
 
@@ -287,7 +351,7 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
     (c) => {
       const { id } = c.req.valid('param');
       const { to } = c.req.valid('json');
-      return c.json(serializeJob(queue.move(id, to)), 200);
+      return c.json(jobOf(c)(queue.move(id, to)), 200);
     },
   );
 
@@ -300,18 +364,22 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
       summary: 'Cancel the active job',
       description:
         'Cancels an `UPLOADING` job immediately, or marks a `STARTING`/`PRINTING`/`PAUSED` job as cancel ' +
-        'requested so it ends as `CANCELLED` once the printer stops.',
+        'requested so it ends as `CANCELLED` once the printer stops. The bridge sends the printer `stop` and ' +
+        'waits for a report to confirm it (a job that is starting: once the printer shows its print). When the ' +
+        'stop fails (503, 504), the cancel stays noted and cancelling again sends the stop again.',
       request: { params: JobIdParams },
       responses: {
         200: jsonContent(JobSchema, 'Cancelled or cancelling job'),
         400: errorResponses[400],
         404: errorResponses[404],
         409: errorResponses[409],
+        503: errorResponses[503],
+        504: errorResponses[504],
       },
     }),
-    (c) => {
+    async (c) => {
       const { id } = c.req.valid('param');
-      return c.json(serializeJob(queue.cancel(id)), 200);
+      return c.json(jobOf(c)(await cancel(id)), 200);
     },
   );
 
@@ -335,7 +403,7 @@ export function jobRoutes({ queue, files }: JobRouteDeps) {
     }),
     (c) => {
       const { id } = c.req.valid('param');
-      return c.json(serializeJob(queue.requeue(id)), 201);
+      return c.json(jobOf(c)(queue.requeue(id)), 201);
     },
   );
 

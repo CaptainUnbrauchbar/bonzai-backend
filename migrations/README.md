@@ -15,3 +15,6 @@ applies the ones a database has not seen yet at every start, in order, each in o
 | --- | --- |
 | `0001_queue.sql` | The machine queue: `jobs` and `plate` (rules in `docs/QUEUE.md`) |
 | `0002_queue_metadata.sql` | Build plate type on the bed (`plate.plate_type`, B16) and parsed `.gcode.3mf` metadata on `jobs` |
+| `0003_job_print_mapping.sql` | The filament mapping of a job's release pre-flight (`jobs.print_mapping_json`), compared at the start (AP-24) |
+| `0004_job_preflight_result.sql` | The whole result of a job's last release pre-flight (`jobs.preflight_result_json`), served as `preflight_result` |
+| `0005_job_start.sql` | What the queue runner keeps of a start: why a job went back on hold (`jobs.hold_reason`) and its file name on the USB stick (`jobs.remote_name`) |

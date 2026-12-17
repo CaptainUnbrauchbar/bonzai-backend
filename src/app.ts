@@ -16,10 +16,13 @@ import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
 import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
+import { slicerRoutes } from './routes/slicer.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
+import { createReadOnlyPrinterControl, type PrinterControlService } from './services/printer/control.ts';
 import type { PrinterLive } from './services/printer/live.ts';
 import type { PrinterService } from './services/printer/snapshot.ts';
 import type { JobFileStore } from './services/queue/files.ts';
+import type { QueueRunner } from './services/queue/runner.ts';
 import type { QueueService } from './services/queue/service.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
 import { VERSION } from './version.ts';
@@ -40,8 +43,15 @@ export type AppDeps = {
   printer: PrinterService;
   /** The live feed of the printer snapshot behind the WebSocket; `src/index.ts` closes it at the stop. */
   live: PrinterLive;
+  /** Printer commands (pause, resume, stop, speed, light, start); read-only unless given. */
+  control?: PrinterControlService;
   /** The machine queue and plate state (AP-22). */
   queue: QueueService;
+  /**
+   * The queue runner (AP-24): a cancel of a printing job and the printer's stop go through it, so that the printer
+   * stops and the job ends CANCELLED. Without one (tests, the read-only replay) the queue only notes a cancel.
+   */
+  runner?: Pick<QueueRunner, 'cancel' | 'stopPrinter'> | null;
   /** Local storage for uploaded `.gcode.3mf` files and thumbnails. */
   jobFiles: JobFileStore;
   /** Tickets for WebSockets, in memory; a fresh store unless given (tests pass one with a clock). */
@@ -53,7 +63,17 @@ export type AppDeps = {
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
 export function createApp(
   config: Config,
-  { log, printer, live, queue, jobFiles, tickets = createTicketStore(), camera = null }: AppDeps,
+  {
+    log,
+    printer,
+    live,
+    queue,
+    jobFiles,
+    control = createReadOnlyPrinterControl(log),
+    tickets = createTicketStore(),
+    camera = null,
+    runner = null,
+  }: AppDeps,
 ) {
   const app = createRouter();
   const messages = (c: Context) => requestMessages(c, config.defaultLanguage);
@@ -67,9 +87,32 @@ export function createApp(
   app.use('/api/*', authenticate(config.tokens, tickets));
 
   app.route('/', healthRoutes(config));
-  app.route('/', printerRoutes({ printer, live, tickets, log }));
+  app.route(
+    '/',
+    printerRoutes({
+      printer,
+      live,
+      control,
+      tickets,
+      log,
+      stop: runner ? () => runner.stopPrinter() : undefined,
+    }),
+  );
   app.route('/', plateRoutes({ queue }));
-  app.route('/', jobRoutes({ queue, files: jobFiles }));
+  app.route(
+    '/',
+    jobRoutes({
+      queue,
+      files: jobFiles,
+      printer,
+      defaultLanguage: config.defaultLanguage,
+      cancel: runner ? (id) => runner.cancel(id) : undefined,
+    }),
+  );
+  app.route(
+    '/',
+    slicerRoutes({ queue, files: jobFiles, printer, log, defaultLanguage: config.defaultLanguage }),
+  );
   app.route('/', cameraRoutes({ camera, tickets, log }));
   // The page for OrcaSlicer's Device tab, outside /api and without a token; its requests to /api carry one.
   app.route('/', deviceRoutes());

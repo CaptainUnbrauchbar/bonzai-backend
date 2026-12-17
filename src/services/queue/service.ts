@@ -3,15 +3,19 @@
 // restart nothing is known of it, and the plate is `unknown` for the same reason.
 //
 // This service does not talk to the printer. Uploading a file, sending the start or the stop command and reading
-// reports is the work of the printer adapter; it calls `beginStart`, `startSent`, `printerObserved` and the
-// others, and it must act on a cancel that `cancel` only notes.
+// reports is the work of the queue runner (`runner.ts`) and the printer wiring; they call `beginStart`,
+// `startSent`, `printerObserved` and the others, and the runner acts on a cancel that `cancel` only notes. Every
+// change is told to the listeners of `subscribe` after its transaction, so that the runner can look again.
 
 import type { Database } from '../../db/database.ts';
-import { conflict, notFound } from '../../lib/errors.ts';
+import { AppError, conflict, notFound } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { PlateType } from '../../shared/plate.ts';
+import type { PreflightResult, PrintAmsMapping, StoredPreflightResult } from '../../shared/preflight.ts';
+import { formatPreflightBlocker } from '../preflight/check.ts';
+import { samePrintMapping } from '../preflight/mapping.ts';
 import {
   canDelete,
   canMove,
@@ -28,6 +32,7 @@ import {
   setPreflight as setPreflightRule,
   transition,
   type Decision,
+  type HoldReason,
   type JobEvent,
   type Outcome,
   type PlateState,
@@ -44,6 +49,7 @@ import {
   insertJob,
   listJobs,
   listQueuedJobs,
+  nextQueuePosition,
   readPlate,
   saveJob,
   savePlate,
@@ -57,6 +63,12 @@ import {
 
 export const MOVES = ['top', 'up', 'down', 'bottom'] as const;
 export type Move = (typeof MOVES)[number];
+
+/**
+ * Runs the release pre-flight (phase `release`) of a job against the printer as it is now. Called inside the
+ * transaction of the change, so it must be synchronous and must not open a transaction of its own.
+ */
+export type PreflightCheck = (job: JobRecord) => PreflightResult;
 
 export type NewJob = {
   filename: string;
@@ -73,10 +85,26 @@ export type QueueService = {
   plate(): PlateRecord;
   /** Whether a job may start now, and which – or why not. */
   decision(): Decision<number>;
+  /** The job that is being uploaded, started or printed, if there is one. */
+  activeJob(): JobRecord | null;
+  /** What the queue last saw of the printer; `null` until its first look since the start of the bridge. */
+  printerView(): PrinterView | null;
+  /** Calls `listener` after every change (also a look at the printer); returns the unsubscribe. */
+  subscribe(listener: () => void): () => void;
 
   // What a person does. A refusal is an `AppError`.
   add(job: NewJob): JobRecord;
-  release(id: number): JobRecord;
+  /**
+   * Releases a queued job whose pre-flight passed. With `check` the pre-flight runs again first and its result is
+   * kept whatever comes of the release: a job that is now blocked, or whose filament mapping changed, is refused
+   * (409) and keeps the new result.
+   */
+  release(id: number, check?: PreflightCheck): JobRecord;
+  /**
+   * Runs the release pre-flight of a queued job again and keeps its result: status, mapping (by the rules of
+   * `setPreflight`) and the whole result. Refused (409) for a job that is not queued.
+   */
+  checkPreflight(id: number, check: PreflightCheck): JobRecord;
   hold(id: number): JobRecord;
   move(id: number, to: Move): JobRecord;
   remove(id: number): void;
@@ -90,18 +118,60 @@ export type QueueService = {
   setPlateType(type: PlateType | null): PlateRecord;
 
   // What the bridge does. Misuse is a programming error and throws a plain `Error`.
-  setPreflight(id: number, preflight: Preflight): JobRecord;
+  /**
+   * Takes the result of the job's release pre-flight (phase `release`) and the filament mapping it produced, kept
+   * for the start to compare with. A released job whose pre-flight passes with another mapping goes back on hold.
+   * A bare status keeps no full result (`preflightResult` becomes `null`); `checkPreflight` keeps one.
+   */
+  setPreflight(id: number, preflight: Preflight, printMapping?: PrintAmsMapping | null): JobRecord;
   /** One look at the printer. */
   printerObserved(observation: PrinterObservation): void;
   /** Takes the job that may start, if any, and marks it as being uploaded. */
   beginStart(): { started: JobRecord } | { waiting: Decision<number> & { action: 'wait' } };
-  uploadFailed(id: number): JobRecord;
-  /** The file is on the printer and the start command is out. From now on the plate is occupied. */
-  startSent(id: number, printRef: string | null): JobRecord;
+  /**
+   * The start failed before its command was sent: the job goes back on hold at the front of the queue, with the
+   * reason. `remoteName`: the file is on the stick already. `preflight`: the result of the pre-flight of phase
+   * `start` that refused it, kept as the job's pre-flight result; the released mapping stays as it was.
+   */
+  startAborted(
+    id: number,
+    reason: HoldReason,
+    details?: { remoteName?: string | null; preflight?: PreflightResult },
+  ): JobRecord;
+  /**
+   * The file is on the printer as `remoteName` and the start command is about to go out. From now on the plate is
+   * occupied.
+   */
+  startSent(id: number, printRef: string | null, remoteName?: string | null): JobRecord;
   startTimedOut(id: number): JobRecord;
 };
 
 export type QueueDeps = { db: Database; log: Logger; now?: () => string };
+
+/** The whole result of a pre-flight as a job keeps it. */
+function storedResult(result: PreflightResult, checkedAt: string): StoredPreflightResult {
+  return {
+    phase: result.phase,
+    status: result.status,
+    checked_at: checkedAt,
+    blockers: result.blockers,
+    warnings: result.warnings,
+    print_mapping: result.print_mapping,
+  };
+}
+
+/** 409 for a release whose fresh pre-flight is blocked: each blocker in `details` as `preflight.<code>`. */
+function preflightNotPassed(result: StoredPreflightResult | null): AppError {
+  return new AppError(
+    'conflict',
+    409,
+    (m) => m.queue.refusals.preflight_not_passed,
+    (result?.blockers ?? []).map((blocker) => ({
+      path: `preflight.${blocker.code}`,
+      message: (m: ApiMessages) => formatPreflightBlocker(blocker, m),
+    })),
+  );
+}
 
 const refusalText =
   (refusal: Refusal) =>
@@ -117,6 +187,7 @@ function core(job: JobRecord): QueueJob {
     printRef: job.printRef,
     cancelRequested: job.cancelRequested,
     failureReason: job.failureReason,
+    holdReason: job.holdReason,
   };
 }
 
@@ -152,26 +223,35 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
   const store = (before: JobRecord, after: QueueJob): JobRecord => {
     const at = now();
     const leavesQueue = before.status === 'QUEUED' && after.status !== 'QUEUED';
+    const entersQueue = before.status !== 'QUEUED' && after.status === 'QUEUED';
     const saved = saveJob(
       db,
       {
         ...before,
         ...after,
-        queuePosition: leavesQueue ? null : before.queuePosition,
+        queuePosition: leavesQueue ? null : entersQueue ? nextQueuePosition(db) : before.queuePosition,
         startedAt: before.startedAt ?? (after.status === 'PRINTING' || after.status === 'PAUSED' ? at : null),
         finishedAt: before.finishedAt ?? (isFinal(after.status) ? at : null),
       },
       at,
     );
     if (leavesQueue) closeRanks();
+    // A job back from a start that failed goes in front: it was the next one, and a person should see it first.
+    if (entersQueue) {
+      const others = listQueuedJobs(db, corrupt)
+        .map((job) => job.id)
+        .filter((id) => id !== saved.id);
+      setQueueOrder(db, [saved.id, ...others]);
+    }
     if (before.status !== saved.status) {
       log.info('Job changed', {
         job: saved.id,
         from: before.status,
         to: saved.status,
-        reason: saved.failureReason,
+        reason: saved.failureReason ?? saved.holdReason,
       });
     }
+    if (entersQueue) return findJob(db, saved.id, corrupt) as JobRecord;
     return saved;
   };
 
@@ -212,6 +292,55 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
       view,
     });
 
+  /**
+   * Takes a pre-flight result of a job by the rule `setPreflight`: a blocked job, and a released one whose mapping
+   * changed, go back on hold. Only a mapping that differs from one there was counts as changed: the first one is
+   * what gets released. `null` when the job is not queued.
+   */
+  const keepPreflight = (
+    job: JobRecord,
+    preflight: Preflight,
+    printMapping: PrintAmsMapping | null,
+    preflightResult: StoredPreflightResult | null,
+  ): JobRecord | null => {
+    const mappingChanged =
+      job.printMapping !== null && printMapping !== null && !samePrintMapping(job.printMapping, printMapping);
+    const result = setPreflightRule(core(job), preflight, { mappingChanged });
+    if (!result.ok) return null;
+    return store({ ...job, printMapping, preflightResult }, result.value);
+  };
+
+  /** Runs the check on a queued job and keeps its result; a refusal towards a person for any other job. */
+  const recheck = (job: JobRecord, check: PreflightCheck): JobRecord => {
+    if (job.status !== 'QUEUED') throw conflict(refusalText('job_not_queued'));
+    const result = check(job);
+    const kept = keepPreflight(job, result.status, result.print_mapping, storedResult(result, now()));
+    if (!kept) throw conflict(refusalText('job_not_queued'));
+    return kept;
+  };
+
+  const listeners = new Set<() => void>();
+  /** Tells the listeners after a change; a listener's error never reaches the caller of the change. */
+  const notify = (): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        log.error('A listener of the queue failed', { err: error });
+      }
+    }
+  };
+  /** Runs a change and tells the listeners afterwards, also when it was refused half-way. */
+  const changing =
+    <A extends unknown[], R>(run: (...args: A) => R) =>
+    (...args: A): R => {
+      try {
+        return run(...args);
+      } finally {
+        notify();
+      }
+    };
+
   // A start of the bridge.
   db.transaction(() => {
     setPlate(PLATE_AFTER_BRIDGE_START);
@@ -219,11 +348,19 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
     if (active) apply(active, { type: 'bridge_restarted' });
   });
 
-  return {
+  const service: QueueService = {
     jobs: () => listJobs(db, corrupt),
     job: mustFind,
     plate: () => readPlate(db),
     decision: currentDecision,
+    activeJob: () => findActiveJob(db, corrupt) ?? null,
+    printerView: () => view,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
 
     add: (job) =>
       db.transaction(() =>
@@ -241,11 +378,29 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         ),
       ),
 
-    release: (id) =>
-      db.transaction(() => {
-        const job = mustFind(id);
-        return store(job, allowed(releaseRule(core(job))));
-      }),
+    release: (id, check) => {
+      // The fresh result is kept also when the release is refused: the refusal is thrown after the commit.
+      const outcome = db.transaction(
+        (): { released: JobRecord } | { blocked: JobRecord } | { mappingChanged: JobRecord } => {
+          const job = mustFind(id);
+          if (!check) return { released: store(job, allowed(releaseRule(core(job)))) };
+          const checked = recheck(job, check);
+          if (checked.preflight !== 'passed') return { blocked: checked };
+          // The person releases the mapping they saw: one that changed with this check is shown first.
+          const changed =
+            job.printMapping !== null &&
+            checked.printMapping !== null &&
+            !samePrintMapping(job.printMapping, checked.printMapping);
+          if (changed) return { mappingChanged: checked };
+          return { released: store(checked, allowed(releaseRule(core(checked)))) };
+        },
+      );
+      if ('blocked' in outcome) throw preflightNotPassed(outcome.blocked.preflightResult);
+      if ('mappingChanged' in outcome) throw conflict((m) => m.queue.mappingChanged);
+      return outcome.released;
+    },
+
+    checkPreflight: (id, check) => db.transaction(() => recheck(mustFind(id), check)),
 
     hold: (id) =>
       db.transaction(() => {
@@ -338,13 +493,12 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         return after;
       }),
 
-    setPreflight: (id, preflight) =>
+    setPreflight: (id, preflight, printMapping = null) =>
       db.transaction(() => {
         const job = mustFind(id);
-        const result = setPreflightRule(core(job), preflight);
-        if (!result.ok)
-          throw new Error(`Job ${id} is ${job.status}: a pre-flight result is for a queued job`);
-        return store(job, result.value);
+        const kept = keepPreflight(job, preflight, printMapping, null);
+        if (!kept) throw new Error(`Job ${id} is ${job.status}: a pre-flight result is for a queued job`);
+        return kept;
       }),
 
     printerObserved: (observation) =>
@@ -369,17 +523,56 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         return { started: apply(mustFind(decision.jobId), { type: 'begin_start' }) };
       }),
 
-    uploadFailed: (id) => db.transaction(() => apply(mustFind(id), { type: 'upload_failed' })),
-
-    startSent: (id, printRef) =>
+    startAborted: (id, reason, details = {}) =>
       db.transaction(() => {
-        const job = apply(mustFind(id), { type: 'start_sent', printRef });
+        const job = mustFind(id);
+        const preflight = details.preflight;
+        const withDetails: JobRecord = {
+          ...job,
+          remoteName: details.remoteName ?? job.remoteName,
+          ...(preflight
+            ? { preflight: preflight.status, preflightResult: storedResult(preflight, now()) }
+            : {}),
+        };
+        return apply(withDetails, { type: 'start_aborted', reason });
+      }),
+
+    startSent: (id, printRef, remoteName = null) =>
+      db.transaction(() => {
+        const before = mustFind(id);
+        const job = apply(
+          { ...before, remoteName: remoteName ?? before.remoteName },
+          { type: 'start_sent', printRef },
+        );
         setPlate(PLATE_AFTER_START_SENT, job.id);
         return job;
       }),
 
     startTimedOut: (id) => db.transaction(() => apply(mustFind(id), { type: 'start_timed_out' })),
   };
+
+  // Every change is told to the listeners once its transaction is over (reading is not a change).
+  const MUTATIONS = [
+    'add',
+    'release',
+    'checkPreflight',
+    'hold',
+    'move',
+    'remove',
+    'requeue',
+    'cancel',
+    'confirmPlate',
+    'setPlateType',
+    'setPreflight',
+    'printerObserved',
+    'beginStart',
+    'startAborted',
+    'startSent',
+    'startTimedOut',
+  ] as const satisfies readonly (keyof QueueService)[];
+  const notified: Record<string, unknown> = { ...service };
+  for (const name of MUTATIONS) notified[name] = changing(service[name] as (...args: unknown[]) => unknown);
+  return notified as QueueService;
 }
 
 type PlateRefusal = keyof ApiMessages['queue']['plateRefusals'];

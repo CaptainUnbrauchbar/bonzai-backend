@@ -580,3 +580,22 @@ export function mapFilaments({
     print_mapping: printMapping,
   };
 }
+
+/**
+ * Whether two ready-to-send mappings send the same: the same `use_ams` and the same entries in the same order. The
+ * start (AP-24) sends only when the mapping of phase `start` equals the one the person released; `null` (none)
+ * equals nothing.
+ */
+export function samePrintMapping(a: PrintAmsMapping | null, b: PrintAmsMapping | null): boolean {
+  if (a === null || b === null) return false;
+  return (
+    a.use_ams === b.use_ams &&
+    a.ams_mapping.length === b.ams_mapping.length &&
+    a.ams_mapping.every((tray, i) => tray === b.ams_mapping[i]) &&
+    a.ams_mapping2.length === b.ams_mapping2.length &&
+    a.ams_mapping2.every(
+      (entry, i) =>
+        entry.ams_id === b.ams_mapping2[i]?.ams_id && entry.slot_id === b.ams_mapping2[i]?.slot_id,
+    )
+  );
+}

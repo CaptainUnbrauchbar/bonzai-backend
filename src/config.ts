@@ -47,6 +47,11 @@ export type Config = {
   appOrigins: string[];
   /** `null`: the bridge offers no camera (`GO2RTC_URL=off`, or mock hardware without `GO2RTC_URL`). */
   camera: CameraConfig | null;
+  /**
+   * `false`: the queue runner starts no job, whatever the queue decides (`QUEUE_AUTOSTART=false`); a cancel still
+   * stops the printer. Default `true`.
+   */
+  queueAutostart: boolean;
   logLevel: LogLevel;
 };
 
@@ -141,6 +146,7 @@ const EnvSchema = z.object({
     .regex(/^[A-Za-z0-9_-]+$/, { error: STREAM_FORM })
     .default('printer'),
   LOG_LEVEL: z.enum(LOG_LEVELS, { error: `must be one of: ${LOG_LEVELS.join(', ')}` }).default('info'),
+  QUEUE_AUTOSTART: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
 });
 
 type EnvKey = keyof z.infer<typeof EnvSchema>;
@@ -214,6 +220,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     tokens: { admin: data.ADMIN_TOKEN, panel: data.PANEL_TOKEN, slicer: data.SLICER_TOKEN },
     appOrigins: data.APP_ORIGINS,
     camera: go2rtc === null ? null : { url: go2rtc, stream: data.GO2RTC_STREAM },
+    queueAutostart: data.QUEUE_AUTOSTART === 'true',
     logLevel: data.LOG_LEVEL,
   };
 }

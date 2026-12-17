@@ -51,4 +51,6 @@ export const errorResponses = {
   400: { description: 'Invalid input (`validation_error`)', content: errorContent },
   404: { description: 'Not found (`not_found`)', content: errorContent },
   409: { description: 'Conflict (`conflict`)', content: errorContent },
+  503: { description: 'Unavailable (`unavailable`)', content: errorContent },
+  504: { description: 'Printer did not confirm in time (`timeout`)', content: errorContent },
 } as const;

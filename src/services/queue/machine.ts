@@ -33,7 +33,10 @@ export const isActive = (status: JobStatus): boolean => ACTIVE_STATUSES.includes
 export const isFinal = (status: JobStatus): boolean => FINAL_STATUSES.includes(status);
 
 export const FAILURE_REASONS = [
-  /** The file did not reach the printer. Nothing was started. */
+  /**
+   * The file did not reach the printer. No transition leads here any more – a start that fails before its command
+   * is sent puts the job back on hold (`HOLD_REASONS`) – but jobs that ended so before keep it.
+   */
   'upload_failed',
   /** The start command was sent, and no report showed the print beginning. */
   'start_timeout',
@@ -45,6 +48,22 @@ export const FAILURE_REASONS = [
   'bridge_restarted',
 ] as const;
 export type FailureReason = (typeof FAILURE_REASONS)[number];
+
+/**
+ * Why the bridge put a job back on hold: its start failed before the start command was sent, so nothing was started
+ * and the plate is still clear. A person releases it again; nothing is tried by itself.
+ */
+export const HOLD_REASONS = [
+  /** The file did not reach the printer's USB stick. */
+  'upload_failed',
+  /** The pre-flight right before the start (phase `start`) is blocked; its result is kept with the job. */
+  'preflight_blocked',
+  /** The pre-flight right before the start maps the filaments differently from the released mapping. */
+  'mapping_changed',
+  /** The bridge refused the start for another reason before sending it (for example the printer went quiet). */
+  'start_refused',
+] as const;
+export type HoldReason = (typeof HOLD_REASONS)[number];
 
 export const PREFLIGHT_STATES = ['pending', 'passed', 'blocked'] as const;
 /** Result of the pre-flight check (file against printer and loaded filament). Only `passed` lets a job start. */
@@ -61,6 +80,8 @@ export type QueueJob = {
   /** A person asked to cancel; the job ends as CANCELLED once the printer has stopped. */
   cancelRequested: boolean;
   failureReason: FailureReason | null;
+  /** Why the bridge put the job back on hold, if it did; cleared when a person releases it. */
+  holdReason: HoldReason | null;
 };
 
 /** A new job: queued, on hold, pre-flight still to come. It cannot start until a person releases it. */
@@ -72,13 +93,15 @@ export function newJob(): QueueJob {
     printRef: null,
     cancelRequested: false,
     failureReason: null,
+    holdReason: null,
   };
 }
 
 export type JobEvent =
   /** The bridge begins to start this job: the upload is under way. Only after `decide` chose it. */
   | { type: 'begin_start' }
-  | { type: 'upload_failed' }
+  /** The start failed before its command was sent (upload, pre-flight, refusal): back on hold, in front. */
+  | { type: 'start_aborted'; reason: HoldReason }
   /** The file is on the printer and the start command was sent. `printRef` names the print from now on. */
   | { type: 'start_sent'; printRef: string | null }
   | { type: 'start_timed_out' }
@@ -96,7 +119,7 @@ export type JobEventType = JobEvent['type'];
 
 export const JOB_EVENT_TYPES: readonly JobEventType[] = [
   'begin_start',
-  'upload_failed',
+  'start_aborted',
   'start_sent',
   'start_timed_out',
   'cancel',
@@ -123,6 +146,19 @@ const failedOrCancelled: Change = (job) =>
   job.cancelRequested
     ? { ...job, status: 'CANCELLED' }
     : { ...job, status: 'FAILED', failureReason: 'print_failed' };
+/** No report showed the start. After a cancel nothing more is wanted of it. */
+const timedOutOrCancelled: Change = (job) =>
+  job.cancelRequested
+    ? { ...job, status: 'CANCELLED' }
+    : { ...job, status: 'FAILED', failureReason: 'start_timeout' };
+/** Nothing was sent: the job waits again, on hold, with the reason; a person decides whether to release it. */
+const backOnHold: Change = (job, event) => ({
+  ...job,
+  status: 'QUEUED',
+  onHold: true,
+  printRef: null,
+  holdReason: event.type === 'start_aborted' ? event.reason : 'start_refused',
+});
 /** The print is gone from the printer. After a cancel that is what was asked for. */
 const lostOrCancelled: Change = (job) =>
   job.cancelRequested
@@ -135,10 +171,10 @@ const lostOrCancelled: Change = (job) =>
  */
 export const JOB_TRANSITIONS: Record<JobStatus, Partial<Record<JobEventType, Change>>> = {
   QUEUED: {
-    begin_start: to('UPLOADING'),
+    begin_start: (job) => ({ ...job, status: 'UPLOADING', holdReason: null }),
   },
   UPLOADING: {
-    upload_failed: fail('upload_failed'),
+    start_aborted: backOnHold,
     start_sent: (job, event) => ({
       ...job,
       status: 'STARTING',
@@ -153,7 +189,7 @@ export const JOB_TRANSITIONS: Record<JobStatus, Partial<Record<JobEventType, Cha
     printer_paused: to('PAUSED'),
     printer_finished: to('COMPLETED'),
     printer_failed: failedOrCancelled,
-    start_timed_out: fail('start_timeout'),
+    start_timed_out: timedOutOrCancelled,
     cancel: noteCancel,
     // The command is out; the first report after the restart tells what became of it.
     bridge_restarted: stay,
@@ -208,7 +244,7 @@ const refuse = <T>(refusal: Refusal): Outcome<T> => ({ ok: false, refusal });
 export function release(job: QueueJob): Outcome<QueueJob> {
   if (job.status !== 'QUEUED') return refuse('job_not_queued');
   if (job.preflight !== 'passed') return refuse('preflight_not_passed');
-  return ok({ ...job, onHold: false });
+  return ok({ ...job, onHold: false, holdReason: null });
 }
 
 export function hold(job: QueueJob): Outcome<QueueJob> {
@@ -218,11 +254,16 @@ export function hold(job: QueueJob): Outcome<QueueJob> {
 
 /**
  * Takes the result of a pre-flight check. A job that is blocked goes back on hold, so that the queue passes it
- * over instead of stopping at it; passing never releases a job by itself.
+ * over instead of stopping at it; passing never releases a job by itself. A pass that maps the filaments
+ * differently from before (`mappingChanged`) also goes back on hold: the person released the mapping they saw.
  */
-export function setPreflight(job: QueueJob, preflight: Preflight): Outcome<QueueJob> {
+export function setPreflight(
+  job: QueueJob,
+  preflight: Preflight,
+  { mappingChanged = false }: { mappingChanged?: boolean } = {},
+): Outcome<QueueJob> {
   if (job.status !== 'QUEUED') return refuse('job_not_queued');
-  return ok({ ...job, preflight, onHold: preflight === 'passed' ? job.onHold : true });
+  return ok({ ...job, preflight, onHold: preflight === 'passed' && !mappingChanged ? job.onHold : true });
 }
 
 /** A queued job can be moved in the queue; the others are not in it. */
