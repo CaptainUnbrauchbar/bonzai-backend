@@ -286,12 +286,13 @@ certificate chain, so it needs the printer's CA file (`--cafile`) – not prepar
 
 ### Findings to note
 
-Run on 2026-12-16: the server (Debian 13, Node 24) against the printer. The recordings are in `spikes/printer/raw` on
-the server, unscrubbed.
+Run on 2026-12-16: the server (Debian 13, Node 24) against the printer. The recordings were scrubbed on 2026-12-17
+(step 13: `scrub.ts --check` passed on all 25 files; the host name and the Wi-Fi name were searched for too) and are
+in `test/fixtures/printer/`, gzipped, with a README and a guard test (`test/printer-fixtures.test.ts`).
 
 Run 2 on 2026-12-16/17: the same setup; steps 7, 8, 9, 10 and 5 (step 4b was skipped: the owner has no third-party
 spool with a K profile of its own). All AMS slot settings were restored and checked by a final `pushall`; the
-external slot was left as PETG, because PETG is now loaded there. The recordings are on the server, unscrubbed.
+external slot was left as PETG, because PETG is now loaded there. Its recordings are scrubbed and stored the same way.
 
 - [x] Printer settings switched on (LAN Only, developer mode, Liveview), stick inserted: all on; stick FAT32,
       about 115 GiB
@@ -365,9 +366,10 @@ external slot was left as PETG, because PETG is now loaded there. The recordings
       `/streaming/live/1` through go2rtc 1.10.0 (`rtspx`); H.264 High 4.1, 1080p, about 1.8 Mbit/s, passed
       through; WebRTC and MSE both smooth with minimal delay; CPU load idle / 1 viewer / 2 viewers: about 3 % /
       4 % / 6 % of one core on the N150, 40 MB memory
-- [ ] Deviations from scope section 4 (write them back there in step 0.6): full reports only (the scope assumes
+- [x] Deviations from scope section 4 (write them back there in step 0.6): full reports only (the scope assumes
       partial ones); `AVBL` not supported; during the print the reports carried `ledctrl` answers with `fail` for
-      `chamber_light2` and `column_light` (not sent by us, source unknown)
+      `chamber_light2` and `column_light` (not sent by us, source unknown). Written back with the findings of both
+      runs in PR 67 and PR 70 of the main repository (scope section 4, `docs/HARDWARE.md`)
 
 ---
 
