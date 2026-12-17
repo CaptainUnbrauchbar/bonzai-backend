@@ -916,8 +916,9 @@ async function toggleLight() {
   try {
     const nextOn = latestSnapshot.chamber_light !== true;
     const result = await apiPost('/api/printer/light', { on: nextOn });
-    if (latestSnapshot && typeof result?.on === 'boolean') {
-      latestSnapshot = { ...latestSnapshot, chamber_light: result.on };
+    // LightControlResult: `{ chamber_light, confirmed_at }` (src/shared/control.ts).
+    if (latestSnapshot && typeof result?.chamber_light === 'boolean') {
+      latestSnapshot = { ...latestSnapshot, chamber_light: result.chamber_light };
     }
     clearNotice('action');
   } catch (error) {
