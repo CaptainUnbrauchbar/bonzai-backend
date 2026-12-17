@@ -321,10 +321,10 @@ when they need it. Read the section of the area you change; keep it current in t
   **Auto-dim and screen-off:** `bonzai-kiosk-idle.service` (`deploy/ansible/roles/kiosk/files/display-idle.mjs`,
   pure logic tested in `test/kiosk-idle.test.ts`) watches the touchscreen's `/dev/input/event*` devices (matched by
   name, never `by-id`), dims via `ddcutil` (`i2c` udev rule, unprivileged) to ~30 % (`24` of `80`) after 30 s idle,
-  and turns the screen off after another 60 s (`ddc-dpms` with brightness-0 fallback, or `wlr-randr`); any touch
-  wakes immediately back to active brightness, while `/panel`'s pure-black wake shield (`?dim=30&off=60`) absorbs
-  the first wake tap so nothing clicks underneath. NFC spool loading (AP-33) and smart plug power control (AP-44)
-  attach later.
+  and turns the screen off after another 60 s (`wlr-randr` by default: lowers brightness to 0, disables the Wayland
+  HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends VCP `0xD6 = 4`;
+  alternatives `ddc-dpms` and `ddc-zero` pair with `/panel`'s pure-black wake shield); any touch wakes immediately
+  back to active brightness. NFC spool loading (AP-33) and smart plug power control (AP-44) attach later.
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,

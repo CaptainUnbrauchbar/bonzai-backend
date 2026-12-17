@@ -19,7 +19,9 @@ Restart=always
 RestartSec=3
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+# ProtectHome=yes would also hide /run/user, preventing wlr-randr from reaching cage's Wayland socket; hiding /home
+# and /root keeps user home directories inaccessible while exposing only the kiosk user's own 0700 runtime folder.
+InaccessiblePaths=/home /root
 PrivateTmp=yes
 PrivateNetwork=yes
 

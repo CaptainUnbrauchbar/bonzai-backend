@@ -6,10 +6,13 @@
 //     24, ~30 % of active brightness 80) over DDC/CI (`ddcutil`).
 //   - After another KIOSK_IDLE_OFF_SECONDS (default 60 s, 90 s total) without touch, turns the display off using
 //     KIOSK_OFF_MODE:
-//       * `ddc-dpms` (default): tries DDC/CI DPMS standby (`setvcp D6 4`); if the display firmware rejects VCP 0xD6,
-//         automatically falls back to minimum backlight (`setvcp 10 0`, paired with /panel's pure-black wake shield).
+//       * `wlr-randr` (default): dims backlight to 0 (best-effort), disables the Wayland HDMI output via
+//         `wlr-randr --output <name> --off` (DRM DPMS Off) so the panel sees no live HDMI signal, and requests DDC/CI
+//         DPMS standby (`setvcp D6 4`, best-effort). Needed on the Waveshare 8DP-CAPLCD, whose scaler wakes back up
+//         ~1 s after `D6 4` whenever HDMI stays active.
+//       * `ddc-dpms`: lowers backlight to 0 (`setvcp 10 0`) and requests DDC/CI DPMS standby (`setvcp D6 4`); falls
+//         back to brightness 0 if the display firmware rejects VCP 0xD6 (paired with /panel's pure-black wake shield).
 //       * `ddc-zero`: sets backlight to 0 (`setvcp 10 0`).
-//       * `wlr-randr`: switches the Wayland HDMI output off/on (`wlr-randr --output <name> --off / --on --scale`).
 //   - Any touch input wakes the display back to KIOSK_BRIGHTNESS_ACTIVE immediately.
 //
 // Environment variables (set by bonzai-kiosk-idle.service):
@@ -17,7 +20,7 @@
 //   KIOSK_IDLE_OFF_SECONDS   additional seconds until off (default 60; 0 disables off stage)
 //   KIOSK_BRIGHTNESS_ACTIVE  DDC/CI VCP 0x10 value when awake, 1..100 (default 80)
 //   KIOSK_BRIGHTNESS_DIM     DDC/CI VCP 0x10 value when dimmed, 0..100 (default 24)
-//   KIOSK_OFF_MODE           ddc-dpms | ddc-zero | wlr-randr (default ddc-dpms)
+//   KIOSK_OFF_MODE           wlr-randr | ddc-dpms | ddc-zero (default wlr-randr)
 //   KIOSK_IDLE_INPUT_MATCH   substring of the touchscreen name in /proc/bus/input/devices (default Waveshare)
 //   KIOSK_SCALE              Wayland output scale restored in wlr-randr mode (default 1.5)
 
@@ -43,12 +46,12 @@ const dimSeconds = intEnv('KIOSK_IDLE_DIM_SECONDS', 30, 0, 86400);
 const offSeconds = intEnv('KIOSK_IDLE_OFF_SECONDS', 60, 0, 86400);
 const brightnessActive = intEnv('KIOSK_BRIGHTNESS_ACTIVE', 80, 1, 100);
 const brightnessDim = intEnv('KIOSK_BRIGHTNESS_DIM', 24, 0, 100);
-const offMode = (process.env.KIOSK_OFF_MODE ?? 'ddc-dpms').trim();
+const offMode = (process.env.KIOSK_OFF_MODE ?? 'wlr-randr').trim();
 const inputMatch = (process.env.KIOSK_IDLE_INPUT_MATCH ?? 'Waveshare').trim();
 const kioskScale = (process.env.KIOSK_SCALE ?? '1.5').trim();
 
 if (!['ddc-dpms', 'ddc-zero', 'wlr-randr'].includes(offMode)) {
-  console.error(`kiosk-idle: unknown KIOSK_OFF_MODE "${offMode}" (expected ddc-dpms, ddc-zero or wlr-randr)`);
+  console.error(`kiosk-idle: unknown KIOSK_OFF_MODE "${offMode}" (expected wlr-randr, ddc-dpms or ddc-zero)`);
   process.exit(1);
 }
 
@@ -63,7 +66,10 @@ let waylandOutput = null;
 
 async function detectBus() {
   try {
-    const { stdout } = await execFileAsync('ddcutil', ['detect', '--terse'], { timeout: 8_000 });
+    // `--disable-dynamic-sleep` avoids writing ~/.cache/ddcutil/dsa under systemd's read-only ProtectSystem=strict.
+    const { stdout } = await execFileAsync('ddcutil', ['detect', '--terse', '--disable-dynamic-sleep'], {
+      timeout: 8_000,
+    });
     cachedBus = parseDdcBus(stdout, inputMatch || 'WaveShare');
     if (cachedBus !== null) {
       console.log(`kiosk-idle: detected DDC/CI display on /dev/i2c-${cachedBus}`);
@@ -79,7 +85,9 @@ async function setVcp(code, value) {
   const run = async (bus) => {
     const args = [];
     if (bus !== null) args.push('--bus', String(bus));
-    args.push('--noverify', '--sleep-multiplier', '0.4', 'setvcp', code, String(value));
+    // Omit `--noverify`: ddcutil 2.2.0-dev logs "Both --verify and --noverify specified" on it, and already skips
+    // readback verification for VCP 0xD6 internally. `--disable-dynamic-sleep` keeps it off ~/.cache/ddcutil/dsa.
+    args.push('--disable-dynamic-sleep', '--sleep-multiplier', '0.4', 'setvcp', code, String(value));
     await execFileAsync('ddcutil', args, { timeout: DDC_TIMEOUT_MS });
   };
   try {
@@ -116,21 +124,49 @@ async function detectWaylandOutput() {
 }
 
 async function setWaylandPower(on) {
+  const run = async (output) => {
+    const args = on ? ['--output', output, '--on', '--scale', kioskScale] : ['--output', output, '--off'];
+    await execFileAsync('wlr-randr', args, { timeout: 4_000, env: await waylandEnv() });
+  };
   const output = waylandOutput ?? (await detectWaylandOutput());
   if (!output) throw new Error('no Wayland output found for wlr-randr');
-  const args = on ? ['--output', output, '--on', '--scale', kioskScale] : ['--output', output, '--off'];
-  await execFileAsync('wlr-randr', args, { timeout: 4_000, env: await waylandEnv() });
+  try {
+    await run(output);
+  } catch (error) {
+    // Re-detect the output once in case cage restarted or the connector name changed.
+    const next = await detectWaylandOutput();
+    if (next && next !== output) {
+      await run(next);
+      return;
+    }
+    throw error;
+  }
 }
 
 async function applyHardwareState(target, previous) {
   if (target === 'active') {
-    let wokeFromDpms = false;
-    if (offMode === 'wlr-randr' && previous === 'off') {
-      await setWaylandPower(true);
+    let wokeFromOff = false;
+    if (offMode === 'wlr-randr' && (previous === 'off' || previous === null)) {
+      if (previous === 'off') {
+        await setWaylandPower(true);
+        wokeFromOff = true;
+      } else {
+        try {
+          // Recover if the daemon restarted while the output was disabled; ignore if cage is still starting at boot.
+          await setWaylandPower(true);
+        } catch {
+          // Ignore at boot while cage has not opened its Wayland socket yet.
+        }
+      }
+      try {
+        await setVcp('D6', 1);
+      } catch {
+        // Active HDMI sync wakes the panel as well; brightness restore runs below.
+      }
     } else if (dpmsSupported && (previous === 'off' || previous === null)) {
       try {
         await setVcp('D6', 1);
-        wokeFromDpms = previous === 'off';
+        wokeFromOff = previous === 'off';
       } catch {
         // Ignore on startup if panel does not implement VCP 0xD6; brightness restore still runs below.
       }
@@ -138,22 +174,37 @@ async function applyHardwareState(target, previous) {
     try {
       await setVcp('10', brightnessActive);
     } catch (error) {
-      if (!wokeFromDpms) throw error;
-      // Some panels need a brief moment after DPMS wake (D6 1) before accepting VCP 0x10.
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (!wokeFromOff) throw error;
+      // Some panels need a brief moment after HDMI/DPMS wake before accepting VCP 0x10.
+      await new Promise((resolve) => setTimeout(resolve, 400));
       await setVcp('10', brightnessActive);
     }
+    console.log(`kiosk-idle: display active (brightness ${brightnessActive})`);
     return;
   }
 
   if (target === 'dimmed') {
     await setVcp('10', brightnessDim);
+    console.log(`kiosk-idle: display dimmed (brightness ${brightnessDim})`);
     return;
   }
 
   if (target === 'off') {
     if (offMode === 'wlr-randr') {
+      // Lower backlight first (best-effort) so cutting HDMI causes no bright flash, disable the Wayland HDMI output
+      // so the scaler sees no live sync signal, then request DDC/CI DPM Off immediately (best-effort).
+      try {
+        await setVcp('10', 0);
+      } catch {
+        // Cutting HDMI via wlr-randr is authoritative; ignore transient DDC errors.
+      }
       await setWaylandPower(false);
+      try {
+        await setVcp('D6', 4);
+      } catch {
+        // Display still enters standby on loss of HDMI signal.
+      }
+      console.log('kiosk-idle: display off (wlr-randr)');
       return;
     }
     // Lower backlight to 0 first so displays that silently ignore VCP 0xD6 still go dark (paired with /panel's
@@ -172,6 +223,7 @@ async function applyHardwareState(target, previous) {
         }
       }
     }
+    console.log(`kiosk-idle: display off (${offMode})`);
   }
 }
 
