@@ -16,3 +16,5 @@
       tags: [tailscale_serve]
     - role: backup
       tags: [backup]
+    - role: go2rtc
+      tags: [go2rtc]

@@ -1,0 +1,8 @@
+---
+- name: Restart go2rtc
+  ansible.builtin.systemd_service:
+    name: go2rtc
+    state: restarted
+    daemon_reload: true
+  # In check mode on a fresh system the unit file was not really written.
+  ignore_errors: '{{ ansible_check_mode }}'

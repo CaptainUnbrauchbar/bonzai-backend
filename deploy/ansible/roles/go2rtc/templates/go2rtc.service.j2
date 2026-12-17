@@ -1,0 +1,53 @@
+# Managed by Ansible (role go2rtc).
+[Unit]
+Description=go2rtc (camera of the printer)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User={{ go2rtc_user }}
+Group={{ go2rtc_user }}
+ExecStart={{ go2rtc_bin_dir }}/go2rtc-{{ go2rtc_version }} -config {{ go2rtc_config_dir }}/go2rtc.yaml
+# go2rtc reads ${NAME} in its configuration from $CREDENTIALS_DIRECTORY/NAME.
+LoadCredential=PRINTER_HOST:{{ go2rtc_config_dir }}/credentials/PRINTER_HOST
+LoadCredential=PRINTER_ACCESS_CODE:{{ go2rtc_config_dir }}/credentials/PRINTER_ACCESS_CODE
+Restart=always
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=60
+SyslogIdentifier=go2rtc
+MemoryMax={{ go2rtc_memory_max }}
+TasksMax=128
+
+# Hardening. go2rtc writes nothing (its configuration stays read-only, also for the API).
+# MemoryDenyWriteExecute is left out on purpose: the release binary is packed with UPX, which unpacks itself into
+# writable and executable memory (with it, go2rtc dies with SIGSEGV at once; tried on 2026-12-17).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# AF_NETLINK: WebRTC lists the network interfaces for its candidates.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+
+[Install]
+WantedBy=multi-user.target

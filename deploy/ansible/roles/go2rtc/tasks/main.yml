@@ -1,0 +1,121 @@
+---
+- name: Create the go2rtc account
+  ansible.builtin.user:
+    name: '{{ go2rtc_user }}'
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+    comment: go2rtc
+
+- name: Create the folder for the go2rtc binary
+  ansible.builtin.file:
+    path: '{{ go2rtc_bin_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Download go2rtc and check its SHA-256
+  ansible.builtin.get_url:
+    url: '{{ go2rtc_url }}'
+    dest: '{{ go2rtc_bin_dir }}/go2rtc-{{ go2rtc_version }}'
+    checksum: 'sha256:{{ go2rtc_sha256 }}'
+    owner: root
+    group: root
+    mode: '0755'
+  notify: Restart go2rtc
+  # In check mode on a fresh system the folder above was not really created.
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Create the configuration folders
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: directory
+    owner: root
+    group: '{{ item.group }}'
+    mode: '{{ item.mode }}'
+  loop:
+    - { path: '{{ go2rtc_config_dir }}', group: '{{ go2rtc_user }}', mode: '0750' }
+    - { path: '{{ go2rtc_config_dir }}/credentials', group: root, mode: '0700' }
+
+# The owner enters the printer's values once, in the bridge's env file; the camera takes them from there.
+- name: Look for the bridge's env file
+  ansible.builtin.stat:
+    path: '{{ bridge_env_file }}'
+  register: go2rtc_env_stat
+
+- name: Read the bridge's env file
+  ansible.builtin.slurp:
+    src: '{{ bridge_env_file }}'
+  register: go2rtc_env_raw
+  when: go2rtc_env_stat.stat.exists
+  no_log: true
+
+# A value may stand in double quotes, as systemd allows.
+- name: Take the printer's address and access code from it
+  ansible.builtin.set_fact:
+    go2rtc_env_text: "{{ (go2rtc_env_raw.content | b64decode) if go2rtc_env_stat.stat.exists else '' }}"
+  no_log: true
+
+- name: Note the two values
+  ansible.builtin.set_fact:
+    go2rtc_printer:
+      PRINTER_HOST: >-
+        {{ go2rtc_env_text | regex_findall('(?m)^PRINTER_HOST=(.*)$') | first | default('') | trim
+           | regex_replace('^"(.*)"$', '\1') }}
+      PRINTER_ACCESS_CODE: >-
+        {{ go2rtc_env_text | regex_findall('(?m)^PRINTER_ACCESS_CODE=(.*)$') | first | default('') | trim
+           | regex_replace('^"(.*)"$', '\1') }}
+  no_log: true
+
+- name: Note whether the camera can be configured
+  ansible.builtin.set_fact:
+    go2rtc_printer_configured: '{{ (go2rtc_printer.PRINTER_HOST | length > 0) and (go2rtc_printer.PRINTER_ACCESS_CODE | length > 0) }}'
+
+- name: Copy the printer's values into go2rtc's credentials
+  ansible.builtin.copy:
+    dest: '{{ go2rtc_config_dir }}/credentials/{{ item.key }}'
+    content: '{{ item.value }}'
+    owner: root
+    group: root
+    mode: '0600'
+  loop: '{{ go2rtc_printer | dict2items }}'
+  loop_control:
+    label: '{{ item.key }}'
+  no_log: true
+  diff: false
+  notify: Restart go2rtc
+
+- name: Install the go2rtc configuration
+  ansible.builtin.template:
+    src: go2rtc.yaml.j2
+    dest: '{{ go2rtc_config_dir }}/go2rtc.yaml'
+    owner: root
+    group: '{{ go2rtc_user }}'
+    mode: '0640'
+  notify: Restart go2rtc
+
+- name: Install the systemd unit
+  ansible.builtin.template:
+    src: go2rtc.service.j2
+    dest: /etc/systemd/system/go2rtc.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart go2rtc
+
+- name: Enable and start go2rtc
+  ansible.builtin.systemd_service:
+    name: go2rtc
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Say that the camera has no stream yet
+  ansible.builtin.debug:
+    msg: >-
+      PRINTER_HOST or PRINTER_ACCESS_CODE is empty in {{ bridge_env_file }}: go2rtc runs without the camera's stream.
+      Enter both values there, then run the playbook again with --tags go2rtc.
+  when: not go2rtc_printer_configured
