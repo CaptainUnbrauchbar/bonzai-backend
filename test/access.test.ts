@@ -1,10 +1,12 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import { describe, expect, it } from 'vitest';
 import { allow } from '../src/lib/auth.ts';
+import { silentLogger } from '../src/lib/log.ts';
+import { createTicketStore } from '../src/lib/tickets.ts';
 import { createRouter, jsonContent } from '../src/lib/openapi.ts';
 import { ROLES, type Role } from '../src/shared/roles.ts';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
-import { APP_ORIGIN, as, testApp } from './helpers.ts';
+import { APP_ORIGIN, as, testApp, testPrinter } from './helpers.ts';
 
 const codeOf = async (res: Response) => ((await res.json()) as ErrorResponse).error.code;
 
@@ -131,6 +133,51 @@ describe('every route of the OpenAPI document', async () => {
         expect(res.status, `${role} is not named`).toBe(403);
       }
     }
+  });
+});
+
+describe('the live WebSocket and its ticket', () => {
+  it('are for the admin and the panel only', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/printer/live']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/printer/live/ticket']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+  });
+
+  const handshake = { Upgrade: 'websocket', Connection: 'Upgrade' };
+
+  it('take a ticket in place of a token in a WebSocket handshake only, and leave it unused otherwise', async () => {
+    const tickets = createTicketStore();
+    const app = testApp({}, silentLogger, testPrinter(), { tickets });
+    const { ticket } = tickets.issue('admin', '/api/printer/live');
+
+    expect((await app.request(`/api/printer/live?ticket=${ticket}`)).status).toBe(401);
+    expect(tickets.size).toBe(1);
+    // Past the token check: what answers is the upgrade, which needs the real server (test/live-socket.test.ts).
+    const res = await app.request(`/api/printer/live?ticket=${ticket}`, { headers: handshake });
+    expect([401, 403]).not.toContain(res.status);
+    expect(tickets.size).toBe(0);
+  });
+
+  it('give a ticket the rights of the kind of token that fetched it, and no more', async () => {
+    const tickets = createTicketStore();
+    const app = testApp({}, silentLogger, testPrinter(), { tickets });
+    const { ticket } = tickets.issue('slicer', '/api/printer/live');
+
+    const res = await app.request(`/api/printer/live?ticket=${ticket}`, { headers: handshake });
+
+    expect(res.status).toBe(403);
+  });
+
+  it('refuse a ticket on another path, also in a handshake', async () => {
+    const tickets = createTicketStore();
+    const app = testApp({}, silentLogger, testPrinter(), { tickets });
+    const { ticket } = tickets.issue('admin', '/api/printer/live');
+
+    const res = await app.request(`/api/health?ticket=${ticket}`, { headers: handshake });
+
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as ErrorResponse).error.message).toContain('ticket');
   });
 });
 

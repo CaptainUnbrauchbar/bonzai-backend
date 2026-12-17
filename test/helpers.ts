@@ -2,6 +2,7 @@ import { createPrinterSimulation } from '../src/adapters/printer/simulation.ts';
 import { createApp, type AppDeps } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
 import { createLogger, silentLogger, type LogFields, type Logger } from '../src/lib/log.ts';
+import { createPrinterLive, type PrinterLive } from '../src/services/printer/live.ts';
 import { createPrinterService } from '../src/services/printer/snapshot.ts';
 import type { Role } from '../src/shared/roles.ts';
 
@@ -50,8 +51,10 @@ export function testApp(
   overrides: Partial<Config> = {},
   log: Logger = silentLogger,
   printer: AppDeps['printer'] = testPrinter(),
+  extra: { live?: PrinterLive; tickets?: AppDeps['tickets'] } = {},
 ) {
-  return createApp(testConfig(overrides), { log, printer });
+  const live = extra.live ?? createPrinterLive({ printer, log });
+  return createApp(testConfig(overrides), { log, printer, live, tickets: extra.tickets });
 }
 
 /** A logger that keeps its lines, parsed, for tests that look at the log. */
