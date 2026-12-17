@@ -37,5 +37,6 @@ export const validationError = (text: Msg, details?: ErrorDetail[]) =>
 export const conflict = (text: Msg) => new AppError('conflict', 409, text);
 export const unauthorized = (text: Msg) => new AppError('unauthorized', 401, text);
 export const forbidden = (text: Msg) => new AppError('forbidden', 403, text);
+export const payloadTooLarge = (text: Msg) => new AppError('payload_too_large', 413, text);
 export const upgradeRequired = (text: Msg) => new AppError('upgrade_required', 426, text);
 export const unavailable = (text: Msg) => new AppError('unavailable', 503, text);

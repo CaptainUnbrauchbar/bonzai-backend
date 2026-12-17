@@ -7,6 +7,7 @@ export const de = {
     unknownPath: (method: string, path: string) => `${method} ${path} gibt es nicht.`,
     invalidInput: (details: string) => `Ungültige Eingabe: ${details}`,
     invalidJson: 'Der Inhalt der Anfrage ist kein gültiges JSON.',
+    bodyTooLarge: 'Der Inhalt der Anfrage ist zu groß.',
     unsupportedContentType: 'Die Anfrage braucht den Header Content-Type: application/json.',
     requestFailed: 'Die Anfrage ist fehlgeschlagen.',
     internal: 'In der Bridge ist etwas schiefgegangen. Details stehen in ihrem Log.',
@@ -25,7 +26,16 @@ export const de = {
   },
   queue: {
     jobNotFound: (id: number) => `Den Job ${id} gibt es nicht.`,
+    thumbnailNotFound: (id: number) => `Job ${id} hat kein Vorschaubild.`,
     notCancellable: 'Abbrechen kannst du nur einen Job, der gerade gestartet oder gedruckt wird.',
+    multipartRequired: 'Die Anfrage muss Content-Type: multipart/form-data verwenden.',
+    fileRequired: 'Im Formularfeld `file` muss eine .gcode.3mf-Datei mitgeschickt werden.',
+    fileTooLarge: (maxMb: number) => `Die hochgeladene Datei ist größer als das Limit von ${maxMb} MiB.`,
+    plateRequired: (available: string) =>
+      `Diese Datei enthält mehrere Druckplatten (${available}). Wähle eine im Feld \`plate\`.`,
+    plateNotInFile: (plate: number, available: string) =>
+      `Platte ${plate} ist in dieser Datei nicht enthalten (vorhanden: ${available}).`,
+    invalidFormField: (field: string) => `Das Formularfeld \`${field}\` muss eine positive ganze Zahl sein.`,
     refusals: {
       job_not_queued: 'Dieser Job wartet nicht mehr in der Warteschlange.',
       job_is_active: 'Dieser Job wird gerade gestartet oder gedruckt. Brich ihn zuerst ab.',
