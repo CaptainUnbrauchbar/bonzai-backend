@@ -231,7 +231,8 @@ when they need it. Read the section of the area you change; keep it current in t
   Files: `public/device/` – `index.html`, `device.js` (DOM, feed, camera), `logic.js` (pure: texts, language,
   formatting, the messages of the live API, the reconnect delay; tested in `test/device-logic.test.ts`, types in
   `logic.d.ts`), `device.css`, and `vendor/video-rtc.js`, go2rtc's player from tag v1.10.0 (the version the
-  go2rtc role pins), unchanged, with its MIT licence and source in `vendor/NOTICE`. No build step: plain ES modules.
+  go2rtc role pins), unchanged, and the two typefaces (`vendor/*.woff2`, OFL), with their licences and sources in
+  `vendor/NOTICE`. No build step: plain ES modules.
   `src/routes/device.ts` serves them from a fixed list (`/device`, `/device/`, `/device/assets/<name>`), so no other
   file and no path a request names can be reached; it reads them on every request (a few kilobytes, once per
   view), from `public/` beside `src/` and `dist/`, which a release, exported from the whole commit, has. Headers: a
@@ -251,9 +252,21 @@ when they need it. Read the section of the area you change; keep it current in t
   reconnect – the player's own after a close (at most one per 15 s), after a failed WebRTC connection or after the
   tab was hidden – reuses a spent ticket. States: `live`, `connecting`, `camera off` (none set up), `camera
   unreachable` (1014), `too many viewers` (1013), `offline`. Texts in English and German (`navigator.language`,
-  which WebView2 takes from the system; `?lang=en|de` overrides), in the design "Konsole" of the main repository's
-  `docs/DESIGN.md`: one monospaced face (JetBrains Mono when installed, otherwise the fallbacks of the design; the
-  page ships no font), states in brackets, light or dark after the system. A 401 (no key: opened in a plain
+  which WebView2 takes from the system; `?lang=en|de` overrides), in the design of the main repository's
+  `docs/DESIGN.md` (variant A, the OrcaSlicer look): Orca's greys and teal, the page's ground Orca's window colour
+  (`#FFFFFF` / `#2D2D31`) with outlined boxes only, so that it blends into the tab; Inter for text and labels (sentence
+  case), JetBrains Mono for figures, codes and the bracket states. Theme: `pickTheme` in `logic.js` (tested) takes
+  `?theme=light|dark` of the URL first (it may stand beside `lang`; the owner sets it in the printer's Device UI
+  to match OrcaSlicer's theme, as the web view neither follows it nor, from a remote page, gets Orca's own
+  `data-orca-theme`), then a `data-orca-theme` attribute on `<html>` should Orca ever set one (watched, so also
+  when it comes later), otherwise `prefers-color-scheme`, which WebView2 takes from Windows. `device.js` writes the
+  result to `data-theme` on `<html>` – an attribute, so the CSP needs no inline script or style – and
+  `device.css` keys its tokens on it, with the media query as the fallback for a page whose script did not run.
+  Fonts: OrcaSlicer runs on Windows, where Inter is not installed, so the bridge serves the Latin subsets of Inter
+  (`@fontsource-variable/inter` 5.3.2, 48 kB) and JetBrains Mono (`@fontsource-variable/jetbrains-mono` 5.3.1,
+  40 kB), both variable woff2 under the SIL OFL 1.1, from `public/device/vendor/` with their licence texts and
+  `NOTICE` (not dependencies of the bridge; taken unchanged from the packages), through the same fixed list and
+  `font-src 'self'`. German umlauts and ß are in the subset; no font CDN. A 401 (no key: opened in a plain
   browser) stops the page with one line saying that it belongs in OrcaSlicer's Device tab with the slicer key in
   the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Not tried inside OrcaSlicer yet; in
   Chromium through a proxy that adds `X-API-Key` as OrcaSlicer does, against the simulation.

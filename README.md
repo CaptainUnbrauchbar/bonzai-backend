@@ -70,8 +70,9 @@ page in its Device tab). A token goes in `Authorization: Bearer <token>` or in `
 only served when the page comes from one of the origins in `APP_ORIGINS`.
 
 `GET /device` is a read-only page with the camera and the print status for OrcaSlicer's Device tab: enter its
-address as "Device UI" of the bridge's printer preset, whose API key is the slicer token. It needs no token itself;
-OrcaSlicer adds the key to its requests.
+address as "Device UI" of the bridge's printer preset, whose API key is the slicer token; `?theme=dark` or
+`?theme=light` after the address sets the page's colours to match OrcaSlicer's theme (otherwise it follows Windows).
+It needs no token itself; OrcaSlicer adds the key to its requests.
 
 ## Stack
 
