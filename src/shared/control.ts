@@ -45,31 +45,6 @@ export const LightControlResultSchema = z
   .meta({ id: 'LightControlResult' });
 export type LightControlResult = z.infer<typeof LightControlResultSchema>;
 
-/** Filament mapping passed into `project_file`: either AMS global tray indices (`ams_id * 4 + slot`, `-1` unused) or the external spool. */
-export type PrintMapping = { kind: 'external' } | { kind: 'ams'; trays: readonly number[] };
-
-export type StartPrintInput = {
-  /** Plain filename in the root of the printer's USB stick (no slashes). */
-  fileName: string;
-  /** 1-based plate number inside the `.gcode.3mf`. */
-  plate: number;
-  /** 32-character hex MD5 from `Metadata/plate_N.gcode.md5`. */
-  md5: string;
-  /** Unique task identifier echoed back in the printer's status reports. */
-  taskId: string;
-  /** Filament mapping from pre-flight (AMS trays or external spool). */
-  mapping: PrintMapping;
-  /** Optional display name for `subtask_name` (defaults to fileName without `.gcode.3mf`). */
-  subtaskName?: string;
-  /** Plate type sent as `bed_type` (defaults to `'auto'`). */
-  bedType?: string;
-  bedLeveling?: TriState;
-  flowCali?: TriState;
-  timelapse?: boolean;
-  layerInspect?: boolean;
-  vibrationCali?: boolean;
-};
-
 export type StartPrintResult = {
   state: 'preparing' | 'printing';
   task_id: string;

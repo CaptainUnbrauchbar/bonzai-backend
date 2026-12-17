@@ -2,14 +2,20 @@
 // and report-based confirmation (AP-24; development plan invariant #8). No Hono imports.
 //
 // Rules enforced here:
-//   - Every command requires a reachable printer and waits for a status report arriving *after* publishing that
-//     shows the new state; otherwise it fails with `timeout` (504) and a localised message.
+//   - A command goes only to a printer that is connected and has sent a status report since the connection was
+//     made and within the last 10 s (`REPORT_STALE_MS`). The printer reports about once a second; a connection
+//     that has gone quiet may be half-open, and MQTT's keepalive would notice that only after about 90 s.
+//   - Every command waits for a status report arriving *after* publishing that shows the new state; otherwise it
+//     fails with `timeout` (504) and a localised message. A `SUCCESS` reply alone confirms nothing.
 //   - If the printer answers our `sequence_id` with `result: "FAIL"`, the command fails fast instead of waiting
 //     for the timeout (e.g. `reason: "ERROR STATE"` during a filament load purge).
-//   - If the MQTT connection drops while waiting, the command fails fast with `unavailable` (503).
-//   - `startPrint` enforces the safety gate directly as defence in depth: plate MUST be `clear`, printer MUST
-//     be reachable and ready (`idle` / `finished` / `failed`), USB stick MUST be present, and no filament change
-//     purge (`ams_status >> 8 === 1`) may be running.
+//   - If the MQTT connection drops while waiting, the command fails fast with `unavailable` (503). A start may
+//     then have reached the printer or not: the queue's plate is occupied from the sent command on either way.
+//   - `startPrint` sends `project_file` only from a pre-flight of phase `start` that passed, run here against the
+//     live state (printer ready, plate `clear`, USB stick, model, nozzle, plate type, filaments: one set of rules,
+//     `src/services/preflight/`), only with the filament mapping that pre-flight produced, and only when that
+//     mapping equals the one the person released. It also refuses during a filament change purge (the
+//     pre-flight cannot see `ams_status`) and while another command waits for its confirmation.
 
 import { nodeTimers, type PrinterCommandTransport, type Timers } from '../../adapters/printer/connection.ts';
 import { AppError, conflict, gatewayTimeout, unavailable } from '../../lib/errors.ts';
@@ -19,10 +25,18 @@ import type {
   LightControlResult,
   PrinterControlResult,
   SpeedControlResult,
-  StartPrintInput,
   StartPrintResult,
 } from '../../shared/control.ts';
-import type { SpeedLevel } from '../../shared/printer.ts';
+import type { PlateType } from '../../shared/plate.ts';
+import type { ManualFilamentMapping, PrintAmsMapping } from '../../shared/preflight.ts';
+import type { PrinterReading, SpeedLevel } from '../../shared/printer.ts';
+import {
+  formatPreflightBlocker,
+  preflightPrinterFromSnapshot,
+  runPreflight,
+  type PreflightFileInfo,
+} from '../preflight/check.ts';
+import { samePrintMapping, type SpoolRemainingInfo } from '../preflight/mapping.ts';
 import type { PlateState } from '../queue/machine.ts';
 import {
   buildLightCommand,
@@ -30,12 +44,33 @@ import {
   buildPrintSpeedCommand,
   buildProjectFileCommand,
   type PrinterCommand,
+  type ProjectFileParams,
 } from './commands.ts';
 import type { PrinterStatus } from './model.ts';
-import type { PrinterState, PrinterStateListener, PrinterStateUpdate } from './state.ts';
+import { readingOf, type PrinterState, type PrinterStateListener, type PrinterStateUpdate } from './state.ts';
 
 export const DEFAULT_COMMAND_TIMEOUT_MS = 10_000;
 export const DEFAULT_START_TIMEOUT_MS = 20_000;
+/** A printer without a status report for longer than this takes no commands (to-do `printer-half-open-connection`). */
+export const REPORT_STALE_MS = 10_000;
+
+/** What `startPrint` needs: the file on the stick, the job's parsed file data and the mapping it was released with. */
+export type StartPrintInput = Omit<ProjectFileParams, 'bedType' | 'mapping'> & {
+  /** What the pre-flight needs of the job's file (its parsed metadata). */
+  file: PreflightFileInfo;
+  /** Slots a person chose by hand for the job. */
+  overrides?: readonly ManualFilamentMapping[];
+  spools?: readonly SpoolRemainingInfo[];
+  /** The mapping of the release pre-flight the person released (`JobRecord.printMapping`); `null` blocks. */
+  releasedMapping: PrintAmsMapping | null;
+};
+
+/**
+ * Called once, synchronously, after every check passed and right before `project_file` is published. The queue's
+ * `startSent` belongs here, so that the plate is occupied from the sent command on (docs/QUEUE.md). If it throws,
+ * nothing is sent.
+ */
+export type BeforeStartSent = () => void;
 
 export interface PrinterControlService {
   pause(): Promise<PrinterControlResult>;
@@ -44,12 +79,11 @@ export interface PrinterControlService {
   setSpeed(level: SpeedLevel): Promise<SpeedControlResult>;
   setLight(on: boolean): Promise<LightControlResult>;
   /**
-   * Sends `project_file` and waits until a status report confirms the print is `preparing` or `printing`.
-   * Not exposed as a raw HTTP bypass route: callers must go through the queue and pre-flight, and `startPrint`
-   * itself enforces that the plate is `clear`, the printer is ready, a USB stick is inserted, and no filament
-   * change is in progress.
+   * Sends `project_file` and waits until a status report shows the print `preparing` or `printing` under its
+   * `task_id`. No HTTP route calls it: the queue's start does (release, upload, start), and the rules above hold
+   * whoever calls it.
    */
-  startPrint(input: StartPrintInput): Promise<StartPrintResult>;
+  startPrint(input: StartPrintInput, beforeSend: BeforeStartSent): Promise<StartPrintResult>;
 }
 
 export type ObservablePrinterState = {
@@ -57,20 +91,71 @@ export type ObservablePrinterState = {
   subscribe(listener: PrinterStateListener): () => void;
 };
 
+/** The plate as the queue keeps it: its state and the plate type set on the bed. */
+export type PlateView = { state: PlateState; type: PlateType | null };
+
 export type PrinterControlOptions = {
   store: ObservablePrinterState;
   transport: PrinterCommandTransport;
-  /** Reads the live plate state of the queue; `startPrint` refuses anything other than `clear`. */
-  plate: () => { state: PlateState };
+  /** The plate as the queue keeps it (`queue.plate()`). */
+  plate: () => PlateView;
   log: Logger;
   timers?: Timers;
   now?: () => string;
+  /** Wall clock in milliseconds, compared with the times of the reports. */
+  nowMs?: () => number;
   commandTimeoutMs?: number;
   startTimeoutMs?: number;
 };
 
 const ACTIVE_STATES = new Set(['preparing', 'printing', 'paused']);
-const READY_FOR_START_STATES = new Set(['idle', 'finished', 'failed']);
+
+/**
+ * The gate of a print start, shared by the real service and the simulation: runs the pre-flight of phase `start`
+ * against the printer as it is now and returns the `project_file` command built from its mapping. Throws an
+ * `AppError` when anything is against the start.
+ */
+export function prepareStart(
+  input: StartPrintInput,
+  sequenceId: string,
+  printer: { reading: PrinterReading; plate: PlateView; filamentChanging: boolean },
+): PrinterCommand {
+  if (printer.filamentChanging) throw conflict((m) => m.control.filamentChanging);
+
+  const result = runPreflight(
+    {
+      file: input.file,
+      printer: preflightPrinterFromSnapshot({ ...printer.reading, plate: printer.plate }),
+      overrides: input.overrides,
+      spools: input.spools,
+    },
+    { phase: 'start' },
+  );
+  const bedType = printer.plate.type;
+  if (result.status !== 'passed' || result.print_mapping === null || bedType === null) {
+    throw new AppError(
+      'conflict',
+      409,
+      (m) => m.control.preflightBlocked,
+      result.blockers.map((blocker) => ({
+        path: `preflight.${blocker.code}`,
+        message: (m) => formatPreflightBlocker(blocker, m),
+      })),
+    );
+  }
+  if (!samePrintMapping(result.print_mapping, input.releasedMapping)) {
+    throw conflict((m) => m.control.mappingChanged);
+  }
+
+  const {
+    file: _file,
+    overrides: _overrides,
+    spools: _spools,
+    releasedMapping: _released,
+    ...params
+  } = input;
+  return buildProjectFileCommand(sequenceId, { ...params, bedType, mapping: result.print_mapping });
+}
 
 export function createPrinterControlService({
   store,
@@ -79,6 +164,7 @@ export function createPrinterControlService({
   log,
   timers = nodeTimers,
   now = () => isoNow(),
+  nowMs = () => Date.now(),
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
   startTimeoutMs = DEFAULT_START_TIMEOUT_MS,
 }: PrinterControlOptions): PrinterControlService {
@@ -87,11 +173,19 @@ export function createPrinterControlService({
     sequence += 1;
     return String(sequence);
   };
+  /** Commands published and not yet confirmed, refused or timed out. */
+  let inFlight = 0;
 
+  /** The printer, if it may take a command now: connected, and a report since the connect within the limit. */
   function requireReachable(): PrinterState {
     const current = store.state();
-    if (!current.connection.reachable) {
-      throw unavailable((m) => m.control.printerUnreachable);
+    const { reachable, since, last_report_at: lastReport } = current.connection;
+    if (!reachable) throw unavailable((m) => m.control.printerUnreachable);
+    const reportMs = lastReport === null ? NaN : Date.parse(lastReport);
+    const sinceMs = since === null ? -Infinity : Date.parse(since);
+    if (!(reportMs >= sinceMs) || nowMs() - reportMs > REPORT_STALE_MS || current.status === null) {
+      log.warn('Printer command refused: no recent status report', { last_report_at: lastReport });
+      throw unavailable((m) => m.control.printerSilent);
     }
     return current;
   }
@@ -105,10 +199,12 @@ export function createPrinterControlService({
     return new Promise<T>((resolve, reject) => {
       let settled = false;
       let timer: unknown = null;
+      inFlight += 1;
 
       const finish = (outcome: { ok: true; value: T } | { ok: false; error: AppError }) => {
         if (settled) return;
         settled = true;
+        inFlight -= 1;
         if (timer !== null) timers.clearTimeout(timer);
         unsubscribe();
         if (outcome.ok) resolve(outcome.value);
@@ -149,6 +245,7 @@ export function createPrinterControlService({
           return;
         }
 
+        // Reports are socket events: every one handled from here on arrived after the publish below.
         if (update.isStatusReport && update.state.status) {
           const confirmedAt = update.event.type === 'message' ? update.event.at : now();
           const matched = matchStatus(update.state.status, confirmedAt);
@@ -159,7 +256,7 @@ export function createPrinterControlService({
         }
       };
 
-      // Subscribe BEFORE publishing so a fast report or immediate FAIL reply can never be missed.
+      // Subscribe BEFORE publishing so an immediate FAIL reply or a fast report can never be missed.
       const unsubscribe = store.subscribe(onUpdate);
       timer = timers.setTimeout(() => {
         log.warn('Printer did not confirm command in time', {
@@ -229,8 +326,9 @@ export function createPrinterControlService({
         cmd,
         commandTimeoutMs,
         () => gatewayTimeout((m) => m.control.timeoutStop),
+        // After a stop the P2S reports FAILED (spike B); a print that ended on its own meanwhile is over as well.
         (status, confirmedAt) =>
-          status.state === 'failed' || status.state === 'idle'
+          status.state === 'failed' || status.state === 'idle' || status.state === 'finished'
             ? { state: status.state, confirmed_at: confirmedAt }
             : null,
       );
@@ -264,33 +362,26 @@ export function createPrinterControlService({
       );
     },
 
-    async startPrint(input) {
-      const cmd = buildProjectFileCommand(nextSequenceId(), input);
+    async startPrint(input, beforeSend) {
       const current = requireReachable();
-      if (plate().state !== 'clear') {
-        throw conflict((m) => m.control.plateNotClear);
-      }
-      const status = current.status;
-      if (!status || !READY_FOR_START_STATES.has(status.state)) {
-        throw conflict((m) => m.control.printerBusy);
-      }
-      if (status.usb_stick !== true) {
-        throw conflict((m) => m.control.noUsbStick);
-      }
-      if (status.filament_changing) {
-        throw conflict((m) => m.control.filamentChanging);
-      }
-
-      const expectedTaskId = input.taskId.trim();
+      // Two starts at once would both pass the checks before either is confirmed.
+      if (inFlight > 0) throw conflict((m) => m.control.commandInProgress);
+      const cmd = prepareStart(input, nextSequenceId(), {
+        reading: readingOf(current),
+        plate: plate(),
+        filamentChanging: current.status?.filament_changing === true,
+      });
+      const taskId = input.taskId;
+      beforeSend();
       return sendAndConfirm(
         cmd,
         startTimeoutMs,
         () => gatewayTimeout((m) => m.control.timeoutStart),
-        (next, confirmedAt) => {
-          if (next.state !== 'preparing' && next.state !== 'printing') return null;
-          if (next.job?.task_id && next.job.task_id !== expectedTaskId) return null;
-          return { state: next.state, task_id: expectedTaskId, confirmed_at: confirmedAt };
-        },
+        // Only our own print confirms the start: the report must name the task_id we sent.
+        (next, confirmedAt) =>
+          (next.state === 'preparing' || next.state === 'printing') && next.job?.task_id === taskId
+            ? { state: next.state, task_id: taskId, confirmed_at: confirmedAt }
+            : null,
       );
     },
   };

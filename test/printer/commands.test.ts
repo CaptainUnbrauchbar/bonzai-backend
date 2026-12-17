@@ -1,24 +1,33 @@
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../../src/lib/errors.ts';
 import {
-  buildAmsMapping2,
   buildLightCommand,
   buildPrintControlCommand,
   buildPrintSpeedCommand,
   buildProjectFileCommand,
   encodePrinterCommand,
+  newTaskId,
+  type ProjectFileParams,
 } from '../../src/services/printer/commands.ts';
 import { parseCommandReply } from '../../src/services/printer/report.ts';
-import type { StartPrintInput } from '../../src/shared/control.ts';
 
 const VALID_MD5 = '6C196557369032C6C4DD846594A41BD5';
 
-const baseStart: StartPrintInput = {
+const baseStart: ProjectFileParams = {
   fileName: 'bonzai-42-bracket.gcode.3mf',
   plate: 2,
   md5: VALID_MD5,
-  taskId: 'job-42-1',
-  mapping: { kind: 'ams', trays: [0, -1, 6] },
+  taskId: '420000001',
+  // As the pre-flight builds it: filament 2 unused; filament 3 in AMS 1 slot 2.
+  mapping: {
+    use_ams: true,
+    ams_mapping: [0, -1, 6],
+    ams_mapping2: [
+      { ams_id: 0, slot_id: 0 },
+      { ams_id: 255, slot_id: 255 },
+      { ams_id: 1, slot_id: 2 },
+    ],
+  },
   bedType: 'textured_plate',
   bedLeveling: 'auto',
   flowCali: 'off',
@@ -45,7 +54,7 @@ describe('MQTT command builders (AP-24)', () => {
         subtask_name: 'bonzai-42-bracket',
         project_id: '0',
         profile_id: '0',
-        task_id: 'job-42-1',
+        task_id: '420000001',
         subtask_id: '0',
         bed_type: 'textured_plate',
         timelapse: true,
@@ -73,7 +82,7 @@ describe('MQTT command builders (AP-24)', () => {
     const cmd = buildProjectFileCommand('20002', {
       ...baseStart,
       plate: 1,
-      mapping: { kind: 'external' },
+      mapping: { use_ams: false, ams_mapping: [-1], ams_mapping2: [{ ams_id: 255, slot_id: 0 }] },
       bedLeveling: 'on',
       flowCali: 'on',
       timelapse: false,
@@ -94,14 +103,23 @@ describe('MQTT command builders (AP-24)', () => {
     });
   });
 
-  it('maps global tray indices to {ams_id, slot_id} pairs and -1 to {255, 255}', () => {
-    expect(buildAmsMapping2([0, 3, 4, 7, -1])).toEqual([
-      { ams_id: 0, slot_id: 0 },
-      { ams_id: 0, slot_id: 3 },
-      { ams_id: 1, slot_id: 0 },
-      { ams_id: 1, slot_id: 3 },
-      { ams_id: 255, slot_id: 255 },
-    ]);
+  it('sends the AMS HT mapping of the pre-flight as it is, never re-deriving ams_mapping2', () => {
+    const cmd = buildProjectFileCommand('20003', {
+      ...baseStart,
+      mapping: { use_ams: true, ams_mapping: [128], ams_mapping2: [{ ams_id: 128, slot_id: 0 }] },
+    });
+    expect(cmd.payload.print).toMatchObject({
+      ams_mapping: [128],
+      ams_mapping2: [{ ams_id: 128, slot_id: 0 }],
+    });
+  });
+
+  it('makes task ids of 9 digits that the builder accepts', () => {
+    for (let i = 0; i < 50; i += 1) {
+      const id = newTaskId();
+      expect(id).toMatch(/^[1-9]\d{8}$/);
+      expect(() => buildProjectFileCommand('1', { ...baseStart, taskId: id })).not.toThrow();
+    }
   });
 
   it.each([
@@ -113,10 +131,32 @@ describe('MQTT command builders (AP-24)', () => {
     ['short md5', { md5: '1234' }],
     ['non-hex md5', { md5: 'Z'.repeat(32) }],
     ['empty taskId', { taskId: '   ' }],
-    ['empty AMS trays', { mapping: { kind: 'ams' as const, trays: [] } }],
-    ['all unused AMS trays', { mapping: { kind: 'ams' as const, trays: [-1, -1] } }],
-    ['out-of-range tray', { mapping: { kind: 'ams' as const, trays: [255] } }],
-    ['empty bedType', { bedType: '  ' }],
+    ['non-numeric taskId', { taskId: 'task-7' }],
+    ['taskId with a leading zero', { taskId: '0123' }],
+    ['taskId "0" (a print without id)', { taskId: '0' }],
+    ['taskId of 10 digits', { taskId: '1234567890' }],
+    ['empty AMS mapping', { mapping: { use_ams: true, ams_mapping: [], ams_mapping2: [] } }],
+    [
+      'all unused AMS trays',
+      {
+        mapping: {
+          use_ams: true,
+          ams_mapping: [-1, -1],
+          ams_mapping2: [
+            { ams_id: 255, slot_id: 255 },
+            { ams_id: 255, slot_id: 255 },
+          ],
+        },
+      },
+    ],
+    [
+      'mappings of different lengths',
+      { mapping: { use_ams: true, ams_mapping: [0, 1], ams_mapping2: [{ ams_id: 0, slot_id: 0 }] } },
+    ],
+    [
+      'out-of-range tray',
+      { mapping: { use_ams: true, ams_mapping: [256], ams_mapping2: [{ ams_id: 0, slot_id: 0 }] } },
+    ],
   ])('rejects invalid project_file input (%s)', (_label, patch) => {
     expect(() => buildProjectFileCommand('1', { ...baseStart, ...patch })).toThrow(AppError);
   });

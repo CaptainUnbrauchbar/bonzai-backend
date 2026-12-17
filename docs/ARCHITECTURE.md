@@ -358,28 +358,47 @@ when they need it. Read the section of the area you change; keep it current in t
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
      `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
      external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.
-  7. **Rule for the start (AP-24, not built yet):** `print_mapping` is returned also when the result is
-     `blocked` (for display); the start sends it only from a result of phase `start` that `passed`. It compares
-     that `print_mapping` with the one of the phase `release` the person released, and blocks when they differ
-     (a spool changed after the release).
+  7. **Rule for the start (AP-24):** `print_mapping` is returned also when the result is `blocked` (for
+     display); the start sends it only from a result of phase `start` that `passed`. It compares that
+     `print_mapping` with the one of the phase `release` the person released (`jobs.print_mapping_json`, kept by
+     `queue.setPreflight`; a released job whose release pre-flight passes with another mapping goes back on hold),
+     and blocks when they differ (a spool changed after the release).
 - Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
   (`project_file`, `pause`, `resume`, `stop`, `print_speed`, `ledctrl`, compact JSON without whitespace per scope
   section 4 item 2; never importing from `spikes/`). `project_file` sends `param: "Metadata/plate_N.gcode"`,
-  `url: "ftp:///<name>"`, `md5` from `Metadata/plate_N.gcode.md5`, `ams_mapping` + `ams_mapping2` (for the
-  external spool: `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`).
+  `url: "ftp:///<name>"`, `md5` from `Metadata/plate_N.gcode.md5`, `bed_type` = the plate type on the bed, and
+  `use_ams`, `ams_mapping`, `ams_mapping2` exactly as the pre-flight built them (the builder never maps by
+  itself). `task_id` is a decimal number of 1 to 9 digits (`newTaskId()`, random; spike B used 9 digits): the
+  printer echoes it in every report of the print, and it is the queue's `printRef`.
   `createMqttPrinterConnection` exposes `PrinterCommandTransport.publish(...)` alongside its read loop, and
   `createPrinterStateStore` exposes `subscribe(...)` delivering both status reports and parsed command replies
   (`parseCommandReply`, still never merged into `state.report`). The state model and snapshot gain optional
   `speed_level` (`spd_lvl` 1–4) and `chamber_light` (`lights_report` `chamber_light`) without raising
   `schema_version`, plus internal `ams_status` / `filament_changing` (`(ams_status >> 8) === 1`).
-  `createPrinterControlService` (`src/services/printer/control.ts`, no Hono) enforces invariant #8 and safety
-  rules: every command subscribes before publishing, fails fast on a matching `result: "FAIL"` reply or
-  disconnect, and resolves ONLY when a post-publish status report confirms the new state — otherwise it throws
-  `timeout` (504) with localised `en`/`de` text. `startPrint` is a service-level operation (no unguarded HTTP
-  bypass route) that refuses to send `project_file` unless the plate is `clear`, the printer is reachable and
-  ready (`idle`/`finished`/`failed`), a USB stick is inserted, and no filament change purge is running.
+  `createPrinterControlService` (`src/services/printer/control.ts`, no Hono):
+  - **Reachable for commands** means connected *and* a status report since that connection, at most 10 s old
+    (`REPORT_STALE_MS`; the P2S reports about once a second). A half-open connection, which MQTT's keepalive
+    finds only after about 90 s, takes no commands (`unavailable`, 503).
+  - **Invariant #8:** every command subscribes before publishing, fails fast on a `result: "FAIL"` reply to its own
+    command and `sequence_id` (`ERROR STATE` → 409, anything else → 503) or on a disconnect (503), and resolves
+    only when a later status report shows the new state: `paused`; `printing`/`preparing` after a resume;
+    `failed`, `idle` or `finished` after a stop; the new `speed_level`; the new `chamber_light`. Otherwise
+    `timeout` (504). A `SUCCESS` reply alone confirms nothing.
+  - **`startPrint(input, beforeSend)`** has no HTTP route. It runs the pre-flight of phase `start` itself against
+    the live state and the queue's plate (one set of rules for the ready states, the plate, the USB stick, model,
+    nozzle, plate type and filaments: `src/services/preflight/`), sends only from a `passed` result, only that
+    result's `print_mapping`, and only when it equals `input.releasedMapping` (the job's `printMapping`). It
+    also refuses during a filament change purge (spike B: the printer answers `ERROR STATE` then) and while
+    another command waits for its confirmation (two starts at once). `beforeSend` runs once all checks passed,
+    right before the publish: the queue's `startSent(id, taskId)` goes there, so the plate is occupied from the
+    sent command on; if it throws, nothing is sent. The start counts as confirmed only by a report of
+    `preparing`/`printing` that names its `task_id` (20 s). After a 503 or 504 the command may have reached the
+    printer: the queue keeps the plate occupied and the job follows the reports (`docs/QUEUE.md`). Its only
+    caller will be the queue's runner (release → FTPS upload → start), the next step.
+
   HTTP routes in `src/routes/printer.ts`: `POST /api/printer/pause`, `resume`, `stop`, `light`
-  (`allow('admin', 'panel')`) and `POST /api/printer/speed` (`allow('admin')`). With `MOCK_HARDWARE=true`,
-  simulation uses `createSimulatedPrinterControl` (`src/adapters/printer/control-mock.ts`) with the same safety
-  guards; replay uses `createReadOnlyPrinterControl` (503). Tested against the in-process aedes MQTT broker
-  (`test/printer/commands.test.ts`, `test/printer/control.test.ts`).
+  (`allow('admin', 'panel')`) and `POST /api/printer/speed` (`allow('admin')`); the slicer gets none, and none
+  sends G-code. With `MOCK_HARDWARE=true`, simulation uses `createSimulatedPrinterControl`
+  (`src/adapters/printer/control-mock.ts`) with the same rules and the same start gate (`prepareStart`), and the
+  queue watches the simulation through it; replay uses `createReadOnlyPrinterControl` (503). Tested against the
+  in-process aedes MQTT broker (`test/printer/commands.test.ts`, `test/printer/control.test.ts`).

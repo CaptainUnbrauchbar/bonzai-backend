@@ -4,8 +4,8 @@
 // Protocol facts confirmed on firmware 01.03.00.00 (spike B, 2026-12-16/17):
 //   - Commands are published as compact JSON without whitespace (`JSON.stringify`).
 //   - `project_file`: `url: "ftp:///<name>"`, `param: "Metadata/plate_N.gcode"`, `md5` from
-//     `Metadata/plate_N.gcode.md5`, `ams_mapping` (global tray indices `ams_id * 4 + slot`, `-1` unused) plus
-//     `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` unused).
+//     `Metadata/plate_N.gcode.md5`, `ams_mapping` + `ams_mapping2` exactly as the pre-flight built them
+//     (`print_mapping`, docs/ARCHITECTURE.md "AMS filament mapping rule"); the builder never maps by itself.
 //   - External spool: `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.
 //   - `pause`, `resume`, `stop`: `{ print: { sequence_id, command, param: "" } }`.
 //   - `print_speed`: `{ print: { sequence_id, command: "print_speed", param: "1"|"2"|"3"|"4" } }` (OpenBambuAPI;
@@ -13,9 +13,12 @@
 //   - `ledctrl`: `{ system: { sequence_id, command: "ledctrl", led_node, led_mode, ... } }` (confirmed for
 //     `chamber_light` on/off).
 
+import { randomInt } from 'node:crypto';
 import { validationError } from '../../lib/errors.ts';
+import type { TriState } from '../../shared/control.ts';
+import type { PlateType } from '../../shared/plate.ts';
+import { PrintAmsMappingSchema, type PrintAmsMapping } from '../../shared/preflight.ts';
 import type { SpeedLevel } from '../../shared/printer.ts';
-import type { StartPrintInput, TriState } from '../../shared/control.ts';
 
 export type PrinterCommand = {
   namespace: 'print' | 'system';
@@ -43,13 +46,6 @@ const MD5_HEX_RE = /^[0-9a-fA-F]{32}$/;
 /** Serialises a command payload as compact JSON without whitespace (scope section 4 item 2). */
 export function encodePrinterCommand(payload: Record<string, unknown>): string {
   return JSON.stringify(payload);
-}
-
-/** Builds `ams_mapping2` entries (`{ ams_id, slot_id }`) matching each global tray index in `trays`. */
-export function buildAmsMapping2(trays: readonly number[]): { ams_id: number; slot_id: number }[] {
-  return trays.map((tray) =>
-    tray === -1 ? { ams_id: 255, slot_id: 255 } : { ams_id: Math.floor(tray / 4), slot_id: tray % 4 },
-  );
 }
 
 export function buildPrintControlCommand(
@@ -109,11 +105,43 @@ export function buildLightCommand(
   };
 }
 
-function validateStartInput(input: StartPrintInput): {
+/** What `project_file` sends. The mapping and the plate type come from a passed pre-flight of phase `start`. */
+export type ProjectFileParams = {
+  /** Plain file name in the root of the printer's USB stick (no slashes). */
   fileName: string;
-  subtaskName: string;
-  bedType: string;
-} {
+  /** 1-based plate number inside the `.gcode.3mf`. */
+  plate: number;
+  /** 32-character hex MD5 from `Metadata/plate_N.gcode.md5`. */
+  md5: string;
+  /**
+   * The print's id, echoed by the printer in every report of the print (spike B) and the queue's `printRef`. A
+   * decimal number of 1 to 9 digits, as in spike B: the firmware may read it as a number.
+   */
+  taskId: string;
+  /** Display name for `subtask_name` (defaults to the file name without `.gcode.3mf`). */
+  subtaskName?: string;
+  /** `bed_type`: the plate on the bed, which the pre-flight compared with the file's. */
+  bedType: PlateType;
+  /** `use_ams`, `ams_mapping`, `ams_mapping2` as the pre-flight produced them. */
+  mapping: PrintAmsMapping;
+  bedLeveling?: TriState;
+  flowCali?: TriState;
+  timelapse?: boolean;
+  layerInspect?: boolean;
+  vibrationCali?: boolean;
+};
+
+const TASK_ID_RE = /^[1-9][0-9]{0,8}$/;
+
+/**
+ * A fresh `task_id` for a start: 9 random digits. Not the job's id: after a new database the printer may still
+ * report a finished print under a small id, and the queue would take it for the new job's print.
+ */
+export function newTaskId(): string {
+  return String(randomInt(100_000_000, 1_000_000_000));
+}
+
+function validateProjectFile(input: ProjectFileParams): { fileName: string; subtaskName: string } {
   if (!Number.isInteger(input.plate) || input.plate < 1) {
     throw validationError((m) => m.control.invalidPlate);
   }
@@ -130,40 +158,31 @@ function validateStartInput(input: StartPrintInput): {
   if (!MD5_HEX_RE.test(input.md5)) {
     throw validationError((m) => m.control.invalidMd5);
   }
-  if (input.taskId.trim() === '') {
+  if (!TASK_ID_RE.test(input.taskId)) {
     throw validationError((m) => m.control.invalidTaskId);
   }
-  if (input.mapping.kind === 'ams') {
-    const trays = input.mapping.trays;
-    if (
-      trays.length === 0 ||
-      trays.some((t) => !Number.isInteger(t) || (t !== -1 && (t < 0 || t > 254))) ||
-      trays.every((t) => t === -1)
-    ) {
-      throw validationError((m) => m.control.invalidAmsMapping);
-    }
-  }
-  const bedType = (input.bedType ?? 'auto').trim();
-  if (bedType === '') {
-    throw validationError((m) => m.control.invalidBedType);
+  const { mapping } = input;
+  const parsed = PrintAmsMappingSchema.safeParse(mapping);
+  if (
+    !parsed.success ||
+    mapping.ams_mapping.length !== mapping.ams_mapping2.length ||
+    (mapping.use_ams && mapping.ams_mapping.every((tray) => tray === -1))
+  ) {
+    throw validationError((m) => m.control.invalidAmsMapping);
   }
   const subtaskName = (
     input.subtaskName?.trim() || fileName.replace(/\.gcode\.3mf$/i, '').replace(/\.3mf$/i, '')
   ).trim();
-  return { fileName, subtaskName: subtaskName || fileName, bedType };
+  return { fileName, subtaskName: subtaskName || fileName };
 }
 
-export function buildProjectFileCommand(sequenceId: string, input: StartPrintInput): PrinterCommand {
-  const { fileName, subtaskName, bedType } = validateStartInput(input);
+export function buildProjectFileCommand(sequenceId: string, input: ProjectFileParams): PrinterCommand {
+  const { fileName, subtaskName } = validateProjectFile(input);
   const bedLeveling = input.bedLeveling ?? 'auto';
   const flowCali = input.flowCali ?? 'auto';
   const timelapse = input.timelapse ?? false;
   const layerInspect = input.layerInspect ?? true;
   const vibrationCali = input.vibrationCali ?? false;
-  const amsMapping = input.mapping.kind === 'external' ? [-1] : [...input.mapping.trays];
-  const amsMapping2 =
-    input.mapping.kind === 'external' ? [{ ams_id: 255, slot_id: 0 }] : buildAmsMapping2(input.mapping.trays);
-  const useAms = input.mapping.kind === 'ams';
 
   return {
     namespace: 'print',
@@ -180,9 +199,9 @@ export function buildProjectFileCommand(sequenceId: string, input: StartPrintInp
         subtask_name: subtaskName,
         project_id: '0',
         profile_id: '0',
-        task_id: input.taskId.trim(),
+        task_id: input.taskId,
         subtask_id: '0',
-        bed_type: bedType,
+        bed_type: input.bedType,
         timelapse,
         bed_leveling: bedLeveling === 'on',
         auto_bed_leveling: TRI_VALUE[bedLeveling],
@@ -193,9 +212,9 @@ export function buildProjectFileCommand(sequenceId: string, input: StartPrintInp
         layer_inspect: layerInspect,
         nozzle_offset_cali: 2,
         cfg: '0',
-        use_ams: useAms,
-        ams_mapping: amsMapping,
-        ams_mapping2: amsMapping2,
+        use_ams: input.mapping.use_ams,
+        ams_mapping: [...input.mapping.ams_mapping],
+        ams_mapping2: input.mapping.ams_mapping2.map((entry) => ({ ...entry })),
       },
     },
   };
