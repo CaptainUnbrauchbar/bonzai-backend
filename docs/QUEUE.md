@@ -9,9 +9,9 @@ is a change there, and the other way round.** `src/services/queue/service.ts` ap
 the plate in the database (section "How it is stored"), `src/services/queue/wiring.ts` feeds printer state into
 it, and `src/routes/plate.ts` / `src/routes/jobs.ts` expose the REST API (section "API and wiring").
 
-The pre-flight check (AP-23), the start and stop commands (AP-24, `src/services/printer/control.ts`) and the
-OrcaSlicer upload (AP-25) are built; the runner that ties release, upload and start together follows (section
-"Not built yet").
+The pre-flight check (AP-23), the start and stop commands (AP-24, `src/services/printer/control.ts`), the
+OrcaSlicer upload (AP-25) and the runner that ties release, upload and start together
+(`src/services/queue/runner.ts`, section "The queue runner") are built.
 
 ## Three things that always hold
 
@@ -68,7 +68,7 @@ Every transition there is. An event that is not in the row of a status is refuse
 | From | Event | To |
 | --- | --- | --- |
 | `QUEUED` | the bridge begins the start (only after the decision below chose this job) | `UPLOADING` |
-| `UPLOADING` | the upload failed | `FAILED` (`upload_failed`) |
+| `UPLOADING` | the start failed before the start command was sent: the upload, the pre-flight of phase `start`, a mapping other than the released one, another refusal | `QUEUED`, on hold, first in the queue, with `hold_reason` (`upload_failed`, `preflight_blocked`, `mapping_changed`, `start_refused`); the plate stays `clear` |
 | `UPLOADING` | the file is on the printer and the start command was sent | `STARTING`; the plate becomes `occupied` |
 | `UPLOADING` | a person cancels | `CANCELLED` |
 | `UPLOADING` | the bridge was restarted | `FAILED` (`bridge_restarted`) |
@@ -76,7 +76,7 @@ Every transition there is. An event that is not in the row of a status is refuse
 | `STARTING` | the printer is paused | `PAUSED` |
 | `STARTING` | the printer finished this very print | `COMPLETED` |
 | `STARTING` | the printer ended this very print as failed | `FAILED` (`print_failed`), or `CANCELLED` after a cancel |
-| `STARTING` | no report showed the print within the time limit | `FAILED` (`start_timeout`) |
+| `STARTING` | no report showed the print within the time limit | `FAILED` (`start_timeout`), or `CANCELLED` after a cancel; the plate stays `occupied` |
 | `PRINTING` | the printer is paused | `PAUSED` |
 | `PAUSED` | the printer prints | `PRINTING` |
 | `PRINTING`, `PAUSED` | the printer finished | `COMPLETED` |
@@ -85,7 +85,8 @@ Every transition there is. An event that is not in the row of a status is refuse
 | `STARTING`, `PRINTING`, `PAUSED` | a person cancels | Unchanged; the cancel is noted, and the job ends when the printer has stopped |
 | `STARTING`, `PRINTING`, `PAUSED` | the bridge was restarted | Unchanged; the first report afterwards tells what became of it |
 
-Nothing is tried again: an upload that failed, a start that timed out and a print that failed all end the job.
+Nothing is tried again by itself: a start that failed before the send waits on hold for a person to release it
+again (the release runs the pre-flight again), and a start that timed out and a print that failed end the job.
 
 ### What a person may do
 
@@ -171,6 +172,38 @@ the next one; a blocker of scope `moment` only (say, no USB stick) leaves it rel
 So after a print: the plate stays `occupied`; a person takes the part off and confirms; the next released job
 starts. A job that nobody released never starts, whatever the state of plate and printer.
 
+## The queue runner
+
+`src/services/queue/runner.ts` (AP-24) turns the decision "start job N" into a print, exactly once. It only puts
+the rules of the queue and of the control in order; it has none of its own about the plate or the pre-flight.
+
+- **When it looks:** after every change of the queue (a release, a move, a confirmed plate, a look at the printer –
+  the service tells its subscribers) and once when the bridge starts. Calls are debounced (200 ms), and one run at
+  a time: a call during a run makes one more run afterwards, never a second one at once.
+- **A run:** the decision must name a job (`decide`, so the plate is `clear`), and the printer must be in sight –
+  the queue has seen it connected and its last report is fresh by the control's rule (`reportIsFresh`, 10 s).
+  Then `beginStart` takes the job (`UPLOADING`), the FTPS adapter puts its file on the stick as
+  `bonzai-<id>-<stem>.gcode.3mf` (the file of the printing job and those of queued jobs are never deleted to make
+  room; a free-space value is used only while it is fresh), and `control.startPrint` runs the pre-flight of phase
+  `start`, compares the mapping with the released one and sends `project_file` with a fresh 9-digit `task_id`.
+  `startSent(id, taskId, remoteName)` is the hook right before the send: the plate is `occupied` from then on.
+- **Before the send** anything that fails puts the job back on hold with its reason (table above); a refused
+  start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
+- **After the send** the reports decide: one that shows `preparing`/`printing` with the `task_id` makes the job
+  `STARTING` → `PRINTING`; when none does within the time limit (20 s, counted from the send, after a restart of
+  the bridge from the first fresh look at the printer) the job ends `FAILED` (`start_timeout`). A `FAIL` reply to
+  the start is left to the time limit too: the plate stays `occupied`, a person must look.
+- **Cancel and stop:** `POST /api/jobs/{id}/cancel` of a printing or paused job – or of a starting one once the
+  printer shows its print – sends `stop` and waits for a report to confirm it; the job ends `CANCELLED`. A cancelled
+  upload sends nothing. `POST /api/printer/stop` of a queue job ends it `CANCELLED` too. When the stop fails (503,
+  504), the cancel stays noted and cancelling again sends the stop again.
+- **`QUEUE_AUTOSTART=false`:** the runner starts nothing (the queue still shows what it would start); a cancel
+  still stops the printer. Default `true`.
+- **Modes:** with `MOCK_HARDWARE=true` it runs against the simulation, the control mock and the FTPS mock, so the
+  whole path can be tried without a printer; a print the mock started is named by its `task_id`, as the P2S names
+  it. The replay of a recording is read-only: there is no runner.
+- **Logs** carry the job id, the remote file name and error codes, never a host, access code or message text.
+
 ## How it is stored
 
 Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql` and
@@ -199,11 +232,13 @@ with its one row. The service changes them in transactions: a step that fails ha
   `type` also flow straight into `GET /api/printer` and `GET /api/printer/live`.
 - **Queue and jobs (`src/routes/jobs.ts`):**
   - `admin` and `panel`: `GET /api/queue` (plate, decision, jobs), `GET /api/jobs`, `GET /api/jobs/{id}`,
-    `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` (runs the
+    `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel` (sends `stop` for a printing job, see "The
+    queue runner"; 503/504 when the stop fails), `POST /api/jobs/{id}/preflight` (runs the
     release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases).
   - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
     print_mapping }`, each blocker and warning with `code`, `scope`, its parameters and `message` in the language
-    of the request.
+    of the request; and `hold_reason` (`null`, or why the bridge put a queued job back on hold after its start
+    failed before the send).
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
     plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
     queued on hold), `POST /api/jobs/{id}/release` (runs the release pre-flight first and keeps its result; 409
@@ -262,11 +297,9 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 
 ## Not built yet
 
-- The queue runner: release → FTPS upload (AP-21) → start (`startPrint` of AP-24 with
-  `queue.startSent(id, taskId)` as the hook before the send, the job's `printMapping` as the released mapping and
-  `newTaskId()`), and `startTimedOut` after a start that no report confirmed.
-- Stopping the printer after a cancel: the service notes the cancel; the runner sends the stop command
-  (`control.stop()`). Until then a stop at the panel (`POST /api/printer/stop`) ends a job of the queue as
-  `FAILED` (`print_failed`), not `CANCELLED`.
+- The plate and the decision still go by the connection events alone; only commands require a fresh report
+  (to-do `printer-half-open-connection`).
+- A restart of the bridge during an upload ends the job `FAILED` (`bridge_restarted`) rather than putting it back
+  on hold; a person queues it again.
 
 [scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md

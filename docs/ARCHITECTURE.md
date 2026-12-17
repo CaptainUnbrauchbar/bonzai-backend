@@ -312,8 +312,8 @@ when they need it. Read the section of the area you change; keep it current in t
   Non-ZIP, unsliced, missing-metadata, corrupt or oversized files throw `AppError` (`validation_error`, 400) with
   texts in both catalogs (`en`, `de`).
 - FTPS upload to the USB stick (AP-21): `src/adapters/printer/ftps.ts` (`basic-ftp` 6.2, MIT) behind the
-  `PrinterFileUploader` interface, not wired yet (the queue runner of AP-24 calls it), with an in-memory mock
-  (`src/adapters/printer/ftps-mock.ts`) for tests and for `MOCK_HARDWARE=true` once the runner exists (faults
+  `PrinterFileUploader` interface, called by the queue runner (`src/services/queue/runner.ts`), with an in-memory
+  mock (`src/adapters/printer/ftps-mock.ts`) for tests and for `MOCK_HARDWARE=true` (faults
   `no_stick`, `stick_full`, `connection_lost`, `size_mismatch`). Connects over implicit TLS on port 990
   (`secure: 'implicit'`), user `bblp`, password = access code, self-signed certificate (`rejectUnauthorized:
   false`), without SNI (no `servername` in `secureOptions`). Spike B saw TLS 1.2 on the control and TLS 1.3 on
@@ -430,7 +430,9 @@ when they need it. Read the section of the area you change; keep it current in t
     sent command on; if it throws, nothing is sent. The start counts as confirmed only by a report of
     `preparing`/`printing` that names its `task_id` (20 s). After a 503 or 504 the command may have reached the
     printer: the queue keeps the plate occupied and the job follows the reports (`docs/QUEUE.md`). Its only
-    caller will be the queue's runner (release → FTPS upload → start), the next step.
+    caller is the queue runner (`src/services/queue/runner.ts`: release → FTPS upload → start; `docs/QUEUE.md`,
+    "The queue runner"), which also sends the stop after a cancel. `QUEUE_AUTOSTART=false` keeps it from starting
+    anything.
 
   HTTP routes in `src/routes/printer.ts`: `POST /api/printer/pause`, `resume`, `stop`, `light`
   (`allow('admin', 'panel')`) and `POST /api/printer/speed` (`allow('admin')`); the slicer gets none, and none
