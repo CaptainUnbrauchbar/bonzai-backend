@@ -32,6 +32,7 @@
 //   door              bit 0x00800000 of p.stat (a hex string, longer than 32 bits). Confirmed at the printer on
 //                     2026-12-17: opened and closed twice, the bit followed each time within a report (stat
 //                     40258000 closed, 40A58000 open)
+//   nozzle            p.nozzle_diameter, falling back to p.device.nozzle.info[0].diameter (mm, e.g. 0.4)
 //   unverified        p.device.plate.cur_id (`P0101`, the plate the printer detected; one plate seen only) and
 //                     p.device.ctc.info.temp (rises from 35 to 41 °C during a print; probably the chamber). Kept in
 //                     the model, not in the snapshot, until they are confirmed
@@ -68,6 +69,7 @@ export type PrinterStatus = {
   usb_stick: boolean | null;
   usb_stick_space: { free_bytes: number; total_bytes: number } | null;
   door_open: boolean | null;
+  nozzle_diameter: number | null;
   /** Read from the report but not confirmed: never in the snapshot. */
   unverified: { plate_id: string | null; chamber_temperature: number | null };
 };
@@ -281,6 +283,11 @@ function usbStickSpace(p: JsonObject, stick: boolean | null): PrinterStatus['usb
   return null;
 }
 
+function positiveNum(value: Json | undefined): number | null {
+  const n = num(value);
+  return n !== null && n > 0 ? n : null;
+}
+
 /** What a merged status report (the `print` object) means. Missing fields are `null`, never a guess. */
 export function decodeStatus(p: JsonObject): PrinterStatus {
   const gcodeState = str(p.gcode_state);
@@ -288,6 +295,8 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
   const feed = decodeFeed(p);
   const stick = bool(p.sdcard);
   const chamber = num(p.chamber_temper);
+  const nozzleDiameter =
+    positiveNum(p.nozzle_diameter) ?? positiveNum(at(p, 'device', 'nozzle', 'info', 0, 'diameter'));
   return {
     state,
     gcode_state: gcodeState,
@@ -309,6 +318,7 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
     usb_stick: stick,
     usb_stick_space: usbStickSpace(p, stick),
     door_open: hexBit(p.stat, DOOR_BIT),
+    nozzle_diameter: nozzleDiameter,
     unverified: {
       plate_id: str(at(p, 'device', 'plate', 'cur_id')),
       chamber_temperature: num(at(p, 'device', 'ctc', 'info', 'temp')),

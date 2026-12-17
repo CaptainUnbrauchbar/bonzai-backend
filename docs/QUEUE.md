@@ -43,7 +43,8 @@ A queued job also has:
 - **on hold or released.** A job on hold stays in the queue and is passed over. **Every new job is on hold** –
   also one that the slicer uploads asking for "print now". Releasing it is a person's decision.
 - **the result of its pre-flight check:** `pending`, `passed` or `blocked`. Only a job that passed can be
-  released. A job whose pre-flight turns `blocked` or `pending` goes back on hold.
+  released. A job whose pre-flight turns `blocked` or `pending` goes back on hold. This result is the phase
+  `release` of the check: whether the job fits the printer, not whether the printer is free right now (AP-23).
 
 ### Transitions
 
@@ -148,7 +149,8 @@ A job starts only if all of this holds; otherwise the queue waits and says why.
 | A queued job is released and its pre-flight passed | `nothing_released` |
 
 The first released job in the order of the queue is taken. The pre-flight check is run again right before the
-start (AP-23); if it fails then, the job goes back on hold and the queue goes on to the next one.
+start, in the phase `start` (AP-23): a blocker of scope `job` puts the job back on hold and the queue goes on to
+the next one; a blocker of scope `moment` only (say, no USB stick) leaves it released and the queue waits.
 
 So after a print: the plate stays `occupied`; a person takes the part off and confirms; the next released job
 starts. A job that nobody released never starts, whatever the state of plate and printer.
