@@ -9,8 +9,9 @@ is a change there, and the other way round.** `src/services/queue/service.ts` ap
 the plate in the database (section "How it is stored"), `src/services/queue/wiring.ts` feeds printer state into
 it, and `src/routes/plate.ts` / `src/routes/jobs.ts` expose the REST API (section "API and wiring").
 
-The pre-flight check (AP-23), FTPS upload (AP-21), print start/stop commands (AP-24) and OrcaSlicer upload
-endpoint (AP-25) follow (section "Not built yet").
+The pre-flight check (AP-23), the start and stop commands (AP-24, `src/services/printer/control.ts`) and the
+OrcaSlicer upload (AP-25) are built; the runner that ties release, upload and start together follows (section
+"Not built yet").
 
 ## Three things that always hold
 
@@ -196,7 +197,8 @@ with its one row. The service changes them in transactions: a step that fails ha
 - **OrcaSlicer upload (`src/routes/slicer.ts`, AP-25):** `GET /api/version` and `POST /api/files/local`
   (`slicer` and `admin`; never `panel`). Streams `.gcode.3mf` uploads straight to disk via `busboy` up to 256 MiB
   (413 on overflow, also chunked), parses with AP-20 using `plateindex`, queues on hold and runs initial
-  `phase: 'release'` pre-flight (`passed`/`blocked`). Never starts or releases a job even when `print=true`.
+  `phase: 'release'` pre-flight (`passed`/`blocked`, with its filament mapping). Never starts or releases a job
+  even when `print=true`.
 - **Printer wiring (`src/services/queue/wiring.ts`):** every MQTT or replay status event updates the printer
   state store and calls `queue.printerObserved(...)`. After every (re)connect the queue hears of the printer only
   once a status report of this connection has named `gcode_state` itself (in practice the answer to `pushall`):
@@ -241,8 +243,11 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 
 ## Not built yet
 
-- Stopping the printer after a cancel: the service notes the cancel; sending the stop command is the printer
-  adapter's (AP-24).
-- FTPS upload (AP-21), print start/stop commands (AP-24) and the end-to-end start dispatcher wiring.
+- The queue runner: release → FTPS upload (AP-21) → start (`startPrint` of AP-24 with
+  `queue.startSent(id, taskId)` as the hook before the send, the job's `printMapping` as the released mapping and
+  `newTaskId()`), and `startTimedOut` after a start that no report confirmed.
+- Stopping the printer after a cancel: the service notes the cancel; the runner sends the stop command
+  (`control.stop()`). Until then a stop at the panel (`POST /api/printer/stop`) ends a job of the queue as
+  `FAILED` (`print_failed`), not `CANCELLED`.
 
 [scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md

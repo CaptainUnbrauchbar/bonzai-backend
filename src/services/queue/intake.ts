@@ -148,8 +148,9 @@ export async function queueSlicerUpload({
 }: SlicerUploadInput): Promise<{ job: JobRecord; preflight: PreflightResult }> {
   const added = await queueSavedThreeMf({ queue, files, saved, plate, requestId: null });
   const preflight = evaluateJobReleasePreflight(added, snapshot);
-  // `setPreflight` records `passed` or `blocked` while keeping `onHold: true` (machine.ts invariant).
-  const job = queue.setPreflight(added.id, preflight.status);
+  // `setPreflight` records `passed` or `blocked` while keeping `onHold: true` (machine.ts invariant), and the
+  // mapping of this release pre-flight, which the start compares with its own (AP-24).
+  const job = queue.setPreflight(added.id, preflight.status, preflight.print_mapping);
 
   log.info(
     printRequested
