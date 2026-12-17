@@ -1,5 +1,6 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createSimulatedPrinterControl } from '../src/adapters/printer/control-mock.ts';
 import { createPrinterSimulation } from '../src/adapters/printer/simulation.ts';
 import { createApp, type AppDeps } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
@@ -78,6 +79,7 @@ export function testApp(
   printer?: AppDeps['printer'],
   extra: {
     live?: PrinterLive;
+    control?: AppDeps['control'];
     tickets?: AppDeps['tickets'];
     camera?: AppDeps['camera'];
     queue?: QueueService;
@@ -92,12 +94,21 @@ export function testApp(
       return { state, since, type };
     });
   const live = extra.live ?? createPrinterLive({ printer: resolvedPrinter, log });
+  const control =
+    extra.control ??
+    createSimulatedPrinterControl({
+      source: createPrinterSimulation({ now: () => new Date('2026-12-16T12:00:00Z') }),
+      plate: () => queue.plate(),
+      log,
+      now: () => '2026-12-16T12:00:00Z',
+    }).control;
   // Lazy folder creation: tests that never upload create nothing on disk.
   const jobFiles = extra.jobFiles ?? createJobFileStore(join(tmpdir(), 'bonzai-test-unused'));
   return createApp(testConfig(overrides), {
     log,
     printer: resolvedPrinter,
     live,
+    control,
     queue,
     jobFiles,
     tickets: extra.tickets,

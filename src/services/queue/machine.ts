@@ -218,11 +218,16 @@ export function hold(job: QueueJob): Outcome<QueueJob> {
 
 /**
  * Takes the result of a pre-flight check. A job that is blocked goes back on hold, so that the queue passes it
- * over instead of stopping at it; passing never releases a job by itself.
+ * over instead of stopping at it; passing never releases a job by itself. A pass that maps the filaments
+ * differently from before (`mappingChanged`) also goes back on hold: the person released the mapping they saw.
  */
-export function setPreflight(job: QueueJob, preflight: Preflight): Outcome<QueueJob> {
+export function setPreflight(
+  job: QueueJob,
+  preflight: Preflight,
+  { mappingChanged = false }: { mappingChanged?: boolean } = {},
+): Outcome<QueueJob> {
   if (job.status !== 'QUEUED') return refuse('job_not_queued');
-  return ok({ ...job, preflight, onHold: preflight === 'passed' ? job.onHold : true });
+  return ok({ ...job, preflight, onHold: preflight === 'passed' && !mappingChanged ? job.onHold : true });
 }
 
 /** A queued job can be moved in the queue; the others are not in it. */

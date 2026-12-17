@@ -255,6 +255,17 @@ describe('what a person may do with a job', () => {
     expect(setPreflight(released, 'passed')).toMatchObject({ value: { onHold: false } });
   });
 
+  it('puts a released job back on hold when its pre-flight passes with another filament mapping', () => {
+    const released = job({ preflight: 'passed', onHold: false });
+
+    expect(setPreflight(released, 'passed', { mappingChanged: true })).toMatchObject({
+      value: { preflight: 'passed', onHold: true },
+    });
+    expect(setPreflight(released, 'passed', { mappingChanged: false })).toMatchObject({
+      value: { onHold: false },
+    });
+  });
+
   it.each(['blocked', 'pending'] as const)(
     'puts a released job back on hold when its pre-flight turns %s',
     (preflight) => {

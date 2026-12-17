@@ -10,6 +10,7 @@ export const ErrorCodeSchema = z.enum([
   'payload_too_large',
   'upgrade_required',
   'unavailable',
+  'timeout',
   'internal',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;

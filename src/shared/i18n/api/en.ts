@@ -59,6 +59,37 @@ export const en = {
     tooManyEntries: 'This archive contains more entries than allowed.',
     invalidThumbnail: (plate: number) => `The thumbnail for plate ${plate} is not a valid PNG image.`,
   },
+  control: {
+    printerUnreachable: 'The bridge is not connected to the printer.',
+    connectionLost: 'The connection to the printer dropped before the command was confirmed.',
+    printerRefused: 'The printer refused the command.',
+    readOnlyMode: 'Printer control is disabled in replay mode.',
+    printerSilent:
+      'The printer has sent no report for more than 10 seconds. The bridge sends it no commands until it reports again.',
+    printerBusy:
+      'The printer refused the command in its current state, for example during a filament change.',
+    commandInProgress:
+      'Another printer command is still waiting for its confirmation. Try again in a moment.',
+    preflightBlocked: 'The pre-flight check blocks the start right now.',
+    mappingChanged:
+      'The filaments would come from other slots than when the job was released. Check the job and release it again.',
+    filamentChanging: 'A filament change is still running on the printer. Wait until it finishes.',
+    notPrinting: 'There is no active print right now.',
+    alreadyPaused: 'The print is already paused.',
+    notPaused: 'The print is not paused.',
+    nothingToStop: 'There is no active print to stop.',
+    invalidPlate: 'The plate number must be an integer of 1 or higher.',
+    invalidFileName: 'The file name on the USB stick must be a plain name in its root directory.',
+    invalidMd5: 'The plate MD5 must be 32 hexadecimal characters.',
+    invalidTaskId: 'The print task ID must be a number of 1 to 9 digits, not starting with 0.',
+    invalidAmsMapping: 'The AMS mapping must name at least one valid slot.',
+    timeoutStart: 'The printer did not confirm starting the print in time.',
+    timeoutPause: 'The printer did not confirm pausing the print in time.',
+    timeoutResume: 'The printer did not confirm resuming the print in time.',
+    timeoutStop: 'The printer did not confirm stopping the print in time.',
+    timeoutSpeed: 'The printer did not confirm the new speed level in time.',
+    timeoutLight: 'The printer did not confirm switching the chamber light in time.',
+  },
   ftps: {
     invalidRemoteName: 'The remote file name must be a plain name in the root of the USB stick.',
     localFileMissing: 'The local file to upload could not be read.',

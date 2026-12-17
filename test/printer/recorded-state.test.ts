@@ -185,6 +185,18 @@ describe('the state model on the recordings', () => {
     });
   });
 
+  it('tracks chamber_light, speed_level and filament_changing on real recordings', () => {
+    const session = replay('session');
+    const lightStates = new Set(session.map((step) => step.reading.chamber_light));
+    expect(lightStates.has(true)).toBe(true);
+    expect(lightStates.has(false)).toBe(true);
+    expect(session[0]?.reading.speed_level).toBe('standard');
+
+    const change = replay('filament-change');
+    expect(change.some((step) => step.state.status?.filament_changing === true)).toBe(true);
+    expect(change.at(-1)?.state.status?.filament_changing).toBe(false);
+  });
+
   it('decodes the packed temperatures of every report close to the plain fields', () => {
     const heaters = { nozzle: { same: 0, target: 0 }, bed: { same: 0, target: 0 } };
     let reports = 0;

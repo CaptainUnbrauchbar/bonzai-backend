@@ -67,9 +67,15 @@ export type PreflightOptions = {
   phase?: PreflightPhase;
 };
 
+/** What `preflightPrinterFromSnapshot` reads: a snapshot, or a reading with the plate as the queue keeps it. */
+export type PreflightSnapshot = Pick<
+  PrinterSnapshot,
+  'connection' | 'state' | 'usb_stick' | 'firmware' | 'nozzle_diameter' | 'ams' | 'external_spool'
+> & { plate: Pick<PrinterSnapshot['plate'], 'state' | 'type'> };
+
 /** Extracts `PreflightPrinterInfo` from a live `PrinterSnapshot` (with optional fallbacks when reports omit fields). */
 export function preflightPrinterFromSnapshot(
-  snapshot: PrinterSnapshot,
+  snapshot: PreflightSnapshot,
   fallbacks: { printer_model?: string | null; nozzle_diameter?: number | null } = {},
 ): PreflightPrinterInfo {
   const otaProduct = snapshot.firmware.modules?.find((m) => m.name === 'ota')?.product ?? null;

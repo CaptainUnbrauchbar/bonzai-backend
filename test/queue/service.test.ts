@@ -134,6 +134,29 @@ describe('what a person may do', () => {
     expect(queue.setPreflight(job.id, 'blocked')).toMatchObject({ onHold: true, preflight: 'blocked' });
   });
 
+  it('keeps the filament mapping of the release pre-flight, and holds a job whose mapping changed', () => {
+    const slot0 = { use_ams: true, ams_mapping: [0], ams_mapping2: [{ ams_id: 0, slot_id: 0 }] };
+    const slot1 = { use_ams: true, ams_mapping: [1], ams_mapping2: [{ ams_id: 0, slot_id: 1 }] };
+    const job = queue.add(file('a'));
+    expect(job.printMapping).toBeNull();
+
+    queue.setPreflight(job.id, 'passed', slot0);
+    expect(queue.release(job.id)).toMatchObject({ onHold: false, printMapping: slot0 });
+    // The same mapping again: still released.
+    expect(queue.setPreflight(job.id, 'passed', { ...slot0 })).toMatchObject({
+      onHold: false,
+      printMapping: slot0,
+    });
+    // The spool moved: the person released another mapping than this one.
+    expect(queue.setPreflight(job.id, 'passed', slot1)).toMatchObject({
+      onHold: true,
+      preflight: 'passed',
+      printMapping: slot1,
+    });
+    // Released again, the new mapping is the one released.
+    expect(queue.release(job.id)).toMatchObject({ onHold: false, printMapping: slot1 });
+  });
+
   it('answers 404 for a job that does not exist', () => {
     for (const action of [
       () => queue.job(99),
@@ -665,6 +688,18 @@ describe('the database', () => {
       expect.objectContaining({ job: 1, column: 'objects_json' }),
     ]);
     expect(JSON.stringify(warnings)).not.toContain('[{"id":1');
+  });
+
+  it('reads an unreadable stored mapping as none, so a start finds it different', () => {
+    const { log, lines } = capturingLogger();
+    queue = createQueueService({ db, log, now });
+    queue.add(file('a'));
+    db.run('UPDATE jobs SET print_mapping_json = ? WHERE id = 1', '{"use_ams":');
+
+    expect(queue.job(1).printMapping).toBeNull();
+    expect(lines.filter((line) => line.level === 'warn')).toEqual([
+      expect.objectContaining({ job: 1, column: 'print_mapping_json' }),
+    ]);
   });
 });
 

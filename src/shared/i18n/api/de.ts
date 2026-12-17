@@ -63,6 +63,38 @@ export const de = {
     tooManyEntries: 'Dieses Archiv enthält mehr Einträge als erlaubt.',
     invalidThumbnail: (plate: number) => `Das Vorschaubild für Platte ${plate} ist kein gültiges PNG-Bild.`,
   },
+  control: {
+    printerUnreachable: 'Die Bridge hat gerade keine Verbindung zum Drucker.',
+    connectionLost: 'Die Verbindung zum Drucker ist abgebrochen, bevor der Befehl bestätigt wurde.',
+    printerRefused: 'Der Drucker hat den Befehl abgelehnt.',
+    readOnlyMode: 'Im Replay-Modus sind Steuerbefehle an den Drucker deaktiviert.',
+    printerSilent:
+      'Der Drucker hat seit über 10 Sekunden keinen Bericht geschickt. Bis er sich wieder meldet, sendet die Bridge ihm keine Befehle.',
+    printerBusy:
+      'Der Drucker hat den Befehl in seinem jetzigen Zustand abgelehnt, etwa während eines Filamentwechsels.',
+    commandInProgress:
+      'Ein anderer Druckerbefehl wartet noch auf seine Bestätigung. Versuche es gleich noch einmal.',
+    preflightBlocked: 'Die Vorabprüfung verhindert den Start gerade.',
+    mappingChanged:
+      'Die Filamente kämen aus anderen Fächern als bei der Freigabe des Auftrags. Prüfe den Auftrag und gib ihn erneut frei.',
+    filamentChanging: 'Auf dem Drucker läuft noch ein Filamentwechsel. Warte, bis er abgeschlossen ist.',
+    notPrinting: 'Es läuft gerade kein Druck.',
+    alreadyPaused: 'Der Druck ist bereits pausiert.',
+    notPaused: 'Der Druck ist nicht pausiert.',
+    nothingToStop: 'Es gibt keinen aktiven Druck, der abgebrochen werden könnte.',
+    invalidPlate: 'Die Plattennummer muss eine ganze Zahl ab 1 sein.',
+    invalidFileName: 'Der Dateiname auf dem USB-Stick muss ein einfacher Name im Stammverzeichnis sein.',
+    invalidMd5: 'Die MD5-Prüfsumme der Platte muss genau 32 Hex-Zeichen lang sein.',
+    invalidTaskId:
+      'Die Task-ID für den Druck muss eine Zahl mit 1 bis 9 Ziffern sein, die nicht mit 0 beginnt.',
+    invalidAmsMapping: 'Die AMS-Zuordnung muss mindestens ein gültiges Fach enthalten.',
+    timeoutStart: 'Der Drucker hat den Druckstart nicht rechtzeitig bestätigt.',
+    timeoutPause: 'Der Drucker hat das Pausieren nicht rechtzeitig bestätigt.',
+    timeoutResume: 'Der Drucker hat das Fortsetzen nicht rechtzeitig bestätigt.',
+    timeoutStop: 'Der Drucker hat das Abbrechen nicht rechtzeitig bestätigt.',
+    timeoutSpeed: 'Der Drucker hat die neue Geschwindigkeitsstufe nicht rechtzeitig bestätigt.',
+    timeoutLight: 'Der Drucker hat das Umschalten der Kammerbeleuchtung nicht rechtzeitig bestätigt.',
+  },
   ftps: {
     invalidRemoteName:
       'Der Dateiname auf dem Drucker muss ein einfacher Name im Stammverzeichnis des USB-Sticks sein.',

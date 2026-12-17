@@ -7,12 +7,14 @@ export {
   type PreflightInput,
   type PreflightOptions,
   type PreflightPrinterInfo,
+  type PreflightSnapshot,
 } from './check.ts';
 export {
   isFilamentUsed,
   mapFilaments,
   normalizeMaterial,
   rgbKey,
+  samePrintMapping,
   targetKey,
   type FilamentMappingInput,
   type FilamentMappingOutput,

@@ -293,6 +293,11 @@ describe('POST /api/files/local (OrcaSlicer streaming upload)', () => {
     expect(body.effectiveSelect).toBe(false);
     // Pre-flight passed cleanly (matching model, nozzle, plate type and AMS PLA #FFFFFF)...
     expect(body.job.preflight).toBe('passed');
+    // ...and its mapping is kept for the start to compare with (AP-24).
+    expect(queue.job(body.job.id).printMapping).toMatchObject({
+      use_ams: true,
+      ams_mapping: [expect.any(Number)],
+    });
     // ...yet the job MUST stay queued on hold and the plate MUST stay clear!
     expect(body.job.status).toBe('QUEUED');
     expect(body.job.on_hold).toBe(true);

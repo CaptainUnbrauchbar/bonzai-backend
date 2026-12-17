@@ -6,7 +6,7 @@
 import { API_MESSAGES, type ApiMessages, type Msg } from '../shared/i18n/api/index.ts';
 import type { ErrorCode, ErrorResponse } from '../shared/schemas.ts';
 
-export type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 426 | 500 | 503;
+export type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 426 | 500 | 503 | 504;
 
 export type ErrorDetail = { path: string; message: Msg };
 
@@ -40,3 +40,4 @@ export const forbidden = (text: Msg) => new AppError('forbidden', 403, text);
 export const payloadTooLarge = (text: Msg) => new AppError('payload_too_large', 413, text);
 export const upgradeRequired = (text: Msg) => new AppError('upgrade_required', 426, text);
 export const unavailable = (text: Msg) => new AppError('unavailable', 503, text);
+export const gatewayTimeout = (text: Msg) => new AppError('timeout', 504, text);

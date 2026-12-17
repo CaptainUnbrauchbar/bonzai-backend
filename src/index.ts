@@ -14,12 +14,18 @@ import { createShutdown } from './lib/shutdown.ts';
 import { createWebSocketServer } from './lib/websocket.ts';
 import { isoNow } from './lib/time.ts';
 import type { PrinterConnection } from './adapters/printer/connection.ts';
+import { createSimulatedPrinterControl } from './adapters/printer/control-mock.ts';
 import { createMqttPrinterConnection } from './adapters/printer/mqtt.ts';
 import { readRecording, type RecordedMessage } from './adapters/printer/recording.ts';
 import { createPrinterReplay } from './adapters/printer/replay.ts';
 import { createPrinterSimulation } from './adapters/printer/simulation.ts';
 import { createGo2rtcConnector } from './adapters/camera/go2rtc.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
+import {
+  createPrinterControlService,
+  createReadOnlyPrinterControl,
+  type PrinterControlService,
+} from './services/printer/control.ts';
 import { createPrinterLive } from './services/printer/live.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
@@ -106,6 +112,7 @@ function loadRecording(path: string): RecordedMessage[] {
 function openPrinter(): {
   source: PrinterStateSource;
   connection: PrinterConnection | null;
+  control: PrinterControlService;
   watcher: { stop(): void } | null;
 } {
   const startedAt = isoNow();
@@ -114,7 +121,13 @@ function openPrinter(): {
     const onEvent = wirePrinterStoreToQueue(store, queue, { log });
     const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent });
     connection.start();
-    return { source: store, connection, watcher: null };
+    const control = createPrinterControlService({
+      store,
+      transport: connection,
+      plate: () => queue.plate(),
+      log,
+    });
+    return { source: store, connection, control, watcher: null };
   }
   if (config.mockPrinter?.kind === 'replay') {
     const { recording, speed } = config.mockPrinter;
@@ -124,13 +137,23 @@ function openPrinter(): {
     const connection = createPrinterReplay({ messages, speed, onEvent });
     log.info('Replaying a printer recording', { messages: messages.length, speed });
     connection.start();
-    return { source: store, connection, watcher: null };
+    return { source: store, connection, control: createReadOnlyPrinterControl(log), watcher: null };
   }
-  const source = createPrinterSimulation();
-  const watcher = watchSourceForQueue(source, queue);
-  return { source, connection: null, watcher };
+  const simulated = createSimulatedPrinterControl({
+    source: createPrinterSimulation(),
+    plate: () => queue.plate(),
+    log,
+  });
+  // The queue watches the simulation as the control mock changes it, as it would watch the real printer.
+  const watcher = watchSourceForQueue(simulated.source, queue);
+  return { source: simulated.source, connection: null, control: simulated.control, watcher };
 }
-const { source: printerSource, connection: printerConnection, watcher: queueWatcher } = openPrinter();
+const {
+  source: printerSource,
+  connection: printerConnection,
+  control: printerControl,
+  watcher: queueWatcher,
+} = openPrinter();
 const printer = createPrinterService({
   source: printerSource,
   plate: () => {
@@ -145,7 +168,7 @@ const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
   : null;
 const jobFiles = createJobFileStore(config.dataDir);
-const app = createApp(config, { log, printer, live, queue, jobFiles, camera });
+const app = createApp(config, { log, printer, live, queue, jobFiles, control: printerControl, camera });
 
 const websocket = { server: createWebSocketServer() };
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port, websocket }, (info) => {

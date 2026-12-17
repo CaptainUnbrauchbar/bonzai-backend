@@ -8,6 +8,12 @@ export interface PrinterConnection {
   stop(): Promise<void>;
 }
 
+/** Transport for sending one compact JSON command to `device/<serial>/request`. */
+export interface PrinterCommandTransport {
+  /** Publishes one command payload; rejects if the printer is not connected or publishing fails. */
+  publish(payload: Record<string, unknown>): Promise<void>;
+}
+
 /** The timer an adapter waits with; tests replace it to step through the waits. */
 export type Timers = {
   setTimeout: (run: () => void, ms: number) => unknown;

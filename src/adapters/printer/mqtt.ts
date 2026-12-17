@@ -1,7 +1,7 @@
 // The connection to the real printer over MQTT (scope section 4, item 2): MQTTS on port 8883, user `bblp`, the access
-// code as password, the printer's self-signed certificate not verified. Reading only: the adapter subscribes to
-// `device/<serial>/report` and sends nothing but `pushall` (everything, once) and `get_version` (the firmware) after
-// every connect – no command that moves, heats or changes anything.
+// code as password, the printer's self-signed certificate not verified. Subscribes to `device/<serial>/report`,
+// asks for `pushall` and `get_version` after every connect, and publishes commands to `device/<serial>/request`
+// as compact JSON without whitespace when asked through `publish(...)` (AP-24).
 //
 // It knows MQTT, not the meaning of a report: every message and every change of the connection goes as an event to
 // `onEvent`, which feeds the state store (src/services/printer/state.ts).
@@ -25,7 +25,14 @@ import mqtt, { type IClientOptions, type MqttClient } from 'mqtt';
 import type { PrinterConfig } from '../../config.ts';
 import type { Logger } from '../../lib/log.ts';
 import type { PrinterEvent } from '../../services/printer/state.ts';
-import { nodeTimers, type PrinterConnection, type Timers } from './connection.ts';
+import {
+  nodeTimers,
+  type PrinterCommandTransport,
+  type PrinterConnection,
+  type Timers,
+} from './connection.ts';
+
+export type MqttPrinterConnection = PrinterConnection & PrinterCommandTransport;
 
 export const MQTT_PORT = 8883;
 export const RECONNECT_POLICY = { firstMs: 1_000, factor: 2, maxMs: 60_000 } as const;
@@ -76,7 +83,7 @@ export function createMqttPrinterConnection({
   port = MQTT_PORT,
   now = () => new Date(),
   timers = nodeTimers,
-}: MqttPrinterOptions): PrinterConnection {
+}: MqttPrinterOptions): MqttPrinterConnection {
   const clientId = `bonzai_${randomBytes(4).toString('hex')}`;
   const report = reportTopic(printer.serial);
   let client: MqttClient | null = null;
@@ -201,6 +208,22 @@ export function createMqttPrinterConnection({
       current.removeAllListeners();
       current.on('error', () => undefined);
       return new Promise<void>((resolve) => current.end(true, {}, () => resolve()));
+    },
+    publish(payload: Record<string, unknown>) {
+      const current = client;
+      if (stopped || !current || !current.connected) {
+        return Promise.reject(
+          Object.assign(new Error('Printer MQTT client is not connected'), { code: 'NOT_CONNECTED' }),
+        );
+      }
+      // Scope section 4 item 2: commands are sent as JSON without whitespace (stringify emits compact JSON).
+      const body = JSON.stringify(payload);
+      return new Promise<void>((resolve, reject) => {
+        current.publish(requestTopic(printer.serial), body, { qos: 0 }, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
     },
   };
 }
