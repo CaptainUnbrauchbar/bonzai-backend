@@ -44,7 +44,7 @@ when they need it. Read the section of the area you change; keep it current in t
   replaced as a second line of defence. `src/lib/requestLog.ts` writes one line per request.
 - Start and stop: `src/index.ts` builds configuration, logger, database and server, in that order, and
   `createShutdown` (`src/lib/shutdown.ts`) stops them in reverse on SIGINT and SIGTERM, with a time limit. A new
-  long-lived resource (the printer connection, the reader) gets a step there. An uncaught fault is logged and
+  long-lived resource gets a step there (the printer connection has one, after the HTTP server). An uncaught fault is logged and
   ends the process; systemd starts a fresh one.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
   clock or database: the transitions of a job as one table, the rules of the plate, and `decide`, which says
@@ -88,15 +88,23 @@ when they need it. Read the section of the area you change; keep it current in t
   with its own time; it keeps reachable since / unreachable since, the time of the last report, the start of a
   print the bridge saw begin (`null` for one already running at the first report) and the firmware from the answer
   to `get_version`. While the printer is unreachable the last values stay and the state is `unknown`.
-  `createPrinterStateStore` wraps the reducer as a `PrinterStateSource`, fed by an adapter. `src/services/printer/snapshot.ts` puts the snapshot together from a
-  `PrinterStateSource` (`src/services/printer/source.ts`) and the plate of the queue – the plate never comes
-  from the source. Sources: with `MOCK_HARDWARE=true` the **simulation** (`src/adapters/printer/simulation.ts`),
-  a clock-driven made-up printer that walks idle → preparing → printing → paused → finished (every second cycle
-  failed) → unreachable in eight minutes, as a pure function of the time; with real hardware, until the MQTT
-  adapter (1.8) exists, `notConnectedSource`, which reports the printer unreachable since the bridge started. The
-  replay of recordings (1.9) becomes a third source beside the simulation, the snapshot its `source` value
-  `replay`. The source names itself in `source`, so the app can mark a simulation. Changes over a WebSocket follow
-  with 1.10.
+  `createPrinterStateStore` wraps the reducer as a `PrinterStateSource`, fed by an adapter.
+- Printer sources: `src/services/printer/snapshot.ts` puts the snapshot together from a `PrinterStateSource`
+  (`src/services/printer/source.ts`) and the plate of the queue – the plate never comes from the source. The source
+  names itself in `source`, so the app can mark a simulation. With `MOCK_HARDWARE=true` the **simulation**
+  (`src/adapters/printer/simulation.ts`), a clock-driven made-up printer that walks idle → preparing → printing →
+  paused → finished (every second cycle failed) → unreachable in eight minutes, as a pure function of the time.
+  With real hardware the **MQTT adapter** (`src/adapters/printer/mqtt.ts`, step 1.8) feeds the state store:
+  MQTT.js over TLS on port 8883 without certificate check and, with an IP address as `PRINTER_HOST`, without SNI;
+  user `bblp`, the access code as password; it subscribes to `device/<serial>/report` and sends nothing but
+  `pushall` and `get_version` after every connect – reading only. MQTT.js's own reconnect is off: after a lost or
+  failed connection the adapter waits 1 s, 2 s, 4 s … up to 60 s, and starts at 1 s again once a connection brought a
+  report; the MQTT keepalive (30 s) finds a connection that died silently. `connected` (the broker accepted the
+  login) and `disconnected` events give reachable since / unreachable since. It logs connects, losses, the first
+  failure of a row (warn) and a refused login (error, once per row), with the error code only – never the host, the
+  serial number, the access code or an error message, which names the address. Its tests run against an aedes broker
+  behind TLS on 127.0.0.1 (`test/printer/fake-printer.ts`). The replay of recordings (1.9) becomes a third source
+  beside the simulation, the snapshot its `source` value `replay`. Changes over a WebSocket follow with 1.10.
 - One host, one process setup: printer connection, queue, database, API and the local hardware all run on the
   home server.
 - The bridge also serves a small touch-panel page for the display on the server, shown by Chromium in `cage`

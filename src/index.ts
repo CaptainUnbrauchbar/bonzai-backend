@@ -11,9 +11,12 @@ import { openBridgeDatabase } from './db/index.ts';
 import { MigrationError } from './db/migrate.ts';
 import { createLogger, type Logger } from './lib/log.ts';
 import { createShutdown } from './lib/shutdown.ts';
+import { isoNow } from './lib/time.ts';
+import { createMqttPrinterConnection, type PrinterConnection } from './adapters/printer/mqtt.ts';
 import { createPrinterSimulation } from './adapters/printer/simulation.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
-import { notConnectedSource } from './services/printer/source.ts';
+import type { PrinterStateSource } from './services/printer/source.ts';
+import { createPrinterStateStore } from './services/printer/state.ts';
 import { createQueueService } from './services/queue/service.ts';
 import { VERSION } from './version.ts';
 
@@ -78,10 +81,18 @@ const db = openDatabase(config.dataDir, log);
 // Opening the queue is what the rules ask for at a start: the plate is unknown until a person confirms it.
 const queue = createQueueService({ db, log });
 log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
-// The printer state: a simulation with mock hardware; with real hardware no connection yet (the MQTT adapter is
-// step 1.8). The plate always comes from the queue.
+// The printer state: a simulation with mock hardware; with real hardware the MQTT connection feeds the state store
+// (reading only). The plate always comes from the queue.
+function openPrinter(): { source: PrinterStateSource; connection: PrinterConnection | null } {
+  if (!config.printer) return { source: createPrinterSimulation(), connection: null };
+  const store = createPrinterStateStore({ kind: 'printer', startedAt: isoNow() });
+  const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent: store.handle });
+  connection.start();
+  return { source: store, connection };
+}
+const { source: printerSource, connection: printerConnection } = openPrinter();
 const printer = createPrinterService({
-  source: config.mockHardware ? createPrinterSimulation() : notConnectedSource(),
+  source: printerSource,
   plate: () => {
     const { state, since } = queue.plate();
     return { state, since, type: null };
@@ -103,6 +114,7 @@ const shutdown = createShutdown({
   timeoutMs: SHUTDOWN_TIMEOUT_MS,
   steps: [
     { name: 'http server', run: () => closeServer(server) },
+    ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
     { name: 'database', run: () => db.close() },
   ],
 });

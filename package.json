@@ -23,11 +23,14 @@
     "@hono/node-server": "^2.1.11",
     "@hono/zod-openapi": "^1.6.4",
     "hono": "^5.0.2",
+    "mqtt": "^5.18.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "aedes": "^2.1.0",
     "prettier": "^3.10.2",
+    "selfsigned": "^5.5.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
