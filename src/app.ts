@@ -11,6 +11,7 @@ import { originRules } from './lib/origin.ts';
 import { requestLog } from './lib/requestLog.ts';
 import { createTicketStore, type TicketStore } from './lib/tickets.ts';
 import { cameraRoutes } from './routes/camera.ts';
+import { deviceRoutes } from './routes/device.ts';
 import { healthRoutes } from './routes/health.ts';
 import { printerRoutes } from './routes/printer.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
@@ -60,6 +61,8 @@ export function createApp(
   app.route('/', healthRoutes(config));
   app.route('/', printerRoutes({ printer, live, tickets, log }));
   app.route('/', cameraRoutes({ camera, tickets, log }));
+  // The page for OrcaSlicer's Device tab, outside /api and without a token; its requests to /api carry one.
+  app.route('/', deviceRoutes());
 
   app.openAPIRegistry.registerComponent('securitySchemes', SECURITY_SCHEME, {
     type: 'http',

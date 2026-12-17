@@ -1,0 +1,33 @@
+video-rtc.js in this folder is go2rtc's web player, vendored unchanged.
+
+Source:  https://github.com/AlexxIT/go2rtc
+Tag:     v1.10.0 (commit e220416fd477324be6d4e85491b1b2903a8bf4ee), the version the Ansible role go2rtc pins
+Path:    www/video-rtc.js
+SHA-256: 3fc4141c0a1540f02b13c9d3a23619ca3886a6d3f021ac8d7454f118796e88fa
+
+Do not edit it: public/device/device.js wraps it (class BridgeVideo). To update, take the file of the tag the
+go2rtc role pins, unchanged, and update the lines above. Its licence follows.
+
+---
+
+MIT License
+
+Copyright (c) 2022 Alexey Khit
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

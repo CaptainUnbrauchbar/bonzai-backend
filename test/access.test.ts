@@ -369,7 +369,7 @@ describe('the camera, its WebSocket and its ticket', () => {
 });
 
 describe('routes outside the OpenAPI document', () => {
-  it('do not exist, apart from the document itself', async () => {
+  it('do not exist, apart from the document itself and the device page', async () => {
     const app = testApp();
     const documented = new Set((await operations()).map(({ method, path }) => `${method} ${path}`));
 
@@ -378,7 +378,13 @@ describe('routes outside the OpenAPI document', () => {
       .map((route) => `${route.method} ${route.path.replace(/:([^/]+)/g, '{$1}')}`)
       .filter((route) => !documented.has(route));
 
-    expect([...new Set(undocumented)]).toEqual(['GET /api/openapi.json']);
+    // The device page for OrcaSlicer is no API: outside /api, without a token (test/device.test.ts).
+    expect([...new Set(undocumented)].sort()).toEqual([
+      'GET /api/openapi.json',
+      'GET /device',
+      'GET /device/',
+      'GET /device/assets/{name}',
+    ]);
   });
 });
 
