@@ -277,7 +277,7 @@ certificate chain, so it needs the printer's CA file (`--cafile`) – not prepar
 | External spool in reports | `vir_slot` (id `"255"`) | P2S reports carry `vir_slot`, older printers `vt_tray` | Run 2: with the external spool loaded `ams.tray_now` shows `"0"` (lower byte only); `device.extruder.info[0].snow` `65280` (0xFF00) identifies the external spool. `vir_slot` itself was not examined |
 | Slot occupancy in reports | only recorded (step 9) | `tray_exist_bits`, `tray_reading_bits`, `tray_read_done_bits`, `tray_is_bbl_bits`: neither OpenBambuAPI nor bambu-printer-manager says what they mean; "one bit per slot, bit 0 = slot 0" is our reading of one example | Run 2: the four fields are per-slot bit masks (bit 0 = slot 0), as read. **`tray_is_bbl_bits` mirrors `tray_read_done_bits` and is 1 for third-party spools too: it cannot tell a Bambu spool.** A non-zero `tag_uid` (and `tray_uuid`) does. `tray_reading_bits` is non-zero only while a slot is being read |
 | Spool without a Bambu tag in reports | only recorded (step 9) | community captures show `tag_uid` all zeros and `remain: -1` (one report says `0`). No value is known that tells "a tag that is not Bambu's" from "no tag" | Run 1 saw it once: a third-party spool pushed into slot 1 showed `tag_uid` zeros and `remain` -1; `tray_exist_bits` went from `c` to `d`. Confirmed in run 2: after the read the tray shows `tag_uid` all zeros and `remain` -1, also with our NFC tag on the spool; the slot's manual settings are kept |
-| Plate detection | not switched by the scripts; `--bed-type` is passed on | OpenBambuAPI lists `xcam.buildplate_marker_detector` and `xcam_control_set` (from X1 captures). No report field for the plate the printer saw is known, nor the error code of a mismatch | `xcam.buildplate_marker_detector` is `true`; the screen offers a plain on/off checkbox. Run 2: overriding only `bed_type` in `project_file` (`cool_plate`, the file sliced for a textured PEI plate) gave no warning, no pause, no `hms`, `print_error` 0; the printer's own plate detection (`M972 S19 P0`) ran and returned success. The report carries the detected plate in `device.plate` (`cur_id` `"P0101"`, `base` 4, `mat` 1; one plate seen only). The error code of a real mismatch is still unknown |
+| Plate detection | not switched by the scripts; `--bed-type` is passed on | OpenBambuAPI lists `xcam.buildplate_marker_detector` and `xcam_control_set` (from X1 captures). No report field for the plate the printer saw is known, nor the error code of a mismatch | `xcam.buildplate_marker_detector` is `true` (plain on/off checkbox on screen). **Confirmed 2026-12-17/18 (`plate-detection-spike`, 3 original Bambu plates):** the P2S compares the front-left marker against the sliced G-code (not `project_file.bed_type`, explaining run 2's non-conclusive test). `device.plate`: Textured PEI `cur_id: "P0101"` (`base` 4, `mat` 1), Engineering Plate `"P0501"` (`base` 11, `mat` 1), Cool Plate SuperTack `"00000"` (`base` 0, `mat` 0, unread even with sticker); never updates in idle on its own. Mismatch pauses at `stg_cur` 11 with `print_error` `83918929` (`0x05008051`, `hms` empty); unread marker pauses with `83918946` (`0x05008062`, `hms` empty). `resume` re-checks; **`command: "ignore"`** skips the warning and continues; `stop` cancels and dismisses the popup. Full P2S macro (`G28 A`, `G90`, `M83`, `G1 Z50 F1800`, `M400 P400`, `M972 S19 P1 T50000`) works in idle over `gcode_line` (`46 s` from halfway down; `M972` alone works in `2.5 s` only near `Z = 50 mm`) |
 | Temperatures | `nozzle_temper`/`bed_temper`; fallback decodes `device.extruder.info[0].temp` as target<<16 \| current (marked `*`) | decoding inferred from one sample only | Not examined |
 | Partial reports | merged anyway | bambu-mcp saw only full reports (~1/s) on a P2S; scope assumes partial ones | Seen: only full reports, about one per second, in about an hour; partial ones not ruled out, the merge stays |
 | Camera path | `/streaming/live/1` on 322 | BambuLab-P2S-Automation `go2rtc.yaml`; forum | Confirmed: `/streaming/live/1` on 322; the report also names the address itself (`ipcam.rtsp_url`) |
@@ -356,12 +356,20 @@ external slot was left as PETG, because PETG is now loaded there. Its recordings
       `tag_uid` (16 hex), `tray_uuid` (32 hex), `GFG03` and the name filled in; `remain` stays -1 while the AMS
       rotates the spool to estimate the fill level (`state` 27, seen by the owner), 73 after about 34 s, `state` 11
       after about 36 s. Which field tells a Bambu spool: see "Slot occupancy in reports" above
-- [ ] Plate check (step 10, run 2): `xcam.buildplate_marker_detector` `true`; start with `--bed-type cool_plate` for
-      a file sliced for a textured PEI plate: the printer's plate detection ran, answered success and raised no
-      warning, no pause, no `hms`, `print_error` 0 (the print was stopped by hand). Overriding only `bed_type` in
-      `project_file` does not trigger a mismatch. The report carries the detected plate in `device.plate`. Open: a
-      mismatch with a file actually sliced for another plate, to capture the screen text and the `print_error` /
-      `hms` entries
+- [x] Plate check (step 10, run 2 + `plate-detection-spike` on 2026-12-17/18, recording `plate-detect`):
+      `xcam.buildplate_marker_detector` `true`. Run 2's `--bed-type cool_plate` override on a Textured PEI file was
+      inconclusive because the P2S checks against the sliced G-code, not `project_file.bed_type`. Tested 3 original
+      Bambu plates: Textured PEI → `device.plate` `cur_id` `"P0101"` (`base` 4, `mat` 1); Engineering Plate →
+      `"P0501"` (`base` 11, `mat` 1); Cool Plate SuperTack (also with high-contrast sticker) → `"00000"` (`base` 0,
+      `mat` 0). Swapping plates in idle never updates `device.plate` on its own. Real mismatch (Textured PEI file on
+      Engineering Plate) pauses at `stg_cur` 11 with screen `Warning [0500-8051 202917]` and `print_error` /
+      `fail_reason` `83918929` (`0x05008051`), `hms` empty; unread marker (SuperTack) pauses with
+      `Warning [0500-8062 203817]` and `print_error` / `fail_reason` `83918946` (`0x05008062`), `hms` empty.
+      `stop` (hold-to-cancel on the panel) cancels and dismisses the popup; `resume` re-runs detection;
+      `command: "ignore"` skips the warning and continues printing (`RUNNING` within `0.6 s`). The P2S's internal
+      macro (`chamber_light` on, then `G28 A`, `G90`, `M83`, `G1 Z50 F1800`, `M400 P400`, `M972 S19 P1 T50000`)
+      works over MQTT `gcode_line` in idle (`46 s` from halfway down, `"00000"` → `"P0501"`; `M972` alone works in
+      `2.5 s` only when Z is already near 50 mm; lower down the front-left marker is outside the camera FOV)
 - [x] Camera in the browser through go2rtc (WebRTC / MSE), codec shown in go2rtc: `rtsps` on 322
       `/streaming/live/1` through go2rtc 1.10.0 (`rtspx`); H.264 High 4.1, 1080p, about 1.8 Mbit/s, passed
       through; WebRTC and MSE both smooth with minimal delay; CPU load idle / 1 viewer / 2 viewers: about 3 % /
