@@ -23,6 +23,8 @@ export const FTPS_DEFAULT_PORT = 990;
 export const FTPS_DEFAULT_TIMEOUT_MS = 30_000;
 export const BRIDGE_FILE_PREFIX = 'bonzai-';
 export const DEFAULT_STICK_KEEP_FILES = 5;
+/** A reported free space older than this counts as unknown. */
+export const FREE_SPACE_MAX_AGE_MS = 30_000;
 /** Headroom kept free on the FAT32 USB stick in addition to the uploaded file size. */
 export const MIN_FREE_SPACE_MARGIN_BYTES = 16 * 1024 * 1024;
 
@@ -39,6 +41,12 @@ export type StickSpaceInfo = {
   usb_stick: boolean | null;
   /** Free bytes reported via MQTT (`usb_stick_space.free_bytes`), since the firmware does not support `AVBL`. */
   free_bytes: number | null;
+  /**
+   * When the bridge received the report that carried `free_bytes`. The value counts as unknown (no room is made,
+   * the upload is tried and a full stick answers `552`) when this is `null`, older than `FREE_SPACE_MAX_AGE_MS`, or
+   * not after the end of this uploader's last write or deletion.
+   */
+  reported_at: Date | null;
 };
 
 export type UploadProgress = {
@@ -237,6 +245,14 @@ function sumSizes(files: readonly StickFile[]): number {
   return files.reduce((sum, f) => sum + Math.max(0, f.size), 0);
 }
 
+/** `stick.free_bytes` if it is fresh (see `StickSpaceInfo.reported_at`), else `null`. */
+export function freshFreeBytes(stick: StickSpaceInfo, nowMs: number, lastChangeMs: number): number | null {
+  if (stick.free_bytes === null || stick.reported_at === null) return null;
+  const reportedMs = stick.reported_at.getTime();
+  if (!Number.isFinite(reportedMs) || nowMs - reportedMs > FREE_SPACE_MAX_AGE_MS) return null;
+  return reportedMs > lastChangeMs ? stick.free_bytes : null;
+}
+
 /**
  * Bytes an upload must free first: `0` when the free space is unknown or enough. Throws `stickFull` while the
  * printer is busy, since deleting to make room waits until it is idle.
@@ -428,6 +444,15 @@ export function createFtpsUploader({
   }
 
   const serial = createSerialQueue();
+  /** End of the last call that wrote or deleted on the stick: an older free space no longer holds. */
+  let lastChangeMs = Number.NEGATIVE_INFINITY;
+  async function changing<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } finally {
+      lastChangeMs = nowMs();
+    }
+  }
 
   return {
     listRoot: () => serial(() => withClient('list', listWithClient)),
@@ -436,16 +461,18 @@ export function createFtpsUploader({
       const safe = validateRemoteRootName(remoteName);
       if (!isBridgeManagedFile(safe)) throw validationError((m) => m.ftps.notBridgeFile);
       if (safe === printer.activeFile) throw conflict((m) => m.ftps.fileInUse);
-      await serial(() => withClient('remove', (client) => client.remove(safe)));
+      await serial(() => changing(() => withClient('remove', (client) => client.remove(safe))));
     },
 
     cleanupOldFiles: ({ printer, keepFiles, protectedNames }) =>
       serial(() =>
-        withClient('cleanup', (client) =>
-          cleanupWithClient(client, {
-            keepFiles,
-            protectedNames: protectedNamesFor(printer, protectedNames),
-          }),
+        changing(() =>
+          withClient('cleanup', (client) =>
+            cleanupWithClient(client, {
+              keepFiles,
+              protectedNames: protectedNamesFor(printer, protectedNames),
+            }),
+          ),
         ),
       ),
 
@@ -473,7 +500,8 @@ export function createFtpsUploader({
     }
 
     // Free space from the MQTT report (AVBL returns 500 on this firmware); throws before connecting when busy.
-    const needBytes = bytesToFree(stick.free_bytes, localSize + freeSpaceMarginBytes, busy);
+    const freeBytes = freshFreeBytes(stick, nowMs(), lastChangeMs);
+    const needBytes = bytesToFree(freeBytes, localSize + freeSpaceMarginBytes, busy);
     const policy: CleanupPolicy = {
       keepFiles,
       protectedNames: protectedNamesFor(printer, protectedNames, safeName),
@@ -481,74 +509,76 @@ export function createFtpsUploader({
     };
     const startedAt = nowMs();
 
-    return withClient('upload', async (client) => {
-      const cleanedFiles: string[] = [];
+    return changing(() =>
+      withClient('upload', async (client) => {
+        const cleanedFiles: string[] = [];
 
-      if (needBytes > 0) {
-        // Plans first and deletes only when that makes enough room (else `stickFull` with nothing deleted).
-        const toFree = selectFilesToFree(await listWithClient(client), { ...policy, needBytes });
-        cleanedFiles.push(...(await deleteWithClient(client, toFree)).deleted);
-      }
-
-      if (onProgress) {
-        client.trackProgress((info) => {
-          const bytesSent = Math.min(info.bytes, localSize);
-          const percent = Math.min(100, Math.floor((bytesSent / localSize) * 100));
-          onProgress({ bytes_sent: bytesSent, total_bytes: localSize, percent });
-        });
-      }
-
-      try {
-        // Stream straight from disk into the root of the USB stick; never hold the file in memory.
-        await client.uploadFrom(createReadStream(localPath), safeName);
-      } catch (err) {
-        await removePartialUpload(client, safeName);
-        throw err;
-      } finally {
-        if (onProgress) client.trackProgress();
-      }
-
-      // Verify the remote file size matches the local file byte for byte.
-      const remoteSize = await client.size(safeName);
-      if (remoteSize !== localSize) {
-        log.warn('Printer FTPS size verification failed', {
-          remote_name: safeName,
-          local_bytes: localSize,
-          remote_bytes: remoteSize,
-        });
-        try {
-          await client.remove(safeName);
-        } catch {
-          // Best-effort removal of partial/corrupt upload.
+        if (needBytes > 0) {
+          // Plans first and deletes only when that makes enough room (else `stickFull` with nothing deleted).
+          const toFree = selectFilesToFree(await listWithClient(client), { ...policy, needBytes });
+          cleanedFiles.push(...(await deleteWithClient(client, toFree)).deleted);
         }
-        throw unavailable((m) => m.ftps.sizeMismatch);
-      }
 
-      // Best-effort housekeeping: keeps `keepFiles` older bridge files besides the protected ones.
-      try {
-        const post = await cleanupWithClient(client, policy);
-        cleanedFiles.push(...post.deleted);
-      } catch (err) {
-        log.warn('Post-upload stick cleanup failed', {
-          err_code: err instanceof FTPError ? `FTP_${err.code}` : (errorCodeOf(err) ?? 'UNKNOWN'),
+        if (onProgress) {
+          client.trackProgress((info) => {
+            const bytesSent = Math.min(info.bytes, localSize);
+            const percent = Math.min(100, Math.floor((bytesSent / localSize) * 100));
+            onProgress({ bytes_sent: bytesSent, total_bytes: localSize, percent });
+          });
+        }
+
+        try {
+          // Stream straight from disk into the root of the USB stick; never hold the file in memory.
+          await client.uploadFrom(createReadStream(localPath), safeName);
+        } catch (err) {
+          await removePartialUpload(client, safeName);
+          throw err;
+        } finally {
+          if (onProgress) client.trackProgress();
+        }
+
+        // Verify the remote file size matches the local file byte for byte.
+        const remoteSize = await client.size(safeName);
+        if (remoteSize !== localSize) {
+          log.warn('Printer FTPS size verification failed', {
+            remote_name: safeName,
+            local_bytes: localSize,
+            remote_bytes: remoteSize,
+          });
+          try {
+            await client.remove(safeName);
+          } catch {
+            // Best-effort removal of partial/corrupt upload.
+          }
+          throw unavailable((m) => m.ftps.sizeMismatch);
+        }
+
+        // Best-effort housekeeping: keeps `keepFiles` older bridge files besides the protected ones.
+        try {
+          const post = await cleanupWithClient(client, policy);
+          cleanedFiles.push(...post.deleted);
+        } catch (err) {
+          log.warn('Post-upload stick cleanup failed', {
+            err_code: err instanceof FTPError ? `FTP_${err.code}` : (errorCodeOf(err) ?? 'UNKNOWN'),
+          });
+        }
+
+        const durationMs = Math.max(0, nowMs() - startedAt);
+        log.info('Uploaded file to printer USB stick', {
+          remote_name: safeName,
+          bytes: localSize,
+          duration_ms: durationMs,
+          cleaned: cleanedFiles.length,
         });
-      }
 
-      const durationMs = Math.max(0, nowMs() - startedAt);
-      log.info('Uploaded file to printer USB stick', {
-        remote_name: safeName,
-        bytes: localSize,
-        duration_ms: durationMs,
-        cleaned: cleanedFiles.length,
-      });
-
-      return {
-        remote_name: safeName,
-        size_bytes: localSize,
-        verified: true,
-        cleaned_files: cleanedFiles,
-        duration_ms: durationMs,
-      };
-    });
+        return {
+          remote_name: safeName,
+          size_bytes: localSize,
+          verified: true,
+          cleaned_files: cleanedFiles,
+          duration_ms: durationMs,
+        };
+      }),
+    );
   }
 }

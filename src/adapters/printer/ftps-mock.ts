@@ -9,6 +9,7 @@ import {
   MIN_FREE_SPACE_MARGIN_BYTES,
   bytesToFree,
   createSerialQueue,
+  freshFreeBytes,
   isBridgeManagedFile,
   isPrinterBusy,
   protectedNamesFor,
@@ -52,6 +53,14 @@ export function createMockFtpsUploader(options: MockFtpsOptions = {}): PrinterFi
   };
 
   const serial = createSerialQueue();
+  let lastChangeMs = Number.NEGATIVE_INFINITY;
+  const changing = async <T>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } finally {
+      lastChangeMs = now().getTime();
+    }
+  };
 
   const cleanup = (policy: CleanupPolicy) => deleteFiles(selectFilesForCleanup([...files.values()], policy));
 
@@ -73,7 +82,8 @@ export function createMockFtpsUploader(options: MockFtpsOptions = {}): PrinterFi
     if (fault === 'connection_lost') throw unavailable((m) => m.ftps.connectionLost);
     if (fault === 'stick_full') throw unavailable((m) => m.ftps.stickFull);
 
-    const needBytes = bytesToFree(stick.free_bytes, localSize + margin, busy);
+    const freeBytes = freshFreeBytes(stick, now().getTime(), lastChangeMs);
+    const needBytes = bytesToFree(freeBytes, localSize + margin, busy);
     const policy: CleanupPolicy = {
       keepFiles,
       protectedNames: protectedNamesFor(printer, protectedNames, safeName),
@@ -123,14 +133,20 @@ export function createMockFtpsUploader(options: MockFtpsOptions = {}): PrinterFi
       const safe = validateRemoteRootName(remoteName);
       if (!isBridgeManagedFile(safe)) throw validationError((m) => m.ftps.notBridgeFile);
       if (safe === printer.activeFile) throw conflict((m) => m.ftps.fileInUse);
-      await serial(async () => {
-        files.delete(safe);
-      });
+      await serial(() =>
+        changing(async () => {
+          files.delete(safe);
+        }),
+      );
     },
 
     cleanupOldFiles: ({ printer, keepFiles, protectedNames }) =>
-      serial(async () => cleanup({ keepFiles, protectedNames: protectedNamesFor(printer, protectedNames) })),
+      serial(() =>
+        changing(async () =>
+          cleanup({ keepFiles, protectedNames: protectedNamesFor(printer, protectedNames) }),
+        ),
+      ),
 
-    upload: (options) => serial(() => uploadNow(options)),
+    upload: (options) => serial(() => changing(() => uploadNow(options))),
   };
 }

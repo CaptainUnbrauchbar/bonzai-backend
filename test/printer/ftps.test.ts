@@ -5,6 +5,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import {
   bytesToFree,
   createFtpsUploader,
+  FREE_SPACE_MAX_AGE_MS,
+  freshFreeBytes,
   isBridgeManagedFile,
   isPrinterBusy,
   protectedNamesFor,
@@ -25,7 +27,15 @@ import { capturingLogger } from '../helpers.ts';
 import { FTPS_TEST_ACCESS_CODE, startFakeFtpsServer, type FakeFtpsServer } from './fake-ftps.ts';
 
 const IDLE: PrinterActivity = { state: 'idle', activeFile: null };
-const STICK: StickSpaceInfo = { usb_stick: true, free_bytes: null };
+const STICK: StickSpaceInfo = { usb_stick: true, free_bytes: null, reported_at: null };
+
+// The uploaders under test read this clock; every fresh report is a second after the last call.
+let clock = Date.parse('2026-12-17T12:00:00Z');
+const nowMs = () => clock;
+function freshStick(freeBytes: number): StickSpaceInfo {
+  clock += 1000;
+  return { usb_stick: true, free_bytes: freeBytes, reported_at: new Date(clock) };
+}
 
 let workDir: string;
 let sampleFile: string;
@@ -211,6 +221,21 @@ describe('filename and cleanup policy (pure)', () => {
     expect(() => bytesToFree(400, 1000, true)).toThrow(AppError);
   });
 
+  it('uses a reported free space only while fresh: at most 30 s old and after the last change', () => {
+    const now = Date.parse('2026-12-17T12:00:00Z');
+    const at = (ms: number): StickSpaceInfo => ({
+      usb_stick: true,
+      free_bytes: 500,
+      reported_at: new Date(ms),
+    });
+    expect(freshFreeBytes(at(now - FREE_SPACE_MAX_AGE_MS), now, Number.NEGATIVE_INFINITY)).toBe(500);
+    expect(freshFreeBytes(at(now - FREE_SPACE_MAX_AGE_MS - 1), now, Number.NEGATIVE_INFINITY)).toBeNull();
+    expect(freshFreeBytes(at(now - 1000), now, now - 1000)).toBeNull();
+    expect(freshFreeBytes(at(now - 999), now, now - 1000)).toBe(500);
+    expect(freshFreeBytes({ usb_stick: true, free_bytes: 500, reported_at: null }, now, 0)).toBeNull();
+    expect(freshFreeBytes(STICK, now, 0)).toBeNull();
+  });
+
   it('plans the room first and selects nothing when even all candidates would not suffice', () => {
     const stickFiles: StickFile[] = [1, 2].map((id) => ({
       name: `bonzai-${id}-part.gcode.3mf`,
@@ -261,13 +286,14 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       port: server.port,
       log,
       freeSpaceMarginBytes: 1024,
+      nowMs,
     });
 
     const progress: UploadProgress[] = [];
     const result = await uploader.upload({
       localPath: sampleFile,
       remoteName: 'bonzai-4-part.gcode.3mf',
-      stick: { usb_stick: true, free_bytes: 10 * 1024 * 1024 },
+      stick: freshStick(10 * 1024 * 1024),
       printer: IDLE,
       keepFiles: 2,
       onProgress: (p) => progress.push(p),
@@ -308,13 +334,14 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       port: server.port,
       log: silentLogger,
       freeSpaceMarginBytes: 10_000,
+      nowMs,
     });
 
     // Required: 131072 + 10000 = 141072 bytes. Free: 60000 → needs 81072 freed → deletes 2 oldest (100000 freed).
     const ok = await uploader.upload({
       localPath: sampleFile,
       remoteName: 'bonzai-4-tight.gcode.3mf',
-      stick: { usb_stick: true, free_bytes: 60_000 },
+      stick: freshStick(60_000),
       printer: IDLE,
       keepFiles: 5,
     });
@@ -325,7 +352,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       uploader.upload({
         localPath: sampleFile,
         remoteName: 'bonzai-5-too-big.gcode.3mf',
-        stick: { usb_stick: true, free_bytes: 0 },
+        stick: freshStick(0),
         printer: IDLE,
         protectedNames: ['bonzai-4-tight.gcode.3mf'],
       }),
@@ -340,12 +367,52 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     expect(server.commands.some((c) => c.startsWith('DELE bonzai-3'))).toBe(false);
   });
 
+  it('deletes nothing for room on a stale free space: too old or reported before the last upload', async () => {
+    const uploader = createFtpsUploader({
+      printer: { host: '127.0.0.1', accessCode: FTPS_TEST_ACCESS_CODE },
+      port: server.port,
+      log: silentLogger,
+      freeSpaceMarginBytes: 1024,
+      nowMs,
+    });
+    const beforeUpload = freshStick(0);
+    clock += FREE_SPACE_MAX_AGE_MS + 1;
+    const tooOld = await uploader.upload({
+      localPath: sampleFile,
+      remoteName: 'bonzai-4-a.gcode.3mf',
+      stick: beforeUpload,
+      printer: IDLE,
+    });
+    expect(tooOld.cleaned_files).toEqual([]);
+
+    // Reported at the moment the last upload ended, not after it (the clock did not move).
+    const sameTime = { usb_stick: true, free_bytes: 0, reported_at: new Date(clock) };
+    const stale = await uploader.upload({
+      localPath: sampleFile,
+      remoteName: 'bonzai-5-b.gcode.3mf',
+      stick: sameTime,
+      printer: IDLE,
+    });
+    expect(stale.cleaned_files).toEqual([]);
+    expect(server.commands.some((c) => c.startsWith('DELE'))).toBe(false);
+
+    // A fresh report of the same value does make room.
+    const fresh = await uploader.upload({
+      localPath: sampleFile,
+      remoteName: 'bonzai-6-c.gcode.3mf',
+      stick: freshStick(sampleBytes.length + 1024 - 1),
+      printer: IDLE,
+    });
+    expect(fresh.cleaned_files).toEqual(['bonzai-1-old.gcode.3mf']);
+  });
+
   it('protects the file being printed: no deleting for room while busy, never the active file, by job id', async () => {
     const uploader = createFtpsUploader({
       printer: { host: '127.0.0.1', accessCode: FTPS_TEST_ACCESS_CODE },
       port: server.port,
       log: silentLogger,
       freeSpaceMarginBytes: 1024,
+      nowMs,
     });
     for (let id = 4; id <= 10; id++) {
       server.files.set(`bonzai-${id}-part.gcode.3mf`, {
@@ -362,7 +429,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       uploader.upload({
         localPath: sampleFile,
         remoteName: 'bonzai-11-next.gcode.3mf',
-        stick: { usb_stick: true, free_bytes: 1000 },
+        stick: freshStick(1000),
         printer: printing,
       }),
       'unavailable',
@@ -437,6 +504,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       port: server.port,
       log: silentLogger,
       freeSpaceMarginBytes: 1024,
+      nowMs,
     });
 
     const err = await expectAppError(
@@ -462,6 +530,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       port: server.port,
       log,
       freeSpaceMarginBytes: 1024,
+      nowMs,
     });
 
     // No stick from report (does not even open FTPS).
@@ -469,7 +538,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       uploader.upload({
         localPath: sampleFile,
         remoteName: 'bonzai-10-a.gcode.3mf',
-        stick: { usb_stick: false, free_bytes: null },
+        stick: { usb_stick: false, free_bytes: null, reported_at: null },
         printer: IDLE,
       }),
       'unavailable',
@@ -656,6 +725,7 @@ describe('createMockFtpsUploader', () => {
   it('streams local files, reports progress, cleans up old files and injects faults', async () => {
     const mock = createMockFtpsUploader({
       freeSpaceMarginBytes: 1024,
+      now: () => new Date(clock),
       initialFiles: [
         {
           name: 'bonzai-1-old.gcode.3mf',
@@ -676,7 +746,7 @@ describe('createMockFtpsUploader', () => {
     const res = await mock.upload({
       localPath: sampleFile,
       remoteName: 'bonzai-3-new.gcode.3mf',
-      stick: { usb_stick: true, free_bytes: 5 * 1024 * 1024 },
+      stick: freshStick(5 * 1024 * 1024),
       printer: IDLE,
       keepFiles: 1,
       onProgress: (p) => events.push(p),
@@ -706,7 +776,7 @@ describe('createMockFtpsUploader', () => {
       mock.upload({
         localPath: sampleFile,
         remoteName: 'bonzai-4-x.gcode.3mf',
-        stick: { usb_stick: true, free_bytes: 0 },
+        stick: freshStick(0),
         printer: IDLE,
       }),
       'unavailable',
@@ -718,7 +788,7 @@ describe('createMockFtpsUploader', () => {
       mock.upload({
         localPath: sampleFile,
         remoteName: 'bonzai-4-x.gcode.3mf',
-        stick: { usb_stick: true, free_bytes: sampleBytes.length + 1024 - 1 },
+        stick: freshStick(sampleBytes.length + 1024 - 1),
         printer: printing,
       }),
       'unavailable',
