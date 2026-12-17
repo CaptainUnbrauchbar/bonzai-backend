@@ -95,9 +95,53 @@ export const PREFLIGHT_BLOCKER_CODES = [
 ] as const;
 export type PreflightBlockerCode = (typeof PREFLIGHT_BLOCKER_CODES)[number];
 
+/**
+ * What a blocker or warning is about. `job`: whether the job fits this printer at all (model, nozzle, plate type,
+ * filament mapping); it decides the release. `moment`: whether it can start right now (printer ready, plate clear,
+ * USB stick); it only matters at the start.
+ */
+export const PREFLIGHT_SCOPES = ['job', 'moment'] as const;
+export type PreflightScope = (typeof PREFLIGHT_SCOPES)[number];
+
+/** `release` evaluates only the job scope; `start` evaluates everything, right before the start. */
+export const PREFLIGHT_PHASES = ['release', 'start'] as const;
+export type PreflightPhase = (typeof PREFLIGHT_PHASES)[number];
+
+/** The scope of every blocker code: one fixed table, so a code never changes its scope. */
+export const PREFLIGHT_BLOCKER_SCOPES = {
+  printer_unreachable: 'moment',
+  printer_busy: 'moment',
+  printer_state_unknown: 'moment',
+  plate_not_confirmed: 'moment',
+  plate_occupied: 'moment',
+  usb_stick_missing: 'moment',
+  usb_stick_unknown: 'moment',
+  printer_model_unknown_in_file: 'job',
+  printer_model_unknown_on_printer: 'job',
+  printer_model_mismatch: 'job',
+  nozzle_unknown_in_file: 'job',
+  nozzle_unknown_on_printer: 'job',
+  nozzle_mismatch: 'job',
+  bed_plate_type_unset: 'job',
+  file_plate_type_unknown: 'job',
+  plate_type_mismatch: 'job',
+  no_filaments_in_file: 'job',
+  filament_no_matching_material: 'job',
+  filament_ambiguous: 'job',
+  filament_material_mismatch: 'job',
+  filament_target_empty: 'job',
+  external_spool_multi_filament: 'job',
+} as const satisfies Record<PreflightBlockerCode, PreflightScope>;
+
+const PreflightScopeSchema = z.enum(PREFLIGHT_SCOPES).meta({
+  description:
+    '`job`: whether the job fits the printer (decides the release); `moment`: whether it can start right now',
+});
+
 export const PreflightBlockerSchema = z
   .object({
     code: z.enum(PREFLIGHT_BLOCKER_CODES),
+    scope: PreflightScopeSchema,
     expected: z.string().optional(),
     actual: z.string().optional(),
     filament_id: z.number().int().min(1).optional(),
@@ -114,9 +158,17 @@ export const PREFLIGHT_WARNING_CODES = [
 ] as const;
 export type PreflightWarningCode = (typeof PREFLIGHT_WARNING_CODES)[number];
 
+/** The scope of every warning code (see `PREFLIGHT_BLOCKER_SCOPES`). */
+export const PREFLIGHT_WARNING_SCOPES = {
+  color_mismatch: 'job',
+  low_filament: 'job',
+  external_spool_unverified: 'moment',
+} as const satisfies Record<PreflightWarningCode, PreflightScope>;
+
 export const PreflightWarningSchema = z
   .object({
     code: z.enum(PREFLIGHT_WARNING_CODES),
+    scope: PreflightScopeSchema,
     filament_id: z.number().int().min(1).optional(),
     target: FilamentTargetSchema.optional(),
     expected: z.string().optional(),
@@ -130,6 +182,9 @@ export type PreflightWarning = z.infer<typeof PreflightWarningSchema>;
 
 export const PreflightResultSchema = z
   .object({
+    phase: z.enum(PREFLIGHT_PHASES).meta({
+      description: '`release`: only job-scope checks ran; `start`: every check ran',
+    }),
     status: z.enum(['passed', 'blocked']),
     blockers: z.array(PreflightBlockerSchema),
     warnings: z.array(PreflightWarningSchema),

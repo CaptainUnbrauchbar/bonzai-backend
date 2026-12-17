@@ -237,6 +237,13 @@ when they need it. Read the section of the area you change; keep it current in t
   confirmed `clear`, USB stick present (addition 2), printer model match (`N7` ↔ `Bambu Lab P2S` etc.), nozzle
   diameter match, plate type of the file vs. the plate set on the bed (addition 20, B16 – fails while unset), and
   every used filament mapped to a loaded tray or the external spool.
+- **Scope and phase:** every blocker and warning carries a `scope`, fixed per code (`PREFLIGHT_BLOCKER_SCOPES`,
+  `PREFLIGHT_WARNING_SCOPES` in `src/shared/preflight.ts`): `job` – does the job fit the printer (model, nozzle,
+  plate type, filament mapping and its warnings); `moment` – can it start right now (printer reachable and ready,
+  plate `clear`, USB stick, `external_spool_unverified`). `runPreflight(input, { phase })` answers one of two
+  questions and names it in `result.phase`: `release` evaluates the job scope only and is what a job's stored
+  pre-flight (`passed`/`blocked`) holds, so a compatible job can be released while another one prints; `start`
+  (the default) evaluates everything, right before the start.
 - **AMS filament mapping rule (AP-23):**
   1. **Match by material type and colour, never by filament ID (`tray_info_idx` / `filament_id`).** OrcaSlicer
      2.5.4 writes its own minted `OF…` filament IDs into `slice_info.config` while the AMS reports Bambu `GF…`

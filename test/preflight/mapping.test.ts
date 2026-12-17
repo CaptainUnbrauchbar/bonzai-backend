@@ -152,7 +152,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     });
 
     expect(res.blockers).toEqual([
-      { code: 'filament_no_matching_material', filament_id: 1, expected: 'PLA' },
+      { code: 'filament_no_matching_material', scope: 'job', filament_id: 1, expected: 'PLA' },
     ]);
     expect(res.print_mapping).toBeNull();
   });
@@ -167,7 +167,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     });
 
     expect(res.blockers).toEqual([
-      { code: 'filament_no_matching_material', filament_id: 1, expected: 'PLA-CF' },
+      { code: 'filament_no_matching_material', scope: 'job', filament_id: 1, expected: 'PLA-CF' },
     ]);
   });
 
@@ -184,6 +184,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     expect(res.warnings).toEqual([
       {
         code: 'color_mismatch',
+        scope: 'job',
         filament_id: 1,
         target: { kind: 'ams', unit: 0, slot: 2 },
         expected: '#FF0000',
@@ -216,6 +217,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     expect(res.blockers).toEqual([
       {
         code: 'filament_ambiguous',
+        scope: 'job',
         filament_id: 1,
         expected: 'PLA',
         candidates: [
@@ -244,6 +246,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     expect(res.print_mapping).toBeNull();
     expect(res.blockers[0]).toMatchObject({
       code: 'filament_ambiguous',
+      scope: 'job',
       filament_id: 1,
       candidates: [
         { kind: 'ams', unit: 0, slot: 0 },
@@ -369,6 +372,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
       expect(res.blockers).toEqual([
         {
           code: 'filament_ambiguous',
+          scope: 'job',
           filament_id: 2,
           expected: 'PLA',
           candidates: [{ kind: 'ams', unit: 0, slot: 0 }],
@@ -423,6 +427,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     expect(wrongMaterial.blockers).toEqual([
       {
         code: 'filament_material_mismatch',
+        scope: 'job',
         filament_id: 1,
         target: { kind: 'ams', unit: 0, slot: 0 },
         expected: 'PLA',
@@ -438,7 +443,12 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
       overrides: [{ filament_id: 1, target: { kind: 'ams', unit: 0, slot: 1 } }],
     });
     expect(emptySlot.blockers).toEqual([
-      { code: 'filament_target_empty', filament_id: 1, target: { kind: 'ams', unit: 0, slot: 1 } },
+      {
+        code: 'filament_target_empty',
+        scope: 'job',
+        filament_id: 1,
+        target: { kind: 'ams', unit: 0, slot: 1 },
+      },
     ]);
   });
 
@@ -487,7 +497,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     });
     expect(manual.blockers).toEqual([]);
     expect(manual.warnings).toEqual([
-      { code: 'external_spool_unverified', filament_id: 1, target: { kind: 'external' } },
+      { code: 'external_spool_unverified', scope: 'moment', filament_id: 1, target: { kind: 'external' } },
     ]);
     expect(manual.print_mapping).toEqual({
       use_ams: false,
@@ -508,6 +518,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
 
     expect(res.blockers).toContainEqual({
       code: 'external_spool_multi_filament',
+      scope: 'job',
       filament_id: 2,
       target: { kind: 'external' },
     });
@@ -536,6 +547,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
     expect(res.warnings).toEqual([
       {
         code: 'low_filament',
+        scope: 'job',
         target: { kind: 'ams', unit: 0, slot: 0 },
         required_grams: 45,
         remaining_grams: 30,
@@ -543,6 +555,7 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
       },
       {
         code: 'low_filament',
+        scope: 'job',
         target: { kind: 'ams', unit: 0, slot: 1 },
         required_grams: 80,
         remaining_grams: 50,

@@ -5,6 +5,7 @@ export {
   runPreflight,
   type PreflightFileInfo,
   type PreflightInput,
+  type PreflightOptions,
   type PreflightPrinterInfo,
 } from './check.ts';
 export {

@@ -139,7 +139,7 @@ describe('runPreflight', () => {
       printer: okPrinter(),
     });
     expect(mismatch.blockers).toEqual([
-      { code: 'printer_model_mismatch', expected: 'Bambu Lab P1S', actual: 'Bambu Lab P2S' },
+      { code: 'printer_model_mismatch', scope: 'job', expected: 'Bambu Lab P1S', actual: 'Bambu Lab P2S' },
     ]);
 
     // CLI file with empty printer_model_id but valid printer_model name still matches P2S.
@@ -162,7 +162,9 @@ describe('runPreflight', () => {
       file: okFile({ nozzle_diameter: 0.6 }),
       printer: okPrinter({ nozzle_diameter: 0.4 }),
     });
-    expect(mismatch.blockers).toEqual([{ code: 'nozzle_mismatch', expected: '0.6', actual: '0.4' }]);
+    expect(mismatch.blockers).toEqual([
+      { code: 'nozzle_mismatch', scope: 'job', expected: '0.6', actual: '0.4' },
+    ]);
     expect(
       runPreflight({ file: okFile({ nozzle_diameter: null }), printer: okPrinter() }).blockers.map(
         (b) => b.code,
@@ -191,8 +193,71 @@ describe('runPreflight', () => {
       printer: okPrinter({ bed_plate_type: 'textured_plate' }),
     });
     expect(mismatch.blockers).toEqual([
-      { code: 'plate_type_mismatch', expected: 'supertack_plate', actual: 'textured_plate' },
+      { code: 'plate_type_mismatch', scope: 'job', expected: 'supertack_plate', actual: 'textured_plate' },
     ]);
+  });
+
+  describe('phases: release checks the job, start checks the job and the moment', () => {
+    const duringPrint = okPrinter({ state: 'printing', plate_state: 'occupied' });
+
+    it('passes a compatible job in phase release while another one prints, and blocks it in phase start', () => {
+      const release = runPreflight({ file: okFile(), printer: duringPrint }, { phase: 'release' });
+      expect(PreflightResultSchema.parse(release)).toMatchObject({
+        phase: 'release',
+        status: 'passed',
+        blockers: [],
+        print_mapping: { use_ams: true, ams_mapping: [0] },
+      });
+
+      const start = runPreflight({ file: okFile(), printer: duringPrint }, { phase: 'start' });
+      expect(start.phase).toBe('start');
+      expect(start.status).toBe('blocked');
+      expect(start.blockers).toEqual([
+        { code: 'printer_busy', scope: 'moment', actual: 'printing' },
+        { code: 'plate_occupied', scope: 'moment' },
+      ]);
+    });
+
+    it('blocks an incompatible job in phase release on its job-scope blockers only', () => {
+      const res = runPreflight(
+        { file: okFile({ nozzle_diameter: 0.6 }), printer: okPrinter({ ...duringPrint, usb_stick: false }) },
+        { phase: 'release' },
+      );
+      expect(res.status).toBe('blocked');
+      expect(res.blockers).toEqual([
+        { code: 'nozzle_mismatch', scope: 'job', expected: '0.6', actual: '0.4' },
+      ]);
+    });
+
+    it('runs every check when no phase is given', () => {
+      const res = runPreflight({ file: okFile(), printer: duringPrint });
+      expect(res.phase).toBe('start');
+      expect(res.blockers.map((b) => b.code)).toEqual(['printer_busy', 'plate_occupied']);
+    });
+
+    it('leaves moment-scope warnings out of phase release', () => {
+      const input = {
+        file: okFile(),
+        printer: okPrinter({
+          ams: [],
+          external_spool: {
+            present: null,
+            material: 'PETG',
+            name: 'PETG',
+            color_hex: '#FFFFFFFF',
+            remain_percent: null,
+            bambu_spool: false,
+            in_use: false,
+            filament_id: null,
+          },
+        }),
+        overrides: [{ filament_id: 1, target: { kind: 'external' as const } }],
+      };
+      expect(runPreflight(input, { phase: 'release' }).warnings).toEqual([]);
+      expect(runPreflight(input, { phase: 'start' }).warnings).toEqual([
+        { code: 'external_spool_unverified', scope: 'moment', filament_id: 1, target: { kind: 'external' } },
+      ]);
+    });
   });
 
   it('formats every blocker and warning in both English and German', () => {

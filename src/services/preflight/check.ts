@@ -10,6 +10,10 @@
 //   6. Plate type of the file matches the plate set on the bed (addition 20, B16)
 //   7. Every used filament mapped cleanly by material and colour (not filament id) to a loaded AMS tray or the
 //      external spool; anything ambiguous blocks and waits in the queue with a reason.
+//
+// 1-3 are of scope `moment` (can it start right now), 4-7 of scope `job` (does the job fit the printer). The phase
+// `release` evaluates the job scope only, so a compatible job can be released while another one prints; the phase
+// `start` evaluates everything, right before the start.
 
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import { normalizePlateType, type PlateType } from '../../shared/plate.ts';
@@ -17,6 +21,7 @@ import type { AmsUnit, ExternalSpool, PrinterSnapshot, PrinterStateName } from '
 import type {
   ManualFilamentMapping,
   PreflightBlocker,
+  PreflightPhase,
   PreflightResult,
   PreflightWarning,
 } from '../../shared/preflight.ts';
@@ -24,6 +29,7 @@ import type { ParsedFilament } from '../../shared/threemf.ts';
 import type { PlateState } from '../queue/machine.ts';
 import { mapFilaments, type SpoolRemainingInfo } from './mapping.ts';
 import { canonicalPrinterModel } from './models.ts';
+import { countsIn, scopeBlocker, type UnscopedBlocker } from './scope.ts';
 
 const READY_PRINTER_STATES = new Set<PrinterStateName>(['idle', 'finished', 'failed']);
 const NOZZLE_EPSILON = 0.005;
@@ -56,6 +62,11 @@ export type PreflightInput = {
   spools?: readonly SpoolRemainingInfo[];
 };
 
+export type PreflightOptions = {
+  /** `release`: job-scope checks only (may the job be released?); `start` (default): every check. */
+  phase?: PreflightPhase;
+};
+
 /** Extracts `PreflightPrinterInfo` from a live `PrinterSnapshot` (with optional fallbacks when reports omit fields). */
 export function preflightPrinterFromSnapshot(
   snapshot: PrinterSnapshot,
@@ -75,9 +86,15 @@ export function preflightPrinterFromSnapshot(
   };
 }
 
-/** Runs every pre-flight check and produces the proposed (or overridden) AMS / external-spool mapping. */
-export function runPreflight({ file, printer, overrides, spools }: PreflightInput): PreflightResult {
-  const blockers: PreflightBlocker[] = [];
+/**
+ * Runs the pre-flight checks of a phase and produces the proposed (or overridden) AMS / external-spool mapping.
+ * Every blocker and warning carries its scope; phase `release` leaves out those of scope `moment`.
+ */
+export function runPreflight(
+  { file, printer, overrides, spools }: PreflightInput,
+  { phase = 'start' }: PreflightOptions = {},
+): PreflightResult {
+  const blockers: UnscopedBlocker[] = [];
 
   // 1. Printer reachable and idle/ready
   if (!printer.reachable) {
@@ -152,15 +169,16 @@ export function runPreflight({ file, printer, overrides, spools }: PreflightInpu
     overrides,
     spools,
   });
-  blockers.push(...mapping.blockers);
 
+  const scoped = [...blockers.map(scopeBlocker), ...mapping.blockers].filter((b) => countsIn(phase, b));
   return {
-    status: blockers.length === 0 ? 'passed' : 'blocked',
-    blockers,
-    warnings: mapping.warnings,
+    phase,
+    status: scoped.length === 0 ? 'passed' : 'blocked',
+    blockers: scoped,
+    warnings: mapping.warnings.filter((w) => countsIn(phase, w)),
     filaments: mapping.entries,
     // Keep the ready-to-send print_mapping whenever filament mapping succeeded, so the UI can show it even while
-    // e.g. the plate still awaits confirmation.
+    // e.g. the plate still awaits confirmation. Only a `passed` result may be sent to the printer.
     print_mapping: mapping.print_mapping,
   };
 }

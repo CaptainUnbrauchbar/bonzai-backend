@@ -27,6 +27,7 @@ import type {
   PrintAmsMapping,
 } from '../../shared/preflight.ts';
 import type { ParsedFilament } from '../../shared/threemf.ts';
+import { scopeBlocker, scopeWarning, type UnscopedBlocker, type UnscopedWarning } from './scope.ts';
 
 /** Standard Bambu spool capacity used to estimate remaining grams when only `remain_percent` is known. */
 const BAMBU_SPOOL_GRAMS = 1000;
@@ -169,7 +170,7 @@ function checkColorWarning(
   filament: ParsedFilament,
   target: FilamentTarget,
   actualColor: string | null,
-  warnings: PreflightWarning[],
+  warnings: UnscopedWarning[],
 ): void {
   const expectedRgb = rgbKey(filament.color_hex);
   const actualRgb = rgbKey(actualColor);
@@ -188,7 +189,7 @@ function checkRemainingWarnings(
   entries: readonly FilamentMappingEntry[],
   ams: readonly AmsUnit[],
   spools: readonly SpoolRemainingInfo[],
-  warnings: PreflightWarning[],
+  warnings: UnscopedWarning[],
 ): void {
   const requiredByTarget = new Map<string, { target: FilamentTarget; grams: number }>();
   for (const entry of entries) {
@@ -253,13 +254,13 @@ export function mapFilaments({
   overrides = [],
   spools = [],
 }: FilamentMappingInput): FilamentMappingOutput {
-  const blockers: PreflightBlocker[] = [];
-  const warnings: PreflightWarning[] = [];
+  const blockers: UnscopedBlocker[] = [];
+  const warnings: UnscopedWarning[] = [];
 
   const used = filaments.filter(isFilamentUsed).sort((a, b) => a.id - b.id);
   if (used.length === 0) {
     blockers.push({ code: 'no_filaments_in_file' });
-    return { blockers, warnings, entries: [], print_mapping: null };
+    return { blockers: blockers.map(scopeBlocker), warnings: [], entries: [], print_mapping: null };
   }
 
   const overrideMap = new Map<number, FilamentTarget>();
@@ -554,5 +555,10 @@ export function mapFilaments({
   checkRemainingWarnings(entries, ams, spools, warnings);
 
   const printMapping = blockers.length === 0 ? buildPrintMapping(filaments, entries) : null;
-  return { blockers, warnings, entries, print_mapping: printMapping };
+  return {
+    blockers: blockers.map(scopeBlocker),
+    warnings: warnings.map(scopeWarning),
+    entries,
+    print_mapping: printMapping,
+  };
 }
