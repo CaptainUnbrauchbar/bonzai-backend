@@ -1,0 +1,27 @@
+# Managed by Ansible (role kiosk).
+[Unit]
+Description=bonzai kiosk display idle (auto-dim and screen-off with touch wake)
+After={{ kiosk_service }}.service
+Wants={{ kiosk_service }}.service
+
+[Service]
+User={{ kiosk_user }}
+SupplementaryGroups=input {{ kiosk_i2c_group }}
+ExecStart=/usr/bin/node {{ kiosk_install_dir }}/display-idle.mjs
+Environment=KIOSK_IDLE_DIM_SECONDS={{ kiosk_idle_dim_seconds }}
+Environment=KIOSK_IDLE_OFF_SECONDS={{ kiosk_idle_off_seconds }}
+Environment=KIOSK_BRIGHTNESS_ACTIVE={{ kiosk_brightness_active }}
+Environment=KIOSK_BRIGHTNESS_DIM={{ kiosk_brightness_dim }}
+Environment=KIOSK_OFF_MODE={{ kiosk_off_mode }}
+Environment=KIOSK_IDLE_INPUT_MATCH={{ kiosk_idle_input_match }}
+Environment=KIOSK_SCALE={{ kiosk_scale }}
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=graphical.target

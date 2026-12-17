@@ -299,24 +299,32 @@ when they need it. Read the section of the area you change; keep it current in t
 - Touch panel (AP-45, to-do `touch-panel-layout`, B12): `GET /panel` serves the kiosk page for the 8-inch display
   next to the printer (Waveshare 8DP-CAPLCD, landscape `1280 × 800` at `kiosk_scale: 1.5` → `853 × 533` CSS px).
   Same serving model as `/device`: outside `/api` and without a token, static files from `public/panel/` (`index.html`,
-  `panel.js`, pure `logic.js` + `logic.d.ts` tested in `test/panel-logic.test.ts`, `panel.css`) served by
-  `src/routes/panel.ts` from a fixed allowlist (`/panel`, `/panel/`, `/panel/assets/<name>`), reusing the single
-  vendored JetBrains Mono woff2 from `public/device/vendor/` (no font CDN, works offline). Strict CSP without
-  `media-src` (no live camera on the panel by default), no inline scripts or styles (only `--p`, `--c` and `--hold`
-  set through the CSSOM), no `<input>`/`<textarea>`/`<select>` (`cage` has no on-screen keyboard). Always dark in
-  the "Konsole" tokens of `../docs/DESIGN.md`; bilingual English and German (`?lang=de|en`, browser fallback; every
-  API request sends `Accept-Language`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s
-  REST fallback) plus `GET /api/queue` on start, on state/plate/job transitions, after every panel action and every
-  10 s. Primary screen switches between printing/preparing/paused (progress, build plate graphic, temperatures,
-  pause/resume, 1.5 s hold-to-cancel via `POST /api/jobs/{id}/cancel` or `POST /api/printer/stop`), plate clearance
-  gate (when reachable, ready, no active job and plate is `occupied` or `unknown`, with a deliberate two-step
-  confirmation modal warning about warm beds and the next released job that will start immediately, optional print
-  outcome when `last_job_id` is present), idle (plate clear), and offline. Header keeps the build plate type picker
-  always visible (`PUT /api/plate/type`, never confirming the plate clear) beside the chamber light toggle
-  (`POST /api/printer/light`). Right column shows AMS units (with multi-unit switcher and external spool strip) and
-  the next queued job (with pre-flight checks/blockers and `POST /api/jobs/{id}/preflight` re-check), switching in
-  plate-clearance mode to Next job + Last print summary when `last_job_id` is known. NFC spool loading (AP-33) and
-  smart plug power control (AP-44) attach later.
+  `panel.js`, pure `logic.js` + `logic.d.ts` tested in `test/panel-logic.test.ts`, `panel.css`, `icon.svg`) served by
+  `src/routes/panel.ts` from a fixed allowlist (`/panel`, `/panel/`, `/panel/assets/<name>`), reusing both vendored
+  typefaces (`Inter` and `JetBrains Mono`, OFL 1.1) from `public/device/vendor/` (no font CDN, works offline). Strict
+  CSP without `media-src` (no live camera on the panel by default), `img-src 'self'` for job thumbnails
+  (`/api/jobs/{id}/thumbnail`), no inline scripts or styles (only `--p`, `--c` and `--hold` set through the CSSOM),
+  and no `<input>`/`<textarea>`/`<select>` (`cage` has no on-screen keyboard). Styled in the dark OrcaSlicer look of
+  `../docs/DESIGN.md` variant A (matching `printing-queue-app` v1.5+/v1.6: `#242428` / `#2D2D31` greys, `#00675B` /
+  `#4DB6AC` teal accent, `4/6/8/12 px` radii, Inter for UI and JetBrains Mono for figures, codes and `[state]` tags);
+  bilingual English and German (`?lang=de|en`, browser fallback; every API request sends `Accept-Language`).
+  Because the printer's own screen stands right beside the display, the layout focuses on what only the bridge knows:
+  the left column is dedicated to **AMS management** (full-width slot cards with spool rings, preset/material/RFID
+  metadata, remaining fill bars, multi-AMS/AMS-HT tabs, tap-for-details sheet, and external spool); the right column
+  is dedicated to the **print queue and plate clearance** (compact active-print bar with pause/resume and 1.5 s
+  hold-to-cancel when printing, prominent two-step plate clearance gate with warm-bed alert and optional outcome when
+  needed, and the scrollable list of all queued jobs with thumbnails, released/on-hold badges, filament→slot chips,
+  blockers, per-job pre-flight re-check and tap-for-details). The header keeps the build plate type picker always
+  visible (`PUT /api/plate/type`, never confirming the plate clear) beside the chamber light toggle
+  (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
+  fallback) plus `GET /api/queue` on start, on state/plate/job transitions, after every panel action and every 10 s.
+  **Auto-dim and screen-off:** `bonzai-kiosk-idle.service` (`deploy/ansible/roles/kiosk/files/display-idle.mjs`,
+  pure logic tested in `test/kiosk-idle.test.ts`) watches the touchscreen's `/dev/input/event*` devices (matched by
+  name, never `by-id`), dims via `ddcutil` (`i2c` udev rule, unprivileged) to ~30 % (`24` of `80`) after 30 s idle,
+  and turns the screen off after another 60 s (`ddc-dpms` with brightness-0 fallback, or `wlr-randr`); any touch
+  wakes immediately back to active brightness, while `/panel`'s pure-black wake shield (`?dim=30&off=60`) absorbs
+  the first wake tap so nothing clicks underneath. NFC spool loading (AP-33) and smart plug power control (AP-44)
+  attach later.
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,

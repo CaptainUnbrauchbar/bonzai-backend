@@ -1,6 +1,8 @@
 <!doctype html>
-<!-- The touch panel (/panel) for the server's 8-inch display (AP-45, docs/DESIGN.md "Konsole" dark values).
-     Served outside /api without a token; the kiosk loopback proxy adds X-API-Key on /api/* requests. No text input. -->
+<!-- The touch panel (/panel) for the server's 8-inch display (AP-45, docs/DESIGN.md "Konsole" in the OrcaSlicer look,
+     dark mode). Focused on AMS management and the bridge's print queue (the printer's own screen stands right beside
+     it). Served outside /api without a token; the kiosk loopback proxy adds X-API-Key on /api/* requests. No text
+     input. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -16,21 +18,22 @@
       <header class="topbar">
         <div class="brand">
           <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
-            <rect class="logo-bg" width="32" height="32"></rect>
+            <rect class="logo-bg" width="32" height="32" rx="4"></rect>
             <path class="logo-lines" d="M9 21.5h14M9 16.5h14M11.5 11.5h9"></path>
           </svg>
           <span class="printer-name" id="printer-name">bonzai</span>
           <span class="led" id="printer-state"></span>
+          <span class="led" id="printer-alert"></span>
           <span class="led" id="meta-state"></span>
         </div>
 
         <div class="topbar-actions">
-          <button class="btn btn-line plate-btn" id="btn-plate-type" type="button">
+          <button class="btn btn-secondary plate-btn" id="btn-plate-type" type="button">
             <span class="lbl" data-t="plateButtonLabel">Plate</span>
             <span class="plate-btn-val" id="plate-type-value"></span>
           </button>
           <button
-            class="btn btn-line btn-icon"
+            class="btn btn-secondary btn-icon"
             id="btn-light"
             type="button"
             aria-pressed="false"
@@ -45,144 +48,88 @@
 
       <div class="banner" id="banner" role="alert" hidden>
         <span class="banner-text" id="banner-text"></span>
-        <button class="btn btn-line btn-sm" id="btn-banner-dismiss" type="button" data-t="dismiss">
+        <button class="btn btn-secondary btn-sm" id="btn-banner-dismiss" type="button" data-t="dismiss">
           Dismiss
         </button>
       </div>
 
       <main class="workspace">
-        <section class="card primary" id="primary-card" aria-live="polite">
-          <!-- Loading -->
-          <div class="view view-center" id="view-loading">
-            <span class="led s-wait" id="loading-led"></span>
-            <h1 class="h view-title" data-t="loadingTitle">Connecting to bridge</h1>
-            <p class="view-copy muted" data-t="loadingHint">Waiting for printer status.</p>
+        <!-- Left column: AMS management & external spool -->
+        <section class="card ams-panel" id="card-ams" aria-labelledby="h-ams">
+          <div class="card-head">
+            <div class="ams-tabs" id="ams-tabs">
+              <h2 class="h card-title" id="h-ams" data-t="ams">AMS</h2>
+            </div>
+            <span class="mono muted card-env" id="ams-env"></span>
           </div>
 
-          <!-- Offline / unreachable -->
-          <div class="view view-stack" id="view-offline" hidden>
-            <div class="view-hero-simple">
-              <span class="led s-bad" id="offline-led"></span>
-              <h1 class="h view-title" data-t="offlineTitle">Printer unreachable</h1>
-              <p class="view-copy" id="offline-since"></p>
-              <p class="view-copy muted" data-t="offlineHint">
-                Controls and plate clearance stay locked until the printer reports again.
-              </p>
-            </div>
-            <div class="temps" id="offline-temps">
-              <div class="temp-box">
-                <span class="lbl" data-t="nozzle">Nozzle</span>
-                <span class="temp-val" id="off-t-nozzle">–</span>
-              </div>
-              <div class="temp-box">
-                <span class="lbl" data-t="bed">Bed</span>
-                <span class="temp-val" id="off-t-bed">–</span>
-              </div>
-              <div class="temp-box">
-                <span class="lbl" data-t="chamber">Chamber</span>
-                <span class="temp-val" id="off-t-chamber">–</span>
-              </div>
-            </div>
-          </div>
+          <div class="ams-list" id="ams-list"></div>
 
-          <!-- Active print (uploading / starting / preparing / printing / paused) -->
-          <div class="view view-stack" id="view-printing" hidden>
-            <div class="job-head">
-              <div class="job-meta-row">
-                <span class="lbl" id="print-started"></span>
-                <span class="led s-warn" id="print-alert"></span>
-              </div>
-              <h1 class="h job-title" id="print-title"></h1>
-              <p class="job-sub muted" id="print-sub"></p>
+          <button class="ext-row" id="btn-ext-spool" type="button">
+            <span class="spool spool-sm empty" id="ext-spool"></span>
+            <span class="slot-code mono" data-t="externalShort">Ext</span>
+            <span class="ext-name" id="ext-name"></span>
+            <span class="led s-print" id="ext-use" hidden></span>
+          </button>
+        </section>
+
+        <!-- Right column: Plate gate / active print strip + full print queue -->
+        <section class="queue-col" aria-live="polite">
+          <!-- Top strip of queue column: switches by printer & plate state -->
+          <div class="card queue-top" id="queue-top">
+            <!-- Loading -->
+            <div class="top-inline" id="top-loading">
+              <span class="led s-wait" id="loading-led"></span>
+              <span class="top-msg" data-t="loadingTitle">Connecting to bridge</span>
             </div>
 
-            <div class="print-hero">
-              <div class="build-plate" id="print-plate-graphic" aria-hidden="true">
-                <i class="build-layers"></i>
-                <i class="build-head"></i>
+            <!-- Offline -->
+            <div class="top-stack" id="top-offline" hidden>
+              <div class="top-row">
+                <span class="led s-bad" id="offline-led"></span>
+                <strong class="top-heading" data-t="offlineTitle">Printer unreachable</strong>
+                <span class="mono muted top-since" id="offline-since"></span>
               </div>
-              <div class="print-metrics">
-                <div class="pct-row">
-                  <span class="pct-num" id="print-pct">0</span
-                  ><span class="pct-unit" id="print-pct-unit">%</span>
-                </div>
-                <dl class="metric-grid">
-                  <dt class="lbl" data-t="remaining">Left</dt>
-                  <dt class="lbl" data-t="finishAt">Done at</dt>
-                  <dt class="lbl" data-t="layer">Layer</dt>
-                  <dd class="metric-val" id="print-left">–</dd>
-                  <dd class="metric-val" id="print-eta">–</dd>
-                  <dd class="metric-val" id="print-layer">–</dd>
-                </dl>
-              </div>
+              <p class="top-sub muted" data-t="offlineHint">Controls and plate clearance stay locked.</p>
             </div>
 
-            <div class="print-bottom">
-              <div class="temps">
-                <div class="temp-box">
-                  <span class="lbl" data-t="nozzle">Nozzle</span>
-                  <span class="temp-val" id="t-nozzle">–</span>
-                </div>
-                <div class="temp-box">
-                  <span class="lbl" data-t="bed">Bed</span>
-                  <span class="temp-val" id="t-bed">–</span>
-                </div>
-                <div class="temp-box">
-                  <span class="lbl" data-t="chamber">Chamber</span>
-                  <span class="temp-val" id="t-chamber">–</span>
+            <!-- Active print (compact strip — P2S screen stands right next to the display) -->
+            <div class="top-stack" id="top-printing" hidden>
+              <div class="active-head">
+                <img class="job-thumb active-thumb" id="active-thumb" alt="" hidden />
+                <div class="active-info">
+                  <div class="active-meta">
+                    <span class="led" id="active-led"></span>
+                    <span class="mono active-facts" id="active-facts"></span>
+                  </div>
+                  <p class="active-title" id="active-title"></p>
                 </div>
               </div>
-
-              <div class="action-row">
-                <button class="btn btn-line action-btn" id="btn-pause-resume" type="button">Pause</button>
-                <button class="btn btn-bad action-btn hold-btn" id="btn-cancel" type="button">
-                  <span class="hold-label" id="cancel-label">Cancel</span>
-                  <span class="lbl hold-hint" id="cancel-hint">hold</span>
+              <div class="layer-bar" id="active-bar"><i></i></div>
+              <div class="top-actions">
+                <button class="btn btn-secondary top-btn" id="btn-pause-resume" type="button">Pause</button>
+                <button class="btn btn-danger-line top-btn hold-btn" id="btn-cancel" type="button">
+                  <span id="cancel-label">Cancel</span>
+                  <span class="hold-hint" id="cancel-hint">hold</span>
                 </button>
               </div>
             </div>
-          </div>
 
-          <!-- Plate clearance gate -->
-          <div class="view view-stack" id="view-plate" hidden>
-            <div class="plate-hero">
-              <div class="build-plate plate-done" id="plate-gate-graphic" aria-hidden="true">
-                <i class="build-layers"></i>
-                <span class="plate-badge" id="plate-badge">
-                  <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
-                    <path id="plate-badge-path" d="M20 6 9 17l-5-5"></path>
-                  </svg>
-                </span>
-              </div>
-              <div class="plate-copy">
+            <!-- Plate clearance gate -->
+            <div class="top-stack" id="top-plate" hidden>
+              <div class="top-row">
                 <span class="led" id="plate-gate-led"></span>
-                <h1 class="h plate-title" data-t="plateClearTitle">Clear build plate</h1>
-                <p class="view-copy" id="plate-gate-guide"></p>
+                <strong class="top-heading" data-t="plateClearTitle">Clear build plate</strong>
+                <span class="pill-warn mono" id="plate-bed-warm" hidden></span>
               </div>
-            </div>
-
-            <div class="print-bottom">
-              <div class="temps">
-                <div class="temp-box">
-                  <span class="lbl" data-t="nozzle">Nozzle</span>
-                  <span class="temp-val" id="pg-t-nozzle">–</span>
-                </div>
-                <div class="temp-box" id="pg-bed-box">
-                  <span class="lbl" data-t="bed">Bed</span>
-                  <span class="temp-val" id="pg-t-bed">–</span>
-                </div>
-                <div class="temp-box">
-                  <span class="lbl" data-t="chamber">Chamber</span>
-                  <span class="temp-val" id="pg-t-chamber">–</span>
-                </div>
-              </div>
-
-              <div class="action-row">
-                <button class="btn btn-primary action-btn plate-clear-btn" id="btn-plate-clear" type="button">
+              <p class="top-sub" id="plate-gate-guide"></p>
+              <p class="top-next-hint" id="plate-starts-next" hidden></p>
+              <div class="top-actions">
+                <button class="btn btn-primary top-btn plate-clear-btn" id="btn-plate-clear" type="button">
                   Plate is clear
                 </button>
                 <button
-                  class="btn btn-line action-btn plate-fail-btn"
+                  class="btn btn-secondary top-btn plate-fail-btn"
                   id="btn-plate-failed"
                   type="button"
                   hidden
@@ -191,94 +138,35 @@
                 </button>
               </div>
             </div>
-          </div>
 
-          <!-- Idle with confirmed clear plate -->
-          <div class="view view-stack" id="view-idle" hidden>
-            <div class="plate-hero">
-              <div class="build-plate plate-empty" aria-hidden="true"></div>
-              <div class="plate-copy">
-                <div class="job-meta-row">
-                  <span class="led s-ready" id="idle-plate-led"></span>
-                  <span class="led s-warn" id="idle-alert"></span>
-                </div>
-                <h1 class="h plate-title" data-t="idleTitle">Ready</h1>
-                <p class="view-copy" id="idle-status"></p>
-              </div>
-            </div>
-
-            <div class="temps">
-              <div class="temp-box">
-                <span class="lbl" data-t="nozzle">Nozzle</span>
-                <span class="temp-val" id="idle-t-nozzle">–</span>
-              </div>
-              <div class="temp-box">
-                <span class="lbl" data-t="bed">Bed</span>
-                <span class="temp-val" id="idle-t-bed">–</span>
-              </div>
-              <div class="temp-box">
-                <span class="lbl" data-t="chamber">Chamber</span>
-                <span class="temp-val" id="idle-t-chamber">–</span>
-              </div>
+            <!-- Idle & plate clear -->
+            <div class="top-inline" id="top-idle" hidden>
+              <span class="led s-ready" id="idle-plate-led"></span>
+              <span class="top-msg" id="idle-status"></span>
             </div>
           </div>
+
+          <!-- Queued jobs list -->
+          <section class="card queue-card" id="card-queue" aria-labelledby="h-queue">
+            <div class="card-head">
+              <div class="queue-head-left">
+                <h2 class="h card-title" id="h-queue" data-t="queueTitle">Print queue</h2>
+                <span class="count-pill mono" id="queue-count">0</span>
+              </div>
+              <span class="muted queue-head-note" id="queue-head-note"></span>
+            </div>
+
+            <div class="queue-list" id="queue-list"></div>
+
+            <div class="queue-empty" id="queue-empty" hidden>
+              <p class="muted queue-empty-text" data-t="noQueuedJobs">No queued jobs.</p>
+              <div class="last-strip" id="last-strip" hidden>
+                <span class="lbl" data-t="lastPrintTitle">Last print</span>
+                <span class="last-strip-val" id="last-strip-val"></span>
+              </div>
+            </div>
+          </section>
         </section>
-
-        <div class="side" id="side-column">
-          <!-- AMS card -->
-          <section class="card side-card ams-card" id="card-ams" aria-labelledby="h-ams">
-            <div class="card-head">
-              <div class="ams-tabs" id="ams-tabs">
-                <h2 class="h card-title" id="h-ams" data-t="ams">AMS</h2>
-              </div>
-              <span class="lbl" id="ams-env"></span>
-            </div>
-            <div class="ams-grid" id="ams-grid"></div>
-            <div class="ext-bar" id="ext-bar" hidden>
-              <span class="spool spool-sm" id="ext-spool"></span>
-              <span class="lbl" data-t="externalShort">Ext</span>
-              <span class="ext-val" id="ext-val"></span>
-              <span class="led s-print" id="ext-use" hidden></span>
-            </div>
-          </section>
-
-          <!-- Up next card -->
-          <section class="card side-card next-card" id="card-next" aria-labelledby="h-next">
-            <div class="card-head">
-              <h2 class="lbl card-kicker" id="h-next" data-t="upNext">Up next</h2>
-              <span class="lbl" id="next-count"></span>
-            </div>
-            <p class="muted next-empty" id="next-empty" data-t="noNextJob">No queued jobs.</p>
-            <div class="next-body" id="next-body" hidden>
-              <p class="next-title" id="next-title"></p>
-              <p class="next-facts muted" id="next-facts"></p>
-              <ul class="check-list" id="next-checks" hidden></ul>
-              <div class="next-foot">
-                <span class="led" id="next-state"></span>
-                <button class="btn btn-line btn-sm" id="btn-recheck" type="button" hidden data-t="recheck">
-                  Re-check
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <!-- Last print summary (shown in plate clearance mode when last_job_id is known) -->
-          <section class="card side-card last-card" id="card-last" aria-labelledby="h-last" hidden>
-            <div class="card-head">
-              <h2 class="lbl card-kicker" id="h-last" data-t="thisPrint">Last print</h2>
-            </div>
-            <dl class="last-facts">
-              <dt class="muted" data-t="durationLabel">Duration</dt>
-              <dd id="last-duration">–</dd>
-              <dt class="muted" data-t="filamentLabel">Filament</dt>
-              <dd id="last-filament">–</dd>
-              <dt class="muted" data-t="resultLabel">Status</dt>
-              <dd id="last-result">–</dd>
-              <dt class="muted" data-t="plateTypeLabel">Plate</dt>
-              <dd id="last-plate">–</dd>
-            </dl>
-          </section>
-        </div>
       </main>
     </div>
 
@@ -301,14 +189,19 @@
         <div class="plate-picker-grid" id="plate-picker-grid"></div>
         <div class="modal-actions">
           <button
-            class="btn btn-line modal-btn"
+            class="btn btn-secondary modal-btn"
             id="btn-plate-clear-type"
             type="button"
             data-t="platePickerClear"
           >
             Clear selection
           </button>
-          <button class="btn btn-line modal-btn" id="btn-plate-picker-close" type="button" data-t="close">
+          <button
+            class="btn btn-secondary modal-btn"
+            id="btn-plate-picker-close"
+            type="button"
+            data-t="close"
+          >
             Close
           </button>
         </div>
@@ -363,7 +256,12 @@
         </div>
 
         <div class="modal-actions">
-          <button class="btn btn-line modal-btn" id="btn-confirm-cancel" type="button" data-t="cancelAction">
+          <button
+            class="btn btn-secondary modal-btn"
+            id="btn-confirm-cancel"
+            type="button"
+            data-t="cancelAction"
+          >
             Cancel
           </button>
           <button class="btn btn-primary modal-btn modal-btn-primary" id="btn-confirm-submit" type="button">
@@ -372,5 +270,86 @@
         </div>
       </div>
     </div>
+
+    <!-- Modal: AMS / external spool slot details -->
+    <div
+      class="modal-backdrop"
+      id="modal-slot"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ms-title"
+      hidden
+    >
+      <div class="card modal-box">
+        <div class="slot-detail-head">
+          <span class="spool spool-lg" id="ms-spool"></span>
+          <div class="slot-detail-titles">
+            <span class="mono muted" id="ms-slot-code"></span>
+            <h2 class="h modal-title" id="ms-title"></h2>
+          </div>
+        </div>
+        <dl class="detail-grid" id="ms-facts"></dl>
+        <div class="modal-actions">
+          <button class="btn btn-secondary modal-btn" id="btn-slot-close" type="button" data-t="close">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Queued job details & pre-flight checklist -->
+    <div
+      class="modal-backdrop"
+      id="modal-job"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mj-title"
+      hidden
+    >
+      <div class="card modal-box modal-wide">
+        <div class="job-modal-head">
+          <img class="job-thumb job-modal-thumb" id="mj-thumb" alt="" hidden />
+          <div class="job-modal-titles">
+            <div class="job-badges" id="mj-badges"></div>
+            <h2 class="h modal-title" id="mj-title"></h2>
+            <p class="mono muted job-modal-facts" id="mj-facts"></p>
+          </div>
+        </div>
+
+        <div class="job-modal-section" id="mj-filaments-wrap" hidden>
+          <span class="lbl" data-t="jobDetailFilaments">Filaments</span>
+          <ul class="chip-list" id="mj-filaments"></ul>
+        </div>
+
+        <div class="job-modal-section">
+          <span class="lbl" data-t="jobDetailChecks">Pre-flight check</span>
+          <ul class="check-list" id="mj-checks"></ul>
+          <p class="muted modal-hint" id="mj-pending" hidden data-t="jobDetailPending">
+            Pre-flight has not run yet.
+          </p>
+        </div>
+
+        <p class="muted modal-hint" data-t="jobDetailReleaseHint">Release or reorder jobs in the app.</p>
+
+        <div class="modal-actions">
+          <button class="btn btn-tonal modal-btn" id="btn-job-recheck" type="button" data-t="recheckLong">
+            Run pre-flight again
+          </button>
+          <button class="btn btn-secondary modal-btn" id="btn-job-close" type="button" data-t="close">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pure-black wake shield shown after idle off-timeout; absorbs the wake tap so nothing clicks underneath -->
+    <div
+      class="wake-shield"
+      id="wake-shield"
+      role="button"
+      tabindex="-1"
+      aria-label="Screen off. Tap to wake."
+      hidden
+    ></div>
   </body>
 </html>

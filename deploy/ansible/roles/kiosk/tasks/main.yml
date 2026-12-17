@@ -9,6 +9,11 @@
     update_cache: true
     cache_valid_time: '{{ kiosk_apt_cache_valid_time }}'
 
+- name: Ensure the i2c system group exists for DDC/CI access
+  ansible.builtin.group:
+    name: '{{ kiosk_i2c_group }}'
+    system: true
+
 - name: Create the kiosk account
   ansible.builtin.user:
     name: '{{ kiosk_user }}'
@@ -39,6 +44,27 @@
   ansible.builtin.command:
     argv: [modprobe, '{{ kiosk_i2c_module }}']
   when: not kiosk_i2c_stat.stat.exists
+  changed_when: true
+
+- name: Allow the i2c group to access /dev/i2c-* for DDC/CI brightness control
+  ansible.builtin.template:
+    src: udev-i2c.rules.j2
+    dest: /etc/udev/rules.d/60-bonzai-kiosk-i2c.rules
+    owner: root
+    group: root
+    mode: '0644'
+  register: kiosk_udev_i2c
+
+- name: Reload udev rules for i2c devices
+  ansible.builtin.command:
+    argv: [udevadm, control, --reload-rules]
+  when: kiosk_udev_i2c.changed and not ansible_check_mode
+  changed_when: true
+
+- name: Apply udev permissions to existing i2c devices
+  ansible.builtin.command:
+    argv: [udevadm, trigger, --subsystem-match=i2c-dev]
+  when: kiosk_udev_i2c.changed and not ansible_check_mode
   changed_when: true
 
 # The panel token ------------------------------------------------------------------------------------------------
@@ -168,6 +194,35 @@
     mode: '0644'
   notify: Restart the kiosk
 
+# Display idle (auto-dim & screen-off with touch wake) -----------------------------------------------------------
+
+- name: Install the display idle logic library
+  ansible.builtin.copy:
+    src: display-idle-lib.mjs
+    dest: '{{ kiosk_install_dir }}/display-idle-lib.mjs'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the kiosk display idle service
+
+- name: Install the display idle daemon
+  ansible.builtin.copy:
+    src: display-idle.mjs
+    dest: '{{ kiosk_install_dir }}/display-idle.mjs'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the kiosk display idle service
+
+- name: Install the display idle systemd unit
+  ansible.builtin.template:
+    src: bonzai-kiosk-idle.service.j2
+    dest: '/etc/systemd/system/{{ kiosk_idle_service }}.service'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the kiosk display idle service
+
 # Boot into the kiosk --------------------------------------------------------------------------------------------
 
 - name: Disable the console login on tty1
@@ -200,6 +255,14 @@
 - name: Enable and start the kiosk
   ansible.builtin.systemd_service:
     name: '{{ kiosk_service }}'
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Enable and start the kiosk display idle service
+  ansible.builtin.systemd_service:
+    name: '{{ kiosk_idle_service }}'
     enabled: true
     state: started
     daemon_reload: true

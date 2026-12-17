@@ -249,10 +249,11 @@ token. Set up by hand on 2026-12-17, then turned into this role; findings about 
 the main repository.
 
 - Packages, without recommendations: `cage`, `chromium`, `ddcutil`, `evtest`, `wlr-randr`, `fonts-dejavu-core`.
-- Account `kiosk` (system, no login, home `/var/lib/kiosk` with Chromium's profile), in the groups `video`, `render`
-  and `input`.
-- `/etc/modules-load.d/i2c-dev.conf`: loads `i2c-dev` at boot (and now), so that `ddcutil` can set the display's
-  brightness over DDC/CI.
+- Account `kiosk` (system, no login, home `/var/lib/kiosk` with Chromium's profile), in the groups `video`, `render`,
+  `input` and `i2c` (created as a system group by this role).
+- `/etc/modules-load.d/i2c-dev.conf` and `/etc/udev/rules.d/60-bonzai-kiosk-i2c.rules`: loads `i2c-dev` at boot and
+  grants the `i2c` group `0660` access to `/dev/i2c-*`, so the unprivileged display-idle daemon can set display
+  brightness over DDC/CI without root.
 - `/etc/bonzai-kiosk/panel-token` (root, 0600): `PANEL_TOKEN` copied from the bridge's env file at every run, so the
   role needs the `bridge` role first and a new token in the env file reaches the proxy with the next run of
   `--tags kiosk`. Nothing but the proxy ever gets it.
@@ -262,7 +263,14 @@ the main repository.
   forwards WebSocket upgrades without a key (the page uses tickets), and rewrites `Origin` and `Host` to the
   bridge's own loopback address, which the bridge's origin guard accepts. The page never holds the token.
 - `/opt/bonzai-kiosk/session.sh`: runs in cage, scales the first output (`wlr-randr --scale`), then starts Chromium
-  with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/panel?lang=de`).
+  with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/panel?lang=de&dim=30&off=60`).
+- `/opt/bonzai-kiosk/display-idle.mjs`, `display-idle-lib.mjs` and `bonzai-kiosk-idle.service` (as `kiosk`, groups
+  `input` and `i2c`, hardened): watches the Waveshare touchscreen (`/dev/input/event*`, matched by name in
+  `/proc/bus/input/devices`), dims the display via `ddcutil` to `kiosk_brightness_dim` (`24`, ~30 % of
+  `kiosk_brightness_active` `80`) after `kiosk_idle_dim_seconds` (`30` s) without touch, and turns the screen off
+  after another `kiosk_idle_off_seconds` (`60` s, 90 s total; `kiosk_off_mode: ddc-dpms` sets brightness 0 and tries
+  VCP `0xD6` standby; alternatives `ddc-zero` and `wlr-randr`). Any touch wakes back to active brightness; the
+  panel's pure-black wake shield absorbs the first wake tap when off so no button triggers accidentally.
 - `/etc/chromium/policies/managed/bonzai-kiosk.json`: no translation offer (Chromium offered to translate the
   German page), no password manager, no address autofill.
 - `/etc/pam.d/bonzai-kiosk` and `bonzai-kiosk.service`, enabled and started: a login session of `kiosk` on tty1
@@ -270,7 +278,9 @@ the main repository.
   conflicts with `getty@tty1`, which the role disables; the default boot target is `graphical.target`.
 
 Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_url`, `kiosk_proxy_port` (8788),
-`kiosk_user`, `kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives
+`kiosk_idle_dim_seconds` (30), `kiosk_idle_off_seconds` (60), `kiosk_brightness_active` (80),
+`kiosk_brightness_dim` (24), `kiosk_off_mode` (`ddc-dpms`), `kiosk_idle_input_match` (`Waveshare`), `kiosk_user`,
+`kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives
 about 853x533 CSS pixels ("like a tablet"). Change it with `ansible-playbook site.yml --tags kiosk -e kiosk_scale=1.25`
 (or in the defaults), which restarts Chromium. The output scale of cage is the right way; Chromium's
 `--force-device-scale-factor` is wrong under cage (the page fills a quarter of the screen). The language is set in
@@ -284,13 +294,11 @@ sudo systemctl enable --now getty@tty1
 ```
 
 Run `ansible-playbook site.yml --tags kiosk` later to put the kiosk back. `journalctl -u bonzai-kiosk` (cage and
-Chromium) and `journalctl -u bonzai-kiosk-proxy` tell what went wrong; the proxy logs error codes only. To look at
-the touch input: `sudo evtest`; the brightness: `sudo ddcutil getvcp 10` (VCP 0x10, 0 to 100).
+Chromium), `journalctl -u bonzai-kiosk-proxy` and `journalctl -u bonzai-kiosk-idle` tell what went wrong; the proxy
+logs error codes only. To look at the touch input: `sudo evtest`; the brightness: `sudo ddcutil getvcp 10` (VCP 0x10,
+0 to 100). If the display firmware leaves a glow in `ddc-dpms` mode, try `-e kiosk_off_mode=wlr-randr`.
 
-Not done yet: blanking or dimming the display at night; letting a service account set the brightness (the device
-nodes `/dev/i2c-*` are root only).
-
-To undo: disable and stop the two units, remove the files above, `userdel kiosk`, `systemctl enable getty@tty1`.
+To undo: disable and stop the three units, remove the files above (including `/etc/udev/rules.d/60-bonzai-kiosk-i2c.rules`), `userdel kiosk`, `systemctl enable getty@tty1`.
 
 ## If the reader is not detected
 

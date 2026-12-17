@@ -1,5 +1,5 @@
-// The touch-panel page for the server's 8-inch display (AP-45, to-do touch-panel-layout): status, progress, AMS,
-// next job, build plate type, deliberate plate clearance, pause/resume/cancel and chamber light.
+// The touch-panel page for the server's 8-inch display (AP-45, to-do touch-panel-layout): AMS management, machine
+// queue, build plate type, deliberate plate clearance, compact active-print controls and chamber light.
 //
 // Served outside /api and without a token: Chromium runs inside `cage` on the server and loads this page through the
 // kiosk loopback proxy (deploy/ansible/roles/kiosk/files/proxy.mjs), which attaches the panel token (`X-API-Key`) to
@@ -16,7 +16,7 @@ export const PANEL_PATH = '/panel';
 
 // `src/routes/` and `dist/routes/` are both two levels below the repository, whose files a release has.
 const ROOT = new URL('../../public/panel/', import.meta.url);
-// JetBrains Mono (OFL 1.1) is already vendored once under public/device/vendor/ (see its NOTICE).
+// Inter and JetBrains Mono (OFL 1.1) are vendored once under public/device/vendor/ (see its NOTICE).
 const FONT_ROOT = new URL('../../public/device/vendor/', import.meta.url);
 
 const ASSETS = new Map<string, { root: URL; file: string; type: string }>([
@@ -25,6 +25,10 @@ const ASSETS = new Map<string, { root: URL; file: string; type: string }>([
   ['panel.css', { root: ROOT, file: 'panel.css', type: 'text/css; charset=utf-8' }],
   ['icon.svg', { root: ROOT, file: 'icon.svg', type: 'image/svg+xml' }],
   [
+    'inter-latin-wght-normal.woff2',
+    { root: FONT_ROOT, file: 'inter-latin-wght-normal.woff2', type: 'font/woff2' },
+  ],
+  [
     'jetbrains-mono-latin-wght-normal.woff2',
     { root: FONT_ROOT, file: 'jetbrains-mono-latin-wght-normal.woff2', type: 'font/woff2' },
   ],
@@ -32,8 +36,9 @@ const ASSETS = new Map<string, { root: URL; file: string; type: string }>([
 
 /**
  * Only the page's own files; no inline script or style. `connect-src 'self'` covers the same origin's `ws:` / `wss:`
- * in CSP 3 (Chromium). `font-src 'self'` serves the bundled JetBrains Mono offline (no font CDN). No live camera on
- * the panel by default, so no `media-src`. No forms, no frames.
+ * in CSP 3 (Chromium). `font-src 'self'` serves bundled Inter and JetBrains Mono offline (no font CDN). `img-src
+ * 'self'` covers the icon and job thumbnails (`/api/jobs/{id}/thumbnail`). No live camera on the panel by default,
+ * so no `media-src`. No forms, no frames.
  */
 export const PANEL_CSP = [
   "default-src 'none'",
