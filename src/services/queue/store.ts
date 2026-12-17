@@ -9,7 +9,7 @@ import {
   type StoredPreflightResult,
 } from '../../shared/preflight.ts';
 import type { ParsedFilament, ParsedObject } from '../../shared/threemf.ts';
-import type { FailureReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
+import type { FailureReason, HoldReason, JobStatus, PlateState, Preflight, QueueJob } from './machine.ts';
 
 export const PRINT_OUTCOMES = ['good', 'bad'] as const;
 /** What a person said about a print when confirming the plate. */
@@ -65,6 +65,8 @@ export type JobRecord = QueueJob &
      * `null` until one ran (or for a job stored before it was kept).
      */
     preflightResult: StoredPreflightResult | null;
+    /** The job's file name on the printer's USB stick, once the file is there; `null` before. Never leaves the bridge. */
+    remoteName: string | null;
     createdAt: string;
     updatedAt: string;
     startedAt: string | null;
@@ -93,6 +95,8 @@ type JobRow = {
   print_ref: string | null;
   cancel_requested: number;
   failure_reason: FailureReason | null;
+  hold_reason: HoldReason | null;
+  remote_name: string | null;
   outcome: PrintOutcome | null;
   requeued_from: number | null;
   thumbnail_path: string | null;
@@ -179,6 +183,8 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     printRef: row.print_ref,
     cancelRequested: row.cancel_requested === 1,
     failureReason: row.failure_reason,
+    holdReason: row.hold_reason,
+    remoteName: row.remote_name,
     outcome: row.outcome,
     requeuedFrom: row.requeued_from,
     thumbnailPath: row.thumbnail_path,
@@ -253,6 +259,11 @@ export function findActiveJob(db: Database, corrupt?: CorruptColumn): JobRecord 
   return row && toRecord(row, corrupt);
 }
 
+/** The place after the last one in the queue. */
+export function nextQueuePosition(db: Database): number {
+  return db.get<{ next: number }>('SELECT COALESCE(MAX(queue_position), 0) + 1 AS next FROM jobs')?.next ?? 1;
+}
+
 /** The waiting jobs in the order of the queue. */
 export function listQueuedJobs(db: Database, corrupt?: CorruptColumn): JobRecord[] {
   return db
@@ -277,7 +288,7 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     `UPDATE jobs
      SET status = ?, queue_position = ?, on_hold = ?, preflight = ?, print_ref = ?, cancel_requested = ?,
          failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?, print_mapping_json = ?,
-         preflight_result_json = ?
+         preflight_result_json = ?, hold_reason = ?, remote_name = ?
      WHERE id = ?`,
     job.status,
     job.queuePosition,
@@ -292,6 +303,8 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     now,
     job.printMapping === null ? null : JSON.stringify(job.printMapping),
     job.preflightResult === null ? null : JSON.stringify(job.preflightResult),
+    job.holdReason,
+    job.remoteName,
     job.id,
   );
   return findJob(db, job.id) as JobRecord;

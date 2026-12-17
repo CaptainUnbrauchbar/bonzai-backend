@@ -37,7 +37,9 @@ function job(overrides: Partial<QueueJob> = {}): QueueJob {
 }
 
 function event(type: JobEventType): JobEvent {
-  return type === 'start_sent' ? { type, printRef: 'ref-1' } : { type };
+  if (type === 'start_sent') return { type, printRef: 'ref-1' };
+  if (type === 'start_aborted') return { type, reason: 'upload_failed' };
+  return { type } as JobEvent;
 }
 
 function view(overrides: Partial<PrinterView> = {}): PrinterView {
@@ -68,6 +70,7 @@ describe('a new job', () => {
       printRef: null,
       cancelRequested: false,
       failureReason: null,
+      holdReason: null,
     });
   });
 });
@@ -78,7 +81,7 @@ describe('job transitions', () => {
   const EXPECTED: Record<JobStatus, Partial<Record<JobEventType, JobStatus>>> = {
     QUEUED: { begin_start: 'UPLOADING' },
     UPLOADING: {
-      upload_failed: 'FAILED',
+      start_aborted: 'QUEUED',
       start_sent: 'STARTING',
       cancel: 'CANCELLED',
       bridge_restarted: 'FAILED',
@@ -147,7 +150,6 @@ describe('job transitions', () => {
   });
 
   it.each([
-    ['UPLOADING', 'upload_failed', 'upload_failed'],
     ['UPLOADING', 'bridge_restarted', 'bridge_restarted'],
     ['STARTING', 'start_timed_out', 'start_timeout'],
     ['STARTING', 'printer_failed', 'print_failed'],
@@ -159,6 +161,40 @@ describe('job transitions', () => {
     expect(transition(job({ status }), event(type))).toMatchObject({
       status: 'FAILED',
       failureReason: reason,
+    });
+  });
+
+  it.each(['upload_failed', 'preflight_blocked', 'mapping_changed', 'start_refused'] as const)(
+    'puts a job whose start failed before the send (%s) back on hold with the reason',
+    (reason) => {
+      const after = transition(job({ status: 'UPLOADING', onHold: false, preflight: 'passed' }), {
+        type: 'start_aborted',
+        reason,
+      });
+
+      expect(after).toEqual({ ...job({ preflight: 'passed' }), holdReason: reason });
+    },
+  );
+
+  it('clears the reason of a hold when a person releases the job, and when it starts', () => {
+    const held = job({ preflight: 'passed', holdReason: 'upload_failed' });
+
+    expect(release(held)).toMatchObject({ ok: true, value: { onHold: false, holdReason: null } });
+    expect(transition({ ...held, onHold: false }, { type: 'begin_start' })).toMatchObject({
+      status: 'UPLOADING',
+      holdReason: null,
+    });
+    // Putting it on hold or a new pre-flight keeps the reason: nobody has released it yet.
+    expect(hold(held)).toMatchObject({ ok: true, value: { holdReason: 'upload_failed' } });
+    expect(setPreflight(held, 'passed')).toMatchObject({ ok: true, value: { holdReason: 'upload_failed' } });
+  });
+
+  it('ends a start that no report showed after a cancel as cancelled', () => {
+    const noted = job({ status: 'STARTING', cancelRequested: true });
+
+    expect(transition(noted, { type: 'start_timed_out' })).toMatchObject({
+      status: 'CANCELLED',
+      failureReason: null,
     });
   });
 
