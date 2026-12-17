@@ -224,6 +224,34 @@ function wiredPrinter(q: QueueService = queue) {
 describe('the plate after an outage', () => {
   const LONG = MAX_UNSEEN_MS + 60_000;
 
+  it('keeps the plate clear after a long gap when the printer names the same print (same task_id)', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('FINISH', '4242'));
+    queue.confirmPlate();
+
+    printer.outage(LONG);
+    printer.report(fullReport('FINISH', '4242'));
+
+    expect(queue.plate().state).toBe('clear');
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 1 });
+  });
+
+  it('drops a clear plate to unknown after a long gap when the printer names another print', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('FINISH', '4242'));
+    queue.confirmPlate();
+
+    printer.outage(LONG);
+    printer.report(fullReport('FINISH', '4243'));
+
+    expect(queue.plate().state).toBe('unknown');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_unknown' });
+  });
+
   it('takes no proof from a screen print (task_id "0"): the same file printed again during a long gap', () => {
     const printer = wiredPrinter();
     readyJob('next');
@@ -287,6 +315,51 @@ describe('the plate after an outage', () => {
     // Later partial reports of the same connection count again.
     printer.report({ print: { command: 'push_status', bed_temper: 31 } });
     expect(queue.decision()).toEqual({ action: 'wait', reason: 'queue_empty' });
+  });
+});
+
+describe('the active job across outages and restarts', () => {
+  function printingJob(printer: ReturnType<typeof wiredPrinter>, taskId: string) {
+    const job = readyJob('part');
+    printer.connect();
+    printer.report(fullReport('IDLE'));
+    queue.confirmPlate();
+    queue.beginStart();
+    queue.startSent(job.id, taskId);
+    printer.report(fullReport('RUNNING', taskId));
+    expect(queue.job(job.id).status).toBe('PRINTING');
+    return job;
+  }
+
+  it('fails a printing job (printer_lost_print) when the printer is idle after a reconnect', () => {
+    const printer = wiredPrinter();
+    const job = printingJob(printer, '777');
+
+    printer.outage(MAX_UNSEEN_MS + 1_000);
+    printer.report(fullReport('IDLE'));
+
+    expect(queue.job(job.id)).toMatchObject({ status: 'FAILED', failureReason: 'printer_lost_print' });
+    expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: job.id });
+  });
+
+  it('follows a printing job through a restart of the bridge to COMPLETED', () => {
+    const job = printingJob(wiredPrinter(), '777');
+
+    // The bridge restarts: a new queue on the same database, a new store, a new connection.
+    const restarted = createQueueService({ db, log: silentLogger });
+    expect(restarted.job(job.id).status).toBe('PRINTING');
+    expect(restarted.plate().state).toBe('unknown');
+    const printer = wiredPrinter(restarted);
+    printer.connect();
+    expect(restarted.decision()).toEqual({ action: 'wait', reason: 'job_active' });
+
+    printer.report(fullReport('RUNNING', '777'));
+    expect(restarted.job(job.id).status).toBe('PRINTING');
+    expect(restarted.plate().state).toBe('occupied');
+
+    printer.report(fullReport('FINISH', '777'));
+    expect(restarted.job(job.id)).toMatchObject({ status: 'COMPLETED', failureReason: null });
+    expect(restarted.plate()).toMatchObject({ state: 'occupied' });
   });
 });
 
