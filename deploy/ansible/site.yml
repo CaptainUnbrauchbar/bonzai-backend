@@ -18,3 +18,5 @@
       tags: [backup]
     - role: go2rtc
       tags: [go2rtc]
+    - role: kiosk
+      tags: [kiosk]

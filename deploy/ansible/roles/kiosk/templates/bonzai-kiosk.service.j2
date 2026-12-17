@@ -1,0 +1,30 @@
+# Managed by Ansible (role kiosk).
+[Unit]
+Description=bonzai kiosk (touch display: cage and Chromium on tty1)
+After=systemd-user-sessions.service {{ kiosk_proxy_service }}.service
+Wants={{ kiosk_proxy_service }}.service
+# The console login on tty1 gives way to the kiosk (back: README.md of the playbook, role kiosk).
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+User={{ kiosk_user }}
+# A real login session (logind, seat0) on tty1: cage needs it for the display and the input devices.
+PAMName={{ kiosk_pam_service }}
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+Environment=XDG_SESSION_TYPE=wayland
+Environment=KIOSK_SCALE={{ kiosk_scale }}
+ExecStart=/usr/bin/cage -d -s -- {{ kiosk_install_dir }}/session.sh
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target

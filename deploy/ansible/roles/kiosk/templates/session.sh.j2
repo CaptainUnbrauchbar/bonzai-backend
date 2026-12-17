@@ -1,0 +1,27 @@
+#!/bin/sh
+# Managed by Ansible (role kiosk). Runs inside cage (the Wayland compositor) as the account {{ kiosk_user }}:
+# scales the display, then replaces itself with Chromium. When Chromium ends, cage ends, and systemd starts the
+# kiosk again.
+
+# Scale the output (the first one) rather than Chromium: --force-device-scale-factor is wrong under cage, the page
+# then fills only a quarter of the screen (tried on 2026-12-17). 1.5 on the 1280x800 panel is about 853x533 CSS px.
+output=$(wlr-randr | awk '/^[^ ]/ { print $1; exit }')
+if [ -n "$output" ]; then
+  wlr-randr --output "$output" --scale "${KIOSK_SCALE:-{{ kiosk_scale }}}" || echo "session: could not scale $output" >&2
+fi
+
+exec /usr/bin/chromium \
+  --ozone-platform=wayland \
+  --kiosk \
+  --no-first-run \
+  --noerrdialogs \
+  --disable-infobars \
+  --disable-session-crashed-bubble \
+  --disable-features=Translate,TranslateUI \
+  --password-store=basic \
+  --overscroll-history-navigation=0 \
+  --disable-pinch \
+  --autoplay-policy=no-user-gesture-required \
+  --check-for-update-interval=31536000 \
+  --user-data-dir={{ kiosk_home }}/chromium \
+  "${KIOSK_URL:-{{ kiosk_url }}}"

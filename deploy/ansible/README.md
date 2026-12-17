@@ -4,8 +4,8 @@ Sets up the home server at the printer: a Debian 13 "trixie" amd64 machine witho
 **on the server itself** against localhost (`ansible_connection=local`); the Windows development machine cannot be
 an Ansible control node. Services are plain systemd services, no containers.
 
-Roles, in the order of `site.yml`: `base`, `nfc`, `node`, `bridge`, `tailscale_serve`, `backup`, `go2rtc`. Still to
-come as further roles: Bluetooth, the kiosk.
+Roles, in the order of `site.yml`: `base`, `nfc`, `node`, `bridge`, `tailscale_serve`, `backup`, `go2rtc`, `kiosk`.
+Still to come as a further role: Bluetooth.
 
 ## Get the checkout onto the server
 
@@ -241,6 +241,57 @@ The printer needs "LAN Only Liveview"; it allows one camera connection, which go
 
 To undo: `systemctl disable --now go2rtc`, remove the unit, `/etc/go2rtc`, `/usr/local/lib/go2rtc` and the account.
 
+### kiosk
+
+The touch display on the server: `cage` (a Wayland compositor for one full-screen program) runs Chromium on tty1, and
+Chromium shows the bridge's page through a small loopback proxy that holds the panel token. Until AP-45 the page is
+the device page (`/device`). Set up by hand on 2026-12-17, then turned into this role; findings about the display:
+`../docs/HARDWARE.md` in the main repository.
+
+- Packages, without recommendations: `cage`, `chromium`, `ddcutil`, `evtest`, `wlr-randr`, `fonts-dejavu-core`.
+- Account `kiosk` (system, no login, home `/var/lib/kiosk` with Chromium's profile), in the groups `video`, `render`
+  and `input`.
+- `/etc/modules-load.d/i2c-dev.conf`: loads `i2c-dev` at boot (and now), so that `ddcutil` can set the display's
+  brightness over DDC/CI.
+- `/etc/bonzai-kiosk/panel-token` (root, 0600): `PANEL_TOKEN` copied from the bridge's env file at every run, so the
+  role needs the `bridge` role first and a new token in the env file reaches the proxy with the next run of
+  `--tags kiosk`. Nothing but the proxy ever gets it.
+- `/opt/bonzai-kiosk/proxy.mjs` and `bonzai-kiosk-proxy.service` (`DynamicUser`, hardened): Node (the `node` role)
+  listens on `127.0.0.1:8788` (`kiosk_proxy_port`) and forwards to the bridge (`bridge_host:bridge_port`). It adds
+  `X-API-Key: <panel token>` to requests to `/api/*` (removing a key or `Authorization` header of the browser's),
+  forwards WebSocket upgrades without a key (the page uses tickets), and rewrites `Origin` and `Host` to the
+  bridge's own loopback address, which the bridge's origin guard accepts. The page never holds the token.
+- `/opt/bonzai-kiosk/session.sh`: runs in cage, scales the first output (`wlr-randr --scale`), then starts Chromium
+  with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/device?lang=de&theme=dark`).
+- `/etc/chromium/policies/managed/bonzai-kiosk.json`: no translation offer (Chromium offered to translate the
+  German page), no password manager, no address autofill.
+- `/etc/pam.d/bonzai-kiosk` and `bonzai-kiosk.service`, enabled and started: a login session of `kiosk` on tty1
+  (`PAMName`, systemd-logind) that runs `cage -d -s -- session.sh` and restarts after any exit (3 s). It
+  conflicts with `getty@tty1`, which the role disables; the default boot target is `graphical.target`.
+
+Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_url`, `kiosk_proxy_port` (8788),
+`kiosk_user`, `kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives
+about 853x533 CSS pixels ("like a tablet"). Change it with `ansible-playbook site.yml --tags kiosk -e kiosk_scale=1.25`
+(or in the defaults), which restarts Chromium. The output scale of cage is the right way; Chromium's
+`--force-device-scale-factor` is wrong under cage (the page fills a quarter of the screen). The language and theme
+are in `kiosk_url` (`lang=en`, `theme=light`).
+
+**Get the console back** (there is no keyboard shortcut on the display; do it over SSH):
+
+```sh
+sudo systemctl disable --now bonzai-kiosk
+sudo systemctl enable --now getty@tty1
+```
+
+Run `ansible-playbook site.yml --tags kiosk` later to put the kiosk back. `journalctl -u bonzai-kiosk` (cage and
+Chromium) and `journalctl -u bonzai-kiosk-proxy` tell what went wrong; the proxy logs error codes only. To look at
+the touch input: `sudo evtest`; the brightness: `sudo ddcutil getvcp 10` (VCP 0x10, 0 to 100).
+
+Not done yet: blanking or dimming the display at night; letting a service account set the brightness (the device
+nodes `/dev/i2c-*` are root only); the panel's own page (AP-45).
+
+To undo: disable and stop the two units, remove the files above, `userdel kiosk`, `systemctl enable getty@tty1`.
+
 ## If the reader is not detected
 
 ```sh
@@ -285,6 +336,15 @@ that container, so go2rtc reading them was tried separately with a transient uni
 it connected to the address from the credential, over TLS. `ansible-playbook --syntax-check` and `ansible-lint`
 (26.11, production profile) pass. Not tried: a real Tailscale, the printer's camera through the role, Secure Boot
 and Wi-Fi of the real server.
+
+Role `kiosk`, 2026-12-17: the setup was made by hand on the server first (display, touch, scale and the proxy tried
+at the screen; findings in the main repository, `docs/HARDWARE.md`). On the development machine (ansible-core 2.22,
+in WSL): `ansible-playbook --syntax-check`, `yamllint` and `ansible-lint` (production profile) pass; the templates
+render as intended (Chromium policy file and `session.sh` checked with `sh -n`), and `proxy.mjs` was run against a
+stand-in for the bridge (key added and the browser's key and `Authorization` removed on `/api/*`, none elsewhere,
+`Origin` and `Host` rewritten, a WebSocket with a ticket relayed in both directions, a refused handshake passed on
+with its status). Not yet run on the server: `--tags kiosk --check --diff` against the hand-made setup, then a real
+run (it must report only the differences explained there) and a reboot into the kiosk.
 
 Checked on the development machine (2026-12-14), roles `base` and `nfc`: `ansible-playbook --syntax-check`,
 `yamllint` and `ansible-lint` pass. Checked in the Debian 13 sources: `pcscd` depends on `polkitd`; its policy

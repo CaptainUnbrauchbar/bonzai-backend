@@ -1,0 +1,23 @@
+# Managed by Ansible (role kiosk).
+[Unit]
+Description=bonzai kiosk proxy (adds the panel token for the touch display)
+After={{ bridge_service }}.service
+
+[Service]
+ExecStart=/usr/bin/node {{ kiosk_install_dir }}/proxy.mjs
+# proxy.mjs reads the token from $CREDENTIALS_DIRECTORY/panel-token; no other process can read the file.
+LoadCredential=panel-token:{{ kiosk_token_file }}
+Environment=KIOSK_PROXY_HOST={{ kiosk_proxy_host }}
+Environment=KIOSK_PROXY_PORT={{ kiosk_proxy_port }}
+Environment=BRIDGE_HOST={{ bridge_host }}
+Environment=BRIDGE_PORT={{ bridge_port }}
+DynamicUser=yes
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
