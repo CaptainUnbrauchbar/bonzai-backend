@@ -254,7 +254,23 @@ On the server (Debian 13, kernel 6.12, the reader attached), 2026-12-16, roles `
 `failed=0` with two expected "ignoring" lines, the real run `failed=0`, a second run `changed=0`. With the role
 `nfc` applied, pcscd found the reader with the ACS driver (spike C in `spikes/README.md`).
 
-Roles `node`, `bridge`, `tailscale_serve`, `backup` and `go2rtc`, 2026-12-17, **not on the server yet**: in a
+On the server (Debian 13, Wi-Fi, Secure Boot, ansible-core 2.19.11 run locally on the server), 2026-12-17, roles
+`node`, `bridge`, `tailscale_serve`, `backup` and `go2rtc`: the checkout was brought to `main` as a git bundle. The
+whole playbook in check mode: `failed=0` with 6 expected "ignoring" lines. `--tags node`: source, key, pin and the
+unattended-upgrades rule installed, Node 24.24.0 (`24.24.0-1nodesource1`) at `/usr/bin/node`, the hand-installed
+links and `/opt/node` removed by the role. `--tags bridge`: built and started, first with `MOCK_HARDWARE=true`; then
+the printer's values went into `bridge.env` (owner root, group `bonzai`, 0640) with `MOCK_HARDWARE=false`, and after
+a restart the journal showed "Printer connected" at attempt 1 and `/api/printer` answered with `source` printer,
+reachable, the firmware, the door and the AMS. `--tags tailscale_serve`: `tailscale serve status` shows the
+`ts.net` name (tailnet only) proxying `/` to `http://127.0.0.1:8787`; over HTTPS from the development machine
+`/api/health` without a token answered 401 and `/api/printer` with the admin token the live printer state.
+`--tags backup,go2rtc`: the timer and go2rtc active; a backup started by hand wrote `bridge-<time>.sqlite.gz` into
+`/var/backups/bonzai-bridge`; go2rtc's `/api/streams` listed the stream `printer` with the credentials hidden, and
+8 s of `stream.mp4` gave about 1.8 MB. The whole playbook afterwards, twice: `changed=0`, `failed=0`. Not tried:
+the camera through the bridge (the relay route is the to-do `camera-relay-route`), a reboot with the new services
+(they are enabled) and restoring a backup.
+
+Roles `node`, `bridge`, `tailscale_serve`, `backup` and `go2rtc`, 2026-12-17, in a
 Debian 13 container with systemd (ansible-core 2.19.11 as in Debian 13), on top of `base` and `nfc` and a mock of
 the hand-installed Node in `/opt/node`. Check mode `failed=0`; the real run `failed=0`; the bridge answered
 `/api/health` with the generated admin token; a backup was written and checked; a second run on the same commit
