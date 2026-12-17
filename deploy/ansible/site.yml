@@ -8,3 +8,5 @@
       tags: [base]
     - role: nfc
       tags: [nfc]
+    - role: node
+      tags: [node]

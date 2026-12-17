@@ -1,0 +1,5 @@
+// Managed by Ansible (role node). Lets unattended-upgrades take Node.js releases from NodeSource as well.
+// The source's Release file has no useful Origin or Label (". nodistro"), so it is matched by its host.
+Unattended-Upgrade::Origins-Pattern {
+  "site=deb.nodesource.com";
+};

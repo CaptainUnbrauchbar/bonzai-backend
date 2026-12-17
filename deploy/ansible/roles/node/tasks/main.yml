@@ -1,0 +1,119 @@
+---
+- name: Create the folder for apt signing keys
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install NodeSource's signing key
+  ansible.builtin.copy:
+    src: nodesource-repo.gpg.key
+    dest: /etc/apt/keyrings/nodesource.asc
+    owner: root
+    group: root
+    mode: '0644'
+  register: node_key
+
+- name: Add NodeSource's package source
+  ansible.builtin.template:
+    src: nodesource.sources.j2
+    dest: /etc/apt/sources.list.d/nodesource.sources
+    owner: root
+    group: root
+    mode: '0644'
+  register: node_source
+
+- name: Prefer NodeSource's nodejs over Debian's
+  ansible.builtin.template:
+    src: nodesource-pin.j2
+    dest: /etc/apt/preferences.d/nodesource
+    owner: root
+    group: root
+    mode: '0644'
+  register: node_pin
+
+- name: Let unattended-upgrades update Node.js
+  ansible.builtin.template:
+    src: 52unattended-upgrades-nodesource.j2
+    dest: /etc/apt/apt.conf.d/52unattended-upgrades-nodesource
+    owner: root
+    group: root
+    mode: '0644'
+  when: node_unattended_upgrades
+
+- name: Stop unattended-upgrades from updating Node.js
+  ansible.builtin.file:
+    path: /etc/apt/apt.conf.d/52unattended-upgrades-nodesource
+    state: absent
+  when: not node_unattended_upgrades
+
+# A cache younger than node_apt_cache_valid_time would not know the new source yet.
+- name: Refresh the package lists after a change of the package source
+  ansible.builtin.apt:
+    update_cache: true
+  when: node_key.changed or node_source.changed or node_pin.changed
+
+- name: Install Node.js
+  ansible.builtin.apt:
+    name: nodejs
+    state: present
+    update_cache: true
+    cache_valid_time: '{{ node_apt_cache_valid_time }}'
+
+# In check mode on a fresh system the package is not really installed.
+- name: Read the version of the installed Node.js
+  ansible.builtin.command: /usr/bin/node --version
+  register: node_version
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Check that Node.js is of the configured line
+  ansible.builtin.assert:
+    that:
+      - node_version.rc == 0
+      - node_version.stdout is match('v' ~ node_major ~ '\.')
+    fail_msg: >-
+      /usr/bin/node reports '{{ node_version.stdout | default('') }}{{ node_version.stderr | default('') }}', expected
+      version {{ node_major }}. Check `apt policy nodejs`.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Look at the links left by the manual installation
+  ansible.builtin.stat:
+    path: '/usr/local/bin/{{ item }}'
+  loop: '{{ node_manual_links }}'
+  register: node_manual_link_stats
+  when: node_remove_manual_install
+
+- name: Remove the links into the manual installation
+  ansible.builtin.file:
+    path: '{{ item.stat.path }}'
+    state: absent
+  loop: '{{ node_manual_link_stats.results | default([]) }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when:
+    - node_remove_manual_install
+    - item.stat.exists
+    - item.stat.islnk
+    - (item.stat.lnk_source | default('')).startswith(node_manual_dir ~ '/')
+
+- name: Look for the files that mark the nodejs.org archive
+  ansible.builtin.stat:
+    path: '{{ node_manual_dir }}/{{ item }}'
+  loop:
+    - bin/node
+    - include/node/node.h
+  register: node_manual_markers
+  when: node_remove_manual_install
+
+- name: Remove the manually installed archive
+  ansible.builtin.file:
+    path: '{{ node_manual_dir }}'
+    state: absent
+  when:
+    - node_remove_manual_install
+    - node_manual_markers.results | selectattr('stat.exists') | list | length == 2
