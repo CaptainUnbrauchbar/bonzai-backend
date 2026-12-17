@@ -221,8 +221,11 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   bridge starts carry a real `task_id`; how the P2S reports a print started at its screen has not been seen at the
   printer yet.
   A cancelled/stopped print ends as `FAILED` in the report (`print_error` 50348044), matching `machine.ts`.
-- **Still open:** the 30 seconds (`MAX_UNSEEN_MS`) a printer may be out of sight (an assumption about how short
-  a print can be), and the time limit of a start (belongs to AP-24).
+- **Still open:** which states the printer reports besides `IDLE`, `PREPARE`, `RUNNING`, `PAUSE`, `FINISH`,
+  `FAILED` – `SLICING` is treated as printing; anything else as unrecognised (a `clear` plate becomes `unknown`,
+  the confirmation is refused, the active job waits). AP-01. How the P2S reports a print started at its screen
+  (see above). The 30 seconds (`MAX_UNSEEN_MS`) a printer may be out of sight (an assumption about how short a
+  print can be), and the time limit of a start (belongs to AP-24).
 
 ## Not built yet
 
