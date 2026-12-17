@@ -1,0 +1,137 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import type { ErrorResponse } from '../src/shared/schemas.ts';
+import { as, testApp } from './helpers.ts';
+
+const ASSETS = [
+  ['panel.js', 'text/javascript; charset=utf-8'],
+  ['logic.js', 'text/javascript; charset=utf-8'],
+  ['panel.css', 'text/css; charset=utf-8'],
+  ['icon.svg', 'image/svg+xml'],
+  ['jetbrains-mono-latin-wght-normal.woff2', 'font/woff2'],
+] as const;
+
+function expectStrictHeaders(res: Response) {
+  const csp = res.headers.get('Content-Security-Policy') ?? '';
+  expect(csp).toContain("default-src 'none'");
+  expect(csp).toContain("script-src 'self'");
+  expect(csp).toContain("style-src 'self'");
+  expect(csp).toContain("font-src 'self'");
+  expect(csp).toContain("connect-src 'self'");
+  expect(csp).toContain("frame-ancestors 'none'");
+  expect(csp).not.toContain('unsafe');
+  // No live camera on the panel by default (AP-45).
+  expect(csp).not.toContain('media-src');
+  expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
+}
+
+describe('the touch-panel page (/panel, AP-45)', () => {
+  it.each(['/panel', '/panel/'])('is served at %s without a token, never cached', async (path) => {
+    const res = await testApp().request(path);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expectStrictHeaders(res);
+    expect(await res.text()).toContain('<script type="module" src="/panel/assets/panel.js"></script>');
+  });
+
+  it('is the same with a token, which it does not need', async () => {
+    const res = await testApp().request('/panel', { headers: as('panel') });
+
+    expect(res.status).toBe(200);
+  });
+
+  it.each(ASSETS)('serves %s with its type and the same headers', async (name, type) => {
+    const res = await testApp().request(`/panel/assets/${name}`);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe(type);
+    expect(res.headers.get('Cache-Control')).toBe('no-cache');
+    expectStrictHeaders(res);
+    expect((await res.arrayBuffer()).byteLength).toBeGreaterThan(100);
+  });
+
+  it('serves every file the page and its script name', async () => {
+    const app = testApp();
+    const html = await (await app.request('/panel')).text();
+    const script = await (await app.request('/panel/assets/panel.js')).text();
+    const named = [
+      ...[...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1] as string),
+      ...[...script.matchAll(/from '\.\/([^']+)'/g)].map((m) => `/panel/assets/${m[1]}`),
+    ];
+
+    expect(named.length).toBeGreaterThanOrEqual(3);
+    for (const path of named) expect((await app.request(path)).status, path).toBe(200);
+  });
+
+  it('serves only JetBrains Mono woff2 as named by the stylesheet', async () => {
+    const app = testApp();
+    const css = await (await app.request('/panel/assets/panel.css')).text();
+    const named = [...css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)].map((m) => m[1] as string);
+
+    expect(named).toEqual(['jetbrains-mono-latin-wght-normal.woff2']);
+    const res = await app.request(`/panel/assets/${named[0]}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('font/woff2');
+    expect(
+      Buffer.from(await res.arrayBuffer())
+        .subarray(0, 4)
+        .toString('latin1'),
+    ).toBe('wOF2');
+  });
+
+  it('has no inline script or style (CSP) and no text input controls (cage has no keyboard)', async () => {
+    const html = await (await testApp().request('/panel')).text();
+
+    expect(html).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/);
+    expect(html).not.toMatch(/\sstyle=/);
+    expect(html).not.toContain('<style');
+    expect(html).not.toMatch(/<(?:input|textarea|select)\b/i);
+  });
+
+  it('calls only API endpoints that the panel token is allowed to use, and no camera endpoint', () => {
+    const script = readFileSync(new URL('../public/panel/panel.js', import.meta.url), 'utf8');
+    const paths = [...script.matchAll(/['"`](\/api\/[^'"`]+)['"`]/g)].map((m) => m[1] as string);
+
+    expect(paths.length).toBeGreaterThan(0);
+    for (const path of paths) {
+      expect(path).not.toContain('/camera');
+      expect(path).not.toContain('/speed');
+      expect(path).not.toContain('/release');
+      expect(path).not.toContain('/hold');
+      expect(path).not.toContain('/move');
+      expect(path).not.toContain('/requeue');
+      expect(path).not.toContain('/files/');
+    }
+  });
+
+  it.each([
+    '/panel/assets/unknown.js',
+    '/panel/assets/index.html',
+    '/panel/assets/logic.d.ts',
+    '/panel/assets/inter-latin-wght-normal.woff2',
+    '/panel/assets/video-rtc.js',
+    '/panel/assets/..%2F..%2F..%2Fpackage.json',
+    '/panel/assets/..%2Findex.html',
+    '/panel/assets/%2e%2e%2f%2e%2e%2f.env',
+    '/panel/assets/',
+    '/panel/index.html',
+    '/panel/../package.json',
+  ])('answers %s with 404 and nothing of the folder', async (path) => {
+    const res = await testApp().request(path);
+
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as ErrorResponse).error.code).toBe('not_found');
+  });
+
+  it('is configured as the default URL of the Ansible kiosk role', () => {
+    const defaults = readFileSync(
+      new URL('../deploy/ansible/roles/kiosk/defaults/main.yml', import.meta.url),
+      'utf8',
+    );
+
+    expect(defaults).toContain("kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de'");
+  });
+});

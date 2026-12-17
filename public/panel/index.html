@@ -1,0 +1,376 @@
+<!doctype html>
+<!-- The touch panel (/panel) for the server's 8-inch display (AP-45, docs/DESIGN.md "Konsole" dark values).
+     Served outside /api without a token; the kiosk loopback proxy adds X-API-Key on /api/* requests. No text input. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="color-scheme" content="dark" />
+    <title>bonzai · panel</title>
+    <link rel="icon" type="image/svg+xml" href="/panel/assets/icon.svg" />
+    <link rel="stylesheet" href="/panel/assets/panel.css" />
+    <script type="module" src="/panel/assets/panel.js"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+            <rect class="logo-bg" width="32" height="32"></rect>
+            <path class="logo-lines" d="M9 21.5h14M9 16.5h14M11.5 11.5h9"></path>
+          </svg>
+          <span class="printer-name" id="printer-name">bonzai</span>
+          <span class="led" id="printer-state"></span>
+          <span class="led" id="meta-state"></span>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="btn btn-line plate-btn" id="btn-plate-type" type="button">
+            <span class="lbl" data-t="plateButtonLabel">Plate</span>
+            <span class="plate-btn-val" id="plate-type-value"></span>
+          </button>
+          <button
+            class="btn btn-line btn-icon"
+            id="btn-light"
+            type="button"
+            aria-pressed="false"
+            aria-label="Chamber light"
+          >
+            <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="banner" id="banner" role="alert" hidden>
+        <span class="banner-text" id="banner-text"></span>
+        <button class="btn btn-line btn-sm" id="btn-banner-dismiss" type="button" data-t="dismiss">
+          Dismiss
+        </button>
+      </div>
+
+      <main class="workspace">
+        <section class="card primary" id="primary-card" aria-live="polite">
+          <!-- Loading -->
+          <div class="view view-center" id="view-loading">
+            <span class="led s-wait" id="loading-led"></span>
+            <h1 class="h view-title" data-t="loadingTitle">Connecting to bridge</h1>
+            <p class="view-copy muted" data-t="loadingHint">Waiting for printer status.</p>
+          </div>
+
+          <!-- Offline / unreachable -->
+          <div class="view view-stack" id="view-offline" hidden>
+            <div class="view-hero-simple">
+              <span class="led s-bad" id="offline-led"></span>
+              <h1 class="h view-title" data-t="offlineTitle">Printer unreachable</h1>
+              <p class="view-copy" id="offline-since"></p>
+              <p class="view-copy muted" data-t="offlineHint">
+                Controls and plate clearance stay locked until the printer reports again.
+              </p>
+            </div>
+            <div class="temps" id="offline-temps">
+              <div class="temp-box">
+                <span class="lbl" data-t="nozzle">Nozzle</span>
+                <span class="temp-val" id="off-t-nozzle">–</span>
+              </div>
+              <div class="temp-box">
+                <span class="lbl" data-t="bed">Bed</span>
+                <span class="temp-val" id="off-t-bed">–</span>
+              </div>
+              <div class="temp-box">
+                <span class="lbl" data-t="chamber">Chamber</span>
+                <span class="temp-val" id="off-t-chamber">–</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Active print (uploading / starting / preparing / printing / paused) -->
+          <div class="view view-stack" id="view-printing" hidden>
+            <div class="job-head">
+              <div class="job-meta-row">
+                <span class="lbl" id="print-started"></span>
+                <span class="led s-warn" id="print-alert"></span>
+              </div>
+              <h1 class="h job-title" id="print-title"></h1>
+              <p class="job-sub muted" id="print-sub"></p>
+            </div>
+
+            <div class="print-hero">
+              <div class="build-plate" id="print-plate-graphic" aria-hidden="true">
+                <i class="build-layers"></i>
+                <i class="build-head"></i>
+              </div>
+              <div class="print-metrics">
+                <div class="pct-row">
+                  <span class="pct-num" id="print-pct">0</span
+                  ><span class="pct-unit" id="print-pct-unit">%</span>
+                </div>
+                <dl class="metric-grid">
+                  <dt class="lbl" data-t="remaining">Left</dt>
+                  <dt class="lbl" data-t="finishAt">Done at</dt>
+                  <dt class="lbl" data-t="layer">Layer</dt>
+                  <dd class="metric-val" id="print-left">–</dd>
+                  <dd class="metric-val" id="print-eta">–</dd>
+                  <dd class="metric-val" id="print-layer">–</dd>
+                </dl>
+              </div>
+            </div>
+
+            <div class="print-bottom">
+              <div class="temps">
+                <div class="temp-box">
+                  <span class="lbl" data-t="nozzle">Nozzle</span>
+                  <span class="temp-val" id="t-nozzle">–</span>
+                </div>
+                <div class="temp-box">
+                  <span class="lbl" data-t="bed">Bed</span>
+                  <span class="temp-val" id="t-bed">–</span>
+                </div>
+                <div class="temp-box">
+                  <span class="lbl" data-t="chamber">Chamber</span>
+                  <span class="temp-val" id="t-chamber">–</span>
+                </div>
+              </div>
+
+              <div class="action-row">
+                <button class="btn btn-line action-btn" id="btn-pause-resume" type="button">Pause</button>
+                <button class="btn btn-bad action-btn hold-btn" id="btn-cancel" type="button">
+                  <span class="hold-label" id="cancel-label">Cancel</span>
+                  <span class="lbl hold-hint" id="cancel-hint">hold</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Plate clearance gate -->
+          <div class="view view-stack" id="view-plate" hidden>
+            <div class="plate-hero">
+              <div class="build-plate plate-done" id="plate-gate-graphic" aria-hidden="true">
+                <i class="build-layers"></i>
+                <span class="plate-badge" id="plate-badge">
+                  <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
+                    <path id="plate-badge-path" d="M20 6 9 17l-5-5"></path>
+                  </svg>
+                </span>
+              </div>
+              <div class="plate-copy">
+                <span class="led" id="plate-gate-led"></span>
+                <h1 class="h plate-title" data-t="plateClearTitle">Clear build plate</h1>
+                <p class="view-copy" id="plate-gate-guide"></p>
+              </div>
+            </div>
+
+            <div class="print-bottom">
+              <div class="temps">
+                <div class="temp-box">
+                  <span class="lbl" data-t="nozzle">Nozzle</span>
+                  <span class="temp-val" id="pg-t-nozzle">–</span>
+                </div>
+                <div class="temp-box" id="pg-bed-box">
+                  <span class="lbl" data-t="bed">Bed</span>
+                  <span class="temp-val" id="pg-t-bed">–</span>
+                </div>
+                <div class="temp-box">
+                  <span class="lbl" data-t="chamber">Chamber</span>
+                  <span class="temp-val" id="pg-t-chamber">–</span>
+                </div>
+              </div>
+
+              <div class="action-row">
+                <button class="btn btn-primary action-btn plate-clear-btn" id="btn-plate-clear" type="button">
+                  Plate is clear
+                </button>
+                <button
+                  class="btn btn-line action-btn plate-fail-btn"
+                  id="btn-plate-failed"
+                  type="button"
+                  hidden
+                >
+                  Print failed
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Idle with confirmed clear plate -->
+          <div class="view view-stack" id="view-idle" hidden>
+            <div class="plate-hero">
+              <div class="build-plate plate-empty" aria-hidden="true"></div>
+              <div class="plate-copy">
+                <div class="job-meta-row">
+                  <span class="led s-ready" id="idle-plate-led"></span>
+                  <span class="led s-warn" id="idle-alert"></span>
+                </div>
+                <h1 class="h plate-title" data-t="idleTitle">Ready</h1>
+                <p class="view-copy" id="idle-status"></p>
+              </div>
+            </div>
+
+            <div class="temps">
+              <div class="temp-box">
+                <span class="lbl" data-t="nozzle">Nozzle</span>
+                <span class="temp-val" id="idle-t-nozzle">–</span>
+              </div>
+              <div class="temp-box">
+                <span class="lbl" data-t="bed">Bed</span>
+                <span class="temp-val" id="idle-t-bed">–</span>
+              </div>
+              <div class="temp-box">
+                <span class="lbl" data-t="chamber">Chamber</span>
+                <span class="temp-val" id="idle-t-chamber">–</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div class="side" id="side-column">
+          <!-- AMS card -->
+          <section class="card side-card ams-card" id="card-ams" aria-labelledby="h-ams">
+            <div class="card-head">
+              <div class="ams-tabs" id="ams-tabs">
+                <h2 class="h card-title" id="h-ams" data-t="ams">AMS</h2>
+              </div>
+              <span class="lbl" id="ams-env"></span>
+            </div>
+            <div class="ams-grid" id="ams-grid"></div>
+            <div class="ext-bar" id="ext-bar" hidden>
+              <span class="spool spool-sm" id="ext-spool"></span>
+              <span class="lbl" data-t="externalShort">Ext</span>
+              <span class="ext-val" id="ext-val"></span>
+              <span class="led s-print" id="ext-use" hidden></span>
+            </div>
+          </section>
+
+          <!-- Up next card -->
+          <section class="card side-card next-card" id="card-next" aria-labelledby="h-next">
+            <div class="card-head">
+              <h2 class="lbl card-kicker" id="h-next" data-t="upNext">Up next</h2>
+              <span class="lbl" id="next-count"></span>
+            </div>
+            <p class="muted next-empty" id="next-empty" data-t="noNextJob">No queued jobs.</p>
+            <div class="next-body" id="next-body" hidden>
+              <p class="next-title" id="next-title"></p>
+              <p class="next-facts muted" id="next-facts"></p>
+              <ul class="check-list" id="next-checks" hidden></ul>
+              <div class="next-foot">
+                <span class="led" id="next-state"></span>
+                <button class="btn btn-line btn-sm" id="btn-recheck" type="button" hidden data-t="recheck">
+                  Re-check
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Last print summary (shown in plate clearance mode when last_job_id is known) -->
+          <section class="card side-card last-card" id="card-last" aria-labelledby="h-last" hidden>
+            <div class="card-head">
+              <h2 class="lbl card-kicker" id="h-last" data-t="thisPrint">Last print</h2>
+            </div>
+            <dl class="last-facts">
+              <dt class="muted" data-t="durationLabel">Duration</dt>
+              <dd id="last-duration">–</dd>
+              <dt class="muted" data-t="filamentLabel">Filament</dt>
+              <dd id="last-filament">–</dd>
+              <dt class="muted" data-t="resultLabel">Status</dt>
+              <dd id="last-result">–</dd>
+              <dt class="muted" data-t="plateTypeLabel">Plate</dt>
+              <dd id="last-plate">–</dd>
+            </dl>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- Modal: Build plate type picker -->
+    <div
+      class="modal-backdrop"
+      id="modal-plate-type"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mp-title"
+      hidden
+    >
+      <div class="card modal-box modal-wide">
+        <div class="modal-head">
+          <h2 class="h modal-title" id="mp-title" data-t="platePickerTitle">Plate on the bed</h2>
+          <p class="muted modal-hint" data-t="platePickerHint">
+            Only records the plate type. Never confirms the plate clear.
+          </p>
+        </div>
+        <div class="plate-picker-grid" id="plate-picker-grid"></div>
+        <div class="modal-actions">
+          <button
+            class="btn btn-line modal-btn"
+            id="btn-plate-clear-type"
+            type="button"
+            data-t="platePickerClear"
+          >
+            Clear selection
+          </button>
+          <button class="btn btn-line modal-btn" id="btn-plate-picker-close" type="button" data-t="close">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Deliberate plate clearance confirmation -->
+    <div
+      class="modal-backdrop"
+      id="modal-plate-confirm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mc-title"
+      hidden
+    >
+      <div class="card modal-box">
+        <div class="modal-head">
+          <h2 class="h modal-title" id="mc-title" data-t="plateConfirmTitle">Confirm plate is empty</h2>
+          <p class="modal-copy" id="mc-body" data-t="plateConfirmBody">
+            Only confirm after checking that the build plate is empty and clean.
+          </p>
+        </div>
+
+        <p class="modal-alert warn" id="mc-bed-warm" hidden></p>
+        <p class="modal-alert next" id="mc-starts-next" hidden></p>
+
+        <div class="outcome-group" id="mc-outcome-group" hidden>
+          <span class="lbl" id="mc-outcome-label" data-t="plateConfirmOutcomeLabel">Print outcome</span>
+          <div class="seg" role="group" aria-labelledby="mc-outcome-label">
+            <button
+              class="seg-btn"
+              id="mc-out-good"
+              type="button"
+              data-outcome="good"
+              aria-pressed="false"
+            ></button>
+            <button
+              class="seg-btn"
+              id="mc-out-bad"
+              type="button"
+              data-outcome="bad"
+              aria-pressed="false"
+            ></button>
+            <button
+              class="seg-btn"
+              id="mc-out-none"
+              type="button"
+              data-outcome="none"
+              aria-pressed="false"
+            ></button>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn btn-line modal-btn" id="btn-confirm-cancel" type="button" data-t="cancelAction">
+            Cancel
+          </button>
+          <button class="btn btn-primary modal-btn modal-btn-primary" id="btn-confirm-submit" type="button">
+            Yes, plate is clear
+          </button>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
