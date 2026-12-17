@@ -320,23 +320,60 @@ export function createFtpsUploader({
   freeSpaceMarginBytes = MIN_FREE_SPACE_MARGIN_BYTES,
   nowMs = () => Date.now(),
 }: FtpsUploaderOptions): PrinterFileUploader {
+  async function connect(client: Client): Promise<void> {
+    await client.access({
+      host: printer.host,
+      port,
+      user: 'bblp',
+      password: printer.accessCode,
+      secure: 'implicit',
+      // Self-signed certificate; no `servername` so Node sends no SNI on local IP addresses (scope 4.3).
+      secureOptions: { rejectUnauthorized: false },
+    });
+  }
+
   async function withClient<T>(action: string, run: (client: Client) => Promise<T>): Promise<T> {
     const client = new Client(timeoutMs);
     try {
-      await client.access({
-        host: printer.host,
-        port,
-        user: 'bblp',
-        password: printer.accessCode,
-        secure: 'implicit',
-        // Self-signed certificate; no `servername` so Node sends no SNI on local IP addresses (scope 4.3).
-        secureOptions: { rejectUnauthorized: false },
-      });
+      await connect(client);
       return await run(client);
     } catch (err) {
       throw mapFtpsError(err, log, action);
     } finally {
       client.close();
+    }
+  }
+
+  /**
+   * Best effort after a failed upload: deletes what may have arrived of `name`, on a fresh connection when the
+   * control connection died with the upload. Logs codes only; never throws.
+   */
+  async function removePartialUpload(client: Client, name: string): Promise<void> {
+    if (!client.closed) {
+      try {
+        await client.remove(name);
+        log.info('Removed partial upload from printer USB stick', { remote_name: name });
+        return;
+      } catch (err) {
+        // 550: nothing arrived. Any other FTP reply: the connection works, so a second try would not help.
+        if (err instanceof FTPError) {
+          if (err.code !== 550) log.warn('Partial upload not removed', { err_code: `FTP_${err.code}` });
+          return;
+        }
+      }
+    }
+    const fresh = new Client(timeoutMs);
+    try {
+      await connect(fresh);
+      await fresh.remove(name);
+      log.info('Removed partial upload from printer USB stick', { remote_name: name });
+    } catch (err) {
+      if (err instanceof FTPError && err.code === 550) return;
+      log.warn('Partial upload not removed', {
+        err_code: err instanceof FTPError ? `FTP_${err.code}` : (errorCodeOf(err) ?? 'UNKNOWN'),
+      });
+    } finally {
+      fresh.close();
     }
   }
 
@@ -437,6 +474,9 @@ export function createFtpsUploader({
         try {
           // Stream straight from disk into the root of the USB stick; never hold the file in memory.
           await client.uploadFrom(createReadStream(localPath), safeName);
+        } catch (err) {
+          await removePartialUpload(client, safeName);
+          throw err;
         } finally {
           if (onProgress) client.trackProgress();
         }

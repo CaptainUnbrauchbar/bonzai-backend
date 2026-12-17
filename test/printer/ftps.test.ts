@@ -519,6 +519,9 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       503,
     );
     expect(errDrop.toBody(API_MESSAGES.en).error.message).toBe(API_MESSAGES.en.ftps.connectionLost);
+    // The fake keeps what arrived, as vsFTPd does; the adapter deleted it on the same connection.
+    expect(server.files.has('bonzai-10-d.gcode.3mf')).toBe(false);
+    expect(server.commands).toContain('DELE bonzai-10-d.gcode.3mf');
 
     // Bad access code → 530 authFailed
     server.setFault(null);
@@ -559,6 +562,43 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     expect(logText).not.toContain(FTPS_TEST_ACCESS_CODE);
     expect(logText).not.toContain('wrong-secret-code');
     expect(logText).not.toContain('127.0.0.1');
+  });
+});
+
+describe('createFtpsUploader after a failed upload', () => {
+  it('deletes the partial file on a fresh connection when the control connection died too', async () => {
+    const server = await startFakeFtpsServer();
+    try {
+      server.setFault('drop_control_mid_upload');
+      const { log, lines } = capturingLogger();
+      const uploader = createFtpsUploader({
+        printer: { host: '127.0.0.1', accessCode: FTPS_TEST_ACCESS_CODE },
+        port: server.port,
+        log,
+      });
+
+      await expectAppError(
+        uploader.upload({
+          localPath: sampleFile,
+          remoteName: 'bonzai-20-drop.gcode.3mf',
+          stick: STICK,
+          printer: IDLE,
+        }),
+        'unavailable',
+        503,
+      );
+
+      expect(server.files.has('bonzai-20-drop.gcode.3mf')).toBe(false);
+      expect(server.commands).toContain('DELE bonzai-20-drop.gcode.3mf');
+      // A second login was needed for the deletion.
+      expect(server.commands.filter((c) => c.startsWith('USER')).length).toBe(2);
+      const logText = JSON.stringify(lines);
+      expect(logText).toContain('Removed partial upload');
+      expect(logText).not.toContain('127.0.0.1');
+      expect(logText).not.toContain(FTPS_TEST_ACCESS_CODE);
+    } finally {
+      await server.close();
+    }
   });
 });
 

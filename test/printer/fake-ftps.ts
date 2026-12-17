@@ -3,7 +3,8 @@
 //   - Implicit TLS with a throw-away self-signed certificate and shared TLS ticket keys for session reuse
 //   - Records SNI (`servername`) on control and data connections and whether the data channel reused the session
 //   - Enforces user `bblp` + access code, root-only writes (553 for paths with `/`), no `AVBL` (500)
-//   - Supports fault injection: 553 (no stick), 552 (disk full), size mismatch, mid-upload disconnect, bad auth
+//   - Supports fault injection: 553 (no stick), 552 (disk full), size mismatch, a mid-upload drop of the data
+//     connection or of both connections (each leaves the partial file on the stick, as vsFTPd does), bad auth
 
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -28,7 +29,8 @@ export type FakeStickEntry = {
   modifiedAt: Date;
 };
 
-export type FakeFtpsFault = 'refuse_553' | 'refuse_552' | 'drop_mid_upload' | 'wrong_size' | null;
+export type FakeFtpsFault =
+  'refuse_553' | 'refuse_552' | 'drop_mid_upload' | 'drop_control_mid_upload' | 'wrong_size' | null;
 
 export type FakeFtpsServer = {
   port: number;
@@ -241,22 +243,25 @@ export async function startFakeFtpsServer(
             let dropped = false;
             await new Promise<void>((resolve) => {
               dataSock.on('data', (chunk: Buffer) => {
-                if (fault === 'drop_mid_upload') {
+                chunks.push(chunk);
+                if (fault === 'drop_mid_upload' || fault === 'drop_control_mid_upload') {
                   dropped = true;
                   dataSock.destroy();
-                  return;
                 }
-                chunks.push(chunk);
               });
               dataSock.once('close', resolve);
               dataSock.once('error', () => resolve());
             });
             closePendingData();
+            files.set(target, { data: Buffer.concat(chunks), modifiedAt: new Date() });
+            if (dropped && fault === 'drop_control_mid_upload') {
+              ctrl.destroy();
+              return;
+            }
             if (dropped) {
               send('426 Failure reading network stream.');
               return;
             }
-            files.set(target, { data: Buffer.concat(chunks), modifiedAt: new Date() });
             send('226 Transfer complete.');
             break;
           }
