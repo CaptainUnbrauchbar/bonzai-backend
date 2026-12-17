@@ -1,0 +1,227 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPrinterSimulation, SIMULATION_TIMELINE } from '../../src/adapters/printer/simulation.ts';
+import { openDatabase, type Database } from '../../src/db/database.ts';
+import { migrate } from '../../src/db/migrate.ts';
+import { silentLogger } from '../../src/lib/log.ts';
+import { createPrinterStateStore } from '../../src/services/printer/state.ts';
+import { MAX_UNSEEN_MS } from '../../src/services/queue/machine.ts';
+import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
+import {
+  observationFromPrinterEvent,
+  observationFromReading,
+  watchSourceForQueue,
+  wirePrinterStoreToQueue,
+} from '../../src/services/queue/wiring.ts';
+import { readRecording, recordingFile } from '../printer/recordings.ts';
+
+let db: Database;
+let queue: QueueService;
+
+beforeEach(() => {
+  db = openDatabase(':memory:');
+  migrate(db);
+  queue = createQueueService({ db, log: silentLogger });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  db.close();
+});
+
+function readyJob(name: string) {
+  const job = queue.add({ filename: `${name}.gcode.3mf`, filePath: `files/${name}.gcode.3mf`, plate: 1 });
+  queue.setPreflight(job.id, 'passed');
+  return queue.release(job.id);
+}
+
+describe('wiring real P2S recordings into the queue', () => {
+  it('follows a full print (print-ams recording) through STARTING → PRINTING → COMPLETED and keeps plate occupied', () => {
+    const lines = readRecording(recordingFile('print-ams'));
+    const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
+    let clock = 0;
+    const handle = wirePrinterStoreToQueue(store, queue, { monotonicMs: () => clock });
+
+    const job1 = readyJob('a');
+    readyJob('b');
+
+    handle({ type: 'connected', at: lines[0]?.t ?? '' });
+    // Before the first status report arrives, the printer state is still unknown and plate cannot be confirmed.
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+
+    const firstStartMs = Date.parse(lines[0]?.t ?? '0');
+    let started = false;
+
+    for (const line of lines) {
+      if (!line.topic.endsWith('/report')) continue;
+      clock = Date.parse(line.t) - firstStartMs + 1000;
+      handle({ type: 'message', at: line.t, payload: line.payload });
+
+      // Once the initial FINISH (ID-1) report arrived, confirm the plate and send the start for ID-4.
+      if (!started && store.state().status?.gcode_state === 'FINISH') {
+        expect(queue.plate().state).toBe('unknown');
+        queue.confirmPlate();
+        expect(queue.plate().state).toBe('clear');
+        const begun = queue.beginStart();
+        expect(begun).toMatchObject({ started: { id: job1.id, status: 'UPLOADING' } });
+        queue.startSent(job1.id, 'ID-4');
+        expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: job1.id });
+        started = true;
+      }
+    }
+
+    expect(started).toBe(true);
+    expect(queue.job(job1.id)).toMatchObject({ status: 'COMPLETED', failureReason: null });
+    expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: job1.id });
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_occupied' });
+
+    queue.confirmPlate('good');
+    expect(queue.job(job1.id).outcome).toBe('good');
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 2 });
+  });
+
+  it('tracks pause, resume and a cancelled print ending as FAILED in the real pause-resume-stop recording', () => {
+    const lines = readRecording(recordingFile('pause-resume-stop'));
+    const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
+    let clock = 0;
+    const handle = wirePrinterStoreToQueue(store, queue, { monotonicMs: () => clock });
+
+    const job = readyJob('stop-test');
+    handle({ type: 'connected', at: lines[0]?.t ?? '' });
+
+    const firstMs = Date.parse(lines[0]?.t ?? '0');
+    let started = false;
+    let sawPaused = false;
+    let cancelSent = false;
+
+    for (const line of lines) {
+      if (!line.topic.endsWith('/report')) continue;
+      clock = Date.parse(line.t) - firstMs + 1000;
+      handle({ type: 'message', at: line.t, payload: line.payload });
+
+      const status = store.state().status;
+      if (!started && status?.gcode_state === 'FINISH') {
+        queue.confirmPlate();
+        queue.beginStart();
+        queue.startSent(job.id, 'ID-5');
+        started = true;
+      }
+      if (started && queue.job(job.id).status === 'PAUSED') {
+        sawPaused = true;
+      }
+      // Request cancel once the print resumed (before the real stop report arrives).
+      if (sawPaused && !cancelSent && queue.job(job.id).status === 'PRINTING') {
+        queue.cancel(job.id);
+        expect(queue.job(job.id)).toMatchObject({ status: 'PRINTING', cancelRequested: true });
+        cancelSent = true;
+      }
+    }
+
+    expect(sawPaused).toBe(true);
+    expect(cancelSent).toBe(true);
+    expect(queue.job(job.id)).toMatchObject({ status: 'CANCELLED', failureReason: null });
+    expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: job.id });
+  });
+
+  it('marks the plate occupied with no lastJobId when a foreign print runs while the queue is idle', () => {
+    const lines = readRecording(recordingFile('print-ams'));
+    const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
+    let clock = 0;
+    const handle = wirePrinterStoreToQueue(store, queue, { monotonicMs: () => clock });
+
+    handle({ type: 'connected', at: lines[0]?.t ?? '' });
+    const firstMs = Date.parse(lines[0]?.t ?? '0');
+    let confirmed = false;
+
+    for (const line of lines) {
+      if (!line.topic.endsWith('/report')) continue;
+      clock = Date.parse(line.t) - firstMs + 1000;
+      handle({ type: 'message', at: line.t, payload: line.payload });
+
+      if (!confirmed && store.state().status?.gcode_state === 'FINISH') {
+        queue.confirmPlate();
+        confirmed = true;
+      }
+    }
+
+    expect(confirmed).toBe(true);
+    expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: null });
+  });
+});
+
+describe('connection drops and non-status events', () => {
+  it('ignores connected events until the first status report, preserving a clear plate on brief reconnects', () => {
+    const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
+    let clock = 1000;
+    const handle = wirePrinterStoreToQueue(store, queue, { monotonicMs: () => clock });
+
+    const idleReport = { print: { command: 'push_status', gcode_state: 'IDLE' } };
+    const versionReply = {
+      info: { command: 'get_version', module: [{ name: 'ota', sw_ver: '01.03.00.00' }] },
+    };
+
+    handle({ type: 'connected', at: '2026-12-17T10:00:01Z' });
+    handle({ type: 'message', at: '2026-12-17T10:00:01Z', payload: idleReport });
+    queue.confirmPlate();
+    expect(queue.plate().state).toBe('clear');
+
+    // Non-status messages do not produce duplicate observations.
+    expect(
+      observationFromPrinterEvent(
+        { type: 'message', at: '2026-12-17T10:00:02Z', payload: versionReply },
+        store.state(),
+        2000,
+      ),
+    ).toBeNull();
+
+    // Brief disconnect (< MAX_UNSEEN_MS) followed by reconnect + status report keeps the plate clear.
+    clock = 5000;
+    handle({ type: 'disconnected', at: '2026-12-17T10:00:05Z' });
+    clock = 10_000;
+    handle({ type: 'connected', at: '2026-12-17T10:00:10Z' });
+    expect(queue.plate().state).toBe('clear');
+    handle({ type: 'message', at: '2026-12-17T10:00:10Z', payload: idleReport });
+    expect(queue.plate().state).toBe('clear');
+
+    // Long disconnect (> MAX_UNSEEN_MS) without matching printRef drops a clear plate to unknown.
+    clock = 11_000;
+    handle({ type: 'disconnected', at: '2026-12-17T10:00:11Z' });
+    clock = 11_000 + MAX_UNSEEN_MS + 5_000;
+    handle({ type: 'connected', at: '2026-12-17T10:00:46Z' });
+    handle({ type: 'message', at: '2026-12-17T10:00:46Z', payload: idleReport });
+    expect(queue.plate().state).toBe('unknown');
+  });
+});
+
+describe('watching the simulated printer for the queue', () => {
+  it('feeds initial state immediately and marks plate occupied once the simulation starts printing', () => {
+    vi.useFakeTimers();
+    let simMs = Date.parse('2026-12-17T12:00:00Z');
+    const source = createPrinterSimulation({ now: () => new Date(simMs) });
+    let mono = 0;
+
+    const watcher = watchSourceForQueue(source, queue, {
+      intervalMs: 1_000,
+      monotonicMs: () => mono,
+    });
+    try {
+      // Simulation starts idle → plate can be confirmed right away.
+      expect(queue.confirmPlate().state).toBe('clear');
+
+      // Advance simulation into the preparing phase.
+      simMs += SIMULATION_TIMELINE.preparing + 1_000;
+      mono += SIMULATION_TIMELINE.preparing + 1_000;
+      vi.advanceTimersByTime(1_000);
+
+      expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: null });
+
+      // Disconnected reading maps to connected: false.
+      const offline = observationFromReading(
+        { ...source.current(), connection: { reachable: false, since: null, last_report_at: null } },
+        mono + 1000,
+      );
+      expect(offline).toEqual({ at: mono + 1000, connected: false, gcodeState: null, printRef: null });
+    } finally {
+      watcher.stop();
+    }
+  });
+});

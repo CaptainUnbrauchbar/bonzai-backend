@@ -331,6 +331,98 @@ describe('the plate', () => {
     expect(queue.job(2).outcome).toBeNull();
   });
 
+  it('sets the build plate type without touching plate state and keeps it across restarts (B16)', () => {
+    expect(queue.plate().type).toBeNull();
+
+    // Setting the plate type while unknown must NEVER confirm the plate.
+    const setWhileUnknown = queue.setPlateType('textured_plate');
+    expect(setWhileUnknown).toMatchObject({ state: 'unknown', type: 'textured_plate' });
+
+    // Confirming the plate keeps the plate type.
+    report('IDLE');
+    const clear = queue.confirmPlate();
+    expect(clear).toMatchObject({ state: 'clear', type: 'textured_plate' });
+
+    // Changing the plate type on a clear plate keeps it clear and preserves `since` (owner decision 2026-12-14).
+    const swapped = queue.setPlateType('supertack_plate');
+    expect(swapped).toEqual({ ...clear, type: 'supertack_plate' });
+
+    // Changing the plate type on an occupied plate keeps it occupied.
+    report('RUNNING', 'foreign');
+    expect(queue.setPlateType('cool_plate')).toMatchObject({ state: 'occupied', type: 'cool_plate' });
+
+    // Survives a restart of the bridge while `state` becomes `unknown`.
+    queue = open();
+    expect(queue.plate()).toMatchObject({ state: 'unknown', type: 'cool_plate' });
+
+    // Clearing the plate type back to null.
+    expect(queue.setPlateType(null)).toMatchObject({ state: 'unknown', type: null });
+  });
+
+  it('keeps parsed job metadata and copies it on requeue', () => {
+    const first = queue.add({
+      ...file('part'),
+      plate: 2,
+      requestId: 12,
+      metadata: {
+        thumbnailPath: 'thumbnails/abc.png',
+        estimatedTimeSeconds: 1800,
+        weightGrams: 24.5,
+        plateType: 'textured_plate',
+        nozzleDiameter: 0.4,
+        printerModelId: 'N7',
+        printerModel: 'Bambu Lab P2S',
+        md5: '6C196557369032C6C4DD846594A41BD5',
+        filaments: [
+          {
+            id: 1,
+            type: 'PETG',
+            color_hex: '#FFFFFF',
+            tray_info_idx: 'OFu1evlr',
+            used_grams: 24.5,
+            used_meters: 8.1,
+          },
+        ],
+        objects: [{ id: 42, name: 'Bracket', skipped: false, bbox: [1, 2, 3, 4] }],
+      },
+    });
+    expect(first).toMatchObject({
+      thumbnailPath: 'thumbnails/abc.png',
+      estimatedTimeSeconds: 1800,
+      weightGrams: 24.5,
+      plateType: 'textured_plate',
+      nozzleDiameter: 0.4,
+      printerModelId: 'N7',
+      printerModel: 'Bambu Lab P2S',
+      md5: '6C196557369032C6C4DD846594A41BD5',
+    });
+    expect(first.filaments).toHaveLength(1);
+    expect(first.objects).toHaveLength(1);
+
+    queue.setPreflight(first.id, 'passed');
+    queue.release(first.id);
+    report('IDLE');
+    queue.confirmPlate();
+    start('ref-meta');
+    report('RUNNING', 'ref-meta');
+    report('FINISH', 'ref-meta');
+
+    const copy = queue.requeue(first.id);
+    expect(copy).toMatchObject({
+      requeuedFrom: first.id,
+      thumbnailPath: 'thumbnails/abc.png',
+      estimatedTimeSeconds: 1800,
+      weightGrams: 24.5,
+      plateType: 'textured_plate',
+      nozzleDiameter: 0.4,
+      printerModelId: 'N7',
+      printerModel: 'Bambu Lab P2S',
+      md5: '6C196557369032C6C4DD846594A41BD5',
+      filaments: first.filaments,
+      objects: first.objects,
+    });
+  });
+
   it('does not pin a print that was started at the printer on the last job of the queue', () => {
     ready('a');
     report('IDLE');
@@ -532,6 +624,10 @@ describe('the database', () => {
     ["UPDATE jobs SET status = 'DONE' WHERE id = 1", 'a status that does not exist'],
     ["UPDATE jobs SET outcome = 'fine' WHERE id = 1", 'an outcome that does not exist'],
     ["UPDATE plate SET state = 'empty'", 'a plate state that does not exist'],
+    ["UPDATE plate SET plate_type = 'wood_plate'", 'a plate type that does not exist'],
+    ['UPDATE jobs SET estimated_time_s = -1 WHERE id = 1', 'negative estimated print time'],
+    ['UPDATE jobs SET weight_grams = -0.1 WHERE id = 1', 'negative weight'],
+    ['UPDATE jobs SET nozzle_diameter = 0 WHERE id = 1', 'non-positive nozzle diameter'],
     ["INSERT INTO plate (id, state, since) VALUES (2, 'clear', 'x')", 'a second plate'],
   ])('refuses %s (%s)', (sql) => {
     queue.add(file('a'));

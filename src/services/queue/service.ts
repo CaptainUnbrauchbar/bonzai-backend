@@ -11,6 +11,7 @@ import { conflict, notFound } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
+import type { PlateType } from '../../shared/plate.ts';
 import {
   canDelete,
   canMove,
@@ -47,6 +48,7 @@ import {
   saveJob,
   savePlate,
   setQueueOrder,
+  type JobMetadata,
   type JobRecord,
   type PlateRecord,
   type PrintOutcome,
@@ -55,7 +57,13 @@ import {
 export const MOVES = ['top', 'up', 'down', 'bottom'] as const;
 export type Move = (typeof MOVES)[number];
 
-export type NewJob = { filename: string; filePath: string; plate: number; requestId?: number | null };
+export type NewJob = {
+  filename: string;
+  filePath: string;
+  plate: number;
+  requestId?: number | null;
+  metadata?: Partial<JobMetadata>;
+};
 
 export type QueueService = {
   // What is there
@@ -77,6 +85,8 @@ export type QueueService = {
   cancel(id: number): JobRecord;
   /** A person says that the plate is empty, and optionally how the last print came out. */
   confirmPlate(outcome?: PrintOutcome): PlateRecord;
+  /** Sets which plate lies on the bed (addition 20, B16). Never touches the plate state. */
+  setPlateType(type: PlateType | null): PlateRecord;
 
   // What the bridge does. Misuse is a programming error and throws a plain `Error`.
   setPreflight(id: number, preflight: Preflight): JobRecord;
@@ -176,6 +186,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
       state,
       since: before.state === state ? before.since : now(),
       lastJobId: lastJobId === undefined ? before.lastJobId : lastJobId,
+      type: before.type,
     };
     if (after.state !== before.state || after.lastJobId !== before.lastJobId) savePlate(db, after);
     if (after.state !== before.state) log.info('Plate changed', { from: before.state, to: after.state });
@@ -214,6 +225,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
             plate: job.plate,
             requestId: job.requestId ?? null,
             requeuedFrom: null,
+            metadata: job.metadata,
           },
           now(),
         ),
@@ -267,6 +279,18 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
             plate: job.plate,
             requestId: job.requestId,
             requeuedFrom: job.id,
+            metadata: {
+              thumbnailPath: job.thumbnailPath,
+              estimatedTimeSeconds: job.estimatedTimeSeconds,
+              weightGrams: job.weightGrams,
+              plateType: job.plateType,
+              nozzleDiameter: job.nozzleDiameter,
+              printerModelId: job.printerModelId,
+              printerModel: job.printerModel,
+              md5: job.md5,
+              filaments: job.filaments,
+              objects: job.objects,
+            },
           },
           now(),
         );
@@ -291,6 +315,17 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         const last = before.lastJobId === null ? undefined : findJob(db, before.lastJobId);
         if (outcome && last && isFinal(last.status)) saveJob(db, { ...last, outcome }, now());
         return setPlate(result.value, null);
+      }),
+
+    setPlateType: (type) =>
+      db.transaction(() => {
+        const before = readPlate(db);
+        if (before.type === type) return before;
+        // Setting the plate type never confirms the plate and never revokes a clear confirmation (docs/QUEUE.md).
+        const after: PlateRecord = { ...before, type };
+        savePlate(db, after);
+        log.info('Plate type changed', { from: before.type, to: after.type });
+        return after;
       }),
 
     setPreflight: (id, preflight) =>

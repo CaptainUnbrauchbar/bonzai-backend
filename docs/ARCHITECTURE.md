@@ -60,10 +60,22 @@ when they need it. Read the section of the area you change; keep it current in t
   has ended never starts again. Never build a path around these two functions, not for a slicer upload, not for
   a test, not for convenience. Names that come from the printer are looked up in a `Map`, never in an object.
   `service.ts` next to it applies these rules to the database (`store.ts` has the SQL; tables `jobs` and `plate`
-  from migration 0001) – one transaction per change. Creating the service *is* a start of the bridge: the plate
-  becomes `unknown` and a cut-off upload has failed. A refusal towards a person is an `AppError` (409) with a
-  text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
-  repeats the rules that must never break (one active job, one plate); keep it that way in later migrations.
+  from migration `0001_queue.sql`, extended with `plate.plate_type` (B16) and parsed `.gcode.3mf` metadata columns
+  in `0002_queue_metadata.sql`) – one transaction per change. Creating the service *is* a start of the bridge: the
+  plate becomes `unknown` (keeping `plate_type`) and a cut-off upload has failed. Setting `plate_type`
+  (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
+  a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
+  repeats the rules that must never break (one active job, one plate, valid `plate_type` values); keep it that way
+  in later migrations. `files.ts` and `intake.ts` stream uploaded `.gcode.3mf` files to `DATA_DIR/files/` (256 MiB
+  default limit, 413 `payload_too_large`), parse them with AP-20, extract plate thumbnails to
+  `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted; internal paths never leave the
+  bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using `task_id` / fallback `subtask_name`
+  as `printRef`, waiting for the first `push_status` after `connected` so brief reconnects do not drop a `clear`
+  plate) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. REST routes live
+  in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type` – admin, panel) and
+  `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`, `GET /api/jobs/{id}/thumbnail`,
+  `POST /api/jobs/{id}/cancel` – admin, panel; `POST /api/jobs`, `release`, `hold`, `move`, `requeue`, `DELETE` –
+  admin only). `plate.type` flows into `GET /api/printer` and `GET /api/printer/live`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
   unexpected error is logged and leaves as `internal` without its cause. The schema is in
