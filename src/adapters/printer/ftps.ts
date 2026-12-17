@@ -15,8 +15,9 @@ import { createReadStream, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { Client, FTPError } from 'basic-ftp';
 import type { PrinterConfig } from '../../config.ts';
-import { AppError, unavailable, validationError } from '../../lib/errors.ts';
+import { AppError, conflict, unavailable, validationError } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
+import type { PrinterStateName } from '../../shared/printer.ts';
 
 export const FTPS_DEFAULT_PORT = 990;
 export const FTPS_DEFAULT_TIMEOUT_MS = 30_000;
@@ -29,6 +30,7 @@ export type StickFile = {
   name: string;
   size: number;
   isDirectory: boolean;
+  /** `null` against the P2S (`basic-ftp` reads no time from vsFTPd's `LIST`); cleanup never relies on it. */
   modifiedAt: Date | null;
 };
 
@@ -45,15 +47,36 @@ export type UploadProgress = {
   percent: number;
 };
 
+/**
+ * What the printer is doing, so that the bridge never deletes or overwrites the file it prints. Required on every
+ * call that writes or deletes on the stick.
+ */
+export type PrinterActivity = {
+  /**
+   * `state` of the latest printer snapshot. Anything but `idle`, `finished` or `failed` counts as busy, `unknown`
+   * included: while busy nothing is deleted to make room and `activeFile` is never overwritten.
+   */
+  state: PrinterStateName;
+  /**
+   * Stick name of the job the printer runs or ran last, from that job's stored remote name (never from the MQTT
+   * report); `null` when there is none. No call ever deletes it.
+   */
+  activeFile: string | null;
+};
+
 export type UploadToStickOptions = {
   localPath: string;
-  /** Plain filename in the root of the USB stick (no folders). */
+  /** Plain filename in the root of the USB stick (no folders), normally from `remoteFileNameForJob`. */
   remoteName: string;
   /** Stick presence and free space from the printer's status report. */
-  stick?: StickSpaceInfo;
-  /** Filenames that cleanup must never remove (for example a file still referenced by an active print). */
+  stick: StickSpaceInfo;
+  printer: PrinterActivity;
+  /** Further names cleanup must keep, for example files of queued jobs already on the stick. */
   protectedNames?: readonly string[];
-  /** Number of bridge-managed `.gcode.3mf` files to retain on the stick (excluding current upload). Default: 5. */
+  /**
+   * Bridge files that survive the cleanup after an upload besides the protected ones (the new upload, the active
+   * file, `protectedNames`). Default: 5.
+   */
   keepFiles?: number;
   onProgress?: (progress: UploadProgress) => void;
 };
@@ -67,17 +90,29 @@ export type UploadResult = {
 };
 
 export type CleanupOptions = {
+  printer: PrinterActivity;
+  /** Bridge files to keep besides the protected ones. Default: 5. */
   keepFiles?: number;
   protectedNames?: readonly string[];
-  /** Extra bytes to free by deleting oldest bridge files even below `keepFiles` (protected files stay safe). */
+};
+
+/** Input of the pure policy `selectFilesForCleanup`. */
+export type CleanupPolicy = {
+  keepFiles?: number;
+  /** Never selected: the active file, the upload in progress, files of queued jobs. */
+  protectedNames?: readonly string[];
+  /** Counts as the newest file whatever its job id (the file being uploaded). */
+  newest?: string;
+  /** Bytes to free by deleting the oldest bridge files even below `keepFiles`. */
   needBytes?: number;
 };
 
 export interface PrinterFileUploader {
   upload(options: UploadToStickOptions): Promise<UploadResult>;
   listRoot(): Promise<StickFile[]>;
-  remove(remoteName: string): Promise<void>;
-  cleanupOldFiles(options?: CleanupOptions): Promise<{ deleted: string[]; freed_bytes: number }>;
+  /** Deletes one bridge file; refuses user files and `printer.activeFile`. */
+  remove(remoteName: string, printer: PrinterActivity): Promise<void>;
+  cleanupOldFiles(options: CleanupOptions): Promise<{ deleted: string[]; freed_bytes: number }>;
 }
 
 const VALID_ROOT_NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,119}$/;
@@ -143,32 +178,49 @@ function jobIdFromName(name: string): number {
   return m?.[1] ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
 }
 
+const NOT_BUSY_STATES: ReadonlySet<PrinterStateName> = new Set(['idle', 'finished', 'failed']);
+
+/** `true` unless the printer is `idle`, `finished` or `failed`; `unknown` counts as busy. */
+export function isPrinterBusy(state: PrinterStateName): boolean {
+  return !NOT_BUSY_STATES.has(state);
+}
+
+/** The names no cleanup may delete: `printer.activeFile`, the caller's extra names and the file being uploaded. */
+export function protectedNamesFor(
+  printer: PrinterActivity,
+  extra: readonly string[] = [],
+  uploading?: string,
+): string[] {
+  const names = [...extra];
+  if (printer.activeFile !== null) names.push(printer.activeFile);
+  if (uploading !== undefined) names.push(uploading);
+  return names;
+}
+
 /**
- * Pure cleanup policy: selects oldest bridge-managed `.gcode.3mf` files beyond `keepFiles`, plus additional
- * oldest bridge files if `needBytes` requires more free space. Never selects directories, user files or
+ * Pure cleanup policy: selects the oldest bridge files beyond `keepFiles`, plus more of the oldest if `needBytes`
+ * requires it. Age is the upload sequence, the job id in `bonzai-<id>-…` (higher = newer; `newest` counts as newest
+ * of all), because the P2S's `LIST` gives no usable time. Never selects directories, user files or
  * `protectedNames`.
  */
-export function selectFilesForCleanup(
-  files: readonly StickFile[],
-  options: CleanupOptions = {},
-): StickFile[] {
-  const keepFiles = Math.max(0, options.keepFiles ?? DEFAULT_STICK_KEEP_FILES);
-  const needBytes = Math.max(0, options.needBytes ?? 0);
-  const protectedSet = new Set(options.protectedNames ?? []);
+export function selectFilesForCleanup(files: readonly StickFile[], policy: CleanupPolicy = {}): StickFile[] {
+  const keepFiles = Math.max(0, policy.keepFiles ?? DEFAULT_STICK_KEEP_FILES);
+  const needBytes = Math.max(0, policy.needBytes ?? 0);
+  const protectedSet = new Set(policy.protectedNames ?? []);
+  const rank = (name: string) => (name === policy.newest ? Number.POSITIVE_INFINITY : jobIdFromName(name));
 
   const candidates = files
     .filter((file) => !file.isDirectory && isBridgeManagedFile(file.name) && !protectedSet.has(file.name))
     .sort((a, b) => {
-      const timeDiff = (a.modifiedAt?.getTime() ?? 0) - (b.modifiedAt?.getTime() ?? 0);
-      if (timeDiff !== 0) return timeDiff;
-      const idDiff = jobIdFromName(a.name) - jobIdFromName(b.name);
-      if (idDiff !== 0) return idDiff;
+      const ra = rank(a.name);
+      const rb = rank(b.name);
+      if (ra !== rb) return ra < rb ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
 
   const excessCount = Math.max(0, candidates.length - keepFiles);
   const selected = candidates.slice(0, excessCount);
-  let freed = selected.reduce((sum, f) => sum + Math.max(0, f.size), 0);
+  let freed = sumSizes(selected);
 
   if (needBytes > 0 && freed < needBytes) {
     for (const file of candidates.slice(excessCount)) {
@@ -178,6 +230,33 @@ export function selectFilesForCleanup(
     }
   }
 
+  return selected;
+}
+
+function sumSizes(files: readonly StickFile[]): number {
+  return files.reduce((sum, f) => sum + Math.max(0, f.size), 0);
+}
+
+/**
+ * Bytes an upload must free first: `0` when the free space is unknown or enough. Throws `stickFull` while the
+ * printer is busy, since deleting to make room waits until it is idle.
+ */
+export function bytesToFree(freeBytes: number | null, requiredBytes: number, busy: boolean): number {
+  if (freeBytes === null || freeBytes >= requiredBytes) return 0;
+  if (busy) throw unavailable((m) => m.ftps.stickFull);
+  return requiredBytes - freeBytes;
+}
+
+/**
+ * The files to delete so that `needBytes` become free. Throws `stickFull` when even all of the candidates would not
+ * suffice, so that nothing is deleted for an upload that cannot fit anyway.
+ */
+export function selectFilesToFree(
+  files: readonly StickFile[],
+  policy: CleanupPolicy & { needBytes: number },
+): StickFile[] {
+  const selected = selectFilesForCleanup(files, policy);
+  if (sumSizes(selected) < policy.needBytes) throw unavailable((m) => m.ftps.stickFull);
   return selected;
 }
 
@@ -271,15 +350,13 @@ export function createFtpsUploader({
     }));
   }
 
-  async function cleanupWithClient(
+  async function deleteWithClient(
     client: Client,
-    options: CleanupOptions,
+    files: readonly StickFile[],
   ): Promise<{ deleted: string[]; freed_bytes: number }> {
-    const files = await listWithClient(client);
-    const toDelete = selectFilesForCleanup(files, options);
     const deleted: string[] = [];
     let freedBytes = 0;
-    for (const file of toDelete) {
+    for (const file of files) {
       await client.remove(file.name);
       deleted.push(file.name);
       freedBytes += Math.max(0, file.size);
@@ -290,54 +367,63 @@ export function createFtpsUploader({
     return { deleted, freed_bytes: freedBytes };
   }
 
+  async function cleanupWithClient(
+    client: Client,
+    policy: CleanupPolicy,
+  ): Promise<{ deleted: string[]; freed_bytes: number }> {
+    return deleteWithClient(client, selectFilesForCleanup(await listWithClient(client), policy));
+  }
+
   return {
     listRoot: () => withClient('list', listWithClient),
 
-    remove: async (remoteName) => {
+    remove: async (remoteName, printer) => {
       const safe = validateRemoteRootName(remoteName);
+      if (!isBridgeManagedFile(safe)) throw validationError((m) => m.ftps.notBridgeFile);
+      if (safe === printer.activeFile) throw conflict((m) => m.ftps.fileInUse);
       await withClient('remove', (client) => client.remove(safe));
     },
 
-    cleanupOldFiles: (options = {}) => withClient('cleanup', (client) => cleanupWithClient(client, options)),
+    cleanupOldFiles: ({ printer, keepFiles, protectedNames }) =>
+      withClient('cleanup', (client) =>
+        cleanupWithClient(client, { keepFiles, protectedNames: protectedNamesFor(printer, protectedNames) }),
+      ),
 
     upload: async ({
       localPath,
       remoteName,
       stick,
+      printer,
       protectedNames = [],
       keepFiles = DEFAULT_STICK_KEEP_FILES,
       onProgress,
     }) => {
       const safeName = validateRemoteRootName(remoteName);
+      const busy = isPrinterBusy(printer.state);
+      // Overwriting the file being printed would corrupt the print.
+      if (busy && safeName === printer.activeFile) throw conflict((m) => m.ftps.fileInUse);
       const localSize = readLocalFileSize(localPath);
 
-      if (stick?.usb_stick === false) {
+      if (stick.usb_stick === false) {
         throw unavailable((m) => m.ftps.noStick);
       }
 
-      const requiredBytes = localSize + freeSpaceMarginBytes;
+      // Free space from the MQTT report (AVBL returns 500 on this firmware); throws before connecting when busy.
+      const needBytes = bytesToFree(stick.free_bytes, localSize + freeSpaceMarginBytes, busy);
+      const policy: CleanupPolicy = {
+        keepFiles,
+        protectedNames: protectedNamesFor(printer, protectedNames, safeName),
+        newest: safeName,
+      };
       const startedAt = nowMs();
 
       return withClient('upload', async (client) => {
         const cleanedFiles: string[] = [];
-        const protectedSet = [...protectedNames, safeName];
 
-        // Pre-upload free-space check using MQTT report data (AVBL returns 500 on this firmware).
-        if (
-          stick?.free_bytes !== null &&
-          stick?.free_bytes !== undefined &&
-          stick.free_bytes < requiredBytes
-        ) {
-          const deficit = requiredBytes - stick.free_bytes;
-          const pre = await cleanupWithClient(client, {
-            keepFiles,
-            protectedNames: protectedSet,
-            needBytes: deficit,
-          });
-          cleanedFiles.push(...pre.deleted);
-          if (stick.free_bytes + pre.freed_bytes < requiredBytes) {
-            throw unavailable((m) => m.ftps.stickFull);
-          }
+        if (needBytes > 0) {
+          // Plans first and deletes only when that makes enough room (else `stickFull` with nothing deleted).
+          const toFree = selectFilesToFree(await listWithClient(client), { ...policy, needBytes });
+          cleanedFiles.push(...(await deleteWithClient(client, toFree)).deleted);
         }
 
         if (onProgress) {
@@ -371,9 +457,9 @@ export function createFtpsUploader({
           throw unavailable((m) => m.ftps.sizeMismatch);
         }
 
-        // Best-effort post-upload housekeeping to keep at most `keepFiles` older bridge files on the stick.
+        // Best-effort housekeeping: keeps `keepFiles` older bridge files besides the protected ones.
         try {
-          const post = await cleanupWithClient(client, { keepFiles, protectedNames: protectedSet });
+          const post = await cleanupWithClient(client, policy);
           cleanedFiles.push(...post.deleted);
         } catch (err) {
           log.warn('Post-upload stick cleanup failed', {

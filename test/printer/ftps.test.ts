@@ -3,12 +3,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
+  bytesToFree,
   createFtpsUploader,
   isBridgeManagedFile,
+  isPrinterBusy,
+  protectedNamesFor,
   remoteFileNameForJob,
   selectFilesForCleanup,
+  selectFilesToFree,
   validateRemoteRootName,
+  type PrinterActivity,
   type StickFile,
+  type StickSpaceInfo,
   type UploadProgress,
 } from '../../src/adapters/printer/ftps.ts';
 import { createMockFtpsUploader } from '../../src/adapters/printer/ftps-mock.ts';
@@ -17,6 +23,9 @@ import { silentLogger } from '../../src/lib/log.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { capturingLogger } from '../helpers.ts';
 import { FTPS_TEST_ACCESS_CODE, startFakeFtpsServer, type FakeFtpsServer } from './fake-ftps.ts';
+
+const IDLE: PrinterActivity = { state: 'idle', activeFile: null };
+const STICK: StickSpaceInfo = { usb_stick: true, free_bytes: null };
 
 let workDir: string;
 let sampleFile: string;
@@ -148,6 +157,73 @@ describe('filename and cleanup policy (pure)', () => {
     });
     expect(bySpace.map((f) => f.name)).toEqual(['bonzai-2-b.gcode.3mf', 'bonzai-3-c.gcode.3mf']);
   });
+
+  it('orders by upload sequence (job id), not by time, and never selects the file a reprint is printing', () => {
+    // basic-ftp reads no time from vsFTPd's LIST: every modifiedAt is null on the P2S.
+    const stickFiles: StickFile[] = [10, 3, 7, 1, 12].map((id) => ({
+      name: `bonzai-${id}-part.gcode.3mf`,
+      size: 100,
+      isDirectory: false,
+      modifiedAt: null,
+    }));
+    const names = (files: StickFile[]) => files.map((f) => f.name);
+
+    expect(names(selectFilesForCleanup(stickFiles, { keepFiles: 2 }))).toEqual([
+      'bonzai-1-part.gcode.3mf',
+      'bonzai-3-part.gcode.3mf',
+      'bonzai-7-part.gcode.3mf',
+    ]);
+
+    // Job 3 is printed again after job 10 exists: its file is the active one and stays, even when space is short.
+    const printer: PrinterActivity = { state: 'printing', activeFile: 'bonzai-3-part.gcode.3mf' };
+    const policy = {
+      keepFiles: 0,
+      protectedNames: protectedNamesFor(printer, [], 'bonzai-12-part.gcode.3mf'),
+    };
+    expect(names(selectFilesForCleanup(stickFiles, policy))).toEqual([
+      'bonzai-1-part.gcode.3mf',
+      'bonzai-7-part.gcode.3mf',
+      'bonzai-10-part.gcode.3mf',
+    ]);
+
+    // The file being uploaded counts as the newest whatever its job id (a job uploaded again).
+    expect(
+      names(selectFilesForCleanup(stickFiles, { keepFiles: 1, newest: 'bonzai-1-part.gcode.3mf' })),
+    ).toEqual([
+      'bonzai-3-part.gcode.3mf',
+      'bonzai-7-part.gcode.3mf',
+      'bonzai-10-part.gcode.3mf',
+      'bonzai-12-part.gcode.3mf',
+    ]);
+  });
+
+  it('counts every state but idle, finished and failed as busy, and frees no space while busy', () => {
+    expect((['idle', 'finished', 'failed'] as const).map(isPrinterBusy)).toEqual([false, false, false]);
+    expect((['preparing', 'printing', 'paused', 'unknown'] as const).map(isPrinterBusy)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(bytesToFree(null, 1000, true)).toBe(0);
+    expect(bytesToFree(1000, 1000, true)).toBe(0);
+    expect(bytesToFree(400, 1000, false)).toBe(600);
+    expect(() => bytesToFree(400, 1000, true)).toThrow(AppError);
+  });
+
+  it('plans the room first and selects nothing when even all candidates would not suffice', () => {
+    const stickFiles: StickFile[] = [1, 2].map((id) => ({
+      name: `bonzai-${id}-part.gcode.3mf`,
+      size: 100,
+      isDirectory: false,
+      modifiedAt: null,
+    }));
+    expect(selectFilesToFree(stickFiles, { needBytes: 150 }).map((f) => f.name)).toEqual([
+      'bonzai-1-part.gcode.3mf',
+      'bonzai-2-part.gcode.3mf',
+    ]);
+    expect(() => selectFilesToFree(stickFiles, { needBytes: 201 })).toThrow(AppError);
+  });
 });
 
 describe('createFtpsUploader against fake implicit-FTPS server', () => {
@@ -192,6 +268,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       localPath: sampleFile,
       remoteName: 'bonzai-4-part.gcode.3mf',
       stick: { usb_stick: true, free_bytes: 10 * 1024 * 1024 },
+      printer: IDLE,
       keepFiles: 2,
       onProgress: (p) => progress.push(p),
     });
@@ -238,6 +315,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       localPath: sampleFile,
       remoteName: 'bonzai-4-tight.gcode.3mf',
       stick: { usb_stick: true, free_bytes: 60_000 },
+      printer: IDLE,
       keepFiles: 5,
     });
     expect(ok.cleaned_files).toEqual(['bonzai-1-old.gcode.3mf', 'bonzai-2-mid.gcode.3mf']);
@@ -248,6 +326,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
         localPath: sampleFile,
         remoteName: 'bonzai-5-too-big.gcode.3mf',
         stick: { usb_stick: true, free_bytes: 0 },
+        printer: IDLE,
         protectedNames: ['bonzai-4-tight.gcode.3mf'],
       }),
       'unavailable',
@@ -256,6 +335,99 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     expect(err.toBody(API_MESSAGES.en).error.message).toBe(API_MESSAGES.en.ftps.stickFull);
     expect(err.toBody(API_MESSAGES.de).error.message).toBe(API_MESSAGES.de.ftps.stickFull);
     expect(server.files.has('bonzai-5-too-big.gcode.3mf')).toBe(false);
+    // Deleting bonzai-3-new would not have made room, so nothing was deleted.
+    expect(server.files.has('bonzai-3-new.gcode.3mf')).toBe(true);
+    expect(server.commands.some((c) => c.startsWith('DELE bonzai-3'))).toBe(false);
+  });
+
+  it('protects the file being printed: no deleting for room while busy, never the active file, by job id', async () => {
+    const uploader = createFtpsUploader({
+      printer: { host: '127.0.0.1', accessCode: FTPS_TEST_ACCESS_CODE },
+      port: server.port,
+      log: silentLogger,
+      freeSpaceMarginBytes: 1024,
+    });
+    for (let id = 4; id <= 10; id++) {
+      server.files.set(`bonzai-${id}-part.gcode.3mf`, {
+        data: Buffer.alloc(1000),
+        modifiedAt: new Date('2026-12-01T00:00:00Z'),
+      });
+    }
+    // Job 3 printed again after job 10 exists; its file looks newest by time, but only the job id counts.
+    const printing: PrinterActivity = { state: 'printing', activeFile: 'bonzai-3-new.gcode.3mf' };
+    const before = [...server.files.keys()].sort();
+
+    // Busy and short of space: stickFull before anything is deleted or written.
+    const full = await expectAppError(
+      uploader.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-11-next.gcode.3mf',
+        stick: { usb_stick: true, free_bytes: 1000 },
+        printer: printing,
+      }),
+      'unavailable',
+      503,
+    );
+    expect(full.toBody(API_MESSAGES.en).error.message).toBe(API_MESSAGES.en.ftps.stickFull);
+    expect([...server.files.keys()].sort()).toEqual(before);
+    expect(server.commands.some((c) => c.startsWith('DELE') || c.startsWith('STOR'))).toBe(false);
+
+    // Overwriting the printed file while busy is refused.
+    await expectAppError(
+      uploader.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-3-new.gcode.3mf',
+        stick: STICK,
+        printer: printing,
+      }),
+      'conflict',
+      409,
+    );
+
+    // With room, the housekeeping keeps the 2 newest by job id besides the new upload and the active file.
+    const ok = await uploader.upload({
+      localPath: sampleFile,
+      remoteName: 'bonzai-11-next.gcode.3mf',
+      stick: STICK,
+      printer: printing,
+      keepFiles: 2,
+    });
+    expect(ok.cleaned_files).toEqual([
+      'bonzai-1-old.gcode.3mf',
+      'bonzai-2-mid.gcode.3mf',
+      'bonzai-4-part.gcode.3mf',
+      'bonzai-5-part.gcode.3mf',
+      'bonzai-6-part.gcode.3mf',
+      'bonzai-7-part.gcode.3mf',
+      'bonzai-8-part.gcode.3mf',
+    ]);
+    expect([...server.files.keys()].filter((n) => n.startsWith('bonzai-')).sort()).toEqual([
+      'bonzai-10-part.gcode.3mf',
+      'bonzai-11-next.gcode.3mf',
+      'bonzai-3-new.gcode.3mf',
+      'bonzai-9-part.gcode.3mf',
+    ]);
+
+    // cleanupOldFiles and remove() never delete the active file, and remove() only bridge files.
+    const cleaned = await uploader.cleanupOldFiles({
+      printer: { state: 'idle', activeFile: 'bonzai-3-new.gcode.3mf' },
+      keepFiles: 0,
+    });
+    expect(cleaned.deleted.sort()).toEqual([
+      'bonzai-10-part.gcode.3mf',
+      'bonzai-11-next.gcode.3mf',
+      'bonzai-9-part.gcode.3mf',
+    ]);
+    await expectAppError(
+      uploader.remove('bonzai-3-new.gcode.3mf', { state: 'idle', activeFile: 'bonzai-3-new.gcode.3mf' }),
+      'conflict',
+      409,
+    );
+    await expectAppError(uploader.remove('user-print.gcode.3mf', IDLE), 'validation_error', 400);
+    expect(server.files.has('bonzai-3-new.gcode.3mf')).toBe(true);
+    expect(server.files.has('user-print.gcode.3mf')).toBe(true);
+    await uploader.remove('bonzai-3-new.gcode.3mf', IDLE);
+    expect(server.files.has('bonzai-3-new.gcode.3mf')).toBe(false);
   });
 
   it('verifies remote size after upload and deletes corrupt/truncated remote file on mismatch', async () => {
@@ -268,7 +440,12 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     });
 
     const err = await expectAppError(
-      uploader.upload({ localPath: sampleFile, remoteName: 'bonzai-9-bad.gcode.3mf' }),
+      uploader.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-9-bad.gcode.3mf',
+        stick: STICK,
+        printer: IDLE,
+      }),
       'unavailable',
       503,
     );
@@ -293,6 +470,7 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
         localPath: sampleFile,
         remoteName: 'bonzai-10-a.gcode.3mf',
         stick: { usb_stick: false, free_bytes: null },
+        printer: IDLE,
       }),
       'unavailable',
       503,
@@ -303,7 +481,12 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     // FTP 553 refusal
     server.setFault('refuse_553');
     const err553 = await expectAppError(
-      uploader.upload({ localPath: sampleFile, remoteName: 'bonzai-10-b.gcode.3mf' }),
+      uploader.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-10-b.gcode.3mf',
+        stick: STICK,
+        printer: IDLE,
+      }),
       'unavailable',
       503,
     );
@@ -312,7 +495,12 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     // FTP 552 disk full
     server.setFault('refuse_552');
     const err552 = await expectAppError(
-      uploader.upload({ localPath: sampleFile, remoteName: 'bonzai-10-c.gcode.3mf' }),
+      uploader.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-10-c.gcode.3mf',
+        stick: STICK,
+        printer: IDLE,
+      }),
       'unavailable',
       503,
     );
@@ -321,7 +509,12 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     // Connection dropped mid-upload
     server.setFault('drop_mid_upload');
     const errDrop = await expectAppError(
-      uploader.upload({ localPath: sampleFile, remoteName: 'bonzai-10-d.gcode.3mf' }),
+      uploader.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-10-d.gcode.3mf',
+        stick: STICK,
+        printer: IDLE,
+      }),
       'unavailable',
       503,
     );
@@ -335,7 +528,12 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
       log,
     });
     const errAuth = await expectAppError(
-      badAuthUploader.upload({ localPath: sampleFile, remoteName: 'bonzai-10-e.gcode.3mf' }),
+      badAuthUploader.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-10-e.gcode.3mf',
+        stick: STICK,
+        printer: IDLE,
+      }),
       'unavailable',
       503,
     );
@@ -345,7 +543,12 @@ describe('createFtpsUploader against fake implicit-FTPS server', () => {
     const deadPort = server.port;
     await server.close();
     const errRefused = await expectAppError(
-      uploader.upload({ localPath: sampleFile, remoteName: 'bonzai-10-f.gcode.3mf' }),
+      uploader.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-10-f.gcode.3mf',
+        stick: STICK,
+        printer: IDLE,
+      }),
       'unavailable',
       503,
     );
@@ -384,6 +587,7 @@ describe('createMockFtpsUploader', () => {
       localPath: sampleFile,
       remoteName: 'bonzai-3-new.gcode.3mf',
       stick: { usb_stick: true, free_bytes: 5 * 1024 * 1024 },
+      printer: IDLE,
       keepFiles: 1,
       onProgress: (p) => events.push(p),
     });
@@ -402,13 +606,44 @@ describe('createMockFtpsUploader', () => {
 
     mock.setFault('no_stick');
     await expectAppError(
-      mock.upload({ localPath: sampleFile, remoteName: 'bonzai-4-x.gcode.3mf' }),
+      mock.upload({ localPath: sampleFile, remoteName: 'bonzai-4-x.gcode.3mf', stick: STICK, printer: IDLE }),
       'unavailable',
       503,
     );
+    mock.setFault(null);
+    // Too little room even after deleting every candidate: stickFull, nothing deleted.
+    await expectAppError(
+      mock.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-4-x.gcode.3mf',
+        stick: { usb_stick: true, free_bytes: 0 },
+        printer: IDLE,
+      }),
+      'unavailable',
+      503,
+    );
+    // Busy: no deleting for room, and the active file is never removed.
+    const printing: PrinterActivity = { state: 'paused', activeFile: 'bonzai-2-old.gcode.3mf' };
+    await expectAppError(
+      mock.upload({
+        localPath: sampleFile,
+        remoteName: 'bonzai-4-x.gcode.3mf',
+        stick: { usb_stick: true, free_bytes: sampleBytes.length + 1024 - 1 },
+        printer: printing,
+      }),
+      'unavailable',
+      503,
+    );
+    await expectAppError(mock.remove('bonzai-2-old.gcode.3mf', printing), 'conflict', 409);
+    expect(await mock.cleanupOldFiles({ printer: printing, keepFiles: 0 })).toEqual({
+      deleted: ['bonzai-3-new.gcode.3mf'],
+      freed_bytes: sampleBytes.length,
+    });
+    expect((await mock.listRoot()).map((f) => f.name)).toEqual(['bonzai-2-old.gcode.3mf']);
+
     mock.setFault('size_mismatch');
     await expectAppError(
-      mock.upload({ localPath: sampleFile, remoteName: 'bonzai-4-x.gcode.3mf' }),
+      mock.upload({ localPath: sampleFile, remoteName: 'bonzai-4-x.gcode.3mf', stick: STICK, printer: IDLE }),
       'unavailable',
       503,
     );

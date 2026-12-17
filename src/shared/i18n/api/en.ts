@@ -70,6 +70,8 @@ export const en = {
     connectionLost: 'The FTPS connection to the printer failed or dropped during the upload.',
     sizeMismatch: 'The file size on the printer did not match the uploaded file. Try again.',
     uploadFailed: 'Uploading the file to the printer failed.',
+    fileInUse: 'The printer is using this file on the USB stick, so it is neither deleted nor overwritten.',
+    notBridgeFile: 'Only files the bridge uploaded can be deleted from the USB stick.',
   },
   preflight: {
     blockers: {

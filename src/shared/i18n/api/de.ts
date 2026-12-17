@@ -77,6 +77,9 @@ export const de = {
     sizeMismatch:
       'Die Dateigröße auf dem Drucker stimmt nicht mit der hochgeladenen Datei überein. Versuch es erneut.',
     uploadFailed: 'Das Hochladen der Datei auf den Drucker ist fehlgeschlagen.',
+    fileInUse:
+      'Der Drucker verwendet diese Datei auf dem USB-Stick, deshalb wird sie weder gelöscht noch überschrieben.',
+    notBridgeFile: 'Vom USB-Stick lassen sich nur Dateien löschen, die die Bridge hochgeladen hat.',
   },
   preflight: {
     blockers: {
