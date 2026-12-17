@@ -29,10 +29,9 @@
 //                     spool loaded the P2S reports tray_now "0", so tray_now alone would name AMS slot 0
 //   USB stick         p.sdcard; its space p.ipcam.tl_external_free_kb / tl_external_total_kb (KiB; FTP's AVBL is not
 //                     supported by the printer)
-//   door              bit 0x00800000 of p.stat (a hex string, longer than 32 bits). Inferred: in the recordings it
-//                     is set for a few seconds after a finished print and for about a minute during one print,
-//                     which fits the door being opened, and the bit is the one other projects read as the door. To
-//                     be confirmed at the printer
+//   door              bit 0x00800000 of p.stat (a hex string, longer than 32 bits). Confirmed at the printer on
+//                     2026-12-17: opened and closed twice, the bit followed each time within a report (stat
+//                     40258000 closed, 40A58000 open)
 //   unverified        p.device.plate.cur_id (`P0101`, the plate the printer detected; one plate seen only) and
 //                     p.device.ctc.info.temp (rises from 35 to 41 °C during a print; probably the chamber). Kept in
 //                     the model, not in the snapshot, until they are confirmed
@@ -87,7 +86,7 @@ const GCODE_STATES = new Map<string, PrinterStateName>([
 const TRAY_EMPTY = 10;
 const FEED_NONE = 0xffff;
 const EXTERNAL_UNIT = 0xff;
-/** Bit 23 (0x00800000) of `stat`: the door, inferred from the recordings. */
+/** Bit 23 (0x00800000) of `stat`: the door (confirmed at the printer, 2026-12-17). */
 const DOOR_BIT = 23;
 
 function num(value: Json | undefined): number | null {

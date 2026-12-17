@@ -78,6 +78,8 @@ describe('the wait between attempts', () => {
     expect(errorCode(error)).toBe('ECONNREFUSED');
     expect(errorCode(Object.assign(new Error('x'), { code: 5 }))).toBe('mqtt_5');
     expect(errorCode(new Error('printer.example'))).toBe('unknown');
+    expect(errorCode(new Error('Keepalive timeout'))).toBe('KEEPALIVE_TIMEOUT');
+    expect(errorCode(new Error('connack timeout'))).toBe('CONNACK_TIMEOUT');
   });
 });
 

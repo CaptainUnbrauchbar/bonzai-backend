@@ -45,6 +45,10 @@ export function errorCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code === 'string' && /^[A-Z_0-9]+$/.test(code)) return code;
   if (typeof code === 'number') return `mqtt_${code}`;
+  // MQTT.js raises its two timeouts without a code; their fixed messages name no address (seen at the printer).
+  const message = (error as { message?: unknown } | null)?.message;
+  if (message === 'Keepalive timeout') return 'KEEPALIVE_TIMEOUT';
+  if (message === 'connack timeout') return 'CONNACK_TIMEOUT';
   return 'unknown';
 }
 

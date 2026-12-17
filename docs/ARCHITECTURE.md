@@ -82,7 +82,7 @@ when they need it. Read the section of the area you change; keep it current in t
   (objects key by key, arrays whole, so a pulled tray loses its spool); `model.ts` decodes the merged report into
   typed values and its header names the report field behind each one (Bambu spool by a non-zero `tag_uid` or
   `tray_uuid`; feed position by `device.extruder.info[0].snow`, because with the external spool loaded the P2S
-  reports `tray_now` "0"; door by bit 0x00800000 of `stat`, inferred from the recordings). Values read but not
+  reports `tray_now` "0"; door by bit 0x00800000 of `stat`, confirmed at the printer on 2026-12-17). Values read but not
   confirmed (the detected plate, a probable chamber temperature) stay in the model under `unverified` and never
   reach the snapshot. `state.ts` is the reducer over time: events `connected`, `disconnected` and `message`, each
   with its own time; it keeps reachable since / unreachable since, the time of the last report, the start of a
