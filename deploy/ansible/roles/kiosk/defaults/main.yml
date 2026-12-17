@@ -15,11 +15,12 @@ kiosk_packages:
 # Seconds an apt cache refresh stays valid (same meaning as base_apt_cache_valid_time).
 kiosk_apt_cache_valid_time: 3600
 
-# System account Chromium runs as. No login, no password. video and render: the graphics device; input: the touch
-# screen's event device.
+# System account Chromium and the display-idle helper run as. No login, no password. video and render: graphics;
+# input: touchscreen /dev/input/event*; i2c: DDC/CI brightness (/dev/i2c-*, via udev rule).
 kiosk_user: kiosk
 kiosk_home: /var/lib/kiosk
-kiosk_groups: [video, render, input]
+kiosk_i2c_group: i2c
+kiosk_groups: [video, render, input, '{{ kiosk_i2c_group }}']
 
 # Scale of the display's output (wlr-randr --scale), set by session.sh. 1.5 on the 8 inch 1280x800 panel gives
 # about 853 x 533 CSS pixels ("like a tablet"). A new value: change it here, run the playbook with --tags kiosk.
@@ -27,8 +28,20 @@ kiosk_groups: [video, render, input]
 # screen (tried on 2026-12-17).
 kiosk_scale: 1.5
 
-# The page Chromium opens. It goes through the proxy below, never to the bridge directly. lang is de or en.
-kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de'
+# The page Chromium opens. It goes through the proxy below, never to the bridge directly. lang is de or en;
+# dim and off keep the page's pure-black wake shield aligned with the display-idle daemon below.
+kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de&dim={{ kiosk_idle_dim_seconds }}&off={{ kiosk_idle_off_seconds }}'
+
+# Automatic dimming and screen-off (AP-45): after kiosk_idle_dim_seconds without touch input, DDC/CI VCP 0x10 dims
+# to kiosk_brightness_dim (~30 % of kiosk_brightness_active); after another kiosk_idle_off_seconds it turns off
+# (kiosk_off_mode: ddc-dpms tries VCP 0xD6 standby after brightness 0, ddc-zero uses brightness 0 only, wlr-randr
+# cuts HDMI via Wayland). Any touch input wakes immediately back to kiosk_brightness_active.
+kiosk_idle_dim_seconds: 30
+kiosk_idle_off_seconds: 60
+kiosk_brightness_active: 80
+kiosk_brightness_dim: 24
+kiosk_off_mode: ddc-dpms
+kiosk_idle_input_match: Waveshare
 
 # The proxy between Chromium and the bridge. Loopback only. The bridge's own address is bridge_host and
 # bridge_port from group_vars/all.yml.
@@ -41,9 +54,10 @@ kiosk_install_dir: /opt/bonzai-kiosk
 kiosk_config_dir: /etc/bonzai-kiosk
 kiosk_token_file: '{{ kiosk_config_dir }}/panel-token'
 
-# Names of the two systemd units (without .service) and of the PAM service the kiosk session logs in with.
+# Names of the three systemd units (without .service) and of the PAM service the kiosk session logs in with.
 kiosk_service: bonzai-kiosk
 kiosk_proxy_service: bonzai-kiosk-proxy
+kiosk_idle_service: bonzai-kiosk-idle
 kiosk_pam_service: bonzai-kiosk
 
 # Chromium policies (managed, /etc/chromium/policies/managed/): without them Chromium offers to translate the

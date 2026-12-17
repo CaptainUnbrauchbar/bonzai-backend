@@ -4,10 +4,13 @@ export const SNAPSHOT_VERSION: number;
 export const SILENCE_MS: number;
 export const HOLD_CANCEL_MS: number;
 export const WARM_BED_C: number;
+export const DEFAULT_IDLE_DIM_S: number;
+export const DEFAULT_IDLE_OFF_S: number;
 export const PLATE_TYPES: readonly string[];
 export const TEXTS: Record<'en' | 'de', Record<string, unknown>>;
 
 export function pickLanguage(search: string, languages: readonly string[] | undefined): 'en' | 'de';
+export function pickIdleTimeouts(search: string): { dimSeconds: number; offSeconds: number };
 
 export type LiveMessage =
   | { type: 'snapshot'; snapshot: Record<string, unknown> }
@@ -58,15 +61,37 @@ export function activeFilamentInfo(
 ): { slot: string; material: string | null; colorHex: string | null } | null;
 export function actualPrintDurationSeconds(job: unknown): number | null;
 export function slotDisplayLines(
-  tray: { material?: string | null; name?: string | null; remain_percent?: number | null } | null | undefined,
+  tray:
+    | {
+        material?: string | null;
+        name?: string | null;
+        remain_percent?: number | null;
+        bambu_spool?: boolean | null;
+        filament_id?: string | null;
+      }
+    | null
+    | undefined,
   t: Record<string, unknown>,
   lang: string,
-): { title: string; sub: string | null; low: boolean };
+): {
+  title: string;
+  meta: string | null;
+  remainPercent: number | null;
+  remainText: string | null;
+  low: boolean;
+};
 export function plateTypeName(
   type: string | null | undefined,
   t: Record<string, unknown>,
   short?: boolean,
 ): string | null;
+export type JobFilamentChip = {
+  material: string;
+  colorHex: string | null;
+  grams: string | null;
+  slot: string | null;
+};
+export function jobFilamentChips(job: unknown, t: Record<string, unknown>, lang: string): JobFilamentChip[];
 export type PreflightCheckLine = { tone: 'pass' | 'warn' | 'fail'; text: string; colorHex: string | null };
 export function summarizePreflightChecks(
   job: unknown,

@@ -1,6 +1,7 @@
-// The pure part of the touch panel (/panel): texts (en + de), language selection, formatting, live WebSocket
-// message parsing, mode derivation, queue/job selectors and pre-flight check summaries. No DOM and no network, so
-// Vitest can import and test every rule directly (test/panel-logic.test.ts). Keep logic.d.ts in sync.
+// The pure part of the touch panel (/panel): texts (en + de), language & idle-timeout parsing, formatting, live
+// WebSocket message parsing, mode derivation, AMS & queue selectors, filament mapping chips and pre-flight check
+// summaries. No DOM and no network, so Vitest tests every rule directly (test/panel-logic.test.ts). Keep logic.d.ts
+// in sync.
 
 /** The major version of the printer snapshot this page reads (`schema_version` of `GET /api/printer`). */
 export const SNAPSHOT_VERSION = 1;
@@ -11,8 +12,12 @@ export const SILENCE_MS = 60_000;
 /** How long a person has to hold the Cancel button before the stop/cancel request is sent. */
 export const HOLD_CANCEL_MS = 1_500;
 
-/** Bed temperature at or above which the plate confirmation warns that the bed is still warm. */
+/** Bed temperature at or above which plate clearance warns that the bed is still warm. */
 export const WARM_BED_C = 45;
+
+/** Default idle timings matching the kiosk display daemon: dim after 30 s, blank after another 60 s. */
+export const DEFAULT_IDLE_DIM_S = 30;
+export const DEFAULT_IDLE_OFF_S = 60;
 
 /**
  * Canonical build plate types (matching `src/shared/plate.ts`), ordered with the plates most commonly used on a
@@ -30,8 +35,8 @@ export const PLATE_TYPES = [
 const ACTIVE_JOB_STATUSES = new Set(['UPLOADING', 'STARTING', 'PRINTING', 'PAUSED']);
 
 /**
- * Short texts in the voice of docs/DESIGN.md ("Konsole"): calm, factual, sentence case labels, lowercase `[state]`
- * words, units with a space, no greetings or exclamation marks.
+ * Short texts matching docs/DESIGN.md ("Konsole" in the OrcaSlicer look) and printing-queue-app: calm, factual,
+ * sentence case labels, lowercase `[state]` words, units with a space, no greetings or exclamation marks.
  */
 export const TEXTS = {
   en: {
@@ -93,6 +98,13 @@ export const TEXTS = {
       FAILED: 'failed',
       CANCELLED: 'cancelled',
     },
+    preflightState: {
+      passed: 'ready',
+      blocked: 'blocked',
+      pending: 'pending',
+    },
+    holdBadge: 'On hold',
+    releasedBadge: 'Released',
     holdReasons: {
       upload_failed: 'upload failed',
       preflight_blocked: 'pre-flight blocked',
@@ -111,28 +123,17 @@ export const TEXTS = {
     loadingTitle: 'Connecting to bridge',
     loadingHint: 'Waiting for printer status.',
     offlineTitle: 'Printer unreachable',
-    offlineSince: (clock) => `Unreachable since ${clock}.`,
-    offlineNoSince: 'No connection to the printer.',
-    offlineHint: 'Controls and plate clearance stay locked until the printer reports again.',
-    idleTitle: 'Ready',
+    offlineSince: (clock) => `Unreachable since ${clock}`,
+    offlineNoSince: 'No connection to the printer',
+    offlineHint: 'Controls and plate clearance stay locked.',
     idleStartsSoon: (name) => `Starting next: ${name}`,
     doorOpen: 'door open',
     usbMissing: 'no usb stick',
-    startedAt: (clock) => `Running since ${clock}`,
-    preparingLabel: 'Preparing print',
-    uploadingLabel: 'Uploading file to printer',
-    startingLabel: 'Starting print',
-    pausedLabel: 'Print paused',
-    cancellingLabel: 'Stopping print',
-    unnamedPrint: 'Active print',
-    plateNumber: (n) => `plate ${n}`,
-    remaining: 'Left',
-    finishAt: 'Done at',
+    left: (duration) => `${duration} left`,
     approxClock: (clock) => `~${clock}`,
-    layer: 'Layer',
-    nozzle: 'Nozzle',
-    bed: 'Bed',
-    chamber: 'Chamber',
+    unnamedPrint: 'Active print',
+    plateNumber: (n) => `Plate ${n}`,
+    nozzleShort: (mm) => `${mm} mm`,
     pause: 'Pause',
     resume: 'Resume',
     stop: 'Cancel',
@@ -147,7 +148,8 @@ export const TEXTS = {
     plateGuideFinished: (name) => `${name}: remove part. Plate empty and clean?`,
     plateGuideFailed: (name) => `${name}: remove debris. Plate empty and clean?`,
     plateGuideOccupied: 'Remove the print. Plate empty and clean?',
-    plateGuideUnknown: 'Plate state unknown after bridge restart. Check the bed.',
+    plateGuideUnknown: 'Plate unknown after bridge restart. Check the bed.',
+    bedWarmShort: (temp) => `Bed ${temp} °C`,
     plateClearBtn: 'Plate is clear',
     plateFailedBtn: 'Print failed',
     plateConfirmTitle: 'Confirm plate is empty',
@@ -166,36 +168,47 @@ export const TEXTS = {
     ams: 'AMS',
     amsUnit: (n) => `AMS ${n}`,
     amsHt: (n) => `HT ${n}`,
-    humidity: (value) => `RH ${value}`,
+    humidity: (value) => `${value} RH`,
     active: 'active',
     empty: 'Empty',
     noAms: 'No AMS reported.',
     externalShort: 'Ext',
     externalLabel: 'External spool',
-    upNext: 'Up next',
-    queueCount: (total) => `${total} queued`,
-    noNextJob: 'No queued jobs.',
-    startsAfterClear: 'starts after clearance',
-    startsNow: 'starts next',
-    waitingRelease: 'release in app',
-    preflightBlocked: 'blocked',
-    preflightPending: 'pre-flight pending',
+    bambuRfid: 'Bambu RFID',
+    thirdParty: 'Third-party',
+    slotDetailTitle: (slot) => `Slot ${slot}`,
+    slotMaterialLabel: 'Material',
+    slotPresetLabel: 'Preset',
+    slotTagLabel: 'Spool',
+    slotFilamentIdLabel: 'Filament ID',
+    slotRemainLabel: 'Remaining',
+    slotStatusLabel: 'Status',
+    slotStatusInUse: 'Feeding printer',
+    slotStatusLoaded: 'Loaded',
+    slotStatusEmpty: 'Empty',
+    queueTitle: 'Print queue',
+    noQueuedJobs: 'No queued jobs.',
+    startsAfterClear: 'Starts after plate clearance',
+    startsNow: 'Starts next',
     recheck: 'Re-check',
     rechecking: 'Checking',
+    recheckLong: 'Run pre-flight again',
     checkPrinterNozzle: 'Printer and nozzle match',
     checkPlate: (label) => `Plate: ${label}`,
-    checkFilament: (material, slot) => `${material} in ${slot}`,
+    checkFilament: (material, slot) => `${material} → ${slot}`,
+    unmappedSlot: 'unmapped',
     moreItems: (n) => `+${n} more`,
-    thisPrint: 'Last print',
-    durationLabel: 'Duration',
-    filamentLabel: 'Filament',
-    resultLabel: 'Status',
-    plateTypeLabel: 'Plate',
+    lastPrintTitle: 'Last print',
+    jobDetailChecks: 'Pre-flight check',
+    jobDetailFilaments: 'Filaments',
+    jobDetailPending: 'Pre-flight has not run yet.',
+    jobDetailReleaseHint: 'Release or reorder jobs in the app.',
     unknownValue: '–',
     noKey: 'No panel token. Open this page through the server kiosk proxy.',
     refused: (origin) => `Request refused (${origin}).`,
     unsupported: (version) => `Snapshot version ${version} is not supported.`,
     actionFailed: 'Action failed.',
+    wakeShieldLabel: 'Screen off. Tap to wake.',
   },
   de: {
     title: 'Panel',
@@ -256,6 +269,13 @@ export const TEXTS = {
       FAILED: 'fehlgeschlagen',
       CANCELLED: 'abgebrochen',
     },
+    preflightState: {
+      passed: 'bestanden',
+      blocked: 'blockiert',
+      pending: 'ausstehend',
+    },
+    holdBadge: 'Zurückgehalten',
+    releasedBadge: 'Freigegeben',
     holdReasons: {
       upload_failed: 'upload fehlgeschlagen',
       preflight_blocked: 'vorabprüfung blockiert',
@@ -274,32 +294,21 @@ export const TEXTS = {
     loadingTitle: 'Verbinde mit Bridge',
     loadingHint: 'Warte auf Druckerstatus.',
     offlineTitle: 'Drucker nicht erreichbar',
-    offlineSince: (clock) => `Nicht erreichbar seit ${clock}.`,
-    offlineNoSince: 'Keine Verbindung zum Drucker.',
-    offlineHint: 'Steuerung und Plattenfreigabe bleiben gesperrt, bis der Drucker sich meldet.',
-    idleTitle: 'Bereit',
+    offlineSince: (clock) => `Nicht erreichbar seit ${clock}`,
+    offlineNoSince: 'Keine Verbindung zum Drucker',
+    offlineHint: 'Steuerung und Plattenfreigabe sind gesperrt.',
     idleStartsSoon: (name) => `Startet gleich: ${name}`,
     doorOpen: 'tür offen',
     usbMissing: 'kein usb-stick',
-    startedAt: (clock) => `Läuft seit ${clock}`,
-    preparingLabel: 'Bereitet Druck vor',
-    uploadingLabel: 'Lädt Datei auf Drucker',
-    startingLabel: 'Startet Druck',
-    pausedLabel: 'Druck pausiert',
-    cancellingLabel: 'Bricht Druck ab',
+    left: (duration) => `noch ${duration}`,
+    approxClock: (clock) => `ca. ${clock}`,
     unnamedPrint: 'Aktiver Druck',
     plateNumber: (n) => `Platte ${n}`,
-    remaining: 'Rest',
-    finishAt: 'Fertig um',
-    approxClock: (clock) => `ca. ${clock}`,
-    layer: 'Schicht',
-    nozzle: 'Düse',
-    bed: 'Bett',
-    chamber: 'Kammer',
+    nozzleShort: (mm) => `${mm} mm`,
     pause: 'Pausieren',
     resume: 'Fortsetzen',
     stop: 'Abbrechen',
-    holdHint: 'gedrückt halten',
+    holdHint: 'halten',
     stopping: 'Bricht ab',
     pausing: 'Pausiert',
     resuming: 'Setzt fort',
@@ -310,7 +319,8 @@ export const TEXTS = {
     plateGuideFinished: (name) => `${name} abnehmen. Platte leer und sauber?`,
     plateGuideFailed: (name) => `${name}: Reste entfernen. Platte leer und sauber?`,
     plateGuideOccupied: 'Druck abnehmen. Platte leer und sauber?',
-    plateGuideUnknown: 'Plattenstatus nach Bridge-Neustart unbekannt. Bett prüfen.',
+    plateGuideUnknown: 'Platte nach Bridge-Neustart unbekannt. Bett prüfen.',
+    bedWarmShort: (temp) => `Bett ${temp} °C`,
     plateClearBtn: 'Platte ist frei',
     plateFailedBtn: 'Druck misslungen',
     plateConfirmTitle: 'Platte wirklich leer?',
@@ -329,36 +339,47 @@ export const TEXTS = {
     ams: 'AMS',
     amsUnit: (n) => `AMS ${n}`,
     amsHt: (n) => `HT ${n}`,
-    humidity: (value) => `Feuchte ${value}`,
+    humidity: (value) => `${value} rF`,
     active: 'aktiv',
     empty: 'Leer',
     noAms: 'Kein AMS gemeldet.',
     externalShort: 'Ext',
     externalLabel: 'Externe Spule',
-    upNext: 'Als Nächstes',
-    queueCount: (total) => `${total} in Warteschlange`,
-    noNextJob: 'Keine weiteren Aufträge.',
-    startsAfterClear: 'startet nach freigabe',
-    startsNow: 'startet gleich',
-    waitingRelease: 'in app freigeben',
-    preflightBlocked: 'blockiert',
-    preflightPending: 'prüfung ausstehend',
+    bambuRfid: 'Bambu RFID',
+    thirdParty: 'Drittanbieter',
+    slotDetailTitle: (slot) => `Fach ${slot}`,
+    slotMaterialLabel: 'Material',
+    slotPresetLabel: 'Profil',
+    slotTagLabel: 'Spule',
+    slotFilamentIdLabel: 'Filament-ID',
+    slotRemainLabel: 'Restmenge',
+    slotStatusLabel: 'Status',
+    slotStatusInUse: 'Aktiv im Druck',
+    slotStatusLoaded: 'Geladen',
+    slotStatusEmpty: 'Leer',
+    queueTitle: 'Druckwarteschlange',
+    noQueuedJobs: 'Keine wartenden Aufträge.',
+    startsAfterClear: 'Startet nach Plattenfreigabe',
+    startsNow: 'Startet als Nächstes',
     recheck: 'Prüfen',
     rechecking: 'Prüfe',
+    recheckLong: 'Vorabprüfung wiederholen',
     checkPrinterNozzle: 'Drucker und Düse passen',
     checkPlate: (label) => `Platte: ${label}`,
-    checkFilament: (material, slot) => `${material} in ${slot}`,
+    checkFilament: (material, slot) => `${material} → ${slot}`,
+    unmappedSlot: 'offen',
     moreItems: (n) => `+${n} weitere`,
-    thisPrint: 'Dieser Druck',
-    durationLabel: 'Dauer',
-    filamentLabel: 'Filament',
-    resultLabel: 'Status',
-    plateTypeLabel: 'Platte',
+    lastPrintTitle: 'Letzter Druck',
+    jobDetailChecks: 'Vorabprüfung',
+    jobDetailFilaments: 'Filamente',
+    jobDetailPending: 'Vorabprüfung steht noch aus.',
+    jobDetailReleaseHint: 'Freigabe und Reihenfolge erfolgen in der App.',
     unknownValue: '–',
     noKey: 'Kein Panel-Token. Diese Seite läuft über den Kiosk-Proxy auf dem Server.',
     refused: (origin) => `Anfrage abgelehnt (${origin}).`,
     unsupported: (version) => `Snapshot-Version ${version} wird nicht unterstützt.`,
     actionFailed: 'Aktion fehlgeschlagen.',
+    wakeShieldLabel: 'Bildschirm aus. Tippen zum Wecken.',
   },
 };
 
@@ -374,6 +395,25 @@ export function pickLanguage(search, languages) {
     if (base === 'en' || base === 'de') return base;
   }
   return 'en';
+}
+
+/**
+ * Idle timeout parameters for the panel's client-side wake shield (seconds): `?dim=30&off=60`.
+ * `0` disables the respective stage; invalid or negative values fall back to the defaults (30 s dim, +60 s off).
+ */
+export function pickIdleTimeouts(search) {
+  const params = new URLSearchParams(search);
+  const parse = (key, fallback) => {
+    const raw = params.get(key);
+    if (raw === null || raw.trim() === '') return fallback;
+    if (!/^\d+$/.test(raw.trim())) return fallback;
+    const value = Number(raw.trim());
+    return Number.isSafeInteger(value) ? value : fallback;
+  };
+  return {
+    dimSeconds: parse('dim', DEFAULT_IDLE_DIM_S),
+    offSeconds: parse('off', DEFAULT_IDLE_OFF_S),
+  };
 }
 
 /**
@@ -514,7 +554,6 @@ export function isDarkColor(hex) {
   const r = parseInt(valid.slice(1, 3), 16);
   const g = parseInt(valid.slice(3, 5), 16);
   const b = parseInt(valid.slice(5, 7), 16);
-  // Relative sRGB luminance proxy (0..255); below 58 blends into #1F2725 without a rim.
   return 0.2126 * r + 0.7152 * g + 0.0722 * b < 58;
 }
 
@@ -564,8 +603,8 @@ export function selectQueuedJobs(queue) {
 }
 
 /**
- * The next job to surface on the panel: the first released job whose pre-flight passed (the one `decide()` will
- * start next), otherwise the first queued job in queue order, otherwise `null`.
+ * The next job to surface first: the first released job whose pre-flight passed (matching `decide()`), otherwise
+ * the first queued job in queue order, otherwise `null`.
  */
 export function selectNextJob(queue) {
   const queued = selectQueuedJobs(queue);
@@ -587,7 +626,7 @@ export function selectLastJob(queue) {
 }
 
 /**
- * Derives which primary screen the touch panel shows on the left card:
+ * Derives which top mode the queue column shows:
  * - `loading`: no snapshot received yet
  * - `offline`: printer unreachable or state `unknown`
  * - `printing`: printer is preparing/printing/paused, or a queue job is active (`UPLOADING`/`STARTING`/`PRINTING`/`PAUSED`)
@@ -647,26 +686,34 @@ export function actualPrintDurationSeconds(job) {
 }
 
 /**
- * Primary and secondary text lines for an occupied AMS slot tile so long filament names never clip the remaining
- * percentage.
+ * Display data for a full-width AMS slot card: title (preset/material), secondary metadata (material when distinct,
+ * RFID/third-party, filament id), and remaining percentage.
  */
 export function slotDisplayLines(tray, t, lang) {
   const title = tray?.name || tray?.material || t.unknownValue;
-  const subParts = [];
-  if (typeof tray?.remain_percent === 'number') {
-    subParts.push(formatPercent(tray.remain_percent, lang));
-  }
+  const metaParts = [];
   if (tray?.material && tray?.name && !tray.name.toLowerCase().includes(tray.material.toLowerCase())) {
-    subParts.push(tray.material);
+    metaParts.push(tray.material);
   }
+  if (tray?.bambu_spool === true) metaParts.push(t.bambuRfid);
+  else if (tray?.bambu_spool === false) metaParts.push(t.thirdParty);
+  if (typeof tray?.filament_id === 'string' && tray.filament_id.trim()) {
+    metaParts.push(tray.filament_id.trim());
+  }
+  const remain =
+    typeof tray?.remain_percent === 'number'
+      ? Math.max(0, Math.min(100, Math.round(tray.remain_percent)))
+      : null;
   return {
     title,
-    sub: subParts.length > 0 ? subParts.join(' · ') : null,
-    low: typeof tray?.remain_percent === 'number' && tray.remain_percent <= 20,
+    meta: metaParts.length > 0 ? metaParts.join(' · ') : null,
+    remainPercent: remain,
+    remainText: remain !== null ? formatPercent(remain, lang) : null,
+    low: remain !== null && remain <= 20,
   };
 }
 
-/** Readable name for a canonical plate type (or raw string if unknown, or fallback if null). */
+/** Readable name for a canonical plate type (or raw string if unknown, or null). */
 export function plateTypeName(type, t, short = false) {
   if (!type) return null;
   const map = short ? t.plateTypesShort : t.plateTypes;
@@ -674,8 +721,38 @@ export function plateTypeName(type, t, short = false) {
 }
 
 /**
- * Compact checklist items for the Next Job card in plate-clearance mode:
- * each item is `{ tone: 'pass' | 'warn' | 'fail', text: string, colorHex?: string | null }`.
+ * PWA-style filament mapping chips for a job card: shows each used filament's colour, material, grams and mapped
+ * slot (`A1`..`A4`, `HT1`, `Ext`, or unmapped).
+ */
+export function jobFilamentChips(job, t, lang) {
+  const filaments = Array.isArray(job?.filaments) ? job.filaments : [];
+  if (filaments.length === 0) return [];
+  const mapping = job?.preflight_result?.print_mapping?.ams_mapping2;
+  const chips = [];
+  for (let i = 0; i < filaments.length; i += 1) {
+    const f = filaments[i];
+    if (!f) continue;
+    // Skip filaments that are explicitly 0 g and 0 m (unused slicer slots).
+    if (
+      f.used_grams === 0 &&
+      (f.used_meters === 0 || f.used_meters === null || f.used_meters === undefined)
+    ) {
+      continue;
+    }
+    const slot = Array.isArray(mapping) ? formatMappingTarget(mapping[i], t) : null;
+    chips.push({
+      material: f.type || t.unknownValue,
+      colorHex: cssColor(f.color_hex),
+      grams: formatGrams(f.used_grams, lang),
+      slot,
+    });
+  }
+  return chips;
+}
+
+/**
+ * Pre-flight checklist items for a job detail view or compact blocker summary:
+ * each item is `{ tone: 'pass' | 'warn' | 'fail', text: string, colorHex: string | null }`.
  */
 export function summarizePreflightChecks(job, plateType, t) {
   if (!job) return [];
@@ -684,13 +761,13 @@ export function summarizePreflightChecks(job, plateType, t) {
 
   if (result.status === 'blocked') {
     const blockers = Array.isArray(result.blockers) ? result.blockers : [];
-    const items = blockers.slice(0, 3).map((b) => ({
+    const items = blockers.slice(0, 4).map((b) => ({
       tone: 'fail',
       text: b.message || b.code,
       colorHex: null,
     }));
-    if (blockers.length > 3) {
-      items.push({ tone: 'fail', text: t.moreItems(blockers.length - 3), colorHex: null });
+    if (blockers.length > 4) {
+      items.push({ tone: 'fail', text: t.moreItems(blockers.length - 4), colorHex: null });
     }
     return items;
   }
@@ -704,27 +781,21 @@ export function summarizePreflightChecks(job, plateType, t) {
   const mapping = result.print_mapping?.ams_mapping2;
   const filaments = Array.isArray(job.filaments) ? job.filaments : [];
   if (Array.isArray(mapping) && filaments.length > 0) {
-    const mapped = [];
     for (let i = 0; i < filaments.length; i += 1) {
       const f = filaments[i];
       const slot = formatMappingTarget(mapping[i], t);
       if (!f || !slot) continue;
-      mapped.push({
+      items.push({
         tone: 'pass',
         text: t.checkFilament(f.type || t.unknownValue, slot),
         colorHex: cssColor(f.color_hex),
       });
     }
-    if (mapped.length > 0) {
-      items.push(...mapped.slice(0, 2));
-      if (mapped.length > 2)
-        items.push({ tone: 'pass', text: t.moreItems(mapped.length - 2), colorHex: null });
-    }
   }
 
   const warnings = Array.isArray(result.warnings) ? result.warnings : [];
-  if (warnings.length > 0) {
-    items.push({ tone: 'warn', text: warnings[0].message || warnings[0].code, colorHex: null });
+  for (const w of warnings.slice(0, 2)) {
+    items.push({ tone: 'warn', text: w.message || w.code, colorHex: null });
   }
   return items;
 }

@@ -8,6 +8,7 @@ const ASSETS = [
   ['logic.js', 'text/javascript; charset=utf-8'],
   ['panel.css', 'text/css; charset=utf-8'],
   ['icon.svg', 'image/svg+xml'],
+  ['inter-latin-wght-normal.woff2', 'font/woff2'],
   ['jetbrains-mono-latin-wght-normal.woff2', 'font/woff2'],
 ] as const;
 
@@ -62,24 +63,29 @@ describe('the touch-panel page (/panel, AP-45)', () => {
       ...[...script.matchAll(/from '\.\/([^']+)'/g)].map((m) => `/panel/assets/${m[1]}`),
     ];
 
-    expect(named.length).toBeGreaterThanOrEqual(3);
+    expect(named.length).toBeGreaterThanOrEqual(4);
     for (const path of named) expect((await app.request(path)).status, path).toBe(200);
   });
 
-  it('serves only JetBrains Mono woff2 as named by the stylesheet', async () => {
+  it('serves Inter and JetBrains Mono woff2 as named by the stylesheet', async () => {
     const app = testApp();
     const css = await (await app.request('/panel/assets/panel.css')).text();
     const named = [...css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)].map((m) => m[1] as string);
 
-    expect(named).toEqual(['jetbrains-mono-latin-wght-normal.woff2']);
-    const res = await app.request(`/panel/assets/${named[0]}`);
-    expect(res.status).toBe(200);
-    expect(res.headers.get('Content-Type')).toBe('font/woff2');
-    expect(
-      Buffer.from(await res.arrayBuffer())
-        .subarray(0, 4)
-        .toString('latin1'),
-    ).toBe('wOF2');
+    expect(named.toSorted()).toEqual([
+      'inter-latin-wght-normal.woff2',
+      'jetbrains-mono-latin-wght-normal.woff2',
+    ]);
+    for (const name of named) {
+      const res = await app.request(`/panel/assets/${name}`);
+      expect(res.status, name).toBe(200);
+      expect(res.headers.get('Content-Type')).toBe('font/woff2');
+      expect(
+        Buffer.from(await res.arrayBuffer())
+          .subarray(0, 4)
+          .toString('latin1'),
+      ).toBe('wOF2');
+    }
   });
 
   it('has no inline script or style (CSP) and no text input controls (cage has no keyboard)', async () => {
@@ -111,7 +117,6 @@ describe('the touch-panel page (/panel, AP-45)', () => {
     '/panel/assets/unknown.js',
     '/panel/assets/index.html',
     '/panel/assets/logic.d.ts',
-    '/panel/assets/inter-latin-wght-normal.woff2',
     '/panel/assets/video-rtc.js',
     '/panel/assets/..%2F..%2F..%2Fpackage.json',
     '/panel/assets/..%2Findex.html',
@@ -126,12 +131,16 @@ describe('the touch-panel page (/panel, AP-45)', () => {
     expect(((await res.json()) as ErrorResponse).error.code).toBe('not_found');
   });
 
-  it('is configured as the default URL of the Ansible kiosk role', () => {
+  it('is configured in the Ansible kiosk role with 30 s dim and +60 s off timings', () => {
     const defaults = readFileSync(
       new URL('../deploy/ansible/roles/kiosk/defaults/main.yml', import.meta.url),
       'utf8',
     );
 
-    expect(defaults).toContain("kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de'");
+    expect(defaults).toContain(
+      "kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de&dim={{ kiosk_idle_dim_seconds }}&off={{ kiosk_idle_off_seconds }}'",
+    );
+    expect(defaults).toContain('kiosk_idle_dim_seconds: 30');
+    expect(defaults).toContain('kiosk_idle_off_seconds: 60');
   });
 });

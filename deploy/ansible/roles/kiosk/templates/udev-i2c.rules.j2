@@ -1,0 +1,2 @@
+# Managed by Ansible (role kiosk): lets members of {{ kiosk_i2c_group }} control display brightness over DDC/CI.
+KERNEL=="i2c-[0-9]*", SUBSYSTEM=="i2c-dev", GROUP="{{ kiosk_i2c_group }}", MODE="0660"

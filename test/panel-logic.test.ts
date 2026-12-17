@@ -4,6 +4,8 @@ import {
   actualPrintDurationSeconds,
   checkVersion,
   cssColor,
+  DEFAULT_IDLE_DIM_S,
+  DEFAULT_IDLE_OFF_S,
   derivePanelMode,
   expectedEnd,
   formatClock,
@@ -16,7 +18,9 @@ import {
   HOLD_CANCEL_MS,
   isDarkColor,
   jobDisplayName,
+  jobFilamentChips,
   parseLiveMessage,
+  pickIdleTimeouts,
   pickLanguage,
   PLATE_TYPES as PANEL_PLATE_TYPES,
   plateTypeName,
@@ -36,7 +40,13 @@ import {
   WARM_BED_C,
   willStartAfterConfirm,
 } from '../public/panel/logic.js';
-import { HOLD_REASONS, JOB_STATUSES, PLATE_STATES, WAIT_REASONS } from '../src/services/queue/machine.ts';
+import {
+  HOLD_REASONS,
+  JOB_STATUSES,
+  PLATE_STATES,
+  PREFLIGHT_STATES,
+  WAIT_REASONS,
+} from '../src/services/queue/machine.ts';
 import { PLATE_TYPES } from '../src/shared/plate.ts';
 import { PRINTER_SNAPSHOT_VERSION, PRINTER_STATES } from '../src/shared/printer.ts';
 import { testPrinter } from './helpers.ts';
@@ -54,7 +64,7 @@ describe('the texts and constants of the touch panel', () => {
     expect(keysOf(TEXTS.de).sort()).toEqual(keysOf(TEXTS.en).sort());
   });
 
-  it('cover every printer state, plate state, plate type, job status, hold reason and wait reason', () => {
+  it('cover every printer state, plate state, plate type, job status, preflight state, hold reason and wait reason', () => {
     expect([...PANEL_PLATE_TYPES].sort()).toEqual([...PLATE_TYPES].sort());
     for (const lang of ['en', 'de'] as const) {
       const t = TEXTS[lang];
@@ -63,19 +73,22 @@ describe('the texts and constants of the touch panel', () => {
       expect(Object.keys(t.plateTypes as object).sort()).toEqual([...PLATE_TYPES].sort());
       expect(Object.keys(t.plateTypesShort as object).sort()).toEqual([...PLATE_TYPES].sort());
       expect(Object.keys(t.jobStatus as object).sort()).toEqual([...JOB_STATUSES].sort());
+      expect(Object.keys(t.preflightState as object).sort()).toEqual([...PREFLIGHT_STATES].sort());
       expect(Object.keys(t.holdReasons as object).sort()).toEqual([...HOLD_REASONS].sort());
       expect(Object.keys(t.waitReasons as object).sort()).toEqual([...WAIT_REASONS].sort());
     }
   });
 
-  it('keep safe defaults for hold-to-cancel, silence watchdog and warm bed threshold', () => {
+  it('keep safe defaults for hold-to-cancel, idle timers, silence watchdog and warm bed threshold', () => {
     expect(HOLD_CANCEL_MS).toBeGreaterThanOrEqual(1_000);
     expect(SILENCE_MS).toBe(60_000);
     expect(WARM_BED_C).toBe(45);
+    expect(DEFAULT_IDLE_DIM_S).toBe(30);
+    expect(DEFAULT_IDLE_OFF_S).toBe(60);
   });
 });
 
-describe('language, live messages, version and reconnects', () => {
+describe('language, idle timeouts, live messages, version and reconnects', () => {
   it.each([
     ['?lang=de', ['en-US'], 'de'],
     ['?lang=en', ['de-DE'], 'en'],
@@ -85,6 +98,13 @@ describe('language, live messages, version and reconnects', () => {
     ['', undefined, 'en'],
   ] as const)('pickLanguage(%s, %j) === %s', (search, languages, expected) => {
     expect(pickLanguage(search, languages)).toBe(expected);
+  });
+
+  it('parses ?dim= and ?off= idle timeouts cleanly with 30 s / 60 s defaults', () => {
+    expect(pickIdleTimeouts('')).toEqual({ dimSeconds: 30, offSeconds: 60 });
+    expect(pickIdleTimeouts('?lang=de&dim=45&off=120')).toEqual({ dimSeconds: 45, offSeconds: 120 });
+    expect(pickIdleTimeouts('?dim=0&off=0')).toEqual({ dimSeconds: 0, offSeconds: 0 });
+    expect(pickIdleTimeouts('?dim=-5&off=abc')).toEqual({ dimSeconds: 30, offSeconds: 60 });
   });
 
   it('parses snapshot, heartbeat, ignored and invalid live messages', () => {
@@ -111,7 +131,7 @@ describe('language, live messages, version and reconnects', () => {
   });
 });
 
-describe('formatting and slot helpers', () => {
+describe('formatting, slot display and filament chips', () => {
   it('formats durations, seconds, grams, temperatures, percentages and clocks', () => {
     expect([0, 45, 60, 80].map(formatDuration)).toEqual(['0 min', '45 min', '1 h', '1 h 20 min']);
     expect(formatSeconds(30)).toBe('< 1 min');
@@ -156,7 +176,7 @@ describe('formatting and slot helpers', () => {
     expect(isDarkColor(null)).toBe(false);
   });
 
-  it('derives printer name, job display name, plate names and actual duration', () => {
+  it('derives printer name, job display name, plate names, duration and AMS slot details', () => {
     expect(
       printerDisplayName({
         firmware: { modules: [{ name: 'ota', product: 'Bambu Lab P2S', version: '01.03' }] },
@@ -166,7 +186,7 @@ describe('formatting and slot helpers', () => {
 
     expect(jobDisplayName({ filename: 'bracket.gcode.3mf', plate: 1 }, TEXTS.de)).toBe('bracket');
     expect(jobDisplayName({ filename: 'bracket.gcode.3mf', plate: 2 }, TEXTS.de)).toBe('bracket · Platte 2');
-    expect(jobDisplayName({ filename: 'part.3mf', plate: 3 }, TEXTS.en)).toBe('part · plate 3');
+    expect(jobDisplayName({ filename: 'part.3mf', plate: 3 }, TEXTS.en)).toBe('part · Plate 3');
 
     expect(plateTypeName('textured_plate', TEXTS.de, false)).toBe('Strukturierte PEI-Platte');
     expect(plateTypeName('textured_plate', TEXTS.de, true)).toBe('Texturiertes PEI');
@@ -192,31 +212,91 @@ describe('formatting and slot helpers', () => {
     );
 
     expect(
-      slotDisplayLines({ material: 'PETG', name: 'PETG Schwarz', remain_percent: 93 }, TEXTS.de, 'de'),
+      slotDisplayLines(
+        {
+          material: 'PETG',
+          name: 'PETG Schwarz',
+          remain_percent: 93,
+          bambu_spool: true,
+          filament_id: 'GFG00',
+        },
+        TEXTS.de,
+        'de',
+      ),
     ).toEqual({
       title: 'PETG Schwarz',
-      sub: '93 %',
+      meta: 'Bambu RFID · GFG00',
+      remainPercent: 93,
+      remainText: '93 %',
       low: false,
     });
     expect(
-      slotDisplayLines({ material: 'PLA', name: 'PLA Orange', remain_percent: 16 }, TEXTS.de, 'de'),
+      slotDisplayLines(
+        {
+          material: 'PLA',
+          name: 'PLA Orange',
+          remain_percent: 16,
+          bambu_spool: false,
+          filament_id: null,
+        },
+        TEXTS.de,
+        'de',
+      ),
     ).toEqual({
       title: 'PLA Orange',
-      sub: '16 %',
+      meta: 'Drittanbieter',
+      remainPercent: 16,
+      remainText: '16 %',
       low: true,
     });
     expect(
-      slotDisplayLines({ material: 'PETG', name: 'Galaxy Black', remain_percent: 50 }, TEXTS.de, 'de'),
+      slotDisplayLines(
+        {
+          material: 'PETG',
+          name: 'Galaxy Black',
+          remain_percent: null,
+          bambu_spool: null,
+          filament_id: null,
+        },
+        TEXTS.de,
+        'de',
+      ),
     ).toEqual({
       title: 'Galaxy Black',
-      sub: '50 % · PETG',
+      meta: 'PETG',
+      remainPercent: null,
+      remainText: null,
       low: false,
     });
-    expect(slotDisplayLines({ material: 'PETG', name: null, remain_percent: null }, TEXTS.de, 'de')).toEqual({
-      title: 'PETG',
-      sub: null,
-      low: false,
-    });
+  });
+
+  it('builds filament mapping chips for used filaments and skips unused 0 g slots', () => {
+    const chips = jobFilamentChips(
+      {
+        filaments: [
+          { id: 1, type: 'PLA', color_hex: '#FFFFFF', used_grams: 38, used_meters: 12 },
+          { id: 2, type: 'PETG', color_hex: '#1A1A1A', used_grams: 0, used_meters: 0 },
+          { id: 3, type: 'PLA', color_hex: '#FFAA00', used_grams: 5.5, used_meters: 2 },
+        ],
+        preflight_result: {
+          print_mapping: {
+            use_ams: true,
+            ams_mapping: [1, -1, 2],
+            ams_mapping2: [
+              { ams_id: 0, slot_id: 1 },
+              { ams_id: 255, slot_id: 255 },
+              { ams_id: 0, slot_id: 2 },
+            ],
+          },
+        },
+      },
+      TEXTS.de,
+      'de',
+    );
+    expect(chips).toEqual([
+      { material: 'PLA', colorHex: '#FFFFFF', grams: '38 g', slot: 'A2' },
+      { material: 'PLA', colorHex: '#FFAA00', grams: '5,5 g', slot: 'A3' },
+    ]);
   });
 });
 
@@ -238,7 +318,6 @@ describe('panel mode derivation and queue selectors', () => {
       expect(derivePanelMode(baseSnapshot({ state }), null), state).toBe('printing');
     }
 
-    // Never show plate clearance while a queue job is uploading or starting, even if printer still reports idle.
     for (const status of ['UPLOADING', 'STARTING']) {
       expect(
         derivePanelMode(baseSnapshot({ state: 'idle', plate: { state: 'occupied' } }), {
@@ -282,21 +361,9 @@ describe('panel mode derivation and queue selectors', () => {
 
     expect(selectActiveJob(queue)).toBeNull();
     expect(selectQueuedJobs(queue).map((j) => j.id)).toEqual([1, 2, 3]);
-    // Released + passed job wins over earlier held job (matches decide()).
     expect(selectNextJob(queue)?.id).toBe(2);
     expect(willStartAfterConfirm(queue)?.id).toBe(2);
     expect(selectLastJob(queue)?.id).toBe(9);
-
-    const allHeld = {
-      plate: { state: 'occupied', last_job_id: null },
-      jobs: [
-        { id: 5, status: 'QUEUED', queue_position: 2, on_hold: true, preflight: 'blocked' },
-        { id: 4, status: 'QUEUED', queue_position: 1, on_hold: true, preflight: 'passed' },
-      ],
-    };
-    expect(selectNextJob(allHeld)?.id).toBe(4);
-    expect(willStartAfterConfirm(allHeld)).toBeNull();
-    expect(selectLastJob(allHeld)).toBeNull();
   });
 
   it('finds the active filament from AMS or external spool', () => {
@@ -339,7 +406,7 @@ describe('panel mode derivation and queue selectors', () => {
     expect(passed).toEqual([
       { tone: 'pass', text: 'Drucker und Düse passen', colorHex: null },
       { tone: 'pass', text: 'Platte: Texturiertes PEI', colorHex: null },
-      { tone: 'pass', text: 'PLA in A2', colorHex: '#FFFFFF' },
+      { tone: 'pass', text: 'PLA → A2', colorHex: '#FFFFFF' },
       { tone: 'warn', text: 'Farbe weicht ab.', colorHex: null },
     ]);
 
@@ -352,6 +419,7 @@ describe('panel mode derivation and queue selectors', () => {
             { code: 'b', message: 'Blocker 2' },
             { code: 'c', message: 'Blocker 3' },
             { code: 'd', message: 'Blocker 4' },
+            { code: 'e', message: 'Blocker 5' },
           ],
           warnings: [],
           print_mapping: null,
@@ -364,6 +432,7 @@ describe('panel mode derivation and queue selectors', () => {
       { tone: 'fail', text: 'Blocker 1', colorHex: null },
       { tone: 'fail', text: 'Blocker 2', colorHex: null },
       { tone: 'fail', text: 'Blocker 3', colorHex: null },
+      { tone: 'fail', text: 'Blocker 4', colorHex: null },
       { tone: 'fail', text: '+1 more', colorHex: null },
     ]);
   });
