@@ -181,6 +181,41 @@ describe('the live WebSocket and its ticket', () => {
   });
 });
 
+describe('the camera, its WebSocket and its ticket', () => {
+  it('are for the admin and the panel only', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/camera']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/camera/live']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/camera/live/ticket']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+  });
+
+  const handshake = { Upgrade: 'websocket', Connection: 'Upgrade' };
+
+  it('take a camera ticket on the camera path only', async () => {
+    const tickets = createTicketStore();
+    const app = testApp({}, silentLogger, testPrinter(), { tickets });
+    const camera = tickets.issue('admin', '/api/camera/live').ticket;
+    const live = tickets.issue('admin', '/api/printer/live').ticket;
+
+    expect((await app.request(`/api/printer/live?ticket=${camera}`, { headers: handshake })).status).toBe(
+      401,
+    );
+    expect((await app.request(`/api/camera/live?ticket=${live}`, { headers: handshake })).status).toBe(401);
+    expect(tickets.size).toBe(0);
+  });
+
+  it('give a camera ticket the rights of the kind of token that fetched it', async () => {
+    const tickets = createTicketStore();
+    const app = testApp({}, silentLogger, testPrinter(), { tickets });
+    const { ticket } = tickets.issue('slicer', '/api/camera/live');
+
+    const res = await app.request(`/api/camera/live?ticket=${ticket}`, { headers: handshake });
+
+    expect(res.status).toBe(403);
+  });
+});
+
 describe('routes outside the OpenAPI document', () => {
   it('do not exist, apart from the document itself', async () => {
     const app = testApp();

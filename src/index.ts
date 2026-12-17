@@ -18,6 +18,8 @@ import { createMqttPrinterConnection } from './adapters/printer/mqtt.ts';
 import { readRecording, type RecordedMessage } from './adapters/printer/recording.ts';
 import { createPrinterReplay } from './adapters/printer/replay.ts';
 import { createPrinterSimulation } from './adapters/printer/simulation.ts';
+import { createGo2rtcConnector } from './adapters/camera/go2rtc.ts';
+import { createCameraRelay } from './services/camera/relay.ts';
 import { createPrinterLive } from './services/printer/live.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
@@ -128,7 +130,11 @@ const printer = createPrinterService({
 });
 // Changes of the snapshot over a WebSocket (step 1.10).
 const live = createPrinterLive({ printer, log });
-const app = createApp(config, { log, printer, live });
+// The camera through the bridge (step 1.12): a relay to go2rtc for the one configured stream, if there is one.
+const camera = config.camera
+  ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
+  : null;
+const app = createApp(config, { log, printer, live, camera });
 
 const websocket = { server: createWebSocketServer() };
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port, websocket }, (info) => {
@@ -137,6 +143,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
     address: info.address,
     port: info.port,
     mock_hardware: config.mockHardware,
+    camera: camera !== null,
   });
 });
 
@@ -146,6 +153,7 @@ const shutdown = createShutdown({
   steps: [
     // First: an open WebSocket would keep the HTTP server from closing.
     { name: 'live connections', run: () => live.close() },
+    ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
     { name: 'http server', run: () => closeServer(server) },
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
     { name: 'database', run: () => db.close() },

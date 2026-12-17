@@ -19,6 +19,14 @@ export type MockPrinterConfig =
   /** A recording of the real printer played back, at `speed` times the recorded pace, over and over. */
   | { kind: 'replay'; recording: string; speed: number };
 
+/** go2rtc, which holds the printer's camera stream; the bridge relays its WebSocket for this one stream. */
+export type CameraConfig = {
+  /** Origin of go2rtc's HTTP API, `http://` or `https://`, without a path. Never published. */
+  url: string;
+  /** Name of the stream in go2rtc. Only this stream is reachable through the bridge. */
+  stream: string;
+};
+
 export type Config = {
   /** Address the HTTP server listens on. Loopback unless set otherwise. */
   host: string;
@@ -37,6 +45,8 @@ export type Config = {
   tokens: Record<Role, string>;
   /** Origins of the app: the only web pages whose requests are accepted. */
   appOrigins: string[];
+  /** `null`: the bridge offers no camera (`GO2RTC_URL=off`, or mock hardware without `GO2RTC_URL`). */
+  camera: CameraConfig | null;
   logLevel: LogLevel;
 };
 
@@ -61,6 +71,13 @@ const TOKEN_MIN_LENGTH = 32;
 const TOKEN_FORM = `must have at least ${TOKEN_MIN_LENGTH} characters and no spaces`;
 const ORIGINS_FORM =
   'must be a comma-separated list of origins such as https://app.example or http://localhost:5174, without a path';
+
+const GO2RTC_URL_FORM =
+  "must be off or the address of go2rtc's API such as http://127.0.0.1:1984, without a path";
+// The stream name goes into go2rtc's `src`, where go2rtc would take a URL as a new source: a plain name only.
+const STREAM_FORM = 'must consist of letters, digits, - and _ only';
+/** Where go2rtc's API listens on the server (role go2rtc). */
+export const GO2RTC_DEFAULT_URL = 'http://127.0.0.1:1984';
 
 const hostName = () => z.string().regex(/^[^\s/]+$/, { error: HOST_FORM });
 const token = () =>
@@ -88,6 +105,11 @@ const origins = z
   .refine((list) => list.every(isOrigin), { error: ORIGINS_FORM })
   .transform((list) => list.map((entry) => new URL(entry).origin));
 
+const go2rtcUrl = z
+  .string()
+  .refine((value) => value === 'off' || isOrigin(value), { error: GO2RTC_URL_FORM })
+  .transform((value) => (value === 'off' ? null : new URL(value).origin));
+
 const EnvSchema = z.object({
   HOST: hostName().default('127.0.0.1'),
   PORT: z.coerce.number({ error: PORT_FORM }).int().min(1).max(65535).default(8787),
@@ -113,6 +135,11 @@ const EnvSchema = z.object({
   PANEL_TOKEN: token(),
   SLICER_TOKEN: token(),
   APP_ORIGINS: origins.default([]),
+  GO2RTC_URL: go2rtcUrl.optional(),
+  GO2RTC_STREAM: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]+$/, { error: STREAM_FORM })
+    .default('printer'),
   LOG_LEVEL: z.enum(LOG_LEVELS, { error: `must be one of: ${LOG_LEVELS.join(', ')}` }).default('info'),
 });
 
@@ -162,6 +189,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   if (!parsed.success || problems.length > 0) throw new ConfigError(problems);
 
   const { data } = parsed;
+  // Not given: go2rtc at its address on the server with real hardware, no camera with mock hardware. `off`: none.
+  const go2rtc = data.GO2RTC_URL === undefined ? (mockHardware ? null : GO2RTC_DEFAULT_URL) : data.GO2RTC_URL;
   return {
     host: data.HOST,
     port: data.PORT,
@@ -184,6 +213,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     defaultLanguage: data.DEFAULT_LANGUAGE,
     tokens: { admin: data.ADMIN_TOKEN, panel: data.PANEL_TOKEN, slicer: data.SLICER_TOKEN },
     appOrigins: data.APP_ORIGINS,
+    camera: go2rtc === null ? null : { url: go2rtc, stream: data.GO2RTC_STREAM },
     logLevel: data.LOG_LEVEL,
   };
 }

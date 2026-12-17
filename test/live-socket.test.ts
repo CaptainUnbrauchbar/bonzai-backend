@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { silentLogger, type Logger } from '../src/lib/log.ts';
 import { createTicketStore, type TicketStore } from '../src/lib/tickets.ts';
-import { createWebSocketServer, WEBSOCKET_MAX_PAYLOAD } from '../src/lib/websocket.ts';
+import { createWebSocketServer, LIVE_MAX_MESSAGE } from '../src/lib/websocket.ts';
 import { createPrinterLive, LIVE_CLOSE, type PrinterLive } from '../src/services/printer/live.ts';
 import { LiveTicketSchema, PrinterLiveMessageSchema, type PrinterLiveMessage } from '../src/shared/live.ts';
 import { PrinterSnapshotSchema } from '../src/shared/printer.ts';
@@ -237,7 +237,7 @@ describe('the live WebSocket', () => {
     const { socket } = await connect(base, { ticket: await fetchTicket(base) });
     const closed = closeOf(socket);
 
-    socket.send('x'.repeat(WEBSOCKET_MAX_PAYLOAD + 1));
+    socket.send('x'.repeat(LIVE_MAX_MESSAGE + 1));
 
     expect((await closed).code).toBe(1009);
   });

@@ -49,7 +49,7 @@ when they need it. Read the section of the area you change; keep it current in t
   replaced as a second line of defence. `src/lib/requestLog.ts` writes one line per request.
 - Start and stop: `src/index.ts` builds configuration, logger, database and server, in that order, and
   `createShutdown` (`src/lib/shutdown.ts`) stops them in reverse on SIGINT and SIGTERM, with a time limit. A new
-  long-lived resource gets a step there (the live connections have one before the HTTP server, which an open
+  long-lived resource gets a step there (the live connections and the camera connections have one before the HTTP server, which an open
   WebSocket would keep from closing; the printer connection one after it). An uncaught fault is logged and
   ends the process; systemd starts a fresh one.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
@@ -158,18 +158,51 @@ when they need it. Read the section of the area you change; keep it current in t
 - Camera (step 1.12, decided 2026-12-17): go2rtc holds the printer's one RTSPS connection (`rtspx://`, port 322) and
   passes H.264 through without transcoding. Its API and web page have no authentication, so they listen on loopback
   only and are **never published** – not through Tailscale Serve, not in the home network. **The app reaches the
-  camera through the bridge:** a route of the bridge relays go2rtc's WebSocket (`/api/ws?src=printer` on
-  `127.0.0.1:1984`) for the one configured stream, behind the bridge's token check and `Origin` check like every
-  other route. Over that WebSocket go the WebRTC signalling (offer, answer, candidates) and, as the fallback, MSE
-  video. With WebRTC the video itself flows directly between the browser and go2rtc's port 8555 (TCP and UDP, all
-  interfaces): go2rtc offers its addresses in the home network and in the tailnet, and no public STUN server is
-  used. Where that port cannot be reached, MSE carries the video (about 1.8 Mbit/s) through the bridge and
-  Tailscale Serve. So the "stream address for the app" is not a separate address: it is the bridge's own address
-  (B6) plus the camera route, `wss://<server>.<tailnet>.ts.net/api/camera/ws` (name to be fixed with the route).
-  The camera page of the OrcaSlicer device tab (to-do `orca-device-tab-page`) uses the same route. Rejected:
-  Tailscale Serve on a path straight to go2rtc (anyone in the tailnet could add streams or restart go2rtc), and
-  go2rtc's own basic authentication (a second secret in the app, no token kinds). **Follow-up, not built yet**
-  (to-do `camera-relay-route`): the relay route, once 1.10 has the WebSocket and B5 the token on a WebSocket; the
-  variables `GO2RTC_URL` (default `http://127.0.0.1:1984`) and `GO2RTC_STREAM` (default `printer`) in
-  `src/config.ts`; which token kinds may watch (admin, and the slicer's key for the OrcaSlicer page). The playbook
-  already sets go2rtc up this way (`deploy/ansible/README.md`, role `go2rtc`).
+  camera through the bridge.** Rejected: Tailscale Serve on a path straight to go2rtc (anyone in the tailnet could
+  add streams or restart go2rtc), and go2rtc's own basic authentication (a second secret in the app, no token
+  kinds). The playbook sets go2rtc up this way (`deploy/ansible/README.md`, role `go2rtc`).
+- Camera relay (to-do `camera-relay-route`): `GET /api/camera/live` (admin, panel) is a WebSocket that speaks
+  go2rtc's own protocol, so go2rtc's player `video-rtc.js` points at it; each viewer gets a WebSocket of its own to
+  go2rtc's `/api/ws?src=<GO2RTC_STREAM>` (`src/adapters/camera/go2rtc.ts`), and `src/services/camera/relay.ts`
+  (no Hono, no `ws`) joins the two. The viewer never names the stream or a path: the bridge sets `src` itself and
+  drops the viewer's query. Over the WebSocket go the WebRTC signalling and, as the fallback, MSE video; with WebRTC
+  the video itself flows directly between the browser and go2rtc's port 8555 (TCP and UDP, all interfaces; go2rtc
+  offers its addresses in the home network and in the tailnet, no public STUN server), and go2rtc's player closes
+  the WebSocket once the video plays – the WebRTC session goes on without it. Where that port cannot be reached,
+  MSE carries the video (about 1.8 Mbit/s) through the bridge and Tailscale Serve. Messages (go2rtc 1.10,
+  `www/video-rtc.js`, `internal/api/ws`): JSON texts `{type, value}` and binary fMP4 from go2rtc. From the viewer
+  only `webrtc/offer`, `webrtc/candidate` and `mse`, each with a string value, re-serialised as `{type, value}`;
+  any other type gets go2rtc's own error shape `{"type":"error","value":"<type>: not available through the
+  bridge"}` from the bridge and never reaches go2rtc – `webrtc` (the JSON offer, whose `ice_servers` go2rtc would
+  contact), `mp4`, `hls` (needs go2rtc's HTTP paths) and `mjpeg` (transcodes). Binary from the viewer closes with
+  1003, a text that is not such an object with 1007. From go2rtc only `webrtc/answer`, `webrtc/candidate`, `mse`,
+  `error` and binary messages; other types are dropped. Access as for the live API: origin guard, token or a
+  ticket from `POST /api/camera/live/ticket` (bound to the camera path; a live ticket does not open it, nor the
+  other way round), `allow('admin', 'panel')` – the touch panel shows the camera; the slicer not yet (the
+  OrcaSlicer device page, to-do `orca-device-tab-page`, decides). Limits: 4 viewers at once (each is a consumer of
+  go2rtc; 503 in the handshake, 1013 for one that slips past), 64 KiB per message from a viewer (the WebSocket
+  server's `maxPayload`, 1009; a browser's offer is a few kilobytes – the live feed keeps its own 4 KiB), 4 MiB per
+  message from go2rtc, a viewer with more than 2 MiB waiting to be sent (some 9 s of video) is cut off, at most 32
+  messages wait while go2rtc's WebSocket opens (1008 beyond), the handshake with go2rtc may take 5 s, a ping every
+  30 s cuts off a viewer that did not answer the previous one. Either side closing closes the other: go2rtc
+  unreachable or gone closes the viewer with 1014 and the reason "The camera is not reachable" or "The camera
+  connection closed" (logged with the error code only, never go2rtc's address); a viewer gone closes go2rtc's
+  WebSocket, which ends its consumer. At the stop (a step before the HTTP server) every viewer gets 1001 and
+  go2rtc's side is closed at once. `GET /api/camera` (admin, panel) answers `{ "available": bool }`: whether a
+  camera is set up – a route of its own rather than a snapshot field, because the camera is no printer state and
+  its access may differ (the slicer); the snapshot stays as it is. `GO2RTC_URL` (default `http://127.0.0.1:1984`
+  with real hardware; with `MOCK_HARDWARE=true` no camera unless it is set; `off`: no camera – an empty value means
+  the default, as for every variable) and `GO2RTC_STREAM` (default `printer`; a plain name, because go2rtc would
+  take a URL in `src` as a new source). The address for the app is the bridge's own (B6) plus the route:
+  `wss://<server>.<tailnet>.ts.net/api/camera/live`.
+- Camera in the app (for its task): fetch `GET /api/camera`; if `available`, fetch a ticket with
+  `POST /api/camera/live/ticket` and open `wss://<bridge>/api/camera/live?ticket=…`. The simplest player is
+  go2rtc's own `www/video-rtc.js` (MIT, one file, from the pinned version 1.10.0), with `mode = 'webrtc,mse'`
+  (`hls`, `mp4` and `mjpeg` do not pass the bridge), `pcConfig.iceServers = []` (its default asks public STUN
+  servers, which the camera decision rules out and the tailnet does not need) and `src` set to that URL. Its reconnect reuses the URL, and a ticket opens one connection only, so subclass
+  `VideoRTC` and fetch a new ticket in `onconnect()` before calling the original (`onconnect` is synchronous: set
+  `wsURL` and call it once the ticket is there). A minimal client of its own instead: an `RTCPeerConnection` with
+  a recvonly video transceiver, send `{"type":"webrtc/offer","value":sdp}` and each candidate, apply
+  `webrtc/answer` and `webrtc/candidate`; for MSE send `{"type":"mse","value":"avc1.640029"}`, create a
+  `SourceBuffer` with the MIME type of the `mse` answer and append every binary message. Close codes: 1014 the
+  camera is away (retry after a growing delay), 1013 too many viewers.

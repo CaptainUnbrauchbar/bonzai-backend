@@ -19,6 +19,9 @@ export const de = {
     upgradeRequired: 'Diese Adresse öffnet nur einen WebSocket.',
     liveUnavailable:
       'Die Bridge nimmt gerade keine weiteren Live-Verbindungen an. Versuch es später noch einmal.',
+    cameraOff: 'Für diese Bridge ist keine Kamera eingerichtet.',
+    cameraUnavailable:
+      'Die Bridge nimmt gerade keine weiteren Kamera-Verbindungen an. Versuch es später noch einmal.',
   },
   queue: {
     jobNotFound: (id: number) => `Den Job ${id} gibt es nicht.`,

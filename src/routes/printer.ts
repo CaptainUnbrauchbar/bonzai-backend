@@ -9,6 +9,7 @@ import { unavailable, upgradeRequired } from '../lib/errors.ts';
 import type { Logger } from '../lib/log.ts';
 import { createRouter, jsonContent } from '../lib/openapi.ts';
 import type { TicketStore } from '../lib/tickets.ts';
+import { CLOSE_TOO_BIG, LIVE_MAX_MESSAGE, messageBytes } from '../lib/websocket.ts';
 import { isoNow } from '../lib/time.ts';
 import { LIVE_CLOSE, type LiveSession, type PrinterLive } from '../services/printer/live.ts';
 import type { PrinterService } from '../services/printer/snapshot.ts';
@@ -124,6 +125,11 @@ export function printerRoutes({ printer, live, tickets, log }: PrinterRouteDeps)
             // Full since the check above (another handshake was faster), or stopping.
             if (!session) return socket.close(LIVE_CLOSE.tryAgainLater, 'Too many connections');
             socket.on('pong', () => session?.pong());
+            // The feed expects no messages; the WebSocket server takes up to 64 KiB for the camera's sake.
+            socket.on('message', (data) => {
+              if (messageBytes(data).length > LIVE_MAX_MESSAGE)
+                socket.close(CLOSE_TOO_BIG, 'Message too big');
+            });
           },
           onClose: () => session?.closed(),
         },

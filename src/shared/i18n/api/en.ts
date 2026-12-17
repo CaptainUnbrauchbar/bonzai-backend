@@ -16,6 +16,8 @@ export const en = {
     invalidTicket: 'The ticket is not valid: it is unknown, used or expired. Fetch a new one.',
     upgradeRequired: 'This address only opens a WebSocket.',
     liveUnavailable: 'The bridge takes no further live connections right now. Try again later.',
+    cameraOff: 'This bridge has no camera set up.',
+    cameraUnavailable: 'The bridge takes no further camera connections right now. Try again later.',
   },
   queue: {
     jobNotFound: (id: number) => `There is no job ${id}.`,
