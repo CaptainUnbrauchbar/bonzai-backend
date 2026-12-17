@@ -258,8 +258,8 @@ export const PrinterReadingSchema = z.object({
     .nullable()
     .meta({
       description:
-        'The front door is open. Read from a status bit that flips in the recordings of the P2S, not from a ' +
-        `documented field; to be confirmed at the printer. ${unknownNote}`,
+        'The front door is open. Read from a status bit of the P2S (not a documented field), confirmed at the ' +
+        `printer by opening and closing the door. ${unknownNote}`,
     }),
 });
 export type PrinterReading = z.infer<typeof PrinterReadingSchema>;

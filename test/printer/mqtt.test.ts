@@ -1,11 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  createMqttPrinterConnection,
-  errorCode,
-  type PrinterConnection,
-  reconnectDelay,
-  type Timers,
-} from '../../src/adapters/printer/mqtt.ts';
+import type { PrinterConnection, Timers } from '../../src/adapters/printer/connection.ts';
+import { createMqttPrinterConnection, errorCode, reconnectDelay } from '../../src/adapters/printer/mqtt.ts';
 import { createLogger } from '../../src/lib/log.ts';
 import { createPrinterStateStore, type PrinterStateStore } from '../../src/services/printer/state.ts';
 import { ACCESS_CODE, type FakePrinter, SERIAL, startFakePrinter } from './fake-printer.ts';
@@ -83,6 +78,8 @@ describe('the wait between attempts', () => {
     expect(errorCode(error)).toBe('ECONNREFUSED');
     expect(errorCode(Object.assign(new Error('x'), { code: 5 }))).toBe('mqtt_5');
     expect(errorCode(new Error('printer.example'))).toBe('unknown');
+    expect(errorCode(new Error('Keepalive timeout'))).toBe('KEEPALIVE_TIMEOUT');
+    expect(errorCode(new Error('connack timeout'))).toBe('CONNACK_TIMEOUT');
   });
 });
 

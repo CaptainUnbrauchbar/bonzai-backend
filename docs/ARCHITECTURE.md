@@ -82,7 +82,7 @@ when they need it. Read the section of the area you change; keep it current in t
   (objects key by key, arrays whole, so a pulled tray loses its spool); `model.ts` decodes the merged report into
   typed values and its header names the report field behind each one (Bambu spool by a non-zero `tag_uid` or
   `tray_uuid`; feed position by `device.extruder.info[0].snow`, because with the external spool loaded the P2S
-  reports `tray_now` "0"; door by bit 0x00800000 of `stat`, inferred from the recordings). Values read but not
+  reports `tray_now` "0"; door by bit 0x00800000 of `stat`, confirmed at the printer on 2026-12-17). Values read but not
   confirmed (the detected plate, a probable chamber temperature) stay in the model under `unverified` and never
   reach the snapshot. `state.ts` is the reducer over time: events `connected`, `disconnected` and `message`, each
   with its own time; it keeps reachable since / unreachable since, the time of the last report, the start of a
@@ -91,7 +91,8 @@ when they need it. Read the section of the area you change; keep it current in t
   `createPrinterStateStore` wraps the reducer as a `PrinterStateSource`, fed by an adapter.
 - Printer sources: `src/services/printer/snapshot.ts` puts the snapshot together from a `PrinterStateSource`
   (`src/services/printer/source.ts`) and the plate of the queue – the plate never comes from the source. The source
-  names itself in `source`, so the app can mark a simulation. With `MOCK_HARDWARE=true` the **simulation**
+  names itself in `source`, so the app can mark a simulation or a replay. With `MOCK_HARDWARE=true` `MOCK_PRINTER`
+  chooses between two: `simulation` (the default), the **simulation**
   (`src/adapters/printer/simulation.ts`), a clock-driven made-up printer that walks idle → preparing → printing →
   paused → finished (every second cycle failed) → unreachable in eight minutes, as a pure function of the time.
   With real hardware the **MQTT adapter** (`src/adapters/printer/mqtt.ts`, step 1.8) feeds the state store:
@@ -103,8 +104,13 @@ when they need it. Read the section of the area you change; keep it current in t
   login) and `disconnected` events give reachable since / unreachable since. It logs connects, losses, the first
   failure of a row (warn) and a refused login (error, once per row), with the error code only – never the host, the
   serial number, the access code or an error message, which names the address. Its tests run against an aedes broker
-  behind TLS on 127.0.0.1 (`test/printer/fake-printer.ts`). The replay of recordings (1.9) becomes a third source
-  beside the simulation, the snapshot its `source` value `replay`. Changes over a WebSocket follow with 1.10.
+  behind TLS on 127.0.0.1 (`test/printer/fake-printer.ts`). With `MOCK_PRINTER=replay` the **replay**
+  (`src/adapters/printer/replay.ts`, step 1.9) plays the recording named by `MOCK_PRINTER_RECORDING` (NDJSON as
+  `spikes/printer/record.ts` writes it, gzipped or not; read by `recording.ts`, a file that cannot be read stops the
+  start) into the same state store as the MQTT adapter, so it shows what the bridge shows at the printer: the reports
+  at their recorded gaps divided by `MOCK_PRINTER_SPEED` (default 1; one gap at most 30 s), the events stamped with
+  the time of playback; at the end it is "disconnected" for 5 s and starts again. The snapshot's `source` is
+  `replay`. Changes over a WebSocket follow with 1.10.
 - One host, one process setup: printer connection, queue, database, API and the local hardware all run on the
   home server.
 - The bridge also serves a small touch-panel page for the display on the server, shown by Chromium in `cage`

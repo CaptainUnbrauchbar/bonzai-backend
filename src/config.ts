@@ -12,6 +12,13 @@ export type PrinterConfig = {
   accessCode: string;
 };
 
+/** What stands in for the printer with `MOCK_HARDWARE=true`. */
+export type MockPrinterConfig =
+  /** A made-up printer driven by the clock. */
+  | { kind: 'simulation' }
+  /** A recording of the real printer played back, at `speed` times the recorded pace, over and over. */
+  | { kind: 'replay'; recording: string; speed: number };
+
 export type Config = {
   /** Address the HTTP server listens on. Loopback unless set otherwise. */
   host: string;
@@ -20,6 +27,8 @@ export type Config = {
   mockHardware: boolean;
   /** `null` exactly when `mockHardware` is on. */
   printer: PrinterConfig | null;
+  /** `null` exactly when `mockHardware` is off. */
+  mockPrinter: MockPrinterConfig | null;
   /** Folder for the database and uploaded files. */
   dataDir: string;
   /** Language of answers to requests without `Accept-Language`. */
@@ -47,6 +56,7 @@ const HOST_FORM = 'must be a host name or an IP address, without a scheme, a pat
 // The serial number becomes part of an MQTT topic, so it must not contain `/`, `+` or `#`.
 const SERIAL_FORM = 'must consist of letters and digits only';
 const ACCESS_CODE_FORM = 'must not contain spaces';
+const SPEED_FORM = 'must be a number greater than 0 and at most 1000';
 const TOKEN_MIN_LENGTH = 32;
 const TOKEN_FORM = `must have at least ${TOKEN_MIN_LENGTH} characters and no spaces`;
 const ORIGINS_FORM =
@@ -88,6 +98,15 @@ const EnvSchema = z.object({
     .regex(/^[A-Za-z0-9]+$/, { error: SERIAL_FORM })
     .optional(),
   PRINTER_ACCESS_CODE: z.string().regex(/^\S+$/, { error: ACCESS_CODE_FORM }).optional(),
+  MOCK_PRINTER: z
+    .enum(['simulation', 'replay'], { error: 'must be simulation or replay' })
+    .default('simulation'),
+  MOCK_PRINTER_RECORDING: z.string().optional(),
+  MOCK_PRINTER_SPEED: z.coerce
+    .number({ error: SPEED_FORM })
+    .gt(0, { error: SPEED_FORM })
+    .max(1000, { error: SPEED_FORM })
+    .default(1),
   DATA_DIR: z.string().default('./data'),
   DEFAULT_LANGUAGE: z.enum(LANGUAGES, { error: `must be one of: ${LANGUAGES.join(', ')}` }).default('en'),
   ADMIN_TOKEN: token(),
@@ -129,6 +148,10 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     }
   }
 
+  if (mockHardware && given.MOCK_PRINTER === 'replay' && !given.MOCK_PRINTER_RECORDING) {
+    problems.push('MOCK_PRINTER_RECORDING: is required with MOCK_PRINTER=replay');
+  }
+
   // A token names its kind of caller. Two kinds with the same token would give the weaker one the stronger rights.
   const tokenKeys = ROLES.map((role) => TOKEN_KEYS[role]);
   for (const [index, key] of tokenKeys.entries()) {
@@ -151,6 +174,12 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
           serial: data.PRINTER_SERIAL as string,
           accessCode: data.PRINTER_ACCESS_CODE as string,
         },
+    mockPrinter: !mockHardware
+      ? null
+      : data.MOCK_PRINTER === 'replay'
+        ? // Present: checked above.
+          { kind: 'replay', recording: data.MOCK_PRINTER_RECORDING as string, speed: data.MOCK_PRINTER_SPEED }
+        : { kind: 'simulation' },
     dataDir: data.DATA_DIR,
     defaultLanguage: data.DEFAULT_LANGUAGE,
     tokens: { admin: data.ADMIN_TOKEN, panel: data.PANEL_TOKEN, slicer: data.SLICER_TOKEN },

@@ -25,6 +25,7 @@ import mqtt, { type IClientOptions, type MqttClient } from 'mqtt';
 import type { PrinterConfig } from '../../config.ts';
 import type { Logger } from '../../lib/log.ts';
 import type { PrinterEvent } from '../../services/printer/state.ts';
+import { nodeTimers, type PrinterConnection, type Timers } from './connection.ts';
 
 export const MQTT_PORT = 8883;
 export const RECONNECT_POLICY = { firstMs: 1_000, factor: 2, maxMs: 60_000 } as const;
@@ -44,6 +45,10 @@ export function errorCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code === 'string' && /^[A-Z_0-9]+$/.test(code)) return code;
   if (typeof code === 'number') return `mqtt_${code}`;
+  // MQTT.js raises its two timeouts without a code; their fixed messages name no address (seen at the printer).
+  const message = (error as { message?: unknown } | null)?.message;
+  if (message === 'Keepalive timeout') return 'KEEPALIVE_TIMEOUT';
+  if (message === 'connack timeout') return 'CONNACK_TIMEOUT';
   return 'unknown';
 }
 
@@ -52,13 +57,6 @@ const isRefusedLogin = (error: unknown) => {
   const code = (error as { code?: unknown } | null)?.code;
   return code === 4 || code === 5;
 };
-
-export interface PrinterConnection {
-  /** Connects and keeps reconnecting until `stop`. */
-  start(): void;
-  /** Closes the connection and stops reconnecting. */
-  stop(): Promise<void>;
-}
 
 export type MqttPrinterOptions = {
   printer: PrinterConfig;
@@ -69,16 +67,6 @@ export type MqttPrinterOptions = {
   now?: () => Date;
   /** The timer for the wait between attempts; tests replace it to step through the waits. */
   timers?: Timers;
-};
-
-export type Timers = {
-  setTimeout: (run: () => void, ms: number) => unknown;
-  clearTimeout: (handle: unknown) => void;
-};
-
-const nodeTimers: Timers = {
-  setTimeout: (run, ms) => setTimeout(run, ms),
-  clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
 };
 
 export function createMqttPrinterConnection({

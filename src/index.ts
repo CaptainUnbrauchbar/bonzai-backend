@@ -12,7 +12,10 @@ import { MigrationError } from './db/migrate.ts';
 import { createLogger, type Logger } from './lib/log.ts';
 import { createShutdown } from './lib/shutdown.ts';
 import { isoNow } from './lib/time.ts';
-import { createMqttPrinterConnection, type PrinterConnection } from './adapters/printer/mqtt.ts';
+import type { PrinterConnection } from './adapters/printer/connection.ts';
+import { createMqttPrinterConnection } from './adapters/printer/mqtt.ts';
+import { readRecording, type RecordedMessage } from './adapters/printer/recording.ts';
+import { createPrinterReplay } from './adapters/printer/replay.ts';
 import { createPrinterSimulation } from './adapters/printer/simulation.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
@@ -81,14 +84,37 @@ const db = openDatabase(config.dataDir, log);
 // Opening the queue is what the rules ask for at a start: the plate is unknown until a person confirms it.
 const queue = createQueueService({ db, log });
 log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
-// The printer state: a simulation with mock hardware; with real hardware the MQTT connection feeds the state store
-// (reading only). The plate always comes from the queue.
+// The printer state: with real hardware the MQTT connection feeds the state store (reading only); with mock hardware
+// the simulation, or the replay of a recording feeding the same store. The plate always comes from the queue.
+/** Reads the recording the replay plays back. One that cannot be read stops the start. */
+function loadRecording(path: string): RecordedMessage[] {
+  try {
+    return readRecording(path);
+  } catch (error) {
+    // The path is the person's own setting, not a secret; the error says what is wrong with the file.
+    log.error('The recording for MOCK_PRINTER_RECORDING cannot be read', { path, err: error });
+    process.exit(1);
+  }
+}
+
 function openPrinter(): { source: PrinterStateSource; connection: PrinterConnection | null } {
-  if (!config.printer) return { source: createPrinterSimulation(), connection: null };
-  const store = createPrinterStateStore({ kind: 'printer', startedAt: isoNow() });
-  const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent: store.handle });
-  connection.start();
-  return { source: store, connection };
+  const startedAt = isoNow();
+  if (config.printer) {
+    const store = createPrinterStateStore({ kind: 'printer', startedAt });
+    const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent: store.handle });
+    connection.start();
+    return { source: store, connection };
+  }
+  if (config.mockPrinter?.kind === 'replay') {
+    const { recording, speed } = config.mockPrinter;
+    const messages = loadRecording(recording);
+    const store = createPrinterStateStore({ kind: 'replay', startedAt });
+    const connection = createPrinterReplay({ messages, speed, onEvent: store.handle });
+    log.info('Replaying a printer recording', { messages: messages.length, speed });
+    connection.start();
+    return { source: store, connection };
+  }
+  return { source: createPrinterSimulation(), connection: null };
 }
 const { source: printerSource, connection: printerConnection } = openPrinter();
 const printer = createPrinterService({

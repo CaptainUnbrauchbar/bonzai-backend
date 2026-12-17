@@ -31,6 +31,7 @@ describe('loadConfig', () => {
       port: 8787,
       mockHardware: false,
       printer: { host: 'printer.example', serial: '00X00A000000000', accessCode: '12345678' },
+      mockPrinter: null,
       dataDir: './data',
       defaultLanguage: 'en',
       tokens: {
@@ -46,6 +47,36 @@ describe('loadConfig', () => {
   it('needs no printer with MOCK_HARDWARE=true and does not read one', () => {
     expect(loadConfig({ ...TOKENS, MOCK_HARDWARE: 'true' }).printer).toBeNull();
     expect(loadConfig({ MOCK_HARDWARE: 'true', ...PRINTER }).printer).toBeNull();
+  });
+
+  it('simulates the printer with mock hardware unless a replay is asked for', () => {
+    const mock = { ...TOKENS, MOCK_HARDWARE: 'true' };
+
+    expect(loadConfig(mock).mockPrinter).toEqual({ kind: 'simulation' });
+    expect(
+      loadConfig({ ...mock, MOCK_PRINTER: 'replay', MOCK_PRINTER_RECORDING: 'rec.ndjson.gz' }).mockPrinter,
+    ).toEqual({ kind: 'replay', recording: 'rec.ndjson.gz', speed: 1 });
+    expect(
+      loadConfig({ ...mock, MOCK_PRINTER: 'replay', MOCK_PRINTER_RECORDING: 'r', MOCK_PRINTER_SPEED: '10' })
+        .mockPrinter,
+    ).toMatchObject({ speed: 10 });
+    expect(loadConfig({ ...PRINTER, MOCK_PRINTER: 'replay' }).mockPrinter).toBeNull();
+  });
+
+  it('names what is wrong with the mock printer', () => {
+    const mock = { ...TOKENS, MOCK_HARDWARE: 'true' };
+
+    expect(problemsOf({ ...mock, MOCK_PRINTER: 'replay' })).toEqual([
+      'MOCK_PRINTER_RECORDING: is required with MOCK_PRINTER=replay',
+    ]);
+    expect(problemsOf({ ...mock, MOCK_PRINTER: 'recording' })).toEqual([
+      'MOCK_PRINTER: must be simulation or replay',
+    ]);
+    for (const speed of ['0', '-1', 'fast', '5000']) {
+      expect(problemsOf({ ...mock, MOCK_PRINTER_SPEED: speed })).toEqual([
+        'MOCK_PRINTER_SPEED: must be a number greater than 0 and at most 1000',
+      ]);
+    }
   });
 
   it('reads the listen address, the port and the data folder', () => {
