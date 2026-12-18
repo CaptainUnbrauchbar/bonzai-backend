@@ -5,7 +5,8 @@
 // while it prints, about 100 W while it only heats, 0 W when the plug is off. The energy counter integrates that
 // power and starts again at local midnight, as the real plug's does.
 //
-// Switching the simulated plug off does not switch the simulated printer off: the printer keeps reporting.
+// The simulated printer follows it (src/adapters/printer/power-mock.ts, wired in src/index.ts): off, it is gone as at
+// a power cut; on, it boots for about 20 s and reports again, idle and cold.
 
 import type { Timers } from '../printer/connection.ts';
 import { nodeTimers } from '../printer/connection.ts';

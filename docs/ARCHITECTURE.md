@@ -2200,7 +2200,11 @@ when they need it. Read the section of the area you change; keep it current in t
     error's message. The unit allows loopback TCP as it is (`RestrictAddressFamilies` has `AF_INET`, no
     `IPAddressDeny`). **Simulated plug** (`src/adapters/plug/simulation.ts`): online at once, a switch takes a second,
     about 13 W idle, 100 W while the simulated printer heats, 150 W while it prints, 0 W off; its counter integrates
-    that and starts again at local midnight. Switching it off does not switch the simulated printer off.
+    that and starts again at local midnight. The simulated printer follows it (`src/adapters/printer/power-mock.ts`,
+    mock wiring only): off, it is gone as at a power cut – no connection, its last values kept, so the queue takes it
+    as out of sight, and the control mock drops its print, heaters and overrides; on, it boots for about 20 s and then
+    reports again, idle and cold, from the start of the simulation's cycle, so that a print it ran ends by the queue's
+    own rule for a print that vanished (`printer_lost_print`), as with the real printer.
   - **Service** (`src/services/plug/service.ts`): the model of `GET /api/plug` (`PlugStatus`, `src/shared/plug.ts`):
     `configured`, `simulated`, `broker_connected`, `bridge_online` and `available` (`null` until said), `state`,
     `power_w`, `voltage_v`, `current_a`, `freq_hz`, `state_at`, `today_kwh`, `energy_at`, and `state_stale` (older

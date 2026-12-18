@@ -361,6 +361,11 @@ export function createSimulatedPrinterControl({
   extended: Pick<SimulatedExtendedControl, 'amsStatus' | 'airduct'>;
   /** Spools out of the simulated AMS and into it. */
   slotControls: MockSlotControls;
+  /**
+   * The printer lost its power (./power-mock.ts): the mock's print, the commands' overrides, a running slot read and
+   * the extended control's heaters are gone. The spools in the slots and their written values stay.
+   */
+  powerCut(): void;
 } {
   /** For the simulation's own print, which the mock does not run: what a command made of it. */
   let stateOverride: PrinterStateName | null = null;
@@ -746,5 +751,15 @@ export function createSimulatedPrinterControl({
     },
   };
 
-  return { source: wrappedSource, control, printRefOf, slots, slotControls, extended };
+  function powerCut(): void {
+    print = null;
+    stateOverride = null;
+    speedOverride = null;
+    lightOverride = null;
+    detectedPlateOverride = null;
+    amsWork = null;
+    extended.powerCut();
+  }
+
+  return { source: wrappedSource, control, printRefOf, slots, slotControls, extended, powerCut };
 }
