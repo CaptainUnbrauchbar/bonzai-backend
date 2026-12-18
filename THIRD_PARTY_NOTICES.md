@@ -14,16 +14,11 @@ licence.
 - **What was taken:** the printer's commands and payload fields as ha-bambulab sends them. These are facts about the
   printer's protocol; no function, structure or comment of ha-bambulab was copied, and the code around them is our
   own:
-  - The jog sequence (`MOVE_AXIS_GCODE` in `custom_components/bambu_lab/pybambu/commands.py`): the seven G-code
-    commands and their order: `M211 S`, `M211 X1 Y1 Z1`, `M1002 push_ref_mode`, `G91`, `G1 <axis><distance>
-    F<speed>`, `M1002 pop_ref_mode`, `M211 R`. The bridge chooses its own speeds (3000 mm/min for X and Y, 600 for
-    Z), its own step format (one decimal) and its own limit (at most 10 mm). Homing is the plain `G28`
-    (`HOME_GCODE`).
-  - The airduct command (`AIRDUCT_SET_MODE_TEMPLATE` in `commands.py`, `AIRDUCT_MODES` in `const.py`): the command
-    name `set_airduct`, the fields `modeId` and `submode` with `submode` -1, mode id 0 for cooling and 1 for heating.
-  - The fan indexes of `M106` (`fan_percentage_to_gcode` in `utils.py`): `P1` for the part cooling fan and `P2` for
-    the auxiliary fan, the speed as 0–255. The bridge does not round to tens of percent, as ha-bambulab does, and
-    builds no `P3` or `P10`.
+  - The air duct command (`AIRDUCT_SET_MODE_TEMPLATE` in `commands.py`, `AIRDUCT_MODES` in `const.py`): the command
+    name `set_airduct`, the fields `modeId` and `submode` with `submode` -1, and the names of the mode ids (0
+    cooling, 1 heating; not confirmed on the P2S, which the bridge says wherever it uses them).
+  - The fan index of `M106` for the part cooling fan (`fan_percentage_to_gcode` in `utils.py`): `P1`, the speed as
+    0–255. The bridge builds no other index.
   - The nozzle and bed temperatures as `M104 S<t>` and `M140 S<t>` (`set_temperature_to_gcode` in `utils.py`), plain
     G-code.
   - The fields `ams_id` and `slot_id` of `ams_change_filament` (`SWITCH_AMS_TEMPLATE` in `commands.py`).
