@@ -525,9 +525,15 @@ when they need it. Read the section of the area you change; keep it current in t
     socket `/run/pcscd/pcscd.comm` exists (with `pcscd.socket` it always does and starts pcscd on demand). A
     fault of the service on a reader event is logged, never thrown into a native callback; reader `error`s always
     have a listener. The service starts without a reader and without PC/SC.
+  - **Failed connect:** nfc-pcsc connects to a card as soon as it is placed; when that fails it swallows the error
+    and reports no card. A card just placed can refuse the first connect ("Card is unpowered", 0x80100067, seen
+    with a Bambu spool's tags on 2026-12-18), so the adapter wraps nfc-pcsc's connect: one more try after 500 ms if
+    the same card still lies there, and if that fails too the card is reported anyway as one that answers no
+    command – `tag_placed` with `unreadable`. Taking it off and placing it again starts afresh.
   - **Reading a tag** (`inspectTag`), once per placing, before `tag_placed`: the UID with `FF CA` (answered by the
     reader); the chip from the ATR (PC/SC storage card, card name `00 03` = MIFARE Ultralight family, which NTAG
-    reports as; `00 01`/`00 02`/`00 26` MIFARE Classic 1K/4K/Mini; another ATR `iso14443_4` or `unknown`). Anything
+    reports as; `00 01`/`00 02`/`00 26` MIFARE Classic 1K/4K/Mini; another ATR `iso14443_4` or `unknown`). A UID
+    that cannot be read makes any tag `unreadable`, the chip still from the ATR. Anything
     but the Ultralight family is `foreign`: nothing but the UID is read, no authentication, no key, no block read,
     no write – the MIFARE Classic of an original Bambu spool among them. An NTAG: pages 0–3 (`FF B0`, 16 bytes per
     read), the capability container (size → `ntag213`/`ntag215`/`ntag216`, else `ntag_or_ultralight`; none →
@@ -549,11 +555,12 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Write request** (one at a time): writes onto the tag on the reader, or onto the next one placed within
     `timeout_seconds` (default 30, at most 120; the reader may be unplugged and plugged in meanwhile); with
     `expected_uid` another tag fails with `uid_mismatch`. A tag that is not writable fails with its refusal, without
-    a write. Cancellable while it waits; while it writes (well under a second) a cancel is refused (409), as a
-    half-written tag helps nobody. At the stop a waiting request ends with `stopping`. After a write the tag is read
-    again for the state. Every command to one card runs in one queue, so reading and writing never overlap; a card
-    taken off mid-way ends the write with `tag_removed`, and a command of an old card can never reach the next one
-    (the adapter checks the card's generation).
+    a write; an `unreadable` one leaves the request waiting, so that the tag can be placed again. Cancellable while
+    it waits; while it writes (well under a second) a cancel is refused (409), as a half-written tag helps nobody.
+    At the stop a waiting request ends with `stopping`. After a write the tag is read again for the state. Every
+    command to one card runs in one queue, so reading and writing never overlap; a card taken off mid-way ends the
+    write with `tag_removed`, and a command of an old card can never reach the next one (the adapter checks the
+    card's generation).
   - **API** (`src/routes/nfc.ts`, `allow('admin', 'panel')`, not the slicer): `GET /api/nfc` answers `NfcState` –
     `reader` (`status` `off`/`unavailable`/`absent`/`ambiguous`/`connected`, `name`, `since`), `tag` (`uid`,
     `kind`, `chip`, `atr`, `data_area_bytes`, `writable`, `refusal`, `openspool`, `placed_at`) or `null`, `write`

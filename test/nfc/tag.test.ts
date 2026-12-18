@@ -136,6 +136,18 @@ describe('inspecting a tag', () => {
     });
     expect(await inspectTag(cardOf(half), PLACED)).toMatchObject({ kind: 'unreadable', chip: 'ntag215' });
   });
+
+  it('takes a foreign chip whose UID cannot be read as unreadable, keeping the chip', async () => {
+    const classic = emulatedMifareClassic();
+    classic.remove();
+    expect(await inspectTag(cardOf(classic), PLACED)).toMatchObject({
+      uid: null,
+      kind: 'unreadable',
+      chip: 'mifare_classic_1k',
+      writable: false,
+      refusal: 'unreadable',
+    });
+  });
 });
 
 describe('writing OpenSpool data', () => {

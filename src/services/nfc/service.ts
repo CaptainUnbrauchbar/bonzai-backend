@@ -279,6 +279,9 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
     const write = pending;
     const tag = s.tag;
     if (!write || write.info.status !== 'waiting' || s.ended || !tag) return;
+    // A tag that could not be read (a failed connect, a tag placed askew) says nothing about which tag it is: the
+    // request waits on, until the tag is placed again or the request times out.
+    if (tag.kind === 'unreadable') return;
     if (write.expectedUid !== null && tag.uid !== write.expectedUid) {
       return finish(write, 'failed', 'uid_mismatch', tag.uid);
     }

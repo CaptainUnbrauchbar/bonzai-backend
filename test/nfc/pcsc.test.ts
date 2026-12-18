@@ -28,6 +28,12 @@ class FakeReader extends EventEmitter {
   closed = false;
   tag: EmulatedTag | null = null;
   transmitted = 0;
+  /** nfc-pcsc's own fields: the card placed (set before connecting) and whether it is connected. */
+  card: { atr?: Buffer } | null = null;
+  connection: object | null = null;
+  /** How many of the next connects fail as with "Card is unpowered". */
+  failConnects = 0;
+  connects = 0;
 
   constructor(name: string) {
     super();
@@ -47,12 +53,41 @@ class FakeReader extends EventEmitter {
 
   place(tag: EmulatedTag) {
     this.tag = tag;
+    this.card = { atr: Buffer.from(tag.atr) };
     this.emit('card', { atr: Buffer.from(tag.atr), standard: 'TAG_ISO_14443_3' });
+  }
+
+  async connect(): Promise<unknown> {
+    this.connects += 1;
+    await Promise.resolve();
+    if (this.failConnects > 0) {
+      this.failConnects -= 1;
+      const err = new Error('An error occurred while connecting.') as Error & { previous?: Error };
+      err.previous = new Error('SCardConnect error: Card is unpowered.(0x80100067)');
+      throw err;
+    }
+    this.connection = {};
+    return this.connection;
+  }
+
+  /** A card placed as nfc-pcsc 0.8 handles it (Reader.js, `status`): connect, then `card` – or the error swallowed. */
+  async insert(tag: EmulatedTag) {
+    this.tag = tag;
+    this.card = { atr: Buffer.from(tag.atr) };
+    try {
+      await this.connect();
+      this.emit('card', { ...this.card });
+    } catch (err) {
+      // nfc-pcsc emits the error under the error object itself: no `error` event, nothing reaches a listener.
+      this.emit(err as unknown as string);
+    }
   }
 
   takeOff() {
     this.tag?.remove();
     this.tag = null;
+    this.card = null;
+    this.connection = null;
     this.emit('card.off', {});
   }
 }
@@ -149,6 +184,66 @@ describe('the PC/SC adapter', () => {
       'card_removed',
       'card_inserted',
     ]);
+  });
+
+  it('tries a failed connect once more and then reports the card', async () => {
+    const { library, events, types } = start();
+    const reader = library.last().plug(PICC);
+    reader.failConnects = 1;
+    const inserting = reader.insert(emulatedMifareClassic({ uid: fromHex('A1B2C3D4') }));
+    await vi.advanceTimersByTimeAsync(499);
+    expect(types()).toEqual(['available', 'reader_attached']);
+    await vi.advanceTimersByTimeAsync(1);
+    await inserting;
+    expect(reader.connects).toBe(2);
+    const inserted = events.find((e) => e.type === 'card_inserted') as { card: NfcCard };
+    const uid = await inserted.card.transmit(Uint8Array.from([0xff, 0xca, 0x00, 0x00, 0x00]), 12);
+    expect([...uid]).toEqual([0xa1, 0xb2, 0xc3, 0xd4, 0x90, 0x00]);
+  });
+
+  it('reports a card that cannot be connected twice as one that answers nothing, and takes the next placing', async () => {
+    const { library, events, types } = start();
+    const reader = library.last().plug(PICC);
+    reader.failConnects = 2;
+    const inserting = reader.insert(emulatedNtag());
+    await vi.advanceTimersByTimeAsync(500);
+    await inserting;
+    const inserted = events.find((e) => e.type === 'card_inserted') as { card: NfcCard };
+    await expect(inserted.card.transmit(Uint8Array.from([0xff, 0xca, 0, 0, 0]), 12)).rejects.toThrow(
+      'could not be connected',
+    );
+    expect(reader.transmitted).toBe(0);
+
+    reader.takeOff();
+    await reader.insert(emulatedNtag({ uid: fromHex('04A1B2C3D4E5F6') }));
+    expect(types()).toEqual([
+      'available',
+      'reader_attached',
+      'card_inserted',
+      'card_removed',
+      'card_inserted',
+    ]);
+    const next = events.at(-1) as { card: NfcCard };
+    const uid = await next.card.transmit(Uint8Array.from([0xff, 0xca, 0, 0, 0]), 12);
+    expect(uid.length).toBe(9);
+  });
+
+  it('does not retry the connect for a card taken off meanwhile, nor after the stop', async () => {
+    const { hardware, library, types } = start();
+    const reader = library.last().plug(PICC);
+    reader.failConnects = 5;
+    const first = reader.insert(emulatedNtag());
+    reader.takeOff();
+    await vi.advanceTimersByTimeAsync(500);
+    await first;
+    expect(reader.connects).toBe(1);
+
+    const second = reader.insert(emulatedNtag());
+    await hardware.stop();
+    await vi.advanceTimersByTimeAsync(500);
+    await second;
+    expect(reader.connects).toBe(2);
+    expect(types()).toEqual(['available', 'reader_attached']);
   });
 
   it('reports a reader unplugged with its card, and the same reader plugged in again', () => {
@@ -288,6 +383,36 @@ describe('the PC/SC adapter', () => {
       reader: { status: 'connected' },
       tag: { uid: '04A1B2C3D4E5F6', kind: 'empty' },
     });
+    await nfc.close();
+  });
+
+  it('shows a Bambu spool tag that refused both connects as unreadable, and its next placing as foreign', async () => {
+    vi.useRealTimers();
+    const library = fakeLibrary();
+    const hardware = createPcscHardware({
+      log: silentLogger,
+      load: () => library.module,
+      socketPath: null,
+      connectRetryMs: 5,
+    });
+    const nfc = createNfcService({ hardware, readerMatch: 'PICC', log: silentLogger });
+    nfc.start();
+    const reader = library.last().plug(PICC);
+    reader.failConnects = 2;
+    const classic = () => emulatedMifareClassic({ uid: fromHex('A1B2C3D4') });
+    await reader.insert(classic());
+    await nfc.idle();
+    expect(nfc.state().tag).toMatchObject({
+      uid: null,
+      kind: 'unreadable',
+      chip: 'mifare_classic_1k',
+      writable: false,
+    });
+
+    reader.takeOff();
+    await reader.insert(classic());
+    await nfc.idle();
+    expect(nfc.state().tag).toMatchObject({ uid: 'A1B2C3D4', kind: 'foreign', chip: 'mifare_classic_1k' });
     await nfc.close();
   });
 });

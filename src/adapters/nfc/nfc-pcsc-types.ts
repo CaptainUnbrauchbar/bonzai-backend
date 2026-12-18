@@ -17,6 +17,13 @@ export interface PcscReader extends EventEmitter {
   reader: { name: string };
   /** `false`: nfc-pcsc only connects and reports the card; the bridge reads the UID itself. */
   autoProcessing: boolean;
+  /** The card nfc-pcsc saw placed (`{ atr }`), set before it connects; `null` once it is taken off. */
+  card: PcscCard | null;
+  /**
+   * Connects to the card; nfc-pcsc calls it itself when a card is placed and emits `card` only once it resolves.
+   * It rejects with a `ConnectError` whose `previous` is pcsclite's error.
+   */
+  connect(mode?: string): Promise<unknown>;
   /** Raw APDU; resolves with the response including the status word. Throws without a card. */
   transmit(data: Buffer, responseMaxLength: number): Promise<Buffer>;
   /** Stops watching this reader. */

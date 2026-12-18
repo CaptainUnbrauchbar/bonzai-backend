@@ -161,13 +161,14 @@ export async function inspectTag(card: NfcCard, placedAt: string): Promise<NfcTa
   try {
     uid = await readUid(card);
   } catch {
-    // Stays null; for an NTAG that makes the tag unreadable, for a foreign chip it is noted as it is.
+    // Stays null: the tag is unreadable, whatever chip it is – placing it again may help.
   }
   const base: TagBase = {
     uid,
     atr: card.atr && card.atr.length > 0 ? hex(card.atr) : null,
     placed_at: placedAt,
   };
+  if (uid === null) return unreadable(base, kind === 'ultralight' ? 'ntag_or_ultralight' : kind);
   if (kind !== 'ultralight') {
     return {
       ...base,
@@ -179,7 +180,6 @@ export async function inspectTag(card: NfcCard, placedAt: string): Promise<NfcTa
       openspool: null,
     };
   }
-  if (uid === null) return unreadable(base, 'ntag_or_ultralight');
 
   let head: Uint8Array;
   try {

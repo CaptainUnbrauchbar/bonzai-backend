@@ -19,6 +19,12 @@
 // - pcsclite's constructor retries `SCardEstablishContext` in a busy loop as long as PC/SC answers "no service",
 //   which would block the process. With socket activation (role `nfc`) the socket of pcscd is always there and
 //   starts pcscd on demand, so the adapter opens a context only while that socket exists.
+// - A failed connect: nfc-pcsc connects to a card as soon as it is placed, and when that fails it swallows the
+//   error (it emits it under the error object itself, not as `error`) and sends no `card` event, so the card would
+//   lie on the reader unseen until it is placed again. A card just placed can refuse the first connect – "Card is
+//   unpowered" (0x80100067), seen with the MIFARE Classic tags of a Bambu spool. The adapter tries once more after
+//   `connectRetryMs`; if that fails too, it reports the card anyway, as one that answers no command, which the
+//   service shows as `unreadable`. Taking it off and placing it again starts afresh.
 
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -29,9 +35,11 @@ import {
   type NfcHardwareEvent,
   type NfcHardwareStart,
 } from './hardware.ts';
-import type { NfcPcscModule, PcscContext, PcscReader } from './nfc-pcsc-types.ts';
+import type { NfcPcscModule, PcscCard, PcscContext, PcscReader } from './nfc-pcsc-types.ts';
 
 export const PCSC_BACKOFF = { firstMs: 1000, maxMs: 60_000 };
+/** How long after a failed connect to a card just placed the adapter tries once more. */
+export const CONNECT_RETRY_MS = 500;
 /** Where pcscd listens on Debian (pcsc-lite's default, held by `pcscd.socket`). */
 export const PCSCD_SOCKET = '/run/pcscd/pcscd.comm';
 
@@ -43,6 +51,7 @@ export type PcscHardwareOptions = {
   socketPath?: string | null;
   exists?: (path: string) => boolean;
   backoff?: Partial<typeof PCSC_BACKOFF>;
+  connectRetryMs?: number;
 };
 
 function loadNfcPcsc(): NfcPcscModule {
@@ -50,10 +59,18 @@ function loadNfcPcsc(): NfcPcscModule {
   return createRequire(import.meta.url)('nfc-pcsc') as NfcPcscModule;
 }
 
-/** The first line of an error's message: pcsclite's messages name the PC/SC function and code, nothing secret. */
+/**
+ * The first line of an error's message, with the one nfc-pcsc wraps (`previous`): pcsclite's messages name the
+ * PC/SC function and code, nothing secret.
+ */
 function reasonOf(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).split('\n')[0] ?? '';
+  const line = (value: unknown) =>
+    (value instanceof Error ? value.message : String(value)).split('\n')[0] ?? '';
+  const previous = err instanceof Error ? (err as Error & { previous?: unknown }).previous : undefined;
+  return previous === undefined ? line(err) : `${line(err)} (${line(previous)})`;
 }
+
+const CANNOT_CONNECT = 'the card could not be connected';
 
 type Watched = { name: string; card: boolean; generation: number };
 
@@ -68,6 +85,7 @@ export function createPcscHardware(options: PcscHardwareOptions): NfcHardware {
       : options.socketPath;
   const exists = options.exists ?? existsSync;
   const backoff = { ...PCSC_BACKOFF, ...options.backoff };
+  const connectRetryMs = options.connectRetryMs ?? CONNECT_RETRY_MS;
 
   let started: NfcHardwareStart | null = null;
   let library: NfcPcscModule | null = null;
@@ -141,27 +159,10 @@ export function createPcscHardware(options: PcscHardwareOptions): NfcHardware {
     log.info('NFC reader attached', { reader: displayReaderName(name) });
     emit({ type: 'reader_attached', reader: name });
 
+    retryConnect(reader, entry);
+
     reader.on('card', (card) => {
-      if (watched.get(reader) !== entry) return;
-      if (entry.card) emit({ type: 'card_removed', reader: name });
-      entry.card = true;
-      entry.generation += 1;
-      const generation = entry.generation;
-      emit({
-        type: 'card_inserted',
-        reader: name,
-        card: {
-          atr: card.atr && card.atr.length > 0 ? Uint8Array.from(card.atr) : null,
-          // Only this card: once it is off the reader, a command must not reach the next one.
-          transmit: async (apdu, maxResponseLength) => {
-            if (watched.get(reader) !== entry || !entry.card || entry.generation !== generation) {
-              throw new Error('the card is no longer on the reader');
-            }
-            const response = await reader.transmit(Buffer.from(apdu), maxResponseLength);
-            return Uint8Array.from(response);
-          },
-        },
-      });
+      if (watched.get(reader) === entry) placed(reader, entry, card, true);
     });
     reader.on('card.off', () => {
       if (watched.get(reader) !== entry || !entry.card) return;
@@ -169,6 +170,61 @@ export function createPcscHardware(options: PcscHardwareOptions): NfcHardware {
       emit({ type: 'card_removed', reader: name });
     });
     reader.on('end', () => detach(reader));
+  }
+
+  /** Reports a card placed; `connected: false` for one that could not be connected and answers no command. */
+  function placed(reader: PcscReader, entry: Watched, card: PcscCard, connected: boolean) {
+    if (entry.card) emit({ type: 'card_removed', reader: entry.name });
+    entry.card = true;
+    entry.generation += 1;
+    const generation = entry.generation;
+    emit({
+      type: 'card_inserted',
+      reader: entry.name,
+      card: {
+        atr: card.atr && card.atr.length > 0 ? Uint8Array.from(card.atr) : null,
+        // Only this card: once it is off the reader, a command must not reach the next one.
+        transmit: async (apdu, maxResponseLength) => {
+          if (watched.get(reader) !== entry || !entry.card || entry.generation !== generation) {
+            throw new Error('the card is no longer on the reader');
+          }
+          if (!connected) throw new Error(CANNOT_CONNECT);
+          const response = await reader.transmit(Buffer.from(apdu), maxResponseLength);
+          return Uint8Array.from(response);
+        },
+      },
+    });
+  }
+
+  /** Wraps nfc-pcsc's connect so that a failed connect is tried once more and then reported (see above). */
+  function retryConnect(reader: PcscReader, entry: Watched) {
+    const connect = reader.connect.bind(reader);
+    reader.connect = async (mode) => {
+      try {
+        return await connect(mode);
+      } catch (first) {
+        const card = reader.card;
+        const fields = { reader: displayReaderName(entry.name), reason: reasonOf(first) };
+        log.debug('Connecting to the card failed; trying once more', fields);
+        await new Promise((resolve) => setTimeout(resolve, connectRetryMs).unref());
+        // Still the same card on a reader still watched: otherwise the card was taken off or the adapter stopped.
+        const stillThere = () =>
+          started !== null && watched.get(reader) === entry && card !== null && reader.card === card;
+        if (!stillThere()) throw first;
+        try {
+          return await connect(mode);
+        } catch (second) {
+          if (stillThere() && card) {
+            log.warn('The card on the NFC reader could not be connected', {
+              reader: displayReaderName(entry.name),
+              reason: reasonOf(second),
+            });
+            placed(reader, entry, card, false);
+          }
+          throw second;
+        }
+      }
+    };
   }
 
   function lost(ctx: PcscContext, err: Error) {

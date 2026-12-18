@@ -284,6 +284,27 @@ describe('a write request', () => {
     expect(nfc.state().write).toMatchObject({ status: 'failed', failure: path.slice(4), uid: UID });
   });
 
+  it('waits on when the tag placed cannot be read, and writes it once placed again', async () => {
+    const { nfc, mock } = setup();
+    const writing = nfc.write({ openspool: RECORD, expected_uid: UID });
+    const failing = ntag({
+      beforeCommand: () => {
+        throw new Error('Card is unpowered');
+      },
+    });
+    mock.placeTag(failing);
+    await nfc.idle();
+    expect(nfc.state()).toMatchObject({
+      tag: { kind: 'unreadable', uid: null },
+      write: { status: 'waiting', failure: null },
+    });
+
+    mock.removeTag();
+    mock.placeTag(ntag());
+    await expect(writing).resolves.toMatchObject({ uid: UID });
+    expect(writes(failing)).toEqual([]);
+  });
+
   it('refuses a foreign chip placed while it waits, without touching it', async () => {
     const { nfc, mock } = setup();
     const writing = reasonOf(nfc.write({ openspool: RECORD }));
