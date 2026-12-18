@@ -17,7 +17,9 @@ export interface Database {
   all<Row extends object>(sql: string, ...params: SqlValue[]): Row[];
   /**
    * Runs `work` in one transaction: everything it wrote is kept when it returns and undone when it throws.
-   * Transactions do not nest.
+   * Transactions do not nest (savepoints inside `work` do). A transaction that could not begin (the database is
+   * locked by another connection longer than the busy timeout) or that failed in any way leaves nothing open: the
+   * next one starts afresh.
    */
   transaction<T>(work: () => T): T;
   close(): void;
@@ -46,6 +48,7 @@ export function openDatabase(file: string): Database {
     return statement;
   };
   const bind = (params: SqlValue[]): SQLInputValue[] => params;
+  /** True exactly while a transaction of `transaction` is open: set after its BEGIN went through, cleared on every way out. */
   let inTransaction = false;
 
   return {
@@ -68,15 +71,29 @@ export function openDatabase(file: string): Database {
     },
     transaction(work) {
       if (inTransaction) throw new Error('Transactions do not nest');
-      inTransaction = true;
-      // IMMEDIATE takes the write lock at once instead of failing halfway through.
+      // A transaction that something else left open on this connection (a savepoint outside this helper that was
+      // never released, a rollback that failed) would make every BEGIN below fail until a restart of the bridge,
+      // which would undo it as well: undo it here instead, so that the queue goes on.
+      if (db.isTransaction) db.exec('ROLLBACK');
+      // IMMEDIATE takes the write lock at once instead of failing halfway through. When the lock does not come within
+      // the busy timeout, nothing is open, the error goes to the caller and the next transaction tries anew.
       db.exec('BEGIN IMMEDIATE');
+      inTransaction = true;
       try {
         const result = work();
         db.exec('COMMIT');
         return result;
       } catch (error) {
-        db.exec('ROLLBACK');
+        // A failed COMMIT can leave the transaction open (it is undone here) or SQLite may have undone it already
+        // (a full disk, an I/O error); `work` may have ended it itself. The caller gets the first error, not the
+        // rollback's.
+        if (db.isTransaction) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            // What is left open is undone by the next transaction (above).
+          }
+        }
         throw error;
       } finally {
         inTransaction = false;
