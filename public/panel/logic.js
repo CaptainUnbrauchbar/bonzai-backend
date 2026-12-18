@@ -116,15 +116,14 @@ export const TEXTS = {
     releasedBadge: 'Released',
     holdReasons: {
       upload_failed: 'Back on hold: the file did not reach the printer',
-      preflight_blocked: 'Back on hold: the pre-flight check before the start is blocked',
+      preflight_blocked: 'Back on hold: a pre-flight check is blocked',
       mapping_changed: 'Back on hold: the filaments now map to other slots',
       start_refused: 'Back on hold: the bridge refused the start',
     },
     holdReasonUnknown: 'Back on hold: the start did not go through',
     holdReasonsLong: {
       upload_failed: 'Back on hold: the file did not reach the printer. Nothing was started.',
-      preflight_blocked:
-        'Back on hold: the pre-flight check right before the start found a problem (see below).',
+      preflight_blocked: 'Back on hold: a pre-flight check found a problem (see below).',
       mapping_changed:
         'Back on hold: the filaments now map to other slots than when you released it. Check and release again.',
       start_refused: 'Back on hold: the bridge refused the start. Nothing was started.',
@@ -450,7 +449,7 @@ export const TEXTS = {
     releasedBadge: 'Freigegeben',
     holdReasons: {
       upload_failed: 'Wieder zurückgehalten: Die Datei ist nicht beim Drucker angekommen',
-      preflight_blocked: 'Wieder zurückgehalten: Die Vorabprüfung vor dem Start ist blockiert',
+      preflight_blocked: 'Wieder zurückgehalten: Eine Vorabprüfung ist blockiert',
       mapping_changed: 'Wieder zurückgehalten: Die Filamente liegen jetzt in anderen Fächern',
       start_refused: 'Wieder zurückgehalten: Die Bridge hat den Start abgelehnt',
     },
@@ -458,8 +457,7 @@ export const TEXTS = {
     holdReasonsLong: {
       upload_failed:
         'Wieder zurückgehalten: Die Datei ist nicht beim Drucker angekommen. Es wurde nichts gestartet.',
-      preflight_blocked:
-        'Wieder zurückgehalten: Die Vorabprüfung direkt vor dem Start hat ein Problem gefunden (siehe unten).',
+      preflight_blocked: 'Wieder zurückgehalten: Eine Vorabprüfung hat ein Problem gefunden (siehe unten).',
       mapping_changed:
         'Wieder zurückgehalten: Die Filamente liegen jetzt in anderen Fächern als bei der Freigabe. Prüfe und gib erneut frei.',
       start_refused: 'Wieder zurückgehalten: Die Bridge hat den Start abgelehnt. Es wurde nichts gestartet.',
