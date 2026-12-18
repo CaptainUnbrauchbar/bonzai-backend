@@ -37,6 +37,11 @@ export const AppItemSchema = z.looseObject({
   quantity: z.number(),
   attributes: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
   updated_at: z.string(),
+  /**
+   * Filament: the OrcaSlicer filament preset of the item's category (derived, read-only in the app). Absent from an
+   * app without it (v1.9.0 and older); a value that is no string counts as none rather than dropping the item.
+   */
+  slicer_preset: z.string().nullable().optional().catch(null),
 });
 export type AppItem = z.infer<typeof AppItemSchema>;
 

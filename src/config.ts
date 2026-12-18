@@ -77,6 +77,12 @@ export type Config = {
   appMissing: 'APP_URL' | 'APP_API_TOKEN' | null;
   /** Minutes between two refreshes of the spool copy from the app (`APP_SYNC_MINUTES`). Default 10. */
   appSyncMinutes: number;
+  /**
+   * The files of ended jobs that stay on the disk (`docs/QUEUE.md`, "The files of ended jobs"): those of the newest
+   * `keep` ended jobs (`ENDED_JOB_FILES_KEEP`, default 100), together at most `maxBytes`
+   * (`ENDED_JOB_FILES_MAX_GIB`, default 20 GiB). The files of queued and active jobs are never removed.
+   */
+  endedJobFiles: { keep: number; maxBytes: number };
   logLevel: LogLevel;
 };
 
@@ -111,7 +117,10 @@ const APP_URL_FORM =
 // As the app hands them out (More > For scripts and AI agents): pq_ and 43 characters of base64url.
 const APP_API_TOKEN_FORM = 'must be an API token of the app: pq_ followed by 43 letters, digits, - or _';
 const APP_SYNC_FORM = 'must be a whole number of minutes between 1 and 1440';
+const ENDED_KEEP_FORM = 'must be a whole number of jobs between 0 and 10000';
+const ENDED_GIB_FORM = 'must be a whole number of GiB between 1 and 10000';
 const READER_MATCH_FORM = 'must be 1 to 64 printable characters, part of the name of the reader';
+const GIB = 1024 * 1024 * 1024;
 /** Where go2rtc's API listens on the server (role go2rtc). */
 export const GO2RTC_DEFAULT_URL = 'http://127.0.0.1:1984';
 
@@ -208,6 +217,18 @@ const EnvSchema = z.object({
     .min(1, { error: APP_SYNC_FORM })
     .max(1440, { error: APP_SYNC_FORM })
     .default(10),
+  ENDED_JOB_FILES_KEEP: z.coerce
+    .number({ error: ENDED_KEEP_FORM })
+    .int({ error: ENDED_KEEP_FORM })
+    .min(0, { error: ENDED_KEEP_FORM })
+    .max(10000, { error: ENDED_KEEP_FORM })
+    .default(100),
+  ENDED_JOB_FILES_MAX_GIB: z.coerce
+    .number({ error: ENDED_GIB_FORM })
+    .int({ error: ENDED_GIB_FORM })
+    .min(1, { error: ENDED_GIB_FORM })
+    .max(10000, { error: ENDED_GIB_FORM })
+    .default(20),
 });
 
 type EnvKey = keyof z.infer<typeof EnvSchema>;
@@ -291,6 +312,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
           ? 'APP_URL'
           : null,
     appSyncMinutes: data.APP_SYNC_MINUTES,
+    endedJobFiles: { keep: data.ENDED_JOB_FILES_KEEP, maxBytes: data.ENDED_JOB_FILES_MAX_GIB * GIB },
     logLevel: data.LOG_LEVEL,
   };
 }

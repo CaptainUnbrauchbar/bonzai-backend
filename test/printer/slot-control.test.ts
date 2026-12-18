@@ -1022,8 +1022,20 @@ describe('the slot commands after a reconnect', () => {
     const refused = await rejection(control(h));
 
     expect(refused.status).toBe(503);
-    expect(text(refused)).toContain('does not know what is in the slots right now');
-    expect(refused.text(API_MESSAGES.de)).toContain('nicht, was in den Fächern steckt');
+    // Its own text and code, not the one of a printer that is out of reach.
+    expect(refused.code).toBe('unavailable');
+    expect(refused.details?.map((detail) => detail.path)).toEqual(['slots.awaiting_slots']);
+    expect(text(refused)).toContain(
+      'The printer is connected, but since the connection was made it has not yet',
+    );
+    expect(text(refused)).toContain('what is in the AMS and on the external holder');
+    expect(refused.text(API_MESSAGES.de)).toContain(
+      'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau',
+    );
+    expect(refused.toBody(API_MESSAGES.de).error.details?.[0]).toMatchObject({
+      path: 'slots.awaiting_slots',
+      message: expect.stringContaining('Bis dahin macht die Bridge nichts mit den Fächern') as unknown,
+    });
     expect(h.published).toEqual([]);
     expect(h.control.busy()).toBe(false);
 
@@ -1045,7 +1057,9 @@ describe('the slot commands after a reconnect', () => {
 
     // A report that carries the trays but not whether they are there, read or feeding is not enough either.
     h.reply({ command: 'push_status', ams: { ams: [{ id: '0', tray: structuredClone(TRAYS) }] } });
-    expect(text(await rejection(h.control.rereadSlot(SLOT_0)))).toContain('what is in the slots');
+    expect(text(await rejection(h.control.rereadSlot(SLOT_0)))).toContain(
+      'has not yet reported what is in the AMS',
+    );
     expect(h.published).toEqual([]);
 
     h.report();
@@ -1054,6 +1068,29 @@ describe('the slot commands after a reconnect', () => {
     expect(h.commands()).toEqual(['ams_get_rfid']);
     h.clock.fireNext();
     await pending.catch(() => undefined);
+  });
+
+  it('wait for the filament-change state of the new connection, which keeps them away from a loading AMS', async () => {
+    const h = harness();
+    // Before the outage the printer was at rest; its reports carried `ams_status`.
+    h.setExtra({ ams_status: 0 });
+    h.report();
+    h.store.handle({ type: 'disconnected', at: '2026-12-18T10:00:03Z' });
+    h.store.handle({ type: 'connected', at: '2026-12-18T10:00:04Z' });
+    // The slots, new – but not whether a filament change is under way (one is, started at the printer's screen).
+    h.setExtra({});
+    h.report();
+
+    const refused = await rejection(h.control.checkSlotFeed(SLOT_0));
+    expect(refused.status).toBe(503);
+    expect(refused.details?.[0]?.path).toBe('slots.awaiting_slots');
+    expect(h.published).toEqual([]);
+
+    h.setExtra({ ams_status: 256 });
+    h.report();
+    const changing = await rejection(h.control.checkSlotFeed(SLOT_0));
+    expect(changing.status).toBe(409);
+    expect(h.published).toEqual([]);
   });
 
   it('go on as before when the first report of the new connection is a full one', async () => {
