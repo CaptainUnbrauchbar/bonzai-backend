@@ -239,11 +239,13 @@ export const en = {
         `Filament ${filamentId} needs ${expected}, but the chosen slot holds ${actual}.`,
       filament_target_empty: (filamentId: string) =>
         `The chosen slot for filament ${filamentId} has no spool loaded.`,
+      ams_reading: (filamentId: string) =>
+        `The AMS is still reading a spool, so filament ${filamentId} cannot be matched yet. Try again in a moment.`,
       external_spool_multi_filament: 'The external spool can only be used for single-filament prints.',
     },
     warnings: {
       color_mismatch: (filamentId: string, expected: string, actual: string) =>
-        `Filament ${filamentId} asks for ${expected}, but the chosen slot has ${actual}.`,
+        `Filament ${filamentId} asks for ${expected}, but the chosen slot has ${actual}, a clearly different colour.`,
       color_unknown: (filamentId: string, expected: string) =>
         `Filament ${filamentId} asks for ${expected}, but the colour of the chosen slot is unknown.`,
       low_filament: (required: string, remaining: string) =>

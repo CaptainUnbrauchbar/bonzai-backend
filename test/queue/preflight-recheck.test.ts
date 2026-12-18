@@ -4,6 +4,7 @@ import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { isoNow } from '../../src/lib/time.ts';
 import { REPORT_STALE_MS } from '../../src/services/printer/control.ts';
+import { TRAY_READ_STATES } from '../../src/services/printer/model.ts';
 import { createPrinterService, type PrinterService } from '../../src/services/printer/snapshot.ts';
 import {
   createPrinterStateStore,
@@ -618,7 +619,17 @@ describe('automatic release pre-flight re-check', () => {
   });
 
   it('tracks spool pull and Bambu RFID read in the real P2S slot-insert recording', () => {
-    setup({ debounceMs: 50 });
+    // Waits while a slot is read, as src/index.ts wires it: the pre-flight itself blocks during a read
+    // (`ams_reading`), and a re-check then would put a released job back on hold.
+    setup({
+      debounceMs: 50,
+      inFlux: () =>
+        store
+          .state()
+          .status?.slots.some(
+            (slot) => slot.reading === true || (slot.state !== null && TRAY_READ_STATES.has(slot.state)),
+          ) ?? false,
+    });
     queue.setPlateType('textured_plate');
     const petgJob = addJob('petg-part', { filaments: [WHITE_PETG] });
 

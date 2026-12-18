@@ -48,7 +48,21 @@ export const PrintAmsMappingSchema = z
   .meta({ id: 'PrintAmsMapping' });
 export type PrintAmsMapping = z.infer<typeof PrintAmsMappingSchema>;
 
-export const FILAMENT_MATCH_KINDS = ['manual', 'auto_exact', 'auto_material', 'unmapped'] as const;
+/**
+ * How a filament found its slot: `manual` (chosen by a person), `auto_exact` (the one slot of the material with an
+ * equal RGB), `auto_color` (the slot of the material whose colour a person calls the same: the only one near the
+ * colour, or clearly the nearest), `auto_similar` (the only slot of the material in a similar colour – a darker
+ * green for a green – while every other slot of it is a different colour), `auto_material` (the only loaded slot of
+ * the material, whatever its colour), `unmapped`.
+ */
+export const FILAMENT_MATCH_KINDS = [
+  'manual',
+  'auto_exact',
+  'auto_color',
+  'auto_similar',
+  'auto_material',
+  'unmapped',
+] as const;
 export type FilamentMatchKind = (typeof FILAMENT_MATCH_KINDS)[number];
 
 export const FILAMENT_MAPPING_STATUSES = ['mapped', 'unmapped', 'ambiguous', 'mismatch'] as const;
@@ -111,6 +125,7 @@ export const PREFLIGHT_BLOCKER_CODES = [
   'filament_material_mismatch',
   'filament_target_empty',
   'external_spool_multi_filament',
+  'ams_reading',
 ] as const;
 export type PreflightBlockerCode = (typeof PREFLIGHT_BLOCKER_CODES)[number];
 
@@ -150,6 +165,8 @@ export const PREFLIGHT_BLOCKER_SCOPES = {
   filament_material_mismatch: 'job',
   filament_target_empty: 'job',
   external_spool_multi_filament: 'job',
+  // The filament mapping waits for the read: the release needs the mapping, so this blocks it like the mapping does.
+  ams_reading: 'job',
 } as const satisfies Record<PreflightBlockerCode, PreflightScope>;
 
 const PreflightScopeSchema = z.enum(PREFLIGHT_SCOPES).meta({

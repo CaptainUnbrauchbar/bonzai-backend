@@ -30,7 +30,7 @@ let app: ReturnType<typeof testApp>;
 /** The AMS: two PLA slots in other colours than the file's green (ambiguous) and a PETG slot. */
 let trays: AmsTray[];
 
-const tray = (slot: number, material: string, color: string): AmsTray => ({
+const tray = (slot: number, material: string, color: string | null): AmsTray => ({
   slot,
   present: true,
   material,
@@ -204,6 +204,40 @@ describe('slots chosen by hand', () => {
     const automatic = JobSchema.parse(await (await patch(uploaded.id, { filament_overrides: null })).json());
     expect(automatic.filament_overrides).toEqual([]);
     expect(automatic.preflight_result?.blockers.map((b) => b.code)).toEqual(['filament_ambiguous']);
+  });
+
+  it("are a person's decision under the colour rules: no ambiguity, a warning only for another colour family", async () => {
+    const uploaded = await upload();
+    const choose = async (s: number) =>
+      JobSchema.parse(
+        await (
+          await patch(uploaded.id, { filament_overrides: [{ filament_id: 1, target: slot(s) }] })
+        ).json(),
+      );
+
+    // White for green (another family): mapped as chosen, with the warning the panel shows; never ambiguous.
+    const white = await choose(2);
+    expect(white).toMatchObject({ preflight: 'passed' });
+    expect(white.preflight_result?.blockers).toEqual([]);
+    expect(white.preflight_result?.warnings).toMatchObject([
+      { code: 'color_mismatch', filament_id: 1, target: slot(2), expected: '#00AE42', actual: '#FFFFFF' },
+    ]);
+
+    // A dark green for green (similar): no warning at all.
+    trays[0] = tray(0, 'PLA', '#1F6C3FFF');
+    const dark = await choose(0);
+    expect(dark.preflight_result?.warnings).toEqual([]);
+    expect(dark.preflight_result?.filaments?.[0]).toMatchObject({ match_kind: 'manual', target: slot(0) });
+
+    // A slot that reports no colour: nothing proves the colour, so `color_unknown`.
+    trays[0] = tray(0, 'PLA', null);
+    expect((await choose(0)).preflight_result?.warnings.map((w) => w.code)).toEqual(['color_unknown']);
+
+    // A read of another slot does not hold a hand choice up; a read of the chosen slot does (`ams_reading`).
+    trays[0] = tray(0, 'PLA', '#1F6C3FFF');
+    trays[3] = { ...tray(3, 'PLA', '#FFFFFFFF'), material: null, color_hex: null, reading: true };
+    expect((await choose(0)).preflight).toBe('passed');
+    expect((await choose(3)).preflight_result?.blockers.map((b) => b.code)).toEqual(['ams_reading']);
   });
 
   it('refuse a slot for a filament the file does not use, or two for one filament', async () => {

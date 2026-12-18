@@ -108,8 +108,10 @@ text that says so). `PATCH /api/jobs/{id}` (admin and panel):
   the job – the release, the automatic re-check and the start's own (`startInputForJob`) – until the person sets
   it back to automatic (`null` or `[]`). The pre-flight still judges the chosen slot: another material blocks
   (`filament_material_mismatch`), an empty slot blocks (`filament_target_empty`), a slot being read blocks
-  (`ams_reading`), a strongly different colour only warns (`color_mismatch`), and two filaments on one slot are
-  allowed only by hand, as before. A slot given to a filament the file does not use, or two slots to one filament,
+  (`ams_reading`; a read of another slot does not hold a hand choice up), a colour of another family only warns
+  (`color_mismatch`), a similar one (a darker green for a green) gives no warning, a slot without a colour gives
+  `color_unknown`, and two filaments on one slot are allowed only by hand, as before: a hand choice is a person's
+  decision and never ambiguous. A slot given to a filament the file does not use, or two slots to one filament,
   is refused (400). When the spool in a chosen slot changes, the choice stays and the next pre-flight judges the
   new spool: another material blocks the job, and what the slot holds is part of `preflight_fingerprint`, so a
   release with the value seen before the swap is refused (`spool_changed`).

@@ -18,6 +18,10 @@
 //   AMS               p.ams.ams[]: id, humidity_raw (percent; `humidity` is a level from 1 to 5), temp; the trays below
 //   tray present      bit (unit × 4 + slot) of p.ams.tray_exist_bits, else the tray's `state` (10 = empty)
 //   tray contents     tray_type, tray_sub_brands, tray_color (RRGGBBAA), tray_info_idx (filament id), remain
+//   tray reading      `reading: true` (else absent) while the AMS reads the slot's spool: its bit of
+//                     p.ams.tray_reading_bits, or the tray in a read state (1/17 inserted, 5/21 reading). An empty tray
+//                     reports no tray_color at all (`{ id, state: 10 }`), so no colour is `null`; `00000000` is
+//                     Bambu's colour code for clear filament, kept as it is
 //   Bambu spool       a non-zero tag_uid or tray_uuid. NOT tray_is_bbl_bits: it mirrors tray_read_done_bits and is
 //                     set for third-party spools too. A third-party spool has both all zeros and `remain` -1
 //   remain_percent    `remain` of a Bambu spool from 0 to 100; -1 (still estimating, about 18 s after the read) and
@@ -491,7 +495,9 @@ function decodeUnits(p: JsonObject, feed: Feed): { units: AmsUnit[]; slots: Slot
           hall_out: id < 4 ? hexBit(ams.tray_hall_out_bits, id * 4 + slot) : null,
         };
         slots.push(slotDetail(tray, { ams_id: id, tray_id: slot }, state, present, inUse, bits));
-        return { slot, ...contents(tray, present, inUse) };
+        // The same reading as the automatic re-check waits for (src/index.ts) and the slot assignment (slots/rules).
+        const reading = bits.reading === true || (state !== null && TRAY_READ_STATES.has(state));
+        return { slot, ...contents(tray, present, inUse), ...(reading ? { reading: true as const } : {}) };
       });
       const humidity = num(unit.humidity_raw);
       return {
