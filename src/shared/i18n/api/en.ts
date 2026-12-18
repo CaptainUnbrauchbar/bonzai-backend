@@ -260,6 +260,17 @@ export const en = {
       aborted: 'The bridge is stopping.',
     },
   },
+  /**
+   * Our own texts of printer codes confirmed on the P2S, used when the HMS catalogue (src/services/hms/) has none for
+   * them. Keys: the `print_error` code as 8 hex digits (`XXXX-XXXX` without the dash).
+   */
+  hms: {
+    printErrors: {
+      '0300400C': 'The print was stopped.',
+      '05008051': 'The build plate on the bed is not the one the file was sliced for.',
+      '05008062': 'The printer could not read the marker of the build plate.',
+    },
+  },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {
     nfcUid: 'Must be a UID of 4, 7 or 10 bytes in hex.',

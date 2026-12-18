@@ -116,6 +116,7 @@ export function createApp(
       tickets,
       log,
       stop: runner ? () => runner.stopPrinter() : undefined,
+      defaultLanguage: config.defaultLanguage,
     }),
   );
   app.route('/', plateRoutes({ queue, control }));

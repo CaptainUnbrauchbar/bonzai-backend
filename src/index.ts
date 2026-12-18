@@ -1,6 +1,7 @@
 // Entry point: configuration, logger, database, HTTP server with its WebSocket – and stopping them in order.
 
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { serve, type ServerType } from '@hono/node-server';
 import { z } from 'zod';
 import { de } from 'zod/locales';
@@ -26,6 +27,7 @@ import { createMockNfcHardware, type MockNfcControls } from './adapters/nfc/mock
 import { createPcscHardware } from './adapters/nfc/pcsc.ts';
 import { createAppClient, type AppInventory } from './adapters/app/client.ts';
 import { createFakeApp } from './adapters/app/fake.ts';
+import { HMS_CATALOGUE_FILE, loadHmsCatalogue } from './services/hms/catalogue.ts';
 import { createNfcService, type NfcService } from './services/nfc/service.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
 import {
@@ -217,12 +219,16 @@ const {
   slotSource,
   slotsReadOnly,
 } = openPrinter();
+// What the printer's codes mean (AP-43): read once from the data folder, where `npm run hms:fetch` puts it.
+const hms = loadHmsCatalogue(join(config.dataDir, HMS_CATALOGUE_FILE), log);
 const printer = createPrinterService({
   source: printerSource,
   plate: () => {
     const { state, since, type } = queue.plate();
     return { state, since, type };
   },
+  hms,
+  defaultLanguage: config.defaultLanguage,
 });
 /** The NFC reader (AP-30): PC/SC with real hardware, the mock reader with mock hardware; none when off. */
 function openNfc(): { nfc: NfcService | null; nfcMock: MockNfcControls | null } {

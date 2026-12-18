@@ -7,7 +7,7 @@ import {
   reducePrinterState,
   type PrinterEvent,
 } from '../../src/services/printer/state.ts';
-import { PrinterReadingSchema } from '../../src/shared/printer.ts';
+import { formatHmsCode, hmsSeverity, PrinterReadingSchema } from '../../src/shared/printer.ts';
 
 const bambuTray = {
   id: '0',
@@ -376,5 +376,65 @@ describe('the printer state over time', () => {
 
     expect(readingOf(state).firmware.printer).toBe('01.03.00.00');
     expect(readingOf(state).ams[0]?.firmware).toBe('05.00.22.22');
+  });
+});
+
+describe('HMS entries', () => {
+  it('formats attr and code as the printer screen shows them', () => {
+    expect(formatHmsCode(50_370_048, 196_609)).toBe('0300-9600-0003-0001');
+    expect(formatHmsCode(0x07ff_2000, 0x0002_0002)).toBe('07FF-2000-0002-0002');
+    expect(formatHmsCode(0, 0)).toBe('0000-0000-0000-0000');
+    expect(formatHmsCode(0xffff_ffff, 0xffff_ffff)).toBe('FFFF-FFFF-FFFF-FFFF');
+  });
+
+  it('reads the severity from the upper half of the code', () => {
+    expect([1, 2, 3, 4].map((level) => hmsSeverity(level * 0x1_0000 + 1))).toEqual([
+      'fatal',
+      'serious',
+      'common',
+      'info',
+    ]);
+    expect(hmsSeverity(0x0000_0001)).toBeNull();
+    expect(hmsSeverity(0x0005_0001)).toBeNull();
+  });
+
+  it('decodes the list of a report, each code once, and leaves malformed entries out', () => {
+    const status = decodeStatus({
+      ...base,
+      hms: [
+        { attr: 50_370_048, code: 196_609, ts_boot: 1, ts_unix: '20261217071931' },
+        { attr: 50_370_048, code: 196_609 },
+        { attr: 0x07ff_2000, code: 0x0002_0002 },
+        { attr: '50370048', code: 196_609 },
+        { attr: -1, code: 1 },
+        { attr: 2 ** 32, code: 1 },
+        { attr: 1.5, code: 1 },
+        { code: 196_609 },
+        'not an entry',
+      ],
+    });
+
+    expect(status.hms).toEqual([
+      { code: '0300-9600-0003-0001', severity: 'common' },
+      { code: '07FF-2000-0002-0002', severity: 'serious' },
+    ]);
+  });
+
+  it('has none without a list, and none after the printer cleared it', () => {
+    expect(decodeStatus(base).hms).toEqual([]);
+    expect(decodeStatus({ ...base, hms: 'none' }).hms).toEqual([]);
+
+    const state = run(report({ ...base, hms: [{ attr: 50_370_048, code: 196_609 }] }), report({ hms: [] }));
+
+    expect(readingOf(state).hms).toEqual([]);
+  });
+
+  it('keeps the list of an earlier report when a partial report has none', () => {
+    const state = run(
+      report({ ...base, hms: [{ attr: 50_370_048, code: 196_609 }] }),
+      report({ mc_percent: 41 }),
+    );
+
+    expect(readingOf(state).hms).toEqual([{ code: '0300-9600-0003-0001', severity: 'common' }]);
   });
 });

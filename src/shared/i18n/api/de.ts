@@ -275,6 +275,13 @@ export const de = {
       aborted: 'Die Bridge wird gerade beendet.',
     },
   },
+  hms: {
+    printErrors: {
+      '0300400C': 'Der Druck wurde abgebrochen.',
+      '05008051': 'Die Druckplatte auf dem Bett ist nicht die, für die die Datei gesliced wurde.',
+      '05008062': 'Der Drucker konnte die Markierung der Druckplatte nicht lesen.',
+    },
+  },
   validation: {
     nfcUid: 'Muss eine UID aus 4, 7 oder 10 Bytes in Hex sein.',
     openSpoolType: 'Muss aus 1 bis 20 Buchstaben, Ziffern, Leerzeichen, + oder - bestehen.',

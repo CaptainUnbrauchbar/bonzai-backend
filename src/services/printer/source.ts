@@ -28,6 +28,7 @@ export function emptyReading(since: string | null): PrinterReading {
     firmware: { printer: null },
     usb_stick: null,
     door_open: null,
+    hms: [],
   };
 }
 

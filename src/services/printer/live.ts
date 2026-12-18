@@ -4,10 +4,10 @@
 //
 // Where changes come from: the snapshot service, read every `checkMs` while at least one client is connected. It
 // covers every source alike – the state store fed by MQTT or the replay, the clock-driven simulation, the plate of
-// the queue – and costs one snapshot per tick, nothing while nobody listens. A client gets a snapshot when it
-// differs from the last one it got (`generated_at` aside) and its last one is at least `minIntervalMs` old: the
-// first change after a quiet time goes out within one tick, a burst of changes is coalesced into one message per
-// interval, and the last state always arrives.
+// the queue – and costs one snapshot per tick and language (below), nothing while nobody listens or no client is
+// due. A client gets a snapshot when it differs from the last one it got (`generated_at` aside) and its last one is
+// at least `minIntervalMs` old: the first change after a quiet time goes out within one tick, a burst of changes is
+// coalesced into one message per interval, and the last state always arrives.
 //
 // Dead clients: every `heartbeatMs` each client gets a WebSocket ping; one that has not answered the previous ping
 // is cut off. A client that got nothing else in that time gets a `heartbeat` message, so that a browser – which
@@ -20,9 +20,15 @@
 //
 // Slots (AP-33): the same for the spools in the slots – a `slots` message with the list right after the first
 // snapshot (after the NFC state), and one at every change of an assignment, for admin and panel.
+//
+// Language (AP-43): the snapshot carries the texts of the printer's codes, so each client has a language (the route
+// takes the ticket's, else the handshake's `Accept-Language`). A tick reads the snapshot once per language that a
+// due client has – at most two – and serialises it once for all of them. The texts follow the codes alone, so a
+// change shows in every language at the same time.
 
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
+import type { Language } from '../../shared/i18n/core.ts';
 import type { PrinterLiveMessage } from '../../shared/live.ts';
 import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
@@ -88,6 +94,8 @@ export type LiveOpenOptions = {
   nfc?: boolean;
   /** Whether this client gets the `slots` messages (admin and panel). */
   slots?: boolean;
+  /** The language of the snapshot's texts for this client; the snapshot service's default unless given. */
+  language?: Language;
 };
 
 export interface PrinterLive {
@@ -123,8 +131,13 @@ type Entry = {
   nfc: boolean;
   /** Gets the `slots` messages. */
   slots: boolean;
+  /** The language of its snapshots; `undefined` the snapshot service's default. */
+  language: Language | undefined;
   onGone?: () => void;
 };
+
+/** A snapshot in one language as a tick reads it, serialised once when the first client is due for it. */
+type View = { snapshot: PrinterSnapshot; key: string; text?: string };
 
 /** A snapshot as compared: everything but the time it was put together. */
 function keyOf(snapshot: PrinterSnapshot): string {
@@ -194,22 +207,31 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     entry.lastSnapshotAt = now();
   }
 
-  function check() {
-    let snapshot: PrinterSnapshot;
+  /** The snapshot in `language`; `null` when it cannot be read (logged). */
+  function read(language: Language | undefined): View | null {
     try {
-      snapshot = printer.snapshot();
+      const snapshot = printer.snapshot(language);
+      return { snapshot, key: keyOf(snapshot) };
     } catch (err) {
       log.error('The live feed could not read the printer snapshot', { err });
-      return;
+      return null;
     }
-    const key = keyOf(snapshot);
+  }
+
+  function check() {
     const at = now();
-    // Serialised once for all clients that are due.
-    let text: string | undefined;
+    // Read and serialised once per language for all clients that are due.
+    const views = new Map<Language | undefined, View | null>();
     for (const entry of entries) {
-      if (entry.lastKey === key || at - entry.lastSnapshotAt < o.minIntervalMs) continue;
-      text ??= JSON.stringify({ type: 'snapshot', snapshot } satisfies PrinterLiveMessage);
-      sendSnapshot(entry, snapshot, key, text);
+      if (at - entry.lastSnapshotAt < o.minIntervalMs) continue;
+      if (!views.has(entry.language)) views.set(entry.language, read(entry.language));
+      const view = views.get(entry.language);
+      if (!view || entry.lastKey === view.key) continue;
+      view.text ??= JSON.stringify({
+        type: 'snapshot',
+        snapshot: view.snapshot,
+      } satisfies PrinterLiveMessage);
+      sendSnapshot(entry, view.snapshot, view.key, view.text);
     }
   }
 
@@ -271,11 +293,12 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         alive: true,
         nfc: nfc !== null && openOptions.nfc === true,
         slots: slots !== null && openOptions.slots === true,
+        language: openOptions.language,
       };
       entries.add(entry);
       startTimers();
       log.debug('Live client connected', { clients: entries.size });
-      const snapshot = printer.snapshot();
+      const snapshot = printer.snapshot(entry.language);
       sendSnapshot(entry, snapshot, keyOf(snapshot));
       if (entry.nfc && nfc && entries.has(entry)) deliver(entry, nfcText(null, nfc.state()));
       if (entry.slots && slots && entries.has(entry)) deliver(entry, slotsText(null, slots.list()));
