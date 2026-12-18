@@ -97,7 +97,12 @@ when they need it. Read the section of the area you change; keep it current in t
   announces more, the 413 goes at once with `Connection: close` (to-do `upload-413-drain-body`);
   `files.ts` and `intake.ts` write the file to `DATA_DIR/files/` (held to the file limit), parse it with AP-20,
   extract plate thumbnails to `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted;
-  internal paths never leave the bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
+  internal paths never leave the bridge. `src/services/retention/service.ts` removes the files of old ended jobs at
+  the start and every hour (stopped on shutdown; skipped while a job is uploading or starting): never a file of a
+  queued or active job; of the ended ones the newest `ENDED_JOB_FILES_KEEP` (default 100) keep theirs, together at
+  most `ENDED_JOB_FILES_MAX_GIB` (default 20), the oldest going first; rows and thumbnails stay, and a job tells
+  whether its file is still there (`has_file`, checked on disk per request) – the rule in `docs/QUEUE.md`, "The
+  files of ended jobs". `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
   `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
   not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. `wiring.ts`

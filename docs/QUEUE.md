@@ -122,6 +122,32 @@ again (the release runs the pre-flight again), and a start that timed out and a 
 | Delete | The job is `QUEUED` or has ended – not while it is active |
 | Queue again | The job has ended. The result is a **new** job: on hold, with a fresh pre-flight. The ended job stays as it is |
 
+### The files of ended jobs
+
+The bridge keeps every uploaded `.gcode.3mf` while a job needs it, and the files of the newest ended jobs so that
+they can be queued again (to-do `server-job-file-retention`, `src/services/retention/service.ts`):
+
+- The file of a job that is `QUEUED` or active is **never** removed – also when it is shared with an old ended job
+  (a job queued again uses the file of the ended one).
+- Of the ended jobs (`COMPLETED`, `FAILED`, `CANCELLED`), the newest `ENDED_JOB_FILES_KEEP` (default **100**) keep
+  their files, newest by the time they ended; the files of older ended jobs are removed. A shared file counts by its
+  newest ended job.
+- The kept files of ended jobs take at most `ENDED_JOB_FILES_MAX_GIB` together (default **20 GiB**); above that the
+  oldest go first, even among the newest 100. The files of queued and active jobs do not count.
+- **The job stays:** its row, thumbnail and print record are not touched; only its file goes. The job then shows
+  `has_file: false`. A file that went missing behind the bridge's back reads the same way.
+
+Why these numbers: the panel's history shows the latest 20 ended jobs, so every job it shows can be queued again
+with a wide margin; a `.gcode.3mf` is usually a few MB and at most 256 MiB (the upload limit), so 100 files take a
+few GiB, and the cap of 20 GiB only bites with many very large files – a small part of the server's free disk.
+
+**When:** at the start of the bridge and then every hour. Not while a job is `UPLOADING` or `STARTING`: that round
+is skipped and the next one does the work. A round is synchronous (the jobs, the sizes on disk, the deletions), so
+no request comes between its decision and a deletion; a file being uploaded has no job yet and is never looked at.
+It logs each removed file with its jobs, name and size and a line with the counts and bytes, never a path or file
+contents. A file it cannot delete is logged and tried again next round; a round that fails is logged, and the
+queue goes on. A second round right after the first removes nothing.
+
 ## The plate
 
 One state per printer: `clear`, `occupied` or `unknown`.
@@ -263,7 +289,8 @@ with its one row. The service changes them in transactions: a step that fails ha
 - **Places in the queue** count from 1 without gaps. A job that starts or is deleted lets the others move up.
 - **Files and thumbnails** live under `DATA_DIR/files/` and `DATA_DIR/thumbnails/` (`src/services/queue/files.ts`,
   `intake.ts`), addressed by relative paths that never leave the bridge. Deleting a job removes its file and
-  thumbnail once no remaining job (such as a requeued copy) still references them.
+  thumbnail once no remaining job (such as a requeued copy) still references them; the files of old ended jobs go
+  by the rule in "The files of ended jobs" above, their rows and thumbnails stay.
 
 ## API and wiring
 

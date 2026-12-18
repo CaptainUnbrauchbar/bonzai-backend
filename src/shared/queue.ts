@@ -115,6 +115,14 @@ export const JobSchema = z
     has_thumbnail: z.boolean().meta({
       description: 'True when `GET /api/jobs/{id}/thumbnail` serves a PNG preview for this job',
     }),
+    has_file: z.boolean().meta({
+      description:
+        "True while the job's `.gcode.3mf` is stored on the bridge. The bridge keeps the files of queued and " +
+        'active jobs, and of the newest ended jobs within a size cap (`ENDED_JOB_FILES_KEEP`, default 100; ' +
+        '`ENDED_JOB_FILES_MAX_GIB`, default 20); an older ended job keeps its row and thumbnail but loses its ' +
+        'file, and then cannot be queued again (`POST /api/jobs/{id}/requeue` answers 409). Upload the file again ' +
+        'to print it',
+    }),
     estimated_time_s: z.number().int().min(0).nullable(),
     weight_grams: z.number().min(0).nullable(),
     plate_type: z.string().nullable().meta({

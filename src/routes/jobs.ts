@@ -25,6 +25,7 @@ import { deleteJobWithFiles, queueUploadedThreeMf, releasePreflightCheck } from 
 import { serializeDecision, serializeJob, serializePlate } from '../services/queue/serialize.ts';
 import type { QueueService } from '../services/queue/service.ts';
 import type { JobRecord } from '../services/queue/store.ts';
+import { hasStoredFile } from '../services/retention/service.ts';
 import type { Language } from '../shared/i18n/core.ts';
 import { JobListSchema, JobSchema, MoveJobRequestSchema, QueueOverviewSchema } from '../shared/queue.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
@@ -72,10 +73,10 @@ export function jobRoutes({
   cancel = async (id) => queue.cancel(id),
 }: JobRouteDeps) {
   const app = createRouter();
-  /** A job for the response, its texts in the language of the request. */
+  /** A job for the response, its texts in the language of the request; whether its file is still stored. */
   const jobOf = (c: Context) => {
     const m = requestMessages(c, defaultLanguage);
-    return (job: JobRecord) => serializeJob(job, m);
+    return (job: JobRecord) => serializeJob(job, m, hasStoredFile(files, job.filePath));
   };
   const check = releasePreflightCheck(() => printer.snapshot());
 

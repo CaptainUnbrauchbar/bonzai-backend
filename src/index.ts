@@ -47,6 +47,7 @@ import { createSlotService } from './services/slots/service.ts';
 import { pollingSlotSource, slotSourceFromStore, type SlotSource } from './services/slots/source.ts';
 import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
+import { createJobFileRetention } from './services/retention/service.ts';
 import {
   trackStickSpaceReports,
   watchSourceForQueue,
@@ -334,6 +335,9 @@ const runner = runnerPrinter
     })
   : null;
 if (!runner) log.info('The queue runner is off: the replay of a recording is read-only');
+// The files of ended jobs beyond ENDED_JOB_FILES_KEEP and ENDED_JOB_FILES_MAX_GIB go: now and every hour.
+const retention = createJobFileRetention({ queue, files: jobFiles, limits: config.endedJobFiles, log });
+retention.start();
 const app = createApp(config, {
   log,
   printer,
@@ -380,6 +384,7 @@ const shutdown = createShutdown({
     { name: 'http server', run: () => closeServer(server) },
     { name: 'slot assignment', run: () => slots.stop() },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
+    { name: 'job file retention', run: () => retention.stop() },
     { name: 'preflight re-check', run: () => preflightRechecker.close() },
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
