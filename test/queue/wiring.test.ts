@@ -432,17 +432,65 @@ describe('watching the simulated printer for the queue', () => {
   });
 });
 
+/** A full status report that names the build plate the printer's camera saw last (`device.plate.cur_id`). */
+function plateReport(curId: string, gcodeState = 'IDLE', extra: Record<string, unknown> = {}) {
+  return {
+    print: {
+      command: 'push_status',
+      gcode_state: gcodeState,
+      ...extra,
+      device: { plate: { cur_id: curId } },
+    },
+  };
+}
+
 describe('automatic build plate type sync from printer detections', () => {
-  it('fills an unset plate type from a known cur_id without confirming plate clear', () => {
+  it('keeps an unset plate type at a bridge start: the first cur_id may be the plate of an earlier print', () => {
     const printer = wiredPrinter();
     expect(queue.plate()).toMatchObject({ state: 'unknown', type: null });
 
     printer.connect();
-    printer.report({
-      print: { command: 'push_status', gcode_state: 'IDLE', device: { plate: { cur_id: 'P0101' } } },
-    });
+    printer.report(plateReport('P0101'));
 
-    expect(queue.plate()).toMatchObject({ state: 'unknown', type: 'textured_plate' });
+    expect(queue.plate()).toMatchObject({ state: 'unknown', type: null });
+  });
+
+  it('fills an unset plate type when cur_id changes later on the same connection, without confirming the plate', () => {
+    const printer = wiredPrinter();
+    printer.connect();
+    printer.report(plateReport('P0101'));
+    expect(queue.plate().type).toBeNull();
+
+    printer.report(plateReport('P0501'));
+
+    expect(queue.plate()).toMatchObject({ state: 'unknown', type: 'eng_plate' });
+  });
+
+  it('takes the plate type from stage 11 even when cur_id is the one of the bridge start', () => {
+    const printer = wiredPrinter();
+    printer.connect();
+    printer.report(plateReport('P0501'));
+    expect(queue.plate().type).toBeNull();
+
+    printer.report(plateReport('P0501', 'RUNNING', { stg_cur: 11 }));
+
+    expect(queue.plate().type).toBe('eng_plate');
+  });
+
+  it('keeps the baseline across a reconnect: only a cur_id that changed during the outage updates', () => {
+    queue.setPlateType('supertack_plate');
+    const printer = wiredPrinter();
+    printer.connect();
+    printer.report(plateReport('P0101'));
+
+    printer.outage(5_000);
+    printer.report(plateReport('P0101'));
+    expect(queue.plate().type).toBe('supertack_plate');
+
+    // A print started at the printer's screen during the outage checked the plate meanwhile.
+    printer.outage(10 * 60_000);
+    printer.report(plateReport('P0501'));
+    expect(queue.plate().type).toBe('eng_plate');
   });
 
   it('never overwrites a manual plate type with a stale startup cur_id, but updates on fresh change or stage 11', () => {

@@ -93,6 +93,9 @@ function namesGcodeState(payload: unknown): boolean {
   return message.kind === 'status' && Object.hasOwn(message.report, 'gcode_state');
 }
 
+/** P2S `stg_cur` while identifying the build plate marker at print start (`plate-detection-spike`). */
+const STAGE_BUILD_PLATE_DETECTION = 11;
+
 /**
  * Wraps `store.handle` so every MQTT or replay event updates the printer state store and then notifies the queue.
  *
@@ -102,9 +105,6 @@ function namesGcodeState(payload: unknown): boolean {
  * outage off as fresh. An error of the queue is logged and the bridge keeps running: one bad report must not stop
  * the printer connection.
  */
-/** P2S `stg_cur` while identifying the build plate marker at print start (`plate-detection-spike`). */
-const STAGE_BUILD_PLATE_DETECTION = 11;
-
 export function wirePrinterStoreToQueue(
   store: PrinterStateStore,
   queue: QueueService,
@@ -116,7 +116,8 @@ export function wirePrinterStoreToQueue(
   let fresh = false;
   /** The last call of the queue failed: the next failure is not logged again. */
   let failing = false;
-  /** Last `device.plate.cur_id` observed on this connection; `undefined` until the first fresh report. */
+  /** The `device.plate.cur_id` of the last fresh report, kept across reconnects; `undefined` until the first one
+   * after the bridge started. */
   let lastSeenPlateId: string | null | undefined = undefined;
   /** True while the printer is (or just was) in stage 11 build-plate detection. */
   let inPlateCheckStage = false;
@@ -136,18 +137,19 @@ export function wirePrinterStoreToQueue(
     if (!observation) return;
     try {
       queue.printerObserved(observation);
-      // Sync build plate type from fresh printer camera detections without overwriting a manual selection
-      // (e.g. Cool Plate SuperTack) with a stale `cur_id` on startup/reconnect. Never changes `plate.state`.
+      // The plate type follows only a fresh detection of the printer's camera that names a known plate:
+      // stage 11 runs or just ran, or `cur_id` differs from the baseline. The baseline is the `cur_id` of the
+      // first fresh report after the bridge started, never a detection itself (it can be the plate of an
+      // earlier print, also when the plate type is unset); it is kept across reconnects, so a `cur_id` that
+      // changed during an outage counts as detected meanwhile. An unread marker (`"00000"`, e.g. Cool Plate
+      // SuperTack) keeps a manual selection. Never changes `plate.state`.
       if (state.status && observation.connected) {
         const plateId = state.status.detected_plate_id;
         const detectedType = state.status.detected_plate_type;
         const nowInCheck = state.status.stage === STAGE_BUILD_PLATE_DETECTION;
         const plateIdChanged = lastSeenPlateId !== undefined && plateId !== lastSeenPlateId;
-        const currentPlateType = queue.plate().type;
-        if (
-          detectedType !== null &&
-          (plateIdChanged || currentPlateType === null || nowInCheck || inPlateCheckStage)
-        ) {
+        if (detectedType !== null && (plateIdChanged || nowInCheck || inPlateCheckStage)) {
+          const currentPlateType = queue.plate().type;
           if (currentPlateType !== detectedType) {
             queue.setPlateType(detectedType);
             log.info('Updated build plate type from printer detection', {
