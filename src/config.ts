@@ -33,6 +33,17 @@ export type NfcConfig = {
   readerMatch: string;
 };
 
+/**
+ * The app's inventory (to-do `bridge-app-access`): the bridge reads its filament spools into a copy and creates and
+ * links spools there. The bridge always starts the connection, over HTTPS with an admin API token of the app.
+ */
+export type AppAccessConfig = {
+  /** Origin of the app, `https://` (`http://` for a loopback address only), without a path. */
+  url: string;
+  /** An admin API token of the app (`pq_…`). Secret: never log it. */
+  token: string;
+};
+
 export type Config = {
   /** Address the HTTP server listens on. Loopback unless set otherwise. */
   host: string;
@@ -60,6 +71,12 @@ export type Config = {
    * stops the printer. Default `true`.
    */
   queueAutostart: boolean;
+  /** `null`: app access is off (`APP_URL` or `APP_API_TOKEN` not set); with mock hardware a fake app stands in. */
+  app: AppAccessConfig | null;
+  /** The one of the two app variables that is missing while the other is set: the bridge warns and runs without. */
+  appMissing: 'APP_URL' | 'APP_API_TOKEN' | null;
+  /** Minutes between two refreshes of the spool copy from the app (`APP_SYNC_MINUTES`). Default 10. */
+  appSyncMinutes: number;
   logLevel: LogLevel;
 };
 
@@ -89,6 +106,11 @@ const GO2RTC_URL_FORM =
   "must be off or the address of go2rtc's API such as http://127.0.0.1:1984, without a path";
 // The stream name goes into go2rtc's `src`, where go2rtc would take a URL as a new source: a plain name only.
 const STREAM_FORM = 'must consist of letters, digits, - and _ only';
+const APP_URL_FORM =
+  'must be the origin of the app such as https://app.example, without a path; http:// only for localhost';
+// As the app hands them out (More > For scripts and AI agents): pq_ and 43 characters of base64url.
+const APP_API_TOKEN_FORM = 'must be an API token of the app: pq_ followed by 43 letters, digits, - or _';
+const APP_SYNC_FORM = 'must be a whole number of minutes between 1 and 1440';
 const READER_MATCH_FORM = 'must be 1 to 64 printable characters, part of the name of the reader';
 /** Where go2rtc's API listens on the server (role go2rtc). */
 export const GO2RTC_DEFAULT_URL = 'http://127.0.0.1:1984';
@@ -118,6 +140,20 @@ const origins = z
   )
   .refine((list) => list.every(isOrigin), { error: ORIGINS_FORM })
   .transform((list) => list.map((entry) => new URL(entry).origin));
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** The app's origin: HTTPS, or plain HTTP to an app on this machine (development against `npm run dev`). */
+function isAppOrigin(value: string): boolean {
+  if (!isOrigin(value)) return false;
+  const url = new URL(value);
+  return url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname);
+}
+
+const appUrl = z
+  .string()
+  .refine(isAppOrigin, { error: APP_URL_FORM })
+  .transform((value) => new URL(value).origin);
 
 const go2rtcUrl = z
   .string()
@@ -161,6 +197,17 @@ const EnvSchema = z.object({
     .default('PICC'),
   LOG_LEVEL: z.enum(LOG_LEVELS, { error: `must be one of: ${LOG_LEVELS.join(', ')}` }).default('info'),
   QUEUE_AUTOSTART: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
+  APP_URL: appUrl.optional(),
+  APP_API_TOKEN: z
+    .string()
+    .regex(/^pq_[A-Za-z0-9_-]{43}$/, { error: APP_API_TOKEN_FORM })
+    .optional(),
+  APP_SYNC_MINUTES: z.coerce
+    .number({ error: APP_SYNC_FORM })
+    .int({ error: APP_SYNC_FORM })
+    .min(1, { error: APP_SYNC_FORM })
+    .max(1440, { error: APP_SYNC_FORM })
+    .default(10),
 });
 
 type EnvKey = keyof z.infer<typeof EnvSchema>;
@@ -236,6 +283,14 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     camera: go2rtc === null ? null : { url: go2rtc, stream: data.GO2RTC_STREAM },
     nfc: data.NFC_ENABLED === 'true' ? { readerMatch: data.NFC_READER_MATCH } : null,
     queueAutostart: data.QUEUE_AUTOSTART === 'true',
+    app: data.APP_URL && data.APP_API_TOKEN ? { url: data.APP_URL, token: data.APP_API_TOKEN } : null,
+    appMissing:
+      data.APP_URL && !data.APP_API_TOKEN
+        ? 'APP_API_TOKEN'
+        : !data.APP_URL && data.APP_API_TOKEN
+          ? 'APP_URL'
+          : null,
+    appSyncMinutes: data.APP_SYNC_MINUTES,
     logLevel: data.LOG_LEVEL,
   };
 }

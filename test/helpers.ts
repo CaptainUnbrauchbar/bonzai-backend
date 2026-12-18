@@ -39,6 +39,9 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     camera: null,
     nfc: { readerMatch: 'PICC' },
     queueAutostart: true,
+    app: null,
+    appMissing: null,
+    appSyncMinutes: 10,
     logLevel: 'info',
     ...overrides,
   };

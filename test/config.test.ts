@@ -43,6 +43,9 @@ describe('loadConfig', () => {
       camera: { url: 'http://127.0.0.1:1984', stream: 'printer' },
       nfc: { readerMatch: 'PICC' },
       queueAutostart: true,
+      app: null,
+      appMissing: null,
+      appSyncMinutes: 10,
       logLevel: 'info',
     });
   });
@@ -264,4 +267,71 @@ describe('loadConfig: camera', () => {
       ]);
     },
   );
+});
+
+describe('loadConfig: app access', () => {
+  // Made up, in the form the app hands out: pq_ and 43 characters of base64url.
+  const APP_TOKEN = 'pq_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0-_x';
+
+  it('is off without APP_URL and APP_API_TOKEN, and refreshes every 10 minutes by default', () => {
+    expect(loadConfig(PRINTER)).toMatchObject({ app: null, appMissing: null, appSyncMinutes: 10 });
+  });
+
+  it('reads the origin and the token', () => {
+    expect(
+      loadConfig({
+        ...PRINTER,
+        APP_URL: 'https://App.example/',
+        APP_API_TOKEN: APP_TOKEN,
+        APP_SYNC_MINUTES: '5',
+      }),
+    ).toMatchObject({
+      app: { url: 'https://app.example', token: APP_TOKEN },
+      appMissing: null,
+      appSyncMinutes: 5,
+    });
+  });
+
+  it('allows plain http for an app on this machine only', () => {
+    const config = loadConfig({ ...PRINTER, APP_URL: 'http://localhost:5174', APP_API_TOKEN: APP_TOKEN });
+    expect(config.app?.url).toBe('http://localhost:5174');
+    expect(problemsOf({ ...PRINTER, APP_URL: 'http://app.example', APP_API_TOKEN: APP_TOKEN })).toEqual([
+      'APP_URL: must be the origin of the app such as https://app.example, without a path; http:// only for localhost',
+    ]);
+  });
+
+  it('stays off with one of the two, and names the missing one', () => {
+    expect(loadConfig({ ...PRINTER, APP_URL: 'https://app.example' })).toMatchObject({
+      app: null,
+      appMissing: 'APP_API_TOKEN',
+    });
+    expect(loadConfig({ ...PRINTER, APP_API_TOKEN: APP_TOKEN, APP_URL: '' })).toMatchObject({
+      app: null,
+      appMissing: 'APP_URL',
+    });
+  });
+
+  it.each(['app.example', 'https://app.example/api', 'https://app.example/?x=1', 'ftp://app.example'])(
+    'rejects APP_URL=%s',
+    (value) => {
+      expect(problemsOf({ ...PRINTER, APP_URL: value })).toHaveLength(1);
+    },
+  );
+
+  it.each([APP_TOKEN.slice(0, -1), `${APP_TOKEN}x`, APP_TOKEN.replace('pq_', 'xx_'), 'pq_ with spaces'])(
+    'rejects a malformed APP_API_TOKEN without repeating it',
+    (value) => {
+      const problems = problemsOf({ ...PRINTER, APP_API_TOKEN: value });
+      expect(problems).toEqual([
+        'APP_API_TOKEN: must be an API token of the app: pq_ followed by 43 letters, digits, - or _',
+      ]);
+      expect(problems.join('')).not.toContain(value);
+    },
+  );
+
+  it.each(['0', '1441', '2.5', 'ten'])('rejects APP_SYNC_MINUTES=%s', (value) => {
+    expect(problemsOf({ ...PRINTER, APP_SYNC_MINUTES: value })).toEqual([
+      'APP_SYNC_MINUTES: must be a whole number of minutes between 1 and 1440',
+    ]);
+  });
 });
