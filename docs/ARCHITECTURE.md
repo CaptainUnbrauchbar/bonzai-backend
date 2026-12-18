@@ -342,8 +342,31 @@ when they need it. Read the section of the area you change; keep it current in t
   is dedicated to the **print queue and plate clearance** (compact active-print bar with pause/resume, warning
   banner + "Ignore issue" action on ignorable build-plate warnings `0500-8051` / `0500-8062` via
   `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent two-step plate clearance gate with
-  warm-bed alert and optional outcome when needed, and the scrollable list of all queued jobs with thumbnails,
-  released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details). The
+  warm-bed alert and optional outcome when needed, which names the job the confirmation starts – the first
+  released one – or says that none is released yet, and the scrollable list of all queued jobs with thumbnails,
+  released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details).
+  **The panel runs the queue** (to-do `panel-queue-control`, owner 2026-12-18; the panel token may release, hold,
+  move, queue again and delete, never upload): a queued job on hold whose pre-flight passed without warnings carries
+  one main button on its card – **Start** when the release would start it right away (no active job, printer in
+  sight and idle or ended, plate `clear`, no released job ahead: `startOutlook` over `GET /api/queue`'s decision
+  and plate and the live snapshot), otherwise **Release**, with the line why it waits (`startWaits`: plate
+  occupied or unknown, printer busy or offline, a job active, another job first); with warnings the button opens
+  the details, where the release sits under them (`cardAction`). Both are `POST /api/jobs/{id}/release`: the bridge
+  runs the release pre-flight again, a release never confirms the plate, and the queue runner starts the job only
+  once the plate is `clear`. The job details (a column of actions beside the facts) offer Start/Release or **Hold**
+  for a released job, **Move up**/**Move down** (`POST …/move`, disabled at the ends: `moveOptions`), the re-check,
+  and **Delete** behind a confirm step (filled danger button). A refused release (`releaseRefusal`) shows the
+  blockers (the job keeps the fresh result) or, for a changed filament mapping, the bridge's message above the new
+  mapping with the button still there for a second release; any other failure the bridge's message with **Try
+  again**; a job that started or is gone meanwhile closes its details with the message in the banner. Why the
+  bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
+  (`holdReasonText`; a reason added later reads generically). A segmented control **Queue | History** in the
+  card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same
+  overview, the latest 20 first, each with thumbnail, name, `[state]`, end time and the failure reason); their
+  details offer **Queue again** (`POST …/requeue`: a new job on hold with a fresh pre-flight; the panel then shows
+  the queue with the new job marked and in view) and Delete. Live updates rebuild the lists in place (each view
+  keeps its scroll position) and never close an open sheet; the details close only when their job has started or
+  is gone. The
   header keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
   `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear) beside the chamber
   light toggle (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST

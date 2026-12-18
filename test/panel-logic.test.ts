@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   activeFilamentInfo,
   actualPrintDurationSeconds,
+  cardAction,
   checkVersion,
   cssColor,
   DEFAULT_IDLE_DIM_S,
@@ -12,6 +13,7 @@ import {
   EXTERNAL_AMS_ID,
   EXTERNAL_TRAY_ID,
   extruderLoaded,
+  failureReasonText,
   filterCandidates,
   findSlot,
   formatClock,
@@ -23,7 +25,9 @@ import {
   formatPrintErrorCode,
   formatSeconds,
   formatTemperature,
+  HISTORY_LIMIT,
   HOLD_CANCEL_MS,
+  holdReasonText,
   isDarkColor,
   jobDisplayName,
   jobFilamentChips,
@@ -32,20 +36,25 @@ import {
   LOW_FILL_PERCENT,
   materialChips,
   materialFamily,
+  moveOptions,
   normalMaterial,
   parseLiveMessage,
   pickIdleTimeouts,
   pickLanguage,
   PLATE_TYPES as PANEL_PLATE_TYPES,
   plateTypeName,
+  preflightWarnings,
   PRINT_ERROR_PLATE_MARKER_MISSING,
   PRINT_ERROR_PLATE_MISMATCH,
   printActive,
   printerDisplayName,
   reconnectDelay,
+  releaseAction,
   releaseReasonText,
+  releaseRefusal,
   rereadOutcome,
   selectActiveJob,
+  selectHistoryJobs,
   selectLastJob,
   selectNextJob,
   selectQueuedJobs,
@@ -61,16 +70,19 @@ import {
   spoolCandidates,
   spoolFill,
   spoolMissing,
+  startOutlook,
   summarizePreflightChecks,
   TRAY_READY,
   TEXTS,
   unitLabel,
   WARM_BED_C,
   willStartAfterConfirm,
+  type PanelJob,
   type PanelSlot,
   type PanelSpool,
 } from '../public/panel/logic.js';
 import {
+  FAILURE_REASONS,
   HOLD_REASONS,
   JOB_STATUSES,
   PLATE_STATES,
@@ -532,6 +544,226 @@ describe('panel mode derivation and queue selectors', () => {
       codeText: '0500-0001',
       text: 'Paused with warning 0500-0001.',
       ignorable: false,
+    });
+  });
+});
+
+describe('running the queue from the panel', () => {
+  const snapshot = (overrides: Record<string, unknown> = {}) => ({
+    schema_version: 1,
+    connection: { reachable: true },
+    state: 'idle',
+    plate: { state: 'clear', type: 'textured_plate' },
+    ...overrides,
+  });
+  const held = (id: number, position: number, overrides: Record<string, unknown> = {}): PanelJob => ({
+    id,
+    status: 'QUEUED',
+    queue_position: position,
+    on_hold: true,
+    preflight: 'passed',
+    preflight_result: { status: 'passed', blockers: [], warnings: [] },
+    hold_reason: null,
+    ...overrides,
+  });
+  const ready = (jobs: PanelJob[], overrides: Record<string, unknown> = {}) => ({
+    plate: { state: 'clear', last_job_id: null },
+    decision: { action: 'wait', reason: 'nothing_released' },
+    jobs,
+    ...overrides,
+  });
+
+  it('cover every failure reason and every reason a release waits', () => {
+    for (const lang of ['en', 'de'] as const) {
+      const t = TEXTS[lang];
+      expect(Object.keys(t.failureReasons as object).sort()).toEqual([...FAILURE_REASONS].sort());
+      expect(Object.keys(t.holdReasonsLong as object).sort()).toEqual([...HOLD_REASONS].sort());
+      // Every wait reason of the queue that keeps a job from starting, plus a released job ahead of it.
+      expect(Object.keys(t.startWaits as object).sort()).toEqual(
+        [
+          ...WAIT_REASONS.filter((reason) => reason !== 'queue_empty' && reason !== 'nothing_released'),
+          'other_job_next',
+        ].sort(),
+      );
+    }
+  });
+
+  it('start a job on hold right away only when nothing keeps the queue from starting it', () => {
+    const job = held(1, 1);
+    expect(startOutlook(job, ready([job]), snapshot())).toEqual({ startsNow: true, reason: null });
+    expect(releaseAction(job, startOutlook(job, ready([job]), snapshot()))).toBe('start');
+    // An ended last print with the plate confirmed clear counts as ready, as in the bridge.
+    expect(startOutlook(job, ready([job]), snapshot({ state: 'finished' })).startsNow).toBe(true);
+    // A decision of an older overview that names this job does not hold it back.
+    expect(
+      startOutlook(job, ready([job], { decision: { action: 'start', job_id: 1 } }), snapshot()).startsNow,
+    ).toBe(true);
+  });
+
+  it('say why a release would wait: the queue’s reason, the live snapshot, a released job ahead', () => {
+    const job = held(2, 2);
+    const wait = (reason: string) => ({ startsNow: false, reason });
+
+    for (const reason of [
+      'plate_occupied',
+      'plate_unknown',
+      'printer_busy',
+      'printer_offline',
+      'job_active',
+    ]) {
+      const queue = ready([job], { decision: { action: 'wait', reason } });
+      expect(startOutlook(job, queue, snapshot()), reason).toEqual(wait(reason));
+      expect(releaseAction(job, startOutlook(job, queue, snapshot()))).toBe('release');
+    }
+    expect(startOutlook(job, ready([job]), snapshot({ connection: { reachable: false } }))).toEqual(
+      wait('printer_offline'),
+    );
+    expect(startOutlook(job, ready([job]), null)).toEqual(wait('printer_offline'));
+    for (const state of ['preparing', 'printing', 'paused', 'unknown']) {
+      expect(startOutlook(job, ready([job]), snapshot({ state })), state).toEqual(wait('printer_busy'));
+    }
+    expect(startOutlook(job, ready([job], { plate: { state: 'occupied' } }), snapshot())).toEqual(
+      wait('plate_occupied'),
+    );
+    expect(startOutlook(job, ready([job], { plate: { state: 'unknown' } }), snapshot())).toEqual(
+      wait('plate_unknown'),
+    );
+    expect(
+      startOutlook(job, ready([job, { id: 7, status: 'PRINTING', queue_position: null }]), snapshot()),
+    ).toEqual(wait('job_active'));
+
+    // A released job ahead starts first; one behind does not (releasing this one puts it first).
+    const ahead = held(1, 1, { on_hold: false });
+    expect(startOutlook(job, ready([ahead, job]), snapshot())).toEqual(wait('other_job_next'));
+    const behind = held(3, 3, { on_hold: false });
+    expect(startOutlook(job, ready([job, behind]), snapshot()).startsNow).toBe(true);
+    // The queue already starting another job.
+    expect(startOutlook(job, ready([job], { decision: { action: 'start', job_id: 9 } }), snapshot())).toEqual(
+      wait('other_job_next'),
+    );
+  });
+
+  it('offer the release button on the card only for a passed job on hold, and the details with warnings', () => {
+    const outlook = { startsNow: true, reason: null };
+    const later = { startsNow: false, reason: 'plate_occupied' as const };
+    expect(cardAction(held(1, 1), outlook)).toBe('start');
+    expect(cardAction(held(1, 1), later)).toBe('release');
+    const warned = held(1, 1, {
+      preflight_result: {
+        status: 'passed',
+        blockers: [],
+        warnings: [{ code: 'low_filament', message: 'Low' }],
+      },
+    });
+    expect(preflightWarnings(warned)).toHaveLength(1);
+    expect(cardAction(warned, outlook)).toBe('review');
+    expect(releaseAction(warned, outlook)).toBe('start');
+    for (const job of [
+      held(1, 1, { on_hold: false }),
+      held(1, 1, { preflight: 'blocked' }),
+      held(1, 1, { preflight: 'pending' }),
+      held(1, 1, { status: 'COMPLETED' }),
+    ]) {
+      expect(cardAction(job, outlook)).toBeNull();
+      expect(releaseAction(job, outlook)).toBeNull();
+    }
+    expect(cardAction(null, outlook)).toBeNull();
+    expect(preflightWarnings(held(1, 1, { preflight_result: null }))).toEqual([]);
+  });
+
+  it('move a job up or down except at the ends of the queue', () => {
+    const jobs = [held(1, 1), held(2, 2), held(3, 3), { id: 4, status: 'COMPLETED', queue_position: null }];
+    const queue = ready(jobs);
+    expect(moveOptions(jobs[0], queue)).toEqual({ up: false, down: true });
+    expect(moveOptions(jobs[1], queue)).toEqual({ up: true, down: true });
+    expect(moveOptions(jobs[2], queue)).toEqual({ up: true, down: false });
+    expect(moveOptions(jobs[3], queue)).toEqual({ up: false, down: false });
+    expect(moveOptions(held(1, 1), ready([held(1, 1)]))).toEqual({ up: false, down: false });
+  });
+
+  it('word why the bridge put a job back on hold, and why a job failed, also for reasons added later', () => {
+    const t = TEXTS.en;
+    expect(holdReasonText('mapping_changed', t)).toBe('Back on hold: the filaments now map to other slots');
+    expect(holdReasonText('mapping_changed', t, true)).toContain('Check and release again.');
+    expect(holdReasonText('printer_was_cold', t)).toBe('Back on hold: the start did not go through');
+    expect(holdReasonText('printer_was_cold', TEXTS.de, true)).toBe(
+      'Wieder zurückgehalten: Der Start hat nicht geklappt. Es wurde nichts gestartet.',
+    );
+    expect(holdReasonText(null, t)).toBeNull();
+    expect(holdReasonText('__proto__', t)).toBe('Back on hold: the start did not go through');
+    expect(failureReasonText('start_timeout', TEXTS.de)).toBe('Drucker hat den Start nicht bestätigt');
+    expect(failureReasonText('nozzle_clog', t)).toBe('Ended without a finished print');
+    expect(failureReasonText(null, t)).toBeNull();
+  });
+
+  it('list the latest ended jobs first, at most 20', () => {
+    const ended = Array.from({ length: 25 }, (_, i) => ({
+      id: i + 1,
+      status: ['COMPLETED', 'FAILED', 'CANCELLED'][i % 3] as string,
+      queue_position: null,
+      finished_at: `2026-12-${String(1 + i).padStart(2, '0')}T10:00:00Z`,
+    }));
+    const queue = { jobs: [held(30, 1), { id: 31, status: 'PRINTING' }, ...ended] };
+    const history = selectHistoryJobs(queue);
+    expect(HISTORY_LIMIT).toBe(20);
+    expect(history).toHaveLength(20);
+    expect(history[0]?.id).toBe(25);
+    expect(history.every((job) => ['COMPLETED', 'FAILED', 'CANCELLED'].includes(job.status))).toBe(true);
+    // Without an end time the change time counts, then the id.
+    expect(
+      selectHistoryJobs({
+        jobs: [
+          { id: 1, status: 'CANCELLED', finished_at: null, updated_at: '2026-12-18T09:00:00Z' },
+          { id: 2, status: 'COMPLETED', finished_at: '2026-12-18T08:00:00Z' },
+          { id: 3, status: 'FAILED', finished_at: '2026-12-18T08:00:00Z' },
+        ],
+      }).map((job) => job.id),
+    ).toEqual([1, 3, 2]);
+    expect(selectHistoryJobs(null)).toEqual([]);
+  });
+
+  it('tell a blocked release, a changed mapping, a job that is gone and any other error apart', () => {
+    const blockedDetails = {
+      status: 409,
+      message: 'A job can only be released once its pre-flight check has passed.',
+      details: [
+        { path: 'preflight.plate_type_mismatch', message: 'The file needs a Textured PEI Plate.' },
+        { path: 'other', message: 'not a blocker' },
+      ],
+    };
+    expect(releaseRefusal(blockedDetails, held(1, 1, { preflight: 'blocked' }))).toEqual({
+      kind: 'blocked',
+      message: blockedDetails.message,
+      blockers: ['The file needs a Textured PEI Plate.'],
+    });
+    // Without details the fresh result of the job names the blockers.
+    expect(
+      releaseRefusal(
+        { status: 409, message: 'Refused.' },
+        held(1, 1, {
+          preflight: 'blocked',
+          preflight_result: { status: 'blocked', blockers: [{ code: 'no_stick', message: 'No USB stick.' }] },
+        }),
+      ),
+    ).toEqual({ kind: 'blocked', message: 'Refused.', blockers: ['No USB stick.'] });
+    expect(releaseRefusal({ status: 409, message: 'Mapping changed.' }, held(1, 1))).toEqual({
+      kind: 'mapping_changed',
+      message: 'Mapping changed.',
+      blockers: [],
+    });
+    expect(releaseRefusal({ status: 409, message: 'Gone.' }, held(1, 1, { status: 'UPLOADING' })).kind).toBe(
+      'gone',
+    );
+    expect(releaseRefusal({ status: 404, message: 'Not found.' }, null).kind).toBe('gone');
+    expect(releaseRefusal({ status: 504, message: 'Timeout.' }, held(1, 1))).toEqual({
+      kind: 'error',
+      message: 'Timeout.',
+      blockers: [],
+    });
+    expect(releaseRefusal({ status: 0, message: null }, held(1, 1))).toEqual({
+      kind: 'error',
+      message: null,
+      blockers: [],
     });
   });
 });

@@ -56,6 +56,57 @@ export function selectQueuedJobs(queue: unknown): Record<string, unknown>[];
 export function selectNextJob(queue: unknown): Record<string, unknown> | null;
 export function willStartAfterConfirm(queue: unknown): Record<string, unknown> | null;
 export function selectLastJob(queue: unknown): Record<string, unknown> | null;
+
+// Running the queue from the panel. A job is an entry of `GET /api/queue` (src/shared/queue.ts), read defensively.
+export const HISTORY_LIMIT: number;
+export type PanelJob = {
+  id: number;
+  status: string;
+  queue_position?: number | null;
+  on_hold?: boolean;
+  preflight?: string;
+  preflight_result?: {
+    status?: string;
+    blockers?: { code?: string; message?: string }[];
+    warnings?: { code?: string; message?: string }[];
+    [key: string]: unknown;
+  } | null;
+  hold_reason?: string | null;
+  failure_reason?: string | null;
+  finished_at?: string | null;
+  updated_at?: string | null;
+  [key: string]: unknown;
+};
+export type StartWaitReason =
+  'job_active' | 'printer_offline' | 'printer_busy' | 'plate_unknown' | 'plate_occupied' | 'other_job_next';
+export type StartOutlook = { startsNow: boolean; reason: StartWaitReason | null };
+export function selectHistoryJobs(queue: unknown, limit?: number): PanelJob[];
+export function startOutlook(
+  job: PanelJob | null | undefined,
+  queue: unknown,
+  snapshot: unknown,
+): StartOutlook;
+export function preflightWarnings(job: PanelJob | null | undefined): { code?: string; message?: string }[];
+export function releaseAction(
+  job: PanelJob | null | undefined,
+  outlook: StartOutlook | null | undefined,
+): 'start' | 'release' | null;
+export function cardAction(
+  job: PanelJob | null | undefined,
+  outlook: StartOutlook | null | undefined,
+): 'start' | 'release' | 'review' | null;
+export function moveOptions(job: PanelJob | null | undefined, queue: unknown): { up: boolean; down: boolean };
+export function holdReasonText(reason: unknown, t: Record<string, unknown>, long?: boolean): string | null;
+export function failureReasonText(reason: unknown, t: Record<string, unknown>): string | null;
+export type ReleaseRefusal = {
+  kind: 'blocked' | 'mapping_changed' | 'gone' | 'error';
+  message: string | null;
+  blockers: string[];
+};
+export function releaseRefusal(
+  error: { status?: number; message?: string | null; details?: unknown } | null | undefined,
+  job: PanelJob | null | undefined,
+): ReleaseRefusal;
 export type PanelMode = 'loading' | 'offline' | 'printing' | 'plate_clearance' | 'idle';
 export function derivePanelMode(snapshot: unknown, queue: unknown): PanelMode;
 export function activeFilamentInfo(
