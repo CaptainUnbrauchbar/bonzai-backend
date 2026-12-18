@@ -380,6 +380,8 @@ describe('written with the change, delivered later', () => {
     expect(lines.filter((line) => line.msg === 'A job event for the app could not be written')).toHaveLength(
       1,
     );
+    // Not silent where an admin looks: both lost events are counted in the outbox's summary.
+    expect(outbox.status().lost).toEqual({ count: 2, lastAt: expect.any(String), lastKind: 'job_completed' });
   });
 
   it('holds the events behind a closed gate, parks none, and delivers them in order once the app has the channel', async () => {

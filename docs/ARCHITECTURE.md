@@ -1142,7 +1142,9 @@ when they need it. Read the section of the area you change; keep it current in t
   events), `progress.ts` (the snapshots); the bodies' schemas in `src/shared/channel.ts`, written from the contract in
   its stricter reading where the app's own schemas are looser (any UUID version, fractions of a second, unknown fields,
   optional end fields): the bridge sends nothing only one side would take. **Off without app access**
-  (`APP_URL`/`APP_API_TOKEN` unset and no mock hardware): no event is written, no snapshot sent. Every call to
+  (`APP_URL`/`APP_API_TOKEN` unset and no mock hardware): no event is written, no snapshot sent – so the changes of
+  such a period never reach the app, also not once the access is set (by design: nothing piles up for an app that is
+  not there). Every call to
   `/api/bridge/*` – `hello`, the outbox's deliveries, the progress – carries **`X-Bridge-Time`**, the bridge's clock
   when that attempt goes out (`BRIDGE_TIME_HEADER` in `src/adapters/app/client.ts`; set per attempt, never stored with
   an outbox entry), so that the app corrects an event's `occurred_at` for the difference between the two clocks
@@ -1169,7 +1171,11 @@ when they need it. Read the section of the area you change; keep it current in t
     request taken away never arise. A job event never expires (no `expires_at`): however long the app lacked the
     channel, the events go in their order once the gate opens – how the app keeps weeks-old events from becoming
     pushes is the app's (see the contract). Writing an event runs in a savepoint of its own (`SAVEPOINT job_event`):
-    one that fails is undone and logged (once for a run of failures), and the change goes through without it.
+    one that fails is undone and logged (once for a run of failures), and the change goes through without it – the
+    app never hears of it. So it is **counted as `lost`** (`Outbox.lost(kind)`) and shown in the outbox's summary
+    (`lost: { count, last_at, last_kind }` in `GET /api/app-access` and `GET /api/outbox`). The count lives in memory
+    and starts at 0 with every start of the bridge; with the log line for each run that is enough for now – a table
+    would need a migration for something that should not happen.
   - **Progress snapshots** (`PUT /api/bridge/requests/{request_id}/progress`) are **direct calls, never outbox
     entries** (contract, section 6: never queued, never repeated): while a job with a request is active, each look of
     the queue at the printer may send one – at once when `state` changes (`preparing` for `UPLOADING`, `STARTING` or a
@@ -1178,10 +1184,15 @@ when they need it. Read the section of the area you change; keep it current in t
     30 s and only when a value changed; with values unchanged once every 90 s while the printer reports, so that a
     paused print does not go stale in the app (120 s). Values only of a print the printer has shown (before, its
     reading names the print before); unknown ones `null`, never 0; `expected_end_at` is `captured_at` plus the
-    remaining minutes. A snapshot that fails is dropped – the next one goes at its time, so only the newest travels;
-    nothing goes before the outbox's gate is open (a snapshot that finds it closed calls `askGate` and is dropped);
-    after a `404` the job sends no further snapshot, after a `401` or `403` none goes for 15 minutes; one log line per
-    failure class, never the body. The snapshot names nothing of the printer. The interval is the contract's 30 s, not
+    remaining minutes. A snapshot that fails is dropped – the next one goes at its time, so only the newest travels.
+    **Only what was sent counts as sent:** while the outbox's gate is not open (the first job after a start, before
+    `hello` answered) and for 15 minutes after a `401` or `403`, the snapshot stays due – it asks for the gate
+    (`askGate`, at most once per 30 s) – and the moment the gate opens (`Outbox.onGateOpened`) a fresh one goes; a
+    job that ended meanwhile sends its end state then. **Nothing silences a job for good:** after a `404` (no such 3D
+    request, or an app that lost the channel – its outbox then closes the gate) the job waits until the gate opens
+    again; after `stored: false, reason: ended` (the app has not taken the job's `job_started` yet, as after a new
+    database, or the job is over there) it tries again after a minute. One log line per failure class, never the
+    body. The snapshot names nothing of the printer. The interval is the contract's 30 s, not
     yet the `limits` of the app's `hello` (the outbox does not keep them).
   - **Fake app:** `createFakeApp({ checkChannel: true })` (mock hardware and these tests) refuses an events body that
     does not fit `src/shared/channel.ts` with 400, as the app does, and keeps the progress snapshots

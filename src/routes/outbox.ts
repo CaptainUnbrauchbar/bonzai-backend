@@ -48,6 +48,7 @@ export function outboxSummary(status: OutboxStatus, m: ApiMessages): OutboxSumma
     last_error: status.lastError
       ? { ...status.lastError, message: m.spools.failures[status.lastError.code] }
       : null,
+    lost: { count: status.lost.count, last_at: status.lost.lastAt, last_kind: status.lost.lastKind },
   };
 }
 

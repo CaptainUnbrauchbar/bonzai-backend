@@ -332,7 +332,11 @@ const progress = appAccess.delivery
       queue,
       reading: () => printerSource.current(),
       delivery: appAccess.delivery,
-      gate: { open: () => outbox.status().gate.state === 'open', ask: () => outbox.askGate() },
+      gate: {
+        open: () => outbox.status().gate.state === 'open',
+        ask: () => outbox.askGate(),
+        onOpen: (listener) => outbox.onGateOpened(listener),
+      },
       log,
     })
   : null;
