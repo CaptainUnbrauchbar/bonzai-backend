@@ -40,9 +40,9 @@
 //     that may hold an original Bambu spool or no longer shows the filament ID of its spool, only from slot values of
 //     this connection, each selection confirmed by a report, all of it within
 //     `DEFAULT_K_PROFILE_RESELECT_BUDGET_MS`, and busy meanwhile. A selection that fails does not stop the start: the
-//     hook `beforeSend` gets a warning per such slot for the job, and the start goes out from a fresh pre-flight if
-//     anything was sent – and only once no other command is in flight, as without selections. When the slots show
-//     the bridge's choices, nothing is sent but `project_file`.
+//     hook `beforeSend` gets a warning per such slot for the job, and the start goes out only once no other command is
+//     in flight, as without selections, and from a fresh pre-flight after any such wait. When the slots show the
+//     bridge's choices, nothing is sent but `project_file` (no wait, no second pre-flight).
 
 import { nodeTimers, type PrinterCommandTransport, type Timers } from '../../adapters/printer/connection.ts';
 import { AppError, conflict, gatewayTimeout, notFound, unavailable } from '../../lib/errors.ts';
@@ -346,8 +346,9 @@ export interface PrinterControlService {
   rereadSlot(address: SlotAddress): Promise<SlotReread>;
   /**
    * Whether a command sequence is under way (a command waiting for its confirmation, a plate scan, a slot write, a
-   * feed check, a re-read, a start selecting K profiles again): then `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed` and `rereadSlot` refuse
-   * with `commandInProgress`. Read-only; the queue runner waits on it before a start.
+   * feed check, a re-read, a start selecting K profiles again): then `startPrint`, `detectPlate`, `writeSlot`,
+   * `checkSlotFeed` and `rereadSlot` refuse with `commandInProgress`. Read-only; the queue runner waits on it before a
+   * start.
    */
   busy(): boolean;
 }
@@ -1154,15 +1155,16 @@ export function createPrinterControlService({
         // Busy until the send, also between the selections: nothing else may reach the printer meanwhile.
         preparingStart = true;
         try {
-          const sent = await runReselection(todo, nozzle, warnings);
+          await runReselection(todo, nozzle, warnings);
           // As without selections, nothing may be in flight when `project_file` goes: a light command sent
           // meanwhile is waited for (each command has its own time limit), then the start is refused as busy.
           if (!(await waitForNothingInFlight(commandTimeoutMs))) {
             throw conflict((m) => m.control.commandInProgress);
           }
-          // The selections took a while: the start goes out from a fresh look, by the same rules. A printer gone
-          // offline meanwhile ends the start here, as it would have ended it before.
-          if (sent > 0) cmd = gate(requireReachable()).command;
+          // Time passed since the first look – selections, the printer's list, or a wait for another command: the
+          // start goes out from a fresh look, by the same rules. A printer gone offline meanwhile ends the start
+          // here, as it would have ended it before.
+          cmd = gate(requireReachable()).command;
         } finally {
           preparingStart = false;
         }

@@ -703,10 +703,10 @@ when they need it. Read the section of the area you change; keep it current in t
     another command waits for its confirmation (two starts at once). Once that gate passed it checks the K
     profiles of the used slots and chooses again where a slot shows another one (AP-33 step 3, see "AMS slots and
     spool assignment"); then it waits until no other command is in flight (a light command sent meanwhile; refused
-    as busy after the command limit), and when it sent anything it runs the gate once more, from a fresh look. `beforeSend(notes)` runs
-    once all checks passed, right before the publish: the queue's `startSent(id, taskId, remoteName,
-    notes.warnings)` goes there, so the plate is occupied from the sent command on and the job keeps the start's
-    warnings; if it throws, nothing is sent. The start counts as confirmed only by a report of
+    as busy after the command limit), and after any such wait it runs the gate once more, from a fresh look.
+    `beforeSend(notes)` runs once all checks passed, right before the publish: the queue's `startSent(id, taskId,
+    remoteName, notes.warnings)` goes there, so the plate is occupied from the sent command on and the job keeps the
+    start's warnings; if it throws, nothing is sent. The start counts as confirmed only by a report of
     `preparing`/`printing` that names its `task_id` (20 s). After a 503 or 504 the command may have reached the
     printer: the queue keeps the plate occupied and the job follows the reports (`docs/QUEUE.md`). Its only
     caller is the queue runner (`src/services/queue/runner.ts`: release → FTPS upload → start; `docs/QUEUE.md`,

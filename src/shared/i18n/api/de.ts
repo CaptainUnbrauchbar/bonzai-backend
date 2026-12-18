@@ -258,8 +258,8 @@ export const de = {
     },
     startWarnings: {
       k_profile_not_selected: (slot: string) =>
-        `Das K-Profil von ${slot} konnte vor dem Start nicht geprüft oder erneut gewählt werden: Der Drucker druckt dieses Filament womöglich mit seinem Standard-K-Wert.`,
-      amsSlot: (label: string) => `Slot ${label}`,
+        `Das K-Profil ${slot} konnte vor dem Start nicht geprüft oder erneut gewählt werden: Der Drucker druckt dieses Filament womöglich mit seinem Standard-K-Wert.`,
+      amsSlot: (label: string) => `von Slot ${label}`,
       externalSpool: 'der externen Spule',
     },
   },

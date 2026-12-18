@@ -276,7 +276,7 @@ describe('the warning on the job', () => {
       'The K profile of slot B3 could not be checked or selected again before the start: the printer may print this filament with its default K value.',
     );
     expect(formatStartWarning(kProfileWarning({ amsId: 255, trayId: 254 }), API_MESSAGES.de)).toBe(
-      'Das K-Profil von der externen Spule konnte vor dem Start nicht geprüft oder erneut gewählt werden: Der Drucker druckt dieses Filament womöglich mit seinem Standard-K-Wert.',
+      'Das K-Profil der externen Spule konnte vor dem Start nicht geprüft oder erneut gewählt werden: Der Drucker druckt dieses Filament womöglich mit seinem Standard-K-Wert.',
     );
     expect(formatStartWarning(kProfileWarning({ amsId: 128, trayId: 0 }), API_MESSAGES.en)).toContain(
       'slot HT1',
@@ -422,7 +422,7 @@ function ready(trays: Record<number, Record<string, unknown>> = {}, patch: Recor
 
 const T0 = Date.parse('2026-12-18T12:00:00.000Z');
 
-function harness(spools: AssignedSlotProfile[] = []) {
+function harness(spools: AssignedSlotProfile[] = [], options: { budgetMs?: number } = {}) {
   const store = createPrinterStateStore({ kind: 'printer', startedAt: new Date(T0).toISOString() });
   const published: Record<string, Record<string, unknown>>[] = [];
   const clock = manualTimers();
@@ -438,6 +438,7 @@ function harness(spools: AssignedSlotProfile[] = []) {
     plate: () => plate,
     assignedSlots: () => assignedSpools,
     keepKProfile: (address, caliIdx) => void kept.push({ ...address, caliIdx }),
+    ...(options.budgetMs === undefined ? {} : { kProfileReselectBudgetMs: options.budgetMs }),
     log: silentLogger,
     timers: clock.timers,
     now: at,
@@ -864,6 +865,23 @@ describe('the start checks the K profiles of its slots', () => {
     expect(h.commands().at(-1)).toBe('project_file');
     h.confirmStart();
     await start;
+  });
+
+  it('runs the pre-flight again after waiting for another command, also when no K command went out', async () => {
+    // No budget: the slot is left with a warning and nothing is sent for it.
+    const h = harness([assigned(0, 0, 3)], { budgetMs: 0 });
+    const start = h.control.startPrint(START, h.hook);
+    // A light command comes in before the start looks for commands in flight.
+    const light = h.control.setLight(true);
+    await flush();
+    expect(h.commands().filter(Boolean)).toEqual([]);
+    // Meanwhile the plate became occupied: the start must not go out from its first look.
+    h.setPlate({ state: 'occupied', type: 'textured_plate' });
+    h.report(ready({}, { lights_report: [{ node: 'chamber_light', mode: 'on' }] }));
+    await light;
+    await expect(start).rejects.toMatchObject({ status: 409, reason: 'preflight_blocked' });
+    expect(h.commands().filter(Boolean)).toEqual([]);
+    expect(h.notes).toEqual([]);
   });
 
   it('leaves a slot it can no longer reach within the budget, with a warning', async () => {
