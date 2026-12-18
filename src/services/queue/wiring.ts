@@ -148,16 +148,22 @@ export function wirePrinterStoreToQueue(
     silenceTimer = null;
     if (stopped) return;
     fresh = false;
-    quietSince = monotonicMs();
-    log.warn('The printer has sent no status report for a while: the queue treats it as out of sight', {
-      silent_ms: silentAfterMs,
-    });
+    if (quietSince === null) {
+      quietSince = monotonicMs();
+      log.warn('The printer has sent no status report for a while: the queue treats it as out of sight', {
+        silent_ms: silentAfterMs,
+      });
+    }
     try {
       queue.printerObserved({ at: quietSince, connected: false, gcodeState: null, printRef: null });
       failing = false;
     } catch (error) {
       if (!failing) log.error('The queue could not take a printer report', { err: error });
       failing = true;
+      // Not taken (the database locked, say): try again after another `silentAfterMs`, or the queue would keep the
+      // printer in sight for the whole silence and accept a confirmation of the plate.
+      silenceTimer = timers.setTimeout(wentQuiet, silentAfterMs);
+      (silenceTimer as { unref?: () => void } | null)?.unref?.();
     }
   };
   /** A status report of the current connection has named `gcode_state`. */

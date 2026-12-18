@@ -267,6 +267,29 @@ describe('a printer that has gone quiet (a half-open connection)', () => {
     expect(queue.plate().state).toBe('clear');
   });
 
+  it('tells the queue again when it could not take the silence, until it does', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('IDLE'));
+    queue.confirmPlate();
+
+    // The queue refuses the first time (a locked database, say), then takes it.
+    const observe = queue.printerObserved.bind(queue);
+    const refuse = vi.spyOn(queue, 'printerObserved').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    printer.silence(REPORT_STALE_MS);
+    expect(refuse).toHaveBeenCalledTimes(1);
+    expect(queue.printerView()?.connected).toBe(true);
+
+    refuse.mockImplementation(observe);
+    printer.silence(REPORT_STALE_MS);
+    expect(queue.printerView()?.connected).toBe(false);
+    expect(() => queue.confirmPlate()).toThrow(/does not see the state of the printer/);
+    refuse.mockRestore();
+  });
+
   it('keeps a clear plate when the printer reports again within MAX_UNSEEN_MS, as after a short outage', () => {
     const printer = wiredPrinter();
     readyJob('next');
