@@ -2260,6 +2260,24 @@ when they need it. Read the section of the area you change; keep it current in t
     `failed`) with both temperatures known and cold, and **nothing to warn about** (it stays as strict as the first
     version's locks; only a person's off changed), the plug goes off through the same switch, logged with its reason ("The plug is switched off automatically"). A person's `on` starts the
     time again. Out of sight the bridge never switches off by itself. `auto_off.due_at` says when it would.
+    **Unset on the home server** (the owner's decision of 2026-12-19: no automatic off by idle time there; the
+    Ansible role never writes it): the off after the print below takes its place.
+  - **Power off after the print** (`src/services/plug/after-print.ts`, migration 0016; the owner's decision of
+    2026-12-19): a job's own switch `power_off_after` (default off), set with the release (`power_off_after` in the
+    body of `POST /api/jobs/{id}/release`, kept only when the release goes through) or with
+    `PUT /api/jobs/{id}/power-off-after` `{ "value": boolean }` (admin, panel) until the job ends, also while it
+    prints (409 for an ended job); every job answer carries it and the queue's revision moves with it. When such a job
+    ends **COMPLETED** – never FAILED (the error stays readable on the printer) or CANCELLED (a person who cancelled is
+    there) –, the bridge waits until the printer reports its nozzle below 50 °C, **at most 15 minutes** after the end
+    (then it switches all the same; a hot nozzle does no harm by the owner's rule), and switches off as a person's
+    normal off would (`by` `after_print`), never as the emergency stop: should the bridge judge an off an emergency
+    by then (a print from the printer's screen), it switches nothing. Nothing either, each logged, when another
+    queue job is active or a released one waits to start ("the queue continues"; a job on hold does not count), when
+    the plug cannot be switched or is off already, or when the job's switch was turned off meanwhile. It follows the
+    queue's notifications (a job that was active and no longer is has ended; one back in the queue after a failed
+    start has not) and looks every 5 s. The wait lives in memory only: a stop of the bridge drops it, logged.
+    Without a configured plug the switch is kept but does nothing; clients show it only when `GET /api/plug` says
+    `configured`. The job's end event to the app carries no new field (channel contract 1 as it is).
   - **Energy per print** (`src/services/plug/energy.ts`, migration 0015): from a print record's beginning (the
     history's new `onRecordBegun`: a job's start command, a print from the screen, a timed-out start the printer shows
     after all) to its end (`onRecordEnded`, in the same savepoint). The counter's rise is the energy; a counter lower

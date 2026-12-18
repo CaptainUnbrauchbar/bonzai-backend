@@ -404,7 +404,7 @@ with its one row. The service changes them in transactions: a step that fails ha
     `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel` (sends `stop` for a printing job, see "The
     queue runner"; 503/504 when the stop fails), `POST /api/jobs/{id}/preflight` (runs the
     release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases), and the
-    queue management: `POST /api/jobs/{id}/release` (optional body `{ preflight_fingerprint }`, strict, at most
+    queue management: `POST /api/jobs/{id}/release` (optional body `{ preflight_fingerprint?, power_off_after? }`, strict, at most
     1 KiB and read only for a token that may release; an empty or blank body is no body whatever its Content-Type;
     runs the release pre-flight first and keeps its result; 409 `conflict` with the blockers in `details` as
     `preflight.<code>` when it is blocked; 409 when it passes but no longer stands for the value given – another
@@ -413,7 +413,9 @@ with its one row. The service changes them in transactions: a step that fails ha
     with the new result and value, and a release with that value releases it; 409 for a job that is not
     `QUEUED`), `PATCH /api/jobs/{id}` (`{ filament_overrides?, print_options? }`, strict; for a job on hold
     only, 409 otherwise; runs the release pre-flight and keeps the result, never releases; see "Editing a job on
-    hold"), `POST /api/jobs/{id}/hold`,
+    hold"), `PUT /api/jobs/{id}/power-off-after` (`{ value: boolean }`, strict; until the job ends, also while it
+    prints, 409 for an ended job; the off itself is the plug's, docs/ARCHITECTURE.md "Smart plug"),
+    `POST /api/jobs/{id}/hold`,
     `POST /api/jobs/{id}/move` (`{ to: top | up | down | bottom }`), `POST /api/jobs/{id}/requeue`,
     `DELETE /api/jobs/{id}`. The touch panel runs the queue at the printer (owner, 2026-12-18: that is where the
     queue is used most), by the same rules as the app: a release from the panel is the same `queue.release` with
@@ -422,7 +424,7 @@ with its one row. The service changes them in transactions: a step that fails ha
     print_mapping, filaments }` (`filaments` with what each mapped slot held; absent in a result stored before), each blocker and warning with `code`, `scope`, its parameters and `message` in the language
     of the request; `preflight_fingerprint` (what a release would start, see above); `filament_overrides` (the
     slots chosen by hand, `[]` when all are automatic) and `print_options` (`{ bed_leveling, flow_cali,
-    timelapse }`); and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
+    timelapse }`); `power_off_after` (power off after the print, AP-44; migration 0016); and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
     before the send, or a release pre-flight took its release back).
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
     plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always

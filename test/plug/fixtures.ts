@@ -7,6 +7,7 @@ import { silentLogger, type Logger } from '../../src/lib/log.ts';
 import { createPlugService } from '../../src/services/plug/service.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
 import type { JobStatus } from '../../src/services/queue/machine.ts';
+import type { QueueService } from '../../src/services/queue/service.ts';
 import type { JobRecord } from '../../src/services/queue/store.ts';
 import type { PrinterReading, PrinterStateName } from '../../src/shared/printer.ts';
 
@@ -133,7 +134,7 @@ export function queueWith(state: { active?: JobStatus | null; queued?: { onHold:
 export function plugService(
   options: {
     printer?: () => PrinterReading;
-    queue?: ReturnType<typeof queueWith>;
+    queue?: Pick<QueueService, 'activeJob' | 'jobs'>;
     autoOffMinutes?: number | null;
     log?: Logger;
   } = {},
