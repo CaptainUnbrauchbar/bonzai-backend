@@ -1,0 +1,25 @@
+{
+  "contract": 1,
+  "contracts": [1],
+  "app_version": "1.9.0",
+  "now": "2026-12-18T14:03:00Z",
+  "token": "bridge",
+  "limits": {
+    "events_per_call": 5,
+    "bookings_per_call": 10,
+    "body_bytes": 65536,
+    "progress_interval_seconds": 30,
+    "progress_stale_seconds": 120
+  },
+  "event_types": [
+    "job_started",
+    "job_completed",
+    "job_failed",
+    "job_cancelled",
+    "job_outcome",
+    "job_removed",
+    "print_finished",
+    "print_paused",
+    "hms_error"
+  ]
+}

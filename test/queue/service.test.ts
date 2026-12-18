@@ -1033,3 +1033,52 @@ describe('a hook for saved jobs that throws (onJobSaved)', () => {
     expect(JSON.stringify(errors)).not.toContain('gcode.3mf');
   });
 });
+
+describe('a hook for deleted jobs (onJobDeleted)', () => {
+  it('hears of a deleted job inside the delete’s transaction, before the queue closes ranks', () => {
+    db.close();
+    db = openDatabase(':memory:');
+    migrate(db);
+    const heard: { id: number; status: string; stillThere: boolean }[] = [];
+    queue = createQueueService({
+      db,
+      log: silentLogger,
+      now,
+      onJobDeleted: (job) => {
+        const row = db.get<{ n: number }>('SELECT COUNT(*) AS n FROM jobs WHERE id = ?', job.id);
+        heard.push({ id: job.id, status: job.status, stillThere: (row?.n ?? 0) > 0 });
+      },
+    });
+    const a = ready('a');
+    ready('b');
+
+    queue.remove(a.id);
+
+    expect(heard).toEqual([{ id: a.id, status: 'QUEUED', stillThere: false }]);
+    expect(order()).toEqual(['1:b']);
+  });
+
+  it('deletes the job also when the hook throws, and logs it once', () => {
+    db.close();
+    db = openDatabase(':memory:');
+    migrate(db);
+    const { log, lines } = capturingLogger();
+    queue = createQueueService({
+      db,
+      log,
+      now,
+      onJobDeleted: () => {
+        db.run('INSERT INTO jobs (id) VALUES (1000)');
+        throw new Error('the hook failed');
+      },
+    });
+    const a = ready('a');
+    const b = ready('b');
+
+    queue.remove(a.id);
+    queue.remove(b.id);
+
+    expect(queue.jobs()).toEqual([]);
+    expect(lines.filter((line) => line.level === 'error')).toHaveLength(1);
+  });
+});

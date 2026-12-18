@@ -1,0 +1,17 @@
+{
+  "events": [
+    {
+      "id": "0193e3a2-7c1e-7b3a-9d5e-2f1d3b4c5a71",
+      "type": "job_failed",
+      "occurred_at": "2026-12-18T14:43:00Z",
+      "job": { "id": 41, "request_id": 7, "filename": "bracket.gcode.3mf", "plate": 1 },
+      "data": {
+        "open_jobs": 1,
+        "print_seconds": 2400,
+        "energy": null,
+        "reason": "print_failed",
+        "printed_share": 0.42
+      }
+    }
+  ]
+}
