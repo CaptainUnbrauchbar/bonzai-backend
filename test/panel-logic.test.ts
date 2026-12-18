@@ -73,6 +73,9 @@ import {
   releaseBody,
   releaseRefusal,
   refusedReleaseJob,
+  RELEASE_REFUSED_INERT_MS,
+  releaseInert,
+  jobRetry,
   canRequeue,
   withJob,
   stageWord,
@@ -1849,5 +1852,53 @@ describe('reloading the page after a deploy', () => {
     expect(validBuild('0123456789ABCDEF')).toBeNull();
     expect(validBuild('1234567')).toBeNull();
     expect(validBuild(42)).toBeNull();
+  });
+});
+
+describe('a release nobody saw (review of the follow-ups)', () => {
+  it('"Try again" sends the job as it was shown when the failed run started, not as it is drawn now', () => {
+    const shown = { id: 4, preflight_fingerprint: 'aaaaaaaaaa.bbbbbbbbbb.occcccccccc' };
+    // Meanwhile a re-check changed the job (a red spool in A2, a colour warning): the error view hides its chips.
+    const drawnNow = { id: 4, preflight_fingerprint: 'aaaaaaaaaa.dddddddddd.occcccccccc.eeeeeeeeee' };
+    const retry = jobRetry({ kind: 'error', action: 'release', message: 'Action failed.', shownJob: shown });
+    expect(retry).toEqual({ action: 'release', shownJob: shown });
+    expect(releaseBody(retry?.shownJob)).toEqual({ preflight_fingerprint: shown.preflight_fingerprint });
+    expect(releaseBody(retry?.shownJob)).not.toEqual(releaseBody(drawnNow));
+    expect(jobRetry({ kind: 'error', action: 'hold', message: 'x' })).toEqual({
+      action: 'hold',
+      shownJob: null,
+    });
+    expect(jobRetry({ kind: 'confirm-delete' })).toEqual({ action: 'delete', shownJob: null });
+    expect(jobRetry(null)).toBeNull();
+    expect(jobRetry({ kind: 'error' })).toBeNull();
+  });
+
+  it('holds Start and Release back for a moment after a refusal brought the job, past a double tap', () => {
+    expect(RELEASE_REFUSED_INERT_MS).toBeGreaterThanOrEqual(1_000);
+    expect(RELEASE_REFUSED_INERT_MS).toBeGreaterThan(TAP_ABSORB_MS + 600);
+    const refusedAt = 10_000;
+    const until = refusedAt + RELEASE_REFUSED_INERT_MS;
+    for (const later of [0, 103, 257, 450, 600, 1_200])
+      expect(releaseInert(until, refusedAt + later), String(later)).toBe(true);
+    expect(releaseInert(until, until)).toBe(false);
+    expect(releaseInert(0, refusedAt)).toBe(false);
+    expect(releaseInert(Number.NaN, refusedAt)).toBe(false);
+  });
+
+  it('counts the job rail as part of the layout: its main button appearing, and its action changing in place', () => {
+    const before = layoutKey({ sheets: ['modal-job'], jobId: 4, jobView: 'details:mj-move:' });
+    const appeared = layoutKey({
+      sheets: ['modal-job'],
+      jobId: 4,
+      jobView: 'details:btn-job-main,mj-move:release',
+    });
+    const hold = layoutKey({ sheets: ['modal-job'], jobId: 4, jobView: 'details:btn-job-main,mj-move:hold' });
+    const release = layoutKey({
+      sheets: ['modal-job'],
+      jobId: 4,
+      jobView: 'details:btn-job-main,mj-move:release',
+    });
+    expect(layoutChanged(before, appeared)).toBe(true);
+    expect(layoutChanged(hold, release)).toBe(true);
   });
 });

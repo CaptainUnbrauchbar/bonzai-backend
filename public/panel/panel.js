@@ -85,6 +85,9 @@ import {
   releaseBody,
   releaseRefusal,
   refusedReleaseJob,
+  RELEASE_REFUSED_INERT_MS,
+  releaseInert,
+  jobRetry,
   canRequeue,
   stageWord,
   firmwareWord,
@@ -281,6 +284,12 @@ const busy = {
 let platePickerOpen = false;
 /** The job object the open details were drawn from: a release from there names what they showed. */
 let shownDetailsJob = null;
+/**
+ * Until when (`performance.now()`) Start and Release are inert: a refused release brought the job as it is now, and
+ * its new mapping or warning is read before a tap can release it (`RELEASE_REFUSED_INERT_MS`).
+ */
+let releaseInertUntil = 0;
+const releaseHeldBack = () => releaseInert(releaseInertUntil, performance.now());
 /** The slot whose details are open: `{ amsId, trayId }` (the external holder 255/254), or `null`. */
 let inspectedSlot = null;
 
@@ -311,7 +320,11 @@ let inspectedJobId = null;
 let queueView = 'queue';
 /** The scroll position of each view, kept while the other one is shown. */
 const viewScroll = { queue: 0, history: 0 };
-/** What the job details show instead of the details: `{ kind: 'confirm-delete' }` or `{ kind: 'error', action, message }`. */
+/**
+ * What the job details show instead of the details: `{ kind: 'confirm-delete' }` or
+ * `{ kind: 'error', action, message, shownJob }` (`shownJob`: the job as it was shown when the failed run started;
+ * "Try again" sends that, `jobRetry`).
+ */
 let jobWork = null;
 /**
  * A refused release shown in the job details: `{ jobId, kind: 'blocked' | 'mapping_changed', message, blockers,
@@ -510,7 +523,9 @@ let lastLayout = null;
 /**
  * The parts of a centred sheet that come and go and so move its buttons: the slot details' alerts, note, reason line
  * and actions (a list that stops being fresh brings the reason line), and the job details' notice (a refused release
- * brings it with the new mapping, and Release stays: a second tap must not release what nobody has looked at yet).
+ * brings it with the new mapping, and Release stays: a second tap must not release what nobody has looked at yet) and
+ * the rail: its main button (it appears when a re-check passes, and moves the move buttons down) with its hint and
+ * the move buttons. The main button's action counts too: Hold turning into Release in the same place is a new layout.
  */
 const SLOT_PARTS = [
   'ms-alert-unverified',
@@ -520,7 +535,7 @@ const SLOT_PARTS = [
   'ms-feeder',
   'btn-slot-release',
 ];
-const JOB_PARTS = ['mj-notice'];
+const JOB_PARTS = ['mj-notice', 'btn-job-main', 'mj-main-hint', 'mj-move'];
 const shownParts = (ids) => ids.filter((id) => !$(id).hidden).join(',');
 
 /** The layout under the finger as it is shown now (`layoutKey`). */
@@ -531,7 +546,9 @@ function currentLayout() {
     top: TOP_VIEWS.find((id) => !$(id).hidden) ?? null,
     sheets: [...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
     jobId: jobOpen ? inspectedJobId : null,
-    jobView: jobOpen ? (jobWork?.kind ?? `details:${shownParts(JOB_PARTS)}`) : null,
+    jobView: jobOpen
+      ? (jobWork?.kind ?? `details:${shownParts(JOB_PARTS)}:${$('btn-job-main').dataset.action ?? ''}`)
+      : null,
     slotView: slotOpen ? (slotWork?.kind ?? `facts:${shownParts(SLOT_PARTS)}`) : null,
     view: queueView,
   });
@@ -575,7 +592,8 @@ window.addEventListener(
 new MutationObserver(noteLayout).observe(document.body, {
   subtree: true,
   attributes: true,
-  attributeFilter: ['hidden'],
+  // `data-action`: the job rail's main button changes its action in place (Hold, Release, Start).
+  attributeFilter: ['hidden', 'data-action'],
 });
 
 $('wake-shield').addEventListener('pointerdown', dismissWakeShield);
@@ -1271,7 +1289,7 @@ function buildQueueJobCard(job, isNext, snapshot, queue) {
         : action === 'release'
           ? t.releaseJob
           : t.reviewWarnings;
-    btn.disabled = stopped || busy.job !== null;
+    btn.disabled = stopped || busy.job !== null || (action !== 'review' && releaseHeldBack());
     btn.addEventListener('click', (event) => {
       event.stopPropagation();
       if (action === 'review') openJobDetails(job.id);
@@ -2170,7 +2188,10 @@ function renderJobModal() {
     main.hidden = true;
     main.dataset.action = '';
   }
-  main.disabled = locked || (ended && !canRequeue(job));
+  main.disabled =
+    locked ||
+    (ended && !canRequeue(job)) ||
+    ((main.dataset.action === 'start' || main.dataset.action === 'release') && releaseHeldBack());
 
   const moves = moveOptions(job, latestQueue);
   $('mj-move').hidden = !queued;
@@ -2583,10 +2604,13 @@ async function recheckJob(jobId) {
  */
 async function runJobAction(jobId, action, shownJob = null) {
   if (stopped || busy.job !== null || !Number.isInteger(jobId) || jobId < 1) return;
-  const request = jobActionRequest(jobId, action, shownJob?.id === jobId ? shownJob : null);
+  // A refusal that brought the job holds Start and Release back for a moment (`RELEASE_REFUSED_INERT_MS`).
+  if ((action === 'start' || action === 'release') && releaseHeldBack()) return;
+  const shown = shownJob?.id === jobId ? shownJob : null;
+  const request = jobActionRequest(jobId, action, shown);
   if (request === null) return;
   const controller = new AbortController();
-  const run = { id: jobId, action, controller, timedOut: false };
+  const run = { id: jobId, action, controller, timedOut: false, shownJob: shown };
   const timer = setTimeout(() => {
     run.timedOut = true;
     controller.abort();
@@ -2631,6 +2655,8 @@ async function runJobAction(jobId, action, shownJob = null) {
         // A release refused because the pre-flight no longer stands for what was shown: the bridge sends the job as
         // it is now, so the details show it at once (new chips, warnings and value); the queue is read after.
         latestQueue = withJob(latestQueue, seen);
+        releaseInertUntil = performance.now() + RELEASE_REFUSED_INERT_MS;
+        setTimeout(() => renderAll(), RELEASE_REFUSED_INERT_MS + 50);
       } else {
         // The queue first, so that the details show the job as the bridge left it (a refused release keeps its
         // result); the action stays under way meanwhile, so that Close still gives it up.
@@ -2710,7 +2736,13 @@ function showJobFailure(run, error, target) {
     showActionError(failure);
   } else {
     inspectedJobId = jobId;
-    jobWork = { kind: 'error', action, message: answer.message || t.actionFailed };
+    // "Try again" sends the job as it was shown when this run started, not as it is drawn later (`jobRetry`).
+    jobWork = {
+      kind: 'error',
+      action,
+      message: answer.message || t.actionFailed,
+      shownJob: run.shownJob ?? null,
+    };
   }
 }
 
@@ -2981,12 +3013,9 @@ $('btn-job-work-back').addEventListener('click', () => {
   renderAll();
 });
 $('btn-job-work-main').addEventListener('click', () => {
-  if (inspectedJobId === null || busy.job !== null || !jobWork) return;
-  void runJobAction(
-    inspectedJobId,
-    jobWork.kind === 'confirm-delete' ? 'delete' : jobWork.action,
-    shownDetailsJob,
-  );
+  if (inspectedJobId === null || busy.job !== null) return;
+  const retry = jobRetry(jobWork);
+  if (retry !== null) void runJobAction(inspectedJobId, retry.action, retry.shownJob);
 });
 
 $('btn-light').addEventListener('click', () => void toggleLight());

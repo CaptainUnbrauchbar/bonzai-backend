@@ -1154,6 +1154,33 @@ export function releaseBody(job) {
     : undefined;
 }
 
+/**
+ * How long Start and Release stay inert after the bridge refused a release and sent the job as it is now: the new
+ * mapping or warning is in view before any tap can release it (a second tap of a double tap lands 300–600 ms later,
+ * past the general TAP_ABSORB_MS).
+ */
+export const RELEASE_REFUSED_INERT_MS = 1_500;
+
+/** Whether Start and Release are held back at `nowMs` (`untilMs`: the refusal's time plus RELEASE_REFUSED_INERT_MS). */
+export function releaseInert(untilMs, nowMs) {
+  return Number.isFinite(untilMs) && Number.isFinite(nowMs) && nowMs < untilMs;
+}
+
+/**
+ * What the button of a job's work view sends: for the error view the failed run's action with the job as the person
+ * saw it when they started that run (`work.shownJob`) – never the job drawn since, whose fingerprint a re-check may
+ * have changed meanwhile, so that a changed mapping or a new warning comes back as a refusal with the job instead of
+ * a release nobody saw; for the delete confirm `delete`. `{ action, shownJob }`, or `null` without such a view.
+ */
+export function jobRetry(work) {
+  if (!work || typeof work !== 'object') return null;
+  if (work.kind === 'confirm-delete') return { action: 'delete', shownJob: null };
+  if (work.kind === 'error' && typeof work.action === 'string' && work.action) {
+    return { action: work.action, shownJob: work.shownJob ?? null };
+  }
+  return null;
+}
+
 /** The queue answer with `job` in place of the job of the same id (unchanged without one). */
 export function withJob(queue, job) {
   if (!queue || !Array.isArray(queue.jobs) || !Number.isInteger(job?.id)) return queue;

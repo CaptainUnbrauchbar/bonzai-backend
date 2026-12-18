@@ -153,6 +153,9 @@ export function jobActionFailure(
 export function refusedReleaseJob(error: unknown): PanelJob | null;
 export function releaseBody(job: unknown): { preflight_fingerprint: string } | undefined;
 export function canRequeue(job: unknown): boolean;
+export const RELEASE_REFUSED_INERT_MS: number;
+export function releaseInert(untilMs: number | null | undefined, nowMs: number): boolean;
+export function jobRetry(work: unknown): { action: string; shownJob: Record<string, unknown> | null } | null;
 export function withJob<Q>(queue: Q, job: unknown): Q;
 export function stageWord(snapshot: unknown, lang: string): string | null;
 export function firmwareWord(snapshot: unknown, t: Record<string, unknown>): string | null;
