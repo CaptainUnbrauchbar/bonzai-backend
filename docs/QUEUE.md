@@ -348,6 +348,9 @@ with its one row. The service changes them in transactions: a step that fails ha
   the service runs it in a savepoint of its own, and a hook that throws is undone and logged, and the change goes
   through. `print_records.failure_reason` repeats the CHECK list of `jobs.failure_reason`
   (`migrations/0008_print_records.sql`): a new failure reason of the queue needs a migration of both tables.
+- **The job events for the app** (AP-27, `docs/ARCHITECTURE.md`, "Job events and progress") come through the same
+  hook, after the print records, and through `onJobDeleted`, which `remove` calls right after the delete in its
+  transaction, guarded the same way. Neither changes these rules.
 - **Places in the queue** count from 1 without gaps. A job that starts or is deleted lets the others move up.
 - **Files and thumbnails** live under `DATA_DIR/files/` and `DATA_DIR/thumbnails/` (`src/services/queue/files.ts`,
   `intake.ts`), addressed by relative paths that never leave the bridge. Deleting a job removes its file and

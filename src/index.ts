@@ -30,6 +30,8 @@ import { createFakeApp } from './adapters/app/fake.ts';
 import { HMS_CATALOGUE_FILE, loadHmsCatalogue } from './services/hms/catalogue.ts';
 import { createNfcService, type NfcService } from './services/nfc/service.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
+import { createJobEvents } from './services/channel/events.ts';
+import { createProgressReporter } from './services/channel/progress.ts';
 import { createPrintHistory } from './services/history/service.ts';
 import { createOutbox, signalReachable } from './services/outbox/service.ts';
 import {
@@ -118,15 +120,54 @@ process.on('unhandledRejection', (err) => {
 if (config.defaultLanguage === 'de') z.config(de());
 
 const db = openDatabase(config.dataDir, log);
+/**
+ * The app access (to-do `bridge-app-access`): the app at `APP_URL` with `APP_API_TOKEN`; with mock hardware and
+ * without them a fake app in memory; otherwise off, and the bridge runs as before.
+ */
+function openAppAccess(): {
+  inventory: AppInventory | null;
+  delivery: AppDelivery | null;
+  source: 'app' | 'fake' | null;
+} {
+  if (config.app) {
+    const client = createAppClient(config.app);
+    return { inventory: client, delivery: client, source: 'app' };
+  }
+  if (config.mockHardware) {
+    // It refuses a job event that does not fit contract 1, as the app does.
+    const fake = createFakeApp({ checkChannel: true });
+    return { inventory: fake.inventory, delivery: fake.delivery, source: 'fake' };
+  }
+  return { inventory: null, delivery: null, source: null };
+}
+const appAccess = openAppAccess();
+if (config.appMissing) {
+  log.warn('App access is off: APP_URL and APP_API_TOKEN are both needed', { missing: config.appMissing });
+}
+// The outbox of events and usage bookings for the app (AP-27): delivers what waited from before a restart, and keeps
+// entries waiting while the app access is off. Before the queue: the queue's opening may end a job already.
+const outbox = createOutbox({ db, log, delivery: appAccess.delivery });
+outbox.start();
 // The print records (AP-27) follow the queue's changes inside its transactions, from its opening on: first.
 const history = createPrintHistory({ db, log });
+// The job events for the app (AP-27, contract 1 of the channel), in the queue's transactions after the print records;
+// off without app access, so that nothing piles up for an app that is not there.
+const jobEvents = appAccess.delivery
+  ? createJobEvents({ db, log, outbox, recordOf: (jobId) => history.byJob(jobId) })
+  : null;
 // The uploaded files and thumbnails under DATA_DIR. A job whose file is gone cannot be queued again.
 const jobFiles = createJobFileStore(config.dataDir);
 // Opening the queue is what the rules ask for at a start: the plate is unknown until a person confirms it.
 const queue = createQueueService({
   db,
   log,
-  onJobSaved: history.jobSaved,
+  onJobSaved: jobEvents
+    ? (before, after) => {
+        history.jobSaved(before, after);
+        jobEvents.jobSaved(before, after);
+      }
+    : history.jobSaved,
+  onJobDeleted: jobEvents?.jobDeleted,
   fileAvailable: (filePath) => hasStoredFile(jobFiles, filePath),
 });
 log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
@@ -260,33 +301,6 @@ const { nfc, nfcMock } = openNfc();
 const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
   : null;
-/**
- * The app access (to-do `bridge-app-access`): the app at `APP_URL` with `APP_API_TOKEN`; with mock hardware and
- * without them a fake app in memory; otherwise off, and the bridge runs as before.
- */
-function openAppAccess(): {
-  inventory: AppInventory | null;
-  delivery: AppDelivery | null;
-  source: 'app' | 'fake' | null;
-} {
-  if (config.app) {
-    const client = createAppClient(config.app);
-    return { inventory: client, delivery: client, source: 'app' };
-  }
-  if (config.mockHardware) {
-    const fake = createFakeApp();
-    return { inventory: fake.inventory, delivery: fake.delivery, source: 'fake' };
-  }
-  return { inventory: null, delivery: null, source: null };
-}
-const appAccess = openAppAccess();
-if (config.appMissing) {
-  log.warn('App access is off: APP_URL and APP_API_TOKEN are both needed', { missing: config.appMissing });
-}
-// The outbox of events and usage bookings for the app (AP-27): delivers what waited from before a restart, and keeps
-// entries waiting while the app access is off.
-const outbox = createOutbox({ db, log, delivery: appAccess.delivery });
-outbox.start();
 /** The spool copy: every request of it that reaches the app also lets the waiting outbox entries go at once. */
 function openSpools(): SpoolService {
   const spools = createSpoolService({
@@ -341,6 +355,21 @@ const stopHistory = history.watch({
   reading: () => printerSource.current(),
   foreignPrints: !slotsReadOnly,
 });
+// The progress of a request's running job for the app (AP-47): direct calls, never queued; off without app access.
+const progress = appAccess.delivery
+  ? createProgressReporter({
+      queue,
+      reading: () => printerSource.current(),
+      delivery: appAccess.delivery,
+      gate: {
+        open: () => outbox.status().gate.state === 'open',
+        ask: () => outbox.askGate(),
+        onOpen: (listener) => outbox.onGateOpened(listener),
+      },
+      log,
+    })
+  : null;
+progress?.start();
 // Changes of the snapshot, the NFC events, the changes of the slot assignment and the load window over a WebSocket
 // (step 1.10).
 const live = createPrinterLive({ printer, log, nfc, slots, spoolLoad });
@@ -423,6 +452,8 @@ const shutdown = createShutdown({
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
     // Before the HTTP server: a write request that waits for a tag holds its request open.
     ...(nfc ? [{ name: 'nfc reader', run: () => nfc.close() }] : []),
+    // A snapshot under way is cut off; it is never sent again.
+    ...(progress ? [{ name: 'progress', run: () => progress.stop() }] : []),
     // The delivery under way is cut off; its entry goes again with the same key after the restart.
     { name: 'outbox', run: () => outbox.stop() },
     // Before the HTTP server: a create or a link waiting for the app holds its request open.

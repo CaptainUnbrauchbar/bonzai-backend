@@ -1,0 +1,160 @@
+// The bridge → app channel (contract 1, `docs/BRIDGE_APP_CHANNEL.md` of the main repository): the bodies the
+// bridge sends to `/api/bridge/*` for job events and progress snapshots. Pure zod, no Hono. The bridge builds its
+// bodies by these types, the fake app checks what it takes against them (`createFakeApp({ checkChannel: true })`),
+// and the tests check the contract's examples in `test/fixtures/channel/` with them.
+//
+// Written from the contract, in the stricter reading wherever the app's own schemas are looser (they take any UUID
+// version, fractions of a second, unknown fields, and leave `cost_eur`, `eur_per_kwh`, `print_seconds` and `energy`
+// optional): the bridge sends nothing that only one of the two would take, and always sends the optional fields of
+// an end event, `null` when unknown. Bookings (AP-34) and notices (AP-40) are not built yet.
+
+import { z } from 'zod';
+import { PRINT_OUTCOMES } from '../services/queue/store.ts';
+
+export const EVENTS_PATH = '/api/bridge/events';
+/** The path of a request's progress snapshot. */
+export const progressPath = (requestId: number) => `/api/bridge/requests/${requestId}/progress`;
+
+/** The limits of contract 1 (section 2); `hello` names the app's own, the same today. */
+export const CHANNEL_LIMITS = {
+  eventsPerCall: 5,
+  /** One snapshot per request every this many seconds at most; one more at once when `state` changes. */
+  progressIntervalSeconds: 30,
+  /** A snapshot that is not an end state goes stale in the app this long after it arrived. */
+  progressStaleSeconds: 120,
+} as const;
+
+/** ISO 8601 in UTC with `Z`, to the second: what the bridge sends (the app also takes fractions). */
+const timestamp = () =>
+  z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/)
+    .meta({ description: 'ISO 8601 in UTC, to the second', example: '2026-12-18T14:03:00Z' });
+
+/** A UUID in lower case, as the outbox makes it: the id of the entry and its `Idempotency-Key`. */
+const channelId = () =>
+  z
+    .string()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    .meta({ example: '0193e3a2-7c1e-7b3a-9d5e-2f1d3b4c5a6e' });
+
+const positive = () => z.number().int().positive();
+const count = () => z.number().int().min(0);
+const share = () => z.number().min(0).max(1);
+
+export const JOB_EVENT_TYPES = [
+  'job_started',
+  'job_completed',
+  'job_failed',
+  'job_cancelled',
+  'job_outcome',
+  'job_removed',
+] as const;
+export type JobEventType = (typeof JOB_EVENT_TYPES)[number];
+
+/** The job of a job event: it points to a request (a job without one sends no job event). */
+export const ChannelJobSchema = z.strictObject({
+  id: positive(),
+  request_id: positive(),
+  filename: z.string().min(1).max(255),
+  plate: z.number().int().min(1),
+});
+export type ChannelJob = z.infer<typeof ChannelJobSchema>;
+
+/** AP-44: the energy of a print, its cost and the price it was computed with; `null` until the smart plug is built. */
+export const ChannelEnergySchema = z.strictObject({
+  wh: z.number().min(0),
+  cost_eur: z.number().min(0).nullable(),
+  eur_per_kwh: z.number().min(0).nullable(),
+});
+export type ChannelEnergy = z.infer<typeof ChannelEnergySchema>;
+
+const endData = {
+  /** How many other jobs of the request are queued or active when the event is written. */
+  open_jobs: count(),
+  print_seconds: count().nullable(),
+  energy: ChannelEnergySchema.nullable(),
+};
+
+/** A job event never expires: it carries no `expires_at`. */
+const jobEvent = {
+  id: channelId(),
+  occurred_at: timestamp(),
+  job: ChannelJobSchema,
+};
+
+export const JobEventSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    ...jobEvent,
+    type: z.literal('job_started'),
+    /** Left out without an estimate (checklist of the contract). */
+    data: z.strictObject({ estimated_seconds: count() }).optional(),
+  }),
+  z.strictObject({ ...jobEvent, type: z.literal('job_completed'), data: z.strictObject(endData) }),
+  z.strictObject({
+    ...jobEvent,
+    type: z.literal('job_failed'),
+    data: z.strictObject({
+      ...endData,
+      reason: z.string().min(1).max(64),
+      printed_share: share().nullable(),
+    }),
+  }),
+  z.strictObject({
+    ...jobEvent,
+    type: z.literal('job_cancelled'),
+    data: z.strictObject({ ...endData, printed_share: share().nullable() }),
+  }),
+  z.strictObject({
+    ...jobEvent,
+    type: z.literal('job_outcome'),
+    data: z.strictObject({ outcome: z.enum(PRINT_OUTCOMES) }),
+  }),
+  z.strictObject({
+    ...jobEvent,
+    type: z.literal('job_removed'),
+    data: z.strictObject({ open_jobs: count() }),
+  }),
+]);
+export type JobEvent = z.infer<typeof JobEventSchema>;
+
+/** The body of `POST /api/bridge/events`: the outbox sends one event per call. */
+export const EventsBodySchema = z.strictObject({
+  events: z.array(JobEventSchema).min(1).max(CHANNEL_LIMITS.eventsPerCall),
+});
+export type EventsBody = z.infer<typeof EventsBodySchema>;
+
+export const PROGRESS_STATES = [
+  'preparing',
+  'printing',
+  'paused',
+  'finished',
+  'failed',
+  'cancelled',
+] as const;
+export type ProgressState = (typeof PROGRESS_STATES)[number];
+/** The end of a job: such a snapshot never goes stale in the app. */
+export const PROGRESS_END_STATES: readonly ProgressState[] = ['finished', 'failed', 'cancelled'];
+
+/**
+ * The body of `PUT /api/bridge/requests/{request_id}/progress`: every field is required, an unknown value is
+ * `null`, never 0. Nothing else about the printer: no name, no address, no camera, no temperatures.
+ */
+export const ProgressBodySchema = z.strictObject({
+  job_id: positive(),
+  state: z.enum(PROGRESS_STATES),
+  percent: z.number().int().min(0).max(100).nullable(),
+  layer: count().nullable(),
+  total_layers: count().nullable(),
+  remaining_minutes: count().nullable(),
+  expected_end_at: timestamp().nullable(),
+  captured_at: timestamp(),
+});
+export type ProgressBody = z.infer<typeof ProgressBodySchema>;
+
+/** The app's answer to a snapshot; other fields are kept but not looked at. */
+export const ProgressAnswerSchema = z.looseObject({
+  stored: z.boolean(),
+  reason: z.string().optional(),
+});
+export type ProgressAnswer = z.infer<typeof ProgressAnswerSchema>;
