@@ -33,10 +33,43 @@
 //     the printer's own screen in the recording `slot-insert` (the echoes at 23:38:04 and 23:43:18). Only for an AMS
 //     slot: the external holder has no feeder and no tag reader. An AMS HT (`ams_id` 128–135, `slot_id` 0) passes
 //     the address check but is not tried (no AMS HT here).
+//
+// Extended control (AP-42). NONE OF IT IS TRIED AT THE PRINTER YET: docs/PRINTER_TESTS.md lists what the owner's
+// session has to confirm. Sources – documented fields are facts we use; no code of an AGPL/GPL project is copied:
+//   - `gcode_line`: `{ print: { sequence_id, command: "gcode_line", param } }`, "can use \n for multiple lines"
+//     (OpenBambuAPI `mqtt.md`, GFDL-1.3). Every line ends with "\n", as every line the P2S itself sent in the
+//     recordings does; the plate scan sent it from the bridge with success (2026-12-18).
+//   - Temperatures: `M104 S<t>` (nozzle) and `M140 S<t>` (bed) in one `gcode_line` (ha-bambulab, MIT,
+//     `pybambu/utils.py` `set_temperature_to_gcode`). The P2S's limits: hot end 300 °C, heatbed 110 °C.
+//   - Fans: `M106 P1 S<0–255>` part cooling, `M106 P2 S<0–255>` auxiliary; percent → `ceil(255 × p / 100)`
+//     (ha-bambulab, MIT, `fan_percentage_to_gcode`). `M106 P3` (chamber) is not built: the P2S has no chamber fan of
+//     its own (an optional add-on), and its reports mirror `big_fan1_speed` into `big_fan2_speed` (all 5512 reports).
+//   - Moves: ha-bambulab's (MIT) `MOVE_AXIS_GCODE` – `M211 S`, `M211 X1 Y1 Z1` (soft limits on), `M1002
+//     push_ref_mode`, `G91`, `G1 <axis><d> F<speed>`, `M1002 pop_ref_mode`, `M211 R` – with our own speeds and a
+//     step of at most 10 mm. Homing: `G28` (ha-bambulab `HOME_GCODE`).
+//   - Airduct: `{ print: { sequence_id, command: "set_airduct", modeId, submode: -1 } }`, mode ids 0 cooling and 1
+//     heating (ha-bambulab, MIT, `AIRDUCT_SET_MODE_TEMPLATE`, `AIRDUCT_MODES`). The P2S reports
+//     `device.airduct.modeCur` and a `modeList` with the ids 0 and 1 (every recording: `modeCur` 1).
+//   - `ams_change_filament`: `target`, `curr_temp`, `tar_temp` (OpenBambuAPI) and `ams_id`, `slot_id` (ha-bambulab,
+//     MIT, `SWITCH_AMS_TEMPLATE`), with the values the P2S's own screen used in the recording `filament-change` (its
+//     echoes at 23:26:29 and 23:28:53): unload `ams_id` of the loaded slot, `slot_id` 255, `target` 255; load
+//     `ams_id`, `slot_id`, `target` = the global tray (unit × 4 + slot) and `tar_temp` = the middle of the slot's
+//     nozzle range (245 for 230–260; 250 for 230–270 in `print-external`). The screen's load was answered `fail` and
+//     went on: a FAIL answer to it proves nothing (control service).
 
 import { randomInt } from 'node:crypto';
 import { validationError } from '../../lib/errors.ts';
-import type { TriState } from '../../shared/control.ts';
+import {
+  BED_MAX_C,
+  GCODE_LINE_MAX,
+  MOVE_MAX_MM,
+  NOZZLE_MAX_C,
+  type AirductMode,
+  type Axis,
+  type Fan,
+  type Heater,
+  type TriState,
+} from '../../shared/control.ts';
 import type { PlateType } from '../../shared/plate.ts';
 import { PrintAmsMappingSchema, type PrintAmsMapping } from '../../shared/preflight.ts';
 import type { SpeedLevel } from '../../shared/printer.ts';
@@ -459,4 +492,195 @@ export function buildAmsSelectSlotCommand(sequenceId: string, address: SlotAddre
  */
 export function buildAmsGetRfidCommand(sequenceId: string, address: SlotAddress): PrinterCommand {
   return amsSlotCommand(sequenceId, 'ams_get_rfid', address);
+}
+
+// --- Extended control (AP-42); sources in the header ---
+
+/** `gcode_line` with lines the bridge itself wrote (each ending in "\n"). */
+function gcodeCommand(sequenceId: string, param: string): PrinterCommand {
+  return {
+    namespace: 'print',
+    command: 'gcode_line',
+    sequenceId,
+    payload: { print: { sequence_id: sequenceId, command: 'gcode_line', param } },
+  };
+}
+
+/** Printable ASCII only: no line break, no tab, no other control character, nothing outside ASCII. */
+const GCODE_LINE_RE = /^[\x20-\x7e]+$/;
+
+/**
+ * Refuses anything but exactly one G-code line: 1 to `GCODE_LINE_MAX` printable ASCII characters, not only blanks.
+ * The line itself is not changed.
+ */
+export function validateGcodeLine(line: string): void {
+  if (
+    typeof line !== 'string' ||
+    line.length > GCODE_LINE_MAX ||
+    !GCODE_LINE_RE.test(line) ||
+    line.trim() === ''
+  ) {
+    throw validationError((m) => m.extended.invalidGcodeLine(GCODE_LINE_MAX));
+  }
+}
+
+/** One free G-code line for the admin, sent as it is with the line end the printer expects. */
+export function buildGcodeLineCommand(sequenceId: string, line: string): PrinterCommand {
+  validateGcodeLine(line);
+  return gcodeCommand(sequenceId, `${line}\n`);
+}
+
+/** The highest target of a heater. */
+export const HEATER_MAX_C: Record<Heater, number> = { nozzle: NOZZLE_MAX_C, bed: BED_MAX_C };
+
+/** Refuses a target that is not a whole number from 0 (off) to the heater's limit. */
+export function validateTemperatureTarget(heater: Heater, target: number): void {
+  if (!Object.hasOwn(HEATER_MAX_C, heater)) throw validationError((m) => m.extended.invalidHeater);
+  const max = HEATER_MAX_C[heater];
+  if (!Number.isInteger(target) || target < 0 || target > max) {
+    throw validationError((m) =>
+      heater === 'nozzle' ? m.extended.invalidNozzleTarget(max) : m.extended.invalidBedTarget(max),
+    );
+  }
+}
+
+/** `M104 S<t>` for the nozzle, `M140 S<t>` for the bed; 0 switches the heater off. */
+export function buildTemperatureCommand(sequenceId: string, heater: Heater, target: number): PrinterCommand {
+  validateTemperatureTarget(heater, target);
+  return gcodeCommand(sequenceId, `${heater === 'nozzle' ? 'M104' : 'M140'} S${target}\n`);
+}
+
+/** The `M106` fan index of each fan the bridge sets. */
+export const FAN_INDEX: Record<Fan, 1 | 2> = { part: 1, aux: 2 };
+
+/** A percentage as the `S` value of `M106`, 0–255. */
+export function fanPwm(percent: number): number {
+  return Math.ceil((255 * percent) / 100);
+}
+
+/** `M106 P<n> S<0–255>`: the fan's speed; 0 switches it off. */
+export function buildFanCommand(sequenceId: string, fan: Fan, percent: number): PrinterCommand {
+  if (!Object.hasOwn(FAN_INDEX, fan)) throw validationError((m) => m.extended.invalidFan);
+  if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+    throw validationError((m) => m.extended.invalidFanPercent);
+  }
+  return gcodeCommand(sequenceId, `M106 P${FAN_INDEX[fan]} S${fanPwm(percent)}\n`);
+}
+
+/** The `modeId` of each airduct mode, as the P2S lists them in `device.airduct.modeList`. */
+export const AIRDUCT_MODE_ID: Record<AirductMode, 0 | 1> = { cooling: 0, heating: 1 };
+
+/** `set_airduct`: switches the airduct of the P2S between cooling and heating. */
+export function buildAirductCommand(sequenceId: string, mode: AirductMode): PrinterCommand {
+  if (!Object.hasOwn(AIRDUCT_MODE_ID, mode)) throw validationError((m) => m.extended.invalidAirductMode);
+  const modeId = AIRDUCT_MODE_ID[mode];
+  return {
+    namespace: 'print',
+    command: 'set_airduct',
+    sequenceId,
+    payload: { print: { sequence_id: sequenceId, command: 'set_airduct', modeId, submode: -1 } },
+  };
+}
+
+/** Feed rate of a move, in mm/min: X and Y as the slicer's own jog, Z slowly. */
+export const MOVE_FEED_MM_MIN: Record<Axis, number> = { x: 3000, y: 3000, z: 600 };
+
+/** Refuses a step that is 0, larger than `MOVE_MAX_MM` or finer than 0.1 mm. */
+export function validateMoveDistance(distanceMm: number): void {
+  const tenths = distanceMm * 10;
+  if (
+    !Number.isFinite(distanceMm) ||
+    Math.abs(tenths - Math.round(tenths)) > 1e-9 ||
+    Math.round(tenths) === 0 ||
+    Math.abs(distanceMm) > MOVE_MAX_MM
+  ) {
+    throw validationError((m) => m.extended.invalidMove(MOVE_MAX_MM));
+  }
+}
+
+/**
+ * A relative move of one axis, within the printer's soft limits, leaving the printer's absolute or relative mode as
+ * it was (ha-bambulab's jog macro, MIT).
+ */
+export function buildMoveCommand(sequenceId: string, axis: Axis, distanceMm: number): PrinterCommand {
+  if (!Object.hasOwn(MOVE_FEED_MM_MIN, axis)) throw validationError((m) => m.extended.invalidAxis);
+  validateMoveDistance(distanceMm);
+  const step = (Math.round(distanceMm * 10) / 10).toFixed(1);
+  return gcodeCommand(
+    sequenceId,
+    'M211 S\nM211 X1 Y1 Z1\nM1002 push_ref_mode\nG91\n' +
+      `G1 ${axis.toUpperCase()}${step} F${MOVE_FEED_MM_MIN[axis]}\n` +
+      'M1002 pop_ref_mode\nM211 R\n',
+  );
+}
+
+/** `G28`: homes all axes. */
+export function buildHomeCommand(sequenceId: string): PrinterCommand {
+  return gcodeCommand(sequenceId, 'G28\n');
+}
+
+/** A nozzle temperature for a filament change (`filamentChangeTemperature` in ./control-rules.ts chooses it). */
+function validChangeTemperature(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= NOZZLE_MAX_C;
+}
+
+/** No filament is loaded and none is targeted: the `target` and `slot_id` of an unload. */
+const UNLOAD_TARGET = 255;
+
+/**
+ * `ams_change_filament` loading an AMS slot into the empty extruder. `tarTemp` is the slot's change temperature
+ * (`filamentChangeTemperature`); with nothing loaded `curr_temp` is the same.
+ */
+export function buildLoadFilamentCommand(
+  sequenceId: string,
+  address: SlotAddress,
+  tarTemp: number,
+): PrinterCommand {
+  validateAmsSlotAddress(address);
+  if (!validChangeTemperature(tarTemp)) throw validationError((m) => m.extended.slotWithoutTemperatures);
+  return {
+    namespace: 'print',
+    command: 'ams_change_filament',
+    sequenceId,
+    payload: {
+      print: {
+        sequence_id: sequenceId,
+        command: 'ams_change_filament',
+        ams_id: address.amsId,
+        slot_id: address.trayId,
+        target: globalTrayId(address),
+        curr_temp: tarTemp,
+        tar_temp: tarTemp,
+      },
+    },
+  };
+}
+
+/**
+ * `ams_change_filament` unloading the AMS slot that is loaded (`from`) at its change temperature `currTemp`; the
+ * extruder is empty afterwards (`target` 255).
+ */
+export function buildUnloadFilamentCommand(
+  sequenceId: string,
+  from: SlotAddress,
+  currTemp: number,
+): PrinterCommand {
+  validateAmsSlotAddress(from);
+  if (!validChangeTemperature(currTemp)) throw validationError((m) => m.extended.slotWithoutTemperatures);
+  return {
+    namespace: 'print',
+    command: 'ams_change_filament',
+    sequenceId,
+    payload: {
+      print: {
+        sequence_id: sequenceId,
+        command: 'ams_change_filament',
+        ams_id: from.amsId,
+        slot_id: UNLOAD_TARGET,
+        target: UNLOAD_TARGET,
+        curr_temp: currTemp,
+        tar_temp: currTemp,
+      },
+    },
+  };
 }
