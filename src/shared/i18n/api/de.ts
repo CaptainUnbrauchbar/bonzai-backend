@@ -39,6 +39,21 @@ export const de = {
     invalidFormField: (field: string) => `Das Formularfeld \`${field}\` muss eine positive ganze Zahl sein.`,
     mappingChanged:
       'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+    newWarning:
+      'Die Vorabprüfung hat eine neue Warnung gefunden, seit der Job angezeigt wurde. Prüfe den Job und gib ihn erneut frei.',
+    spoolChanged:
+      'In einem Fach, aus dem dieser Job druckt, liegt jetzt eine andere Spule als bei der Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+    notChecked:
+      'Dieser Job wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
+    optionsChanged:
+      'Die Druckoptionen dieses Jobs wurden geändert, seit er angezeigt wurde. Prüfe den Job und gib ihn erneut frei.',
+    editNeedsHold:
+      'Ändern lässt sich nur ein Job, der angehalten wartet. Halte ihn zuerst an; ein Job, der druckt oder beendet ist, lässt sich nicht ändern.',
+    overrideNotUsed: (filamentId: number) =>
+      `Filament ${filamentId} wird in diesem Druck nicht verwendet, deshalb kann ihm kein Fach zugewiesen werden.`,
+    overrideTwice: (filamentId: number) => `Filament ${filamentId} wurde mehr als ein Fach zugewiesen.`,
+    resultChanged:
+      'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Job erneut an und gib ihn frei.',
     fileGone:
       'Die Datei dieses Jobs ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
     refusals: {
@@ -115,6 +130,73 @@ export const de = {
     timeoutLight: 'Der Drucker hat das Umschalten der Kammerbeleuchtung nicht rechtzeitig bestätigt.',
     timeoutDetectPlate: 'Die Plattenerkennung am Drucker wurde nicht rechtzeitig abgeschlossen.',
   },
+  extended: {
+    stateUnknown: 'Die Bridge weiß gerade nicht, was der Drucker tut.',
+    stateNotReported:
+      'Der Drucker hat seit der neuen Verbindung seinen Zustand noch nicht gemeldet. Versuch es gleich noch einmal.',
+    heatingDuringPrint:
+      'Gerade läuft ein Druck, der die Temperaturen selbst vorgibt. Hier stellst du sie nur ein, wenn der Drucker nicht druckt.',
+    airductDuringPrint:
+      'Gerade läuft ein Druck. Der Luftkanal-Modus lässt sich nur umschalten, wenn der Drucker nicht druckt.',
+    gcodeDuringPrint:
+      'Gerade läuft ein Druck. Eine G-Code-Zeile geht nur an den Drucker, wenn er nicht druckt.',
+    filamentDuringPrint:
+      'Gerade läuft ein Druck. Ein Fach wird nur geladen oder entladen, wenn der Drucker nicht druckt.',
+    queueActive:
+      'Ein Auftrag der Warteschlange wird gerade gestartet oder gedruckt. Warte, bis er beendet ist.',
+    plateNotClearForHeat:
+      'Räum zuerst die Druckplatte ab und bestätige, dass sie leer ist: Ein Teil auf dem heißen Bett verzieht sich, und eine heiße Düse tropft darauf. Ausschalten (0) geht immer.',
+    plateNotClearForGcode:
+      'Bestätige zuerst, dass die Druckplatte leer ist: Eine G-Code-Zeile kann Düse und Bett verfahren.',
+    noAirduct: 'Der Drucker meldet keinen Luftkanal oder keinen Modus dafür.',
+    airductModeUnavailable: 'Diesen Luftkanal-Modus bietet der Drucker nicht an.',
+    amsBusy: 'Das AMS liest oder bewegt gerade ein Fach. Warte, bis es fertig ist.',
+    extruderLoaded: 'Im Drucker ist Filament geladen. Entlade es zuerst.',
+    extruderUnknown: 'Die Bridge weiß nicht, ob im Drucker Filament geladen ist.',
+    nothingLoaded: 'Im Drucker ist kein Filament aus dem AMS geladen.',
+    externalLoaded:
+      'Die externe Spule ist geladen. Entlade sie am Drucker: Ihr Filament muss von Hand herausgezogen werden.',
+    invalidHeater: 'Die Heizung muss die Düse oder das Bett sein.',
+    invalidNozzleTarget: (max: number) =>
+      `Die Zieltemperatur der Düse muss eine ganze Gradzahl von 0 (aus) bis ${max} °C sein.`,
+    invalidBedTarget: (max: number) =>
+      `Die Zieltemperatur des Betts muss eine ganze Gradzahl von 0 (aus) bis ${max} °C sein.`,
+    invalidFan: 'Der Lüfter muss der Bauteillüfter sein.',
+    invalidFanPercent: (step: number) =>
+      `Die Lüftergeschwindigkeit muss 0 bis 100 % in Schritten von ${step} % sein, wie am Display des Druckers.`,
+    invalidAirductMode: 'Der Luftkanal-Modus muss Kühlen oder Heizen sein.',
+    invalidGcodeLine: (max: number) =>
+      `Der G-Code muss genau eine Zeile aus 1 bis ${max} druckbaren ASCII-Zeichen sein, ohne Zeilenumbruch.`,
+    gcodeMove: (code: string) =>
+      `${code} ist nicht erlaubt: Die freie Zeile verfährt, referenziert und tastet keine Achse ab (jeder G-Code wird abgelehnt).`,
+    gcodeHeater: (code: string) =>
+      `${code} ist nicht erlaubt: Stell Temperaturen über POST /api/printer/temperature ein, das die Heizung nach 30 Minuten wieder abschaltet.`,
+    gcodeNotAllowed: (code: string, allowed: string) =>
+      `${code} steht nicht auf der Liste der freien Zeile, die nur Befehle erlaubt, die weder verfahren noch heizen: ${allowed}.`,
+    gcodeParams: (code: string, params: string) =>
+      params === ''
+        ? `${code} nimmt keine Parameter.`
+        : `${code} nimmt nur ${params} (ganze Zahlen in diesen Bereichen, ein Achsbuchstabe ohne Wert), jeden höchstens einmal.`,
+    gcodeOnlyComment: 'Die Zeile enthält nur einen Kommentar: Es gibt nichts zu senden.',
+    gcodeNotConfirmed: 'Eine G-Code-Zeile geht erst raus, wenn die Person sie bestätigt hat (confirm: true).',
+    slotWithoutTemperatures: 'Das Fach hat keine Düsentemperaturen. Trag zuerst sein Filament ein.',
+    slotTooHot: (max: number) =>
+      `Das Filament in diesem Fach braucht eine heißere Düse als die ${max} °C des Druckers.`,
+    timeoutTemperature: (target: number, reported: number | null, offAfterMinutes: number | null) =>
+      `Der Befehl für ${target} °C ging an den Drucker, aber binnen 10 s hat kein Bericht dieses Ziel gezeigt; ` +
+      (reported === null ? 'der Drucker meldet kein Ziel. ' : `der Drucker meldet jetzt ${reported} °C. `) +
+      'Schau am Drucker nach: Der Befehl kann noch wirken.' +
+      (offAfterMinutes === null
+        ? ''
+        : ` Die Bridge schaltet die Heizung so oder so nach ${offAfterMinutes} Minuten ab.`),
+    timeoutHeatOff: 'Der Drucker hat das Ausschalten der Heizung nicht rechtzeitig bestätigt.',
+    timeoutFan:
+      'Der Befehl ging an den Drucker, aber kein Bericht hat den Lüfter rechtzeitig mit der neuen Geschwindigkeit gezeigt.',
+    timeoutAirduct:
+      'Der Befehl ging an den Drucker, aber kein Bericht hat den neuen Luftkanal-Modus rechtzeitig gezeigt.',
+    timeoutFilamentChange:
+      'Der Befehl ging an den Drucker, aber kein Bericht hat den Wechsel zu oder von diesem Fach rechtzeitig gezeigt. Schau am Drucker nach.',
+  },
   slots: {
     off: 'Die Zuordnung der Spulen zu den Fächern gibt es auf dieser Bridge nicht.',
     readOnly: 'Die Fächer einer abgespielten Aufzeichnung lassen sich nicht ändern.',
@@ -149,6 +231,46 @@ export const de = {
     timeoutReadStart: 'Das AMS hat nicht rechtzeitig angefangen, den Tag zu lesen.',
     timeoutRead: 'Das AMS ist nicht rechtzeitig mit dem Lesen des Tags fertig geworden.',
     emptiedDuringRead: 'Die Spule wurde herausgezogen, während das AMS sie gelesen hat.',
+    mockSlotOccupied: 'In diesem Fach des simulierten AMS steckt eine Spule. Nimm sie zuerst heraus.',
+  },
+  spoolLoad: {
+    off: 'Das Laden einer gescannten Spule gibt es auf dieser Bridge nicht: Dafür braucht sie den NFC-Leser und die Zuordnung der Spulen zu den Fächern.',
+    noWindow: 'Gerade wartet keine gescannte Spule auf ein Fach. Scanne die Spule zuerst.',
+    noTag: 'Auf dem NFC-Leser liegt kein Tag. Leg den Tag der Spule darauf.',
+    slotAlreadySet: 'Das Fach dieser Spule steht schon fest. Warte, bis die Bridge damit fertig ist.',
+    slotNotReady:
+      'Dieses Fach ist gerade weder bereit noch wird es vom AMS gelesen, deshalb kann die Bridge es nicht einrichten. Wähl es noch einmal, sobald es bereit ist.',
+    writingNow:
+      'Das Fach wird gerade eingerichtet; das lässt sich nicht abbrechen. Es dauert nur einen Moment.',
+    otherTagShowed:
+      'Auf dem NFC-Leser lag ein anderer Tag oder einer, der sich nicht lesen ließ, während die Spule erwartet wurde. Damit ist nicht mehr sicher, welche Spule als Nächstes kommt, und es wurde nichts geschrieben. Nimm alles vom Leser, warte zehn Sekunden und scanne die Spule noch einmal.',
+    learnNeedsInsertion:
+      'Dieser Tag gehört noch zu keiner Spule. Schieb die Spule in ein AMS-Fach: Die Bridge lernt den Tag aus dem, was das AMS liest, deshalb lässt sich dafür kein Fach von Hand wählen.',
+    failures: {
+      not_read:
+        'Das AMS hat die Spule nicht gelesen: Während eines Drucks oder solange Filament geladen ist, liest es keinen Tag. Es wurde nichts geschrieben. Lies den Tag des Fachs neu, sobald der Drucker nichts tut und entladen ist.',
+      bambu_mismatch:
+        'Das AMS hat in diesem Fach eine Original-Bambu-Spule gelesen, aber nicht die gescannte. Die Bridge beschreibt so ein Fach nie; es wurde nichts zugeordnet.',
+      bambu_not_recognised:
+        'Das AMS hat in diesem Fach keine Original-Bambu-Spule gefunden, deshalb weiß die Bridge nicht, welche Spule es ist. Es wurde nichts zugeordnet.',
+      read_timeout:
+        'Das AMS ist nicht rechtzeitig mit dem Lesen des Fachs fertig geworden. Es wurde nichts geschrieben.',
+      printer_unreachable:
+        'Die Bridge hat den Drucker aus dem Blick verloren, bevor das Fach eingerichtet war. Es wurde nichts geschrieben.',
+      awaiting_slots:
+        'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau noch nicht gemeldet, was im AMS steckt, deshalb konnte die Bridge das Fach nicht einrichten. Es wurde nichts geschrieben. Scanne die Spule gleich noch einmal oder ordne sie dem Fach von Hand zu.',
+      control_busy:
+        'Ein anderer Druckerbefehl war zu lange unterwegs. Es wurde nichts geschrieben: Ordne die Spule dem Fach von Hand zu.',
+      internal: 'Die Bridge ist beim Einrichten des Fachs gescheitert. Es wurde nichts weiter getan.',
+    },
+    teach: {
+      alreadyLinked: (name: string) =>
+        `Die Spule „${name}“ hat in der App schon einen anderen Tag, deshalb wurde dieser nicht gespeichert. Eine Original-Bambu-Spule hat zwei Tags; die App merkt sich einen.`,
+      failed: (reason: string) =>
+        `Der Tag ließ sich nicht in der App speichern: ${reason} Die Spule ist trotzdem zugeordnet. Um den Tag zu speichern, scanne die Spule später noch einmal und schieb sie wieder ein.`,
+      notVerified:
+        'Das AMS hat einen anderen Tag gelesen als den gescannten: den zweiten Tag dieser Spule oder eine andere Spule. Deshalb wurde der gescannte Tag nicht gespeichert. Die Spule im Fach ist trotzdem zugeordnet, nach dem, was das AMS gelesen hat.',
+    },
   },
   ftps: {
     invalidRemoteName:
@@ -199,12 +321,14 @@ export const de = {
         `Filament ${filamentId} braucht ${expected}, aber im gewählten Slot liegt ${actual}.`,
       filament_target_empty: (filamentId: string) =>
         `Im gewählten Slot für Filament ${filamentId} ist keine Spule geladen.`,
+      ams_reading: (filamentId: string) =>
+        `Das AMS liest gerade noch eine Spule ein, Filament ${filamentId} lässt sich noch nicht zuordnen. Versuche es gleich noch einmal.`,
       external_spool_multi_filament:
         'Die externe Spule kann nur für Drucke mit einem einzelnen Filament genutzt werden.',
     },
     warnings: {
       color_mismatch: (filamentId: string, expected: string, actual: string) =>
-        `Filament ${filamentId} verlangt ${expected}, im gewählten Slot liegt aber ${actual}.`,
+        `Filament ${filamentId} verlangt ${expected}, im gewählten Slot liegt aber ${actual}, eine deutlich andere Farbe.`,
       color_unknown: (filamentId: string, expected: string) =>
         `Filament ${filamentId} verlangt ${expected}, die Farbe im gewählten Slot ist aber unbekannt.`,
       low_filament: (required: string, remaining: string) =>
@@ -215,6 +339,12 @@ export const de = {
         'Vom externen Spulenhalter ist eine Spule geladen, dieser Druck nutzt aber das AMS. Entlade sie vor dem Start.',
       override_filament_not_used: (filamentId: string) =>
         `Filament ${filamentId} wird auf dieser Platte nicht verwendet. Der dafür gewählte Slot wird ignoriert.`,
+    },
+    startWarnings: {
+      k_profile_not_selected: (slot: string) =>
+        `Das K-Profil ${slot} konnte vor dem Start nicht geprüft oder erneut gewählt werden: Der Drucker druckt dieses Filament womöglich mit seinem Standard-K-Wert.`,
+      amsSlot: (label: string) => `von Slot ${label}`,
+      externalSpool: 'der externen Spule',
     },
   },
   slicer: {
@@ -349,5 +479,8 @@ export const de = {
     spoolColor: 'Muss eine Farbe als RRGGBB oder #RRGGBB in Hex sein.',
     spoolIdentifier: 'Gib die UID des Tags (nfc_uid) oder die Bambu-Spulen-ID (bambu_tray_uuid) an.',
     spoolTemperatures: 'Die niedrigste Temperatur darf nicht über der höchsten liegen.',
+    gcodeLine: 'Muss eine Zeile aus druckbaren ASCII-Zeichen sein, ohne Zeilenumbruch.',
+    gcodeConfirm: 'Muss true sein: Frag die Person, bevor eine G-Code-Zeile gesendet wird.',
+    fanSteps: 'Muss ein Vielfaches von 10 sein: Der Drucker stellt seine Lüfter in Schritten von 10 %.',
   },
 } satisfies ApiMessages;

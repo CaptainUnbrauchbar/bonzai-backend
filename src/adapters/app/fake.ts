@@ -8,6 +8,9 @@
 // an entry counts once per idempotency key, a repeat of the key is recognised and has no second effect. It can be
 // told to fail, time out, refuse or hang for the next deliveries. It answers `GET /api/bridge/hello` by contract 1,
 // and can play an app without the channel (404 on `hello` and on every delivery) or one of another contract.
+// With `checkChannel` it refuses a job event or a booking that does not fit contract 1 with 400, as the app does, and it
+// keeps the progress snapshots of the requests (`PUT /api/bridge/requests/{id}/progress`), the latest per request.
+// Bookings it answers like the app (`answerOf`): taken off its spools, `unassigned` or `spool_missing`.
 
 import { isoNow } from '../../lib/time.ts';
 import type { AppFailure } from '../../shared/spools.ts';
@@ -24,13 +27,28 @@ import {
   type AttributeValue,
   type CallOptions,
 } from './client.ts';
+import {
+  BOOKINGS_PATH,
+  BookingsBodySchema,
+  EVENTS_PATH,
+  EventsBodySchema,
+  ProgressBodySchema,
+  type ProgressAnswer,
+  type ProgressBody,
+} from '../../shared/channel.ts';
 
 /** Unique per item in the app (AP-32); the fake refuses a second item with the same value, as the app does. */
 const UNIQUE_KEYS = ['nfc_uid', 'bambu_tray_uuid'] as const;
 
-export type SeedItem = Pick<AppItem, 'name' | 'quantity' | 'attributes'>;
+export type SeedItem = Pick<AppItem, 'name' | 'quantity' | 'attributes'> & {
+  /** The OrcaSlicer preset of the item's category in the app (derived there); none when left out. */
+  slicer_preset?: string | null;
+};
 
-/** The spools the fake starts with: one original Bambu spool, one with a tag, one without either. */
+/**
+ * The spools the fake starts with: one original Bambu spool, one with a tag, one without either; the first two with
+ * the OrcaSlicer preset of their category, the third without one.
+ */
 export const FAKE_APP_SPOOLS: readonly SeedItem[] = [
   {
     name: 'PLA Basic White',
@@ -50,6 +68,7 @@ export const FAKE_APP_SPOOLS: readonly SeedItem[] = [
       bambu_tray_uuid: '0123456789ABCDEF0123456789ABCDEF',
       tray_info_idx: 'GFA00',
     },
+    slicer_preset: 'Bambu PLA Basic @BBL P2S',
   },
   {
     name: 'PETG Black',
@@ -66,6 +85,7 @@ export const FAKE_APP_SPOOLS: readonly SeedItem[] = [
       nfc_uid: '04A1B2C3D4E5F6',
       tray_info_idx: 'GFG99',
     },
+    slicer_preset: 'eSUN PETG @BBL P2S',
   },
   {
     name: 'PLA Matte Grey',
@@ -136,6 +156,13 @@ export type FakeAppControls = {
   helloCalls(): number;
   /** `false`: plays an app older than v1.8.1, without the key-only route for spool fields (404). Default `true`. */
   setSpoolFieldsRoute(available: boolean): void;
+  /**
+   * Sets the OrcaSlicer preset of an item as the app derives it from the item's category: as there, the item's
+   * `updated_at` stays.
+   */
+  setSlicerPreset(id: number, name: string | null): void;
+  /** `false`: plays an app without the derived `slicer_preset` (v1.9.0 and older): the field is absent. Default `true`. */
+  setSlicerPresetField(available: boolean): void;
   /** The next deliveries are answered so, one each, in order; afterwards they are taken. */
   queueDeliveryOutcomes(...outcomes: FakeDeliveryOutcome[]): void;
   /** The entries taken, each once, in the order the fake took them. */
@@ -150,7 +177,15 @@ export type FakeAppControls = {
   edit(id: number, change: Partial<Pick<AppItem, 'name' | 'quantity' | 'attributes'>>): void;
   /** Deletes an item as a person in the app would. */
   remove(id: number): void;
+  /** Every progress snapshot that arrived and was answered, in order, with its request. */
+  progress(): { requestId: number; body: ProgressBody; answer: ProgressAnswer | AppFailure }[];
+  /** The next snapshots are answered so, one each: a failure code (`not_found`: no such 3D request), else stored. */
+  queueProgressOutcomes(...outcomes: (AppFailure | 'stored')[]): void;
 };
+
+/** A snapshot is older than the stored one of its request: not stored (contract, section 6). */
+const olderThan = (body: ProgressBody, stored: ProgressBody | undefined) =>
+  stored !== undefined && Date.parse(body.captured_at) < Date.parse(stored.captured_at);
 
 function numberOf(value: AttributeValue | undefined): number | undefined {
   if (typeof value === 'number') return value;
@@ -193,7 +228,14 @@ function hangUntilAborted(signal: AbortSignal | undefined): Promise<never> {
   });
 }
 
-export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () => Date } = {}): {
+export function createFakeApp(
+  options: {
+    items?: readonly SeedItem[];
+    now?: () => Date;
+    /** Refuses a body of `POST /api/bridge/events` or `…/bookings` that does not fit contract 1 (400), as the app does. */
+    checkChannel?: boolean;
+  } = {},
+): {
   inventory: AppInventory;
   delivery: AppDelivery;
   controls: FakeAppControls;
@@ -210,15 +252,23 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
   let helloMode: FakeHelloMode = 'ok';
   let helloCount = 0;
   let spoolFieldsRoute = true;
+  let slicerPresetField = true;
+  /** The OrcaSlicer preset per item, as the app derives it from the category. */
+  const presets = new Map<number, string | null>();
   const noEndpoint = () =>
     new AppRequestError('not_found', 404, { code: 'not_found', message: 'Unknown path.' });
+  const snapshots: { requestId: number; body: ProgressBody; answer: ProgressAnswer | AppFailure }[] = [];
+  const storedProgress = new Map<number, ProgressBody>();
+  const progressOutcomes: (AppFailure | 'stored')[] = [];
 
-  // The app's read-only `filament_id` (AP-32): the spool's own, otherwise a default of its material.
+  // The app's read-only `filament_id` (AP-32): the spool's own, otherwise a default of its material. And its
+  // read-only `slicer_preset`, the preset of the item's category (absent from an app without it).
   const clone = (item: AppItem): AppItem => {
     const own = item.attributes.tray_info_idx;
     const material = String(item.attributes.material ?? '').toUpperCase();
     const filamentId = typeof own === 'string' ? own : (MATERIAL_DEFAULTS[material] ?? null);
-    return { ...item, attributes: { ...item.attributes }, filament_id: filamentId };
+    const derived = slicerPresetField ? { slicer_preset: presets.get(item.id) ?? null } : {};
+    return { ...item, attributes: { ...item.attributes }, filament_id: filamentId, ...derived };
   };
 
   function add(seed: SeedItem): AppItem {
@@ -235,6 +285,7 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
       updated_at: stamp,
     };
     items.set(item.id, item);
+    presets.set(item.id, seed.slicer_preset ?? null);
     return item;
   }
   for (const seed of options.items ?? FAKE_APP_SPOOLS) add(seed);
@@ -342,6 +393,39 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
     },
   };
 
+  /** The answers to calls of bookings, per key: a repeat gets the first one again, with `duplicate`. */
+  const bookingAnswers = new Map<string, { results: Record<string, unknown>[] }>();
+
+  /**
+   * Books like the app (contract 1, section 5): per booking, a spool that is there loses the grams (never below 0)
+   * and the answer says what is left; no spool is `unassigned`, a spool it does not have `spool_missing`. Other
+   * paths get no answer.
+   */
+  function answerOf(request: AppDeliveryRequest): unknown {
+    if (request.path !== BOOKINGS_PATH) return null;
+    const known = bookingAnswers.get(request.idempotencyKey);
+    if (known) return { results: known.results.map((result) => ({ ...result, duplicate: true })) };
+    const parsed = BookingsBodySchema.safeParse(request.body);
+    if (!parsed.success) return null;
+    const results = parsed.data.bookings.map((booking) => {
+      if (booking.spool_id === null) return { id: booking.id, result: 'unassigned', duplicate: false };
+      const item = items.get(booking.spool_id);
+      if (!item || item.item_type !== 'filament')
+        return { id: booking.id, result: 'spool_missing', duplicate: false };
+      item.quantity = Math.max(0, Math.round((item.quantity - booking.grams) * 100) / 100);
+      return {
+        id: booking.id,
+        result: 'booked',
+        duplicate: false,
+        spool: { id: item.id, remaining_g: item.quantity },
+        cost_eur: null,
+      };
+    });
+    const answer = { results };
+    bookingAnswers.set(request.idempotencyKey, answer);
+    return answer;
+  }
+
   /** Takes an entry once per key; a repeat of the key only counts. */
   function take(request: AppDeliveryRequest): void {
     const known = receipts.get(request.idempotencyKey);
@@ -397,6 +481,26 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
           attempts.push({ id: request.idempotencyKey, outcome: 'not_found' });
           throw noEndpoint();
         }
+        const schema =
+          request.path === EVENTS_PATH
+            ? EventsBodySchema
+            : request.path === BOOKINGS_PATH
+              ? BookingsBodySchema
+              : null;
+        if (options.checkChannel && schema) {
+          const checked = schema.safeParse(request.body);
+          if (!checked.success) {
+            attempts.push({ id: request.idempotencyKey, outcome: 'rejected' });
+            throw new AppRequestError('rejected', 400, {
+              code: 'validation_error',
+              message: 'The body does not fit contract 1.',
+              details: checked.error.issues.map((issue) => ({
+                path: issue.path.map(String).join('.'),
+                message: issue.message,
+              })),
+            });
+          }
+        }
         const outcome = outcomes.shift() ?? 'accept';
         attempts.push({ id: request.idempotencyKey, outcome });
         const refusal = REFUSALS[outcome];
@@ -409,9 +513,10 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
         switch (outcome) {
           case 'accept':
             take(request);
-            return;
+            return answerOf(request);
           case 'accept_then_timeout':
             take(request);
+            answerOf(request);
             throw new AppRequestError('timeout');
           case 'timeout':
             throw new AppRequestError('timeout');
@@ -426,6 +531,32 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
         inFlight -= 1;
       }
     },
+
+    async putProgress(requestId: number, body: ProgressBody) {
+      await Promise.resolve();
+      if (helloMode === 'no_endpoints') throw noEndpoint();
+      if (options.checkChannel && !ProgressBodySchema.safeParse(body).success)
+        throw new AppRequestError('rejected', 400, {
+          code: 'validation_error',
+          message: 'The snapshot does not fit contract 1.',
+        });
+      const outcome = failure ?? progressOutcomes.shift() ?? 'stored';
+      if (outcome !== 'stored') {
+        snapshots.push({ requestId, body: structuredClone(body), answer: outcome });
+        const status = STATUS[outcome] ?? null;
+        throw new AppRequestError(
+          outcome,
+          status,
+          status ? { code: outcome, message: `The fake app answers ${outcome}.` } : null,
+        );
+      }
+      const answer: ProgressAnswer = olderThan(body, storedProgress.get(requestId))
+        ? { stored: false, reason: 'older' }
+        : { stored: true };
+      if (answer.stored) storedProgress.set(requestId, structuredClone(body));
+      snapshots.push({ requestId, body: structuredClone(body), answer });
+      return answer;
+    },
   };
 
   const controls: FakeAppControls = {
@@ -438,6 +569,13 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
     helloCalls: () => helloCount,
     setSpoolFieldsRoute(available) {
       spoolFieldsRoute = available;
+    },
+    setSlicerPreset(id, name) {
+      found(id);
+      presets.set(id, name);
+    },
+    setSlicerPresetField(available) {
+      slicerPresetField = available;
     },
     queueDeliveryOutcomes(...next) {
       outcomes.push(...next);
@@ -453,6 +591,10 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
     },
     remove(id) {
       items.delete(id);
+    },
+    progress: () => snapshots.map((snapshot) => structuredClone(snapshot)),
+    queueProgressOutcomes(...next) {
+      progressOutcomes.push(...next);
     },
   };
 

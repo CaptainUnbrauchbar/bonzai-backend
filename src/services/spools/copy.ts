@@ -1,4 +1,4 @@
-// The spool copy in the database: the SQL for `spool_copy` and `spool_sync` (migration 0006). No rules here –
+// The spool copy in the database: the SQL for `spool_copy` and `spool_sync` (migrations 0006, 0011). No rules here –
 // service.ts decides when the copy changes.
 
 import type { Database, SqlValue } from '../../db/database.ts';
@@ -23,6 +23,7 @@ const COLUMNS = [
   'bambu_tray_uuid',
   'tray_info_idx',
   'filament_id',
+  'slicer_preset',
   'updated_at',
   'synced_at',
 ] as const satisfies readonly (keyof CopyRow)[];
@@ -30,7 +31,7 @@ const COLUMNS = [
 const SELECT = `SELECT ${COLUMNS.join(', ')} FROM spool_copy`;
 const INSERT = `INSERT INTO spool_copy (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map(() => '?').join(', ')})`;
 
-const values = (row: CopyRow): SqlValue[] => COLUMNS.map((column) => row[column]);
+const values = (row: CopyRow): SqlValue[] => COLUMNS.map((column) => row[column] ?? null);
 
 export type SyncRecord = {
   lastAttemptAt: string | null;
@@ -41,13 +42,36 @@ export type SyncRecord = {
 
 export type SpoolCopyStore = ReturnType<typeof createSpoolCopyStore>;
 
+/**
+ * Per database, while a refresh runs: the spools whose quantity a booking's answer wrote since it began. The copy
+ * stores of the spool service and of the bookings are two objects over one database, so this lives with the module.
+ */
+const writtenDuringRefresh = new WeakMap<Database, Set<number>>();
+
 export function createSpoolCopyStore(db: Database) {
   return {
-    /** Replaces the whole copy and notes the success, in one transaction. */
+    /** A refresh begins: from now on the spools a booking's answer writes are kept from its list (`replaceAll`). */
+    beginRefresh(): void {
+      writtenDuringRefresh.set(db, new Set());
+    },
+
+    /**
+     * Replaces the copy and notes the success, in one transaction – but a spool written since the refresh began (what
+     * a booking's answer left, `setQuantity`) is newer than the list the app gave and keeps its row; the next refresh
+     * brings the rest of it.
+     */
     replaceAll(rows: readonly CopyRow[], attemptAt: string, syncedAt: string): void {
+      const newer = writtenDuringRefresh.get(db) ?? new Set<number>();
+      writtenDuringRefresh.delete(db);
       db.transaction(() => {
-        db.run('DELETE FROM spool_copy');
-        for (const row of rows) db.run(INSERT, ...values(row));
+        if (newer.size === 0) db.run('DELETE FROM spool_copy');
+        else {
+          const marks = [...newer].map(() => '?').join(', ');
+          db.run(`DELETE FROM spool_copy WHERE app_id NOT IN (${marks})`, ...newer);
+        }
+        // Beside a kept row a listed one may still hold its tag UID or AMS spool ID: the kept row wins.
+        const insert = newer.size > 0 ? INSERT.replace('INSERT INTO', 'INSERT OR IGNORE INTO') : INSERT;
+        for (const row of rows) if (!newer.has(row.app_id)) db.run(insert, ...values(row));
         db.run(
           'UPDATE spool_sync SET last_attempt_at = ?, last_success_at = ?, last_error = NULL, last_error_at = NULL WHERE id = 1',
           attemptAt,
@@ -81,7 +105,22 @@ export function createSpoolCopyStore(db: Database) {
       });
     },
 
+    /**
+     * What the app says is left on a spool after a booking (AP-34): the copy follows at once, without waiting for the
+     * next refresh. A spool the copy does not have stays out of it.
+     */
+    setQuantity(appId: number, quantityG: number, syncedAt: string): void {
+      db.run(
+        'UPDATE spool_copy SET quantity_g = ?, synced_at = ? WHERE app_id = ?',
+        quantityG,
+        syncedAt,
+        appId,
+      );
+      writtenDuringRefresh.get(db)?.add(appId);
+    },
+
     recordFailure(attemptAt: string, failure: AppFailure): void {
+      writtenDuringRefresh.delete(db);
       db.run(
         'UPDATE spool_sync SET last_attempt_at = ?, last_error = ?, last_error_at = ? WHERE id = 1',
         attemptAt,

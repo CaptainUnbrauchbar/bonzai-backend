@@ -35,6 +35,20 @@ export const en = {
     invalidFormField: (field: string) => `The form field \`${field}\` must be a positive whole number.`,
     mappingChanged:
       'The filaments would now come from other slots than the last pre-flight check showed. Check the job and release it again.',
+    newWarning:
+      'The pre-flight check found a new warning since the job was shown. Check the job and release it again.',
+    spoolChanged:
+      'Another spool now sits in a slot this job prints from than the pre-flight check showed. Check the job and release it again.',
+    notChecked: 'This job has not been checked yet. Look at its pre-flight check first, then release it.',
+    optionsChanged:
+      'The print options of this job were changed since it was shown. Check the job and release it again.',
+    editNeedsHold:
+      'Only a job that waits on hold can be changed. Put it on hold first; a job that prints or has ended cannot be changed.',
+    overrideNotUsed: (filamentId: number) =>
+      `Filament ${filamentId} is not used by this print, so it cannot be given a slot.`,
+    overrideTwice: (filamentId: number) => `Filament ${filamentId} was given more than one slot.`,
+    resultChanged:
+      "The pre-flight check's result changed since it was shown. Look at the job again and release it.",
     fileGone:
       'The file of this job is no longer stored on the bridge, so it cannot be queued again. Upload the file again to print it.',
     /** Why something a person wanted to do with a job is refused. */
@@ -109,6 +123,70 @@ export const en = {
     timeoutLight: 'The printer did not confirm switching the chamber light in time.',
     timeoutDetectPlate: 'The printer did not finish build plate detection in time.',
   },
+  /** Extended control (AP-42): temperatures, fans, airduct, moves, homing, a G-code line, loading a slot. */
+  extended: {
+    stateUnknown: 'The bridge does not know what the printer is doing right now.',
+    stateNotReported:
+      'The printer has not reported its state since the connection was made again. Try again in a moment.',
+    heatingDuringPrint:
+      'A print is active and sets the temperatures itself. Temperatures are set here only while the printer is not printing.',
+    airductDuringPrint:
+      'A print is active. The air duct mode changes only while the printer is not printing.',
+    gcodeDuringPrint: 'A print is active. A G-code line goes to the printer only while it is not printing.',
+    filamentDuringPrint:
+      'A print is active. A slot is loaded or unloaded only while the printer is not printing.',
+    queueActive: 'A job of the queue is being started or printed. Wait until it has ended.',
+    plateNotClearForHeat:
+      'Take everything off the build plate and confirm it clear first: a part on a heated bed deforms, and a hot nozzle oozes onto it. Switching a heater off (0) is always possible.',
+    plateNotClearForGcode:
+      'Confirm that the build plate is clear first: a G-code line can move the nozzle and the bed.',
+    noAirduct: 'The printer reports no air duct, or no mode for it.',
+    airductModeUnavailable: 'The printer does not offer this air duct mode.',
+    amsBusy: 'The AMS is reading or moving a slot right now. Wait until it is done.',
+    extruderLoaded: 'Filament is loaded in the printer. Unload it first.',
+    extruderUnknown: 'The bridge does not know whether filament is loaded in the printer.',
+    nothingLoaded: 'No filament from the AMS is loaded in the printer.',
+    externalLoaded:
+      'The external spool is loaded. Unload it at the printer: its filament has to be pulled out by hand.',
+    invalidHeater: 'The heater must be the nozzle or the bed.',
+    invalidNozzleTarget: (max: number) =>
+      `The nozzle target must be a whole number of degrees from 0 (off) to ${max} °C.`,
+    invalidBedTarget: (max: number) =>
+      `The bed target must be a whole number of degrees from 0 (off) to ${max} °C.`,
+    invalidFan: 'The fan must be the part cooling fan.',
+    invalidFanPercent: (step: number) =>
+      `The fan speed must be 0 to 100 % in steps of ${step} %, as the printer's screen sets it.`,
+    invalidAirductMode: 'The air duct mode must be cooling or heating.',
+    invalidGcodeLine: (max: number) =>
+      `The G-code must be exactly one line of 1 to ${max} printable ASCII characters, without line breaks.`,
+    gcodeMove: (code: string) =>
+      `${code} is refused: the free line never moves, homes or probes an axis (every G-code is refused).`,
+    gcodeHeater: (code: string) =>
+      `${code} is refused: set a temperature through POST /api/printer/temperature, which switches the heater off after 30 minutes.`,
+    gcodeNotAllowed: (code: string, allowed: string) =>
+      `${code} is not on the allowlist of the free line, which allows only commands that neither move nor heat: ${allowed}.`,
+    gcodeParams: (code: string, params: string) =>
+      params === ''
+        ? `${code} takes no parameters.`
+        : `${code} takes only ${params} (whole numbers in these ranges, an axis letter without a value), each at most once.`,
+    gcodeOnlyComment: 'The line holds only a comment: there is nothing to send.',
+    gcodeNotConfirmed: 'A G-code line is sent only once the person confirmed it (confirm: true).',
+    slotWithoutTemperatures: 'The slot has no nozzle temperatures. Set its filament first.',
+    slotTooHot: (max: number) =>
+      `The filament in this slot needs a hotter nozzle than the printer's ${max} °C.`,
+    timeoutTemperature: (target: number, reported: number | null, offAfterMinutes: number | null) =>
+      `The command to set ${target} °C went to the printer, but within 10 s no report showed that target; ` +
+      (reported === null ? 'the printer reports no target. ' : `the printer reports ${reported} °C now. `) +
+      'Look at the printer: the command may still take effect.' +
+      (offAfterMinutes === null
+        ? ''
+        : ` The bridge switches the heater off after ${offAfterMinutes} minutes all the same.`),
+    timeoutHeatOff: 'The printer did not confirm the heater switched off in time.',
+    timeoutFan: 'The command went to the printer, but no report showed the fan at the new speed in time.',
+    timeoutAirduct: 'The command went to the printer, but no report showed the new air duct mode in time.',
+    timeoutFilamentChange:
+      'The command went to the printer, but no report showed the filament change to or from this slot in time. Look at the printer.',
+  },
   slots: {
     off: 'The slot assignment is not available on this bridge.',
     readOnly: 'The slots of a replayed recording cannot be changed.',
@@ -141,6 +219,46 @@ export const en = {
     timeoutReadStart: 'The AMS did not start reading the tag in time.',
     timeoutRead: 'The AMS did not finish reading the tag in time.',
     emptiedDuringRead: 'The spool was pulled out while the AMS read it.',
+    mockSlotOccupied: 'There is a spool in this slot of the simulated AMS. Take it out first.',
+  },
+  spoolLoad: {
+    off: 'Loading a scanned spool is not available on this bridge: it needs the NFC reader and the slot assignment.',
+    noWindow: 'No scanned spool is waiting for a slot right now. Scan the spool first.',
+    noTag: 'No tag lies on the NFC reader. Place the tag of the spool on it.',
+    slotAlreadySet: 'The slot of this spool is already set. Wait until the bridge is done with it.',
+    slotNotReady:
+      'This slot is neither ready nor being read by the AMS right now, so the bridge cannot set it up. Choose it again once it is ready.',
+    writingNow: 'The slot is being set up right now; that cannot be cancelled. It takes a moment.',
+    /** A waiting load window ended because another card showed on the reader (`cancel_reason` `other_tag`). */
+    otherTagShowed:
+      'Another tag, or one that could not be read, showed on the NFC reader while the spool was awaited. So it is no longer certain which spool comes next, and nothing was written. Take everything off the reader, wait ten seconds and scan the spool again.',
+    learnNeedsInsertion:
+      'This tag belongs to no spool yet. Push the spool into an AMS slot: the bridge learns the tag from what the AMS reads, so a slot cannot be chosen by hand for it.',
+    /** Why a load window failed, by the code the API names (`failure.code`). */
+    failures: {
+      not_read:
+        'The AMS did not read the spool: it reads no tag during a print or while filament is loaded. Nothing was written. Read the tag of the slot again once the printer is idle and unloaded.',
+      bambu_mismatch:
+        'The AMS read an original Bambu spool in this slot that is not the scanned spool. The bridge never writes such a slot; nothing was assigned.',
+      bambu_not_recognised:
+        'The AMS found no original Bambu spool in this slot, so the bridge cannot tell which spool it is. Nothing was assigned.',
+      read_timeout: 'The AMS did not finish reading the slot in time. Nothing was written.',
+      printer_unreachable:
+        'The bridge lost sight of the printer before the slot was set up. Nothing was written.',
+      awaiting_slots:
+        'The printer is connected, but since the connection was made it has not yet reported what is in the AMS, so the bridge could not set the slot up. Nothing was written. Scan the spool again in a moment, or assign it to the slot by hand.',
+      control_busy:
+        'Another printer command stayed under way for too long. Nothing was written: assign the spool to the slot by hand.',
+      internal: 'The bridge failed while setting up the slot. Nothing more was done.',
+    },
+    teach: {
+      alreadyLinked: (name: string) =>
+        `The spool “${name}” already has another tag in the app, so this tag was not stored. An original Bambu spool has two tags; the app keeps one.`,
+      failed: (reason: string) =>
+        `The tag could not be stored in the app: ${reason} The spool is assigned all the same. To store the tag, scan the spool and push it in again later.`,
+      notVerified:
+        'The AMS read another tag than the scanned one: the other tag of this spool, or another spool. So the scanned tag was not stored. The spool in the slot is assigned all the same, by what the AMS read.',
+    },
   },
   ftps: {
     invalidRemoteName: 'The remote file name must be a plain name in the root of the USB stick.',
@@ -186,11 +304,13 @@ export const en = {
         `Filament ${filamentId} needs ${expected}, but the chosen slot holds ${actual}.`,
       filament_target_empty: (filamentId: string) =>
         `The chosen slot for filament ${filamentId} has no spool loaded.`,
+      ams_reading: (filamentId: string) =>
+        `The AMS is still reading a spool, so filament ${filamentId} cannot be matched yet. Try again in a moment.`,
       external_spool_multi_filament: 'The external spool can only be used for single-filament prints.',
     },
     warnings: {
       color_mismatch: (filamentId: string, expected: string, actual: string) =>
-        `Filament ${filamentId} asks for ${expected}, but the chosen slot has ${actual}.`,
+        `Filament ${filamentId} asks for ${expected}, but the chosen slot has ${actual}, a clearly different colour.`,
       color_unknown: (filamentId: string, expected: string) =>
         `Filament ${filamentId} asks for ${expected}, but the colour of the chosen slot is unknown.`,
       low_filament: (required: string, remaining: string) =>
@@ -201,6 +321,14 @@ export const en = {
         'A spool is loaded from the external holder, but this print uses the AMS. Unload it before starting.',
       override_filament_not_used: (filamentId: string) =>
         `Filament ${filamentId} is not used on this plate. The slot chosen for it is ignored.`,
+    },
+    /** Warnings of the start itself, kept on the job beside those of its pre-flight (AP-33 step 3). */
+    startWarnings: {
+      k_profile_not_selected: (slot: string) =>
+        `The K profile of ${slot} could not be checked or selected again before the start: the printer may print this filament with its default K value.`,
+      /** The slot in the text above: `slot A2`, or the external holder. */
+      amsSlot: (label: string) => `slot ${label}`,
+      externalSpool: 'the external spool',
     },
   },
   slicer: {
@@ -344,6 +472,9 @@ export const en = {
     spoolColor: 'Must be a colour as RRGGBB or #RRGGBB in hex.',
     spoolIdentifier: 'Give the tag UID (nfc_uid) or the Bambu spool ID (bambu_tray_uuid).',
     spoolTemperatures: 'The lowest temperature must not be above the highest.',
+    gcodeLine: 'Must be one line of printable ASCII characters, without line breaks.',
+    gcodeConfirm: 'Must be true: ask the person before a G-code line is sent.',
+    fanSteps: 'Must be a multiple of 10: the printer sets its fans in steps of 10 %.',
   },
 };
 

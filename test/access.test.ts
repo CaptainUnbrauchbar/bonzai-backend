@@ -382,7 +382,10 @@ describe('the touch panel', () => {
     expect(panel).not.toContain('POST /api/jobs');
     expect(panel).not.toContain('POST /api/files/local');
     expect(panel).not.toContain('POST /api/printer/speed');
+    // The link to a print request is the app's bookkeeping.
+    expect(panel).not.toContain('PUT /api/jobs/{id}/request');
     for (const operation of [
+      'PATCH /api/jobs/{id}',
       'DELETE /api/jobs/{id}',
       'POST /api/jobs/{id}/release',
       'POST /api/jobs/{id}/hold',
@@ -402,9 +405,12 @@ describe('queue and plate routes', () => {
     expect(doc.paths['/api/jobs']?.post?.['x-roles']).toEqual(['admin']);
     expect(doc.paths['/api/files/local']?.post?.['x-roles']).toEqual(['slicer', 'admin']);
     expect(doc.paths['/api/printer/speed']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/jobs/{id}/request']?.put?.['x-roles']).toEqual(['admin']);
 
     // Admin and panel: queue management at the printer (owner, 2026-12-18); releasing never touches the plate
     expect(doc.paths['/api/jobs/{id}']?.delete?.['x-roles']).toEqual(['admin', 'panel']);
+    // Slots chosen by hand and print options of a job on hold (to-do `bridge-job-edit-api`)
+    expect(doc.paths['/api/jobs/{id}']?.patch?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs/{id}/release']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs/{id}/hold']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs/{id}/move']?.post?.['x-roles']).toEqual(['admin', 'panel']);
@@ -447,6 +453,41 @@ describe('slot routes', () => {
     expect(doc.paths['/api/slots/{ams_id}/{tray_id}']?.delete?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/slots/{ams_id}/{tray_id}/check']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/slots/{ams_id}/{tray_id}/reread']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+  });
+
+  it('let only the admin take spools out of the simulated AMS and push them in', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/slots/mock/{ams_id}/{tray_id}/insert']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/slots/mock/{ams_id}/{tray_id}/remove']?.post?.['x-roles']).toEqual(['admin']);
+  });
+});
+
+describe('load window routes', () => {
+  it('are for the admin and the panel, never the slicer', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/spool-load']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/spool-load']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/spool-load']?.delete?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/spool-load/slot']?.put?.['x-roles']).toEqual(['admin', 'panel']);
+  });
+});
+
+describe('extended printer control routes (AP-42)', () => {
+  it('are for the admin only: the panel never gets G-code, and none of the others yet', async () => {
+    const doc = await documentOf(testApp());
+
+    for (const path of [
+      '/api/printer/temperature',
+      '/api/printer/fan',
+      '/api/printer/airduct',
+      '/api/printer/gcode',
+      '/api/printer/load',
+      '/api/printer/unload',
+    ]) {
+      expect(doc.paths[path]?.post?.['x-roles'], path).toEqual(['admin']);
+    }
   });
 });
 

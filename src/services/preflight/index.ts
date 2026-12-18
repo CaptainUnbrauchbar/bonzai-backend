@@ -11,6 +11,7 @@ export {
   type PreflightPrinterInfo,
   type PreflightSnapshot,
 } from './check.ts';
+export { compareColors, parseColor, type ColorComparison, type ColorJudgement } from './color.ts';
 export {
   isFilamentUsed,
   mapFilaments,

@@ -33,10 +33,47 @@
 //     the printer's own screen in the recording `slot-insert` (the echoes at 23:38:04 and 23:43:18). Only for an AMS
 //     slot: the external holder has no feeder and no tag reader. An AMS HT (`ams_id` 128–135, `slot_id` 0) passes
 //     the address check but is not tried (no AMS HT here).
+//
+// Extended control (AP-42). NONE OF IT IS TRIED AT THE PRINTER YET: docs/PRINTER_TESTS.md lists what the owner's
+// session has to confirm. Sources – documented fields are facts we use; no code of an AGPL/GPL project is copied, and
+// of ha-bambulab only commands and fields (THIRD_PARTY_NOTICES.md says which, at which commit):
+//   - `gcode_line`: `{ print: { sequence_id, command: "gcode_line", param } }` (OpenBambuAPI `mqtt.md`, GFDL-1.3,
+//     which also says that one param may hold several lines). The bridge sends exactly one line and ends it with
+//     "\n", as every line the P2S itself sent in the recordings ends; the plate scan went out from the bridge this
+//     way with success (2026-12-18). The admin's free line holds only a command of `GCODE_ALLOWLIST`, with bounded
+//     values: nothing that moves, homes, heats or sets a factor the next print inherits, refused by default; it is
+//     sent in its checked form.
+//   - Temperatures: `M104 S<t>` (nozzle) and `M140 S<t>` (bed) in one `gcode_line` (ha-bambulab, MIT,
+//     `pybambu/utils.py` `set_temperature_to_gcode`). The P2S's limits: hot end 300 °C, heatbed 110 °C.
+//   - The part cooling fan: `M106 P1 S<0–255>`, the percentage in the screen's steps of 10 as `ceil(255 × p / 100)`
+//     (ha-bambulab, MIT, `fan_percentage_to_gcode`). No other fan: the P2S reports no auxiliary fan (`aux_part_fan`
+//     false), and no recording shows which index drives its chamber fan (the parts entry id 32 of
+//     `device.airduct`; `big_fan1_speed` and `big_fan2_speed` report it twice).
+//   - Air duct: `{ print: { sequence_id, command: "set_airduct", modeId, submode: -1 } }`, mode ids 0 and 1 named
+//     cooling and heating by ha-bambulab (MIT, `AIRDUCT_SET_MODE_TEMPLATE`, `AIRDUCT_MODES`). The names are not
+//     confirmed on the P2S: its reports list the ids 0 and 1 in `device.airduct.modeList`, and every recording shows
+//     `modeCur` 1.
+//   - `ams_change_filament`: `target`, `curr_temp`, `tar_temp` (OpenBambuAPI) and `ams_id`, `slot_id` (ha-bambulab,
+//     MIT, `SWITCH_AMS_TEMPLATE`), with the values the P2S's own screen used in the recording `filament-change` (its
+//     echoes at 23:26:29 and 23:28:53): unload `ams_id` of the loaded slot, `slot_id` 255, `target` 255; load
+//     `ams_id`, `slot_id`, `target` = the global tray (unit × 4 + slot) and `tar_temp` = the middle of the slot's
+//     nozzle range (245 for 230–260; 250 for 230–270 in `print-external`). The screen's load was answered `fail` and
+//     went on: a FAIL answer to it proves nothing (control service).
+//   - No axis moves and no homing: the P2S announces both as commands of their own in its capability field (`fun`,
+//     bits 32 and 38), which no recording shows yet (to-do `extended-control-moves-after-recording`).
 
 import { randomInt } from 'node:crypto';
 import { validationError } from '../../lib/errors.ts';
-import type { TriState } from '../../shared/control.ts';
+import {
+  BED_MAX_C,
+  FAN_STEP_PERCENT,
+  GCODE_LINE_MAX,
+  NOZZLE_MAX_C,
+  type AirductMode,
+  type Fan,
+  type Heater,
+  type TriState,
+} from '../../shared/control.ts';
 import type { PlateType } from '../../shared/plate.ts';
 import { PrintAmsMappingSchema, type PrintAmsMapping } from '../../shared/preflight.ts';
 import type { SpeedLevel } from '../../shared/printer.ts';
@@ -459,6 +496,244 @@ export function buildAmsSelectSlotCommand(sequenceId: string, address: SlotAddre
  */
 export function buildAmsGetRfidCommand(sequenceId: string, address: SlotAddress): PrinterCommand {
   return amsSlotCommand(sequenceId, 'ams_get_rfid', address);
+}
+
+// --- Extended control (AP-42); sources in the header ---
+
+/** `gcode_line` with lines the bridge itself wrote (each ending in "\n"). */
+function gcodeCommand(sequenceId: string, param: string): PrinterCommand {
+  return {
+    namespace: 'print',
+    command: 'gcode_line',
+    sequenceId,
+    payload: { print: { sequence_id: sequenceId, command: 'gcode_line', param } },
+  };
+}
+
+/** Printable ASCII only: no line break, no tab, no other control character, nothing outside ASCII. */
+const GCODE_LINE_RE = /^[\x20-\x7e]+$/;
+
+/**
+ * Refuses anything but exactly one G-code line: 1 to `GCODE_LINE_MAX` printable ASCII characters, not only blanks.
+ * The line itself is not changed.
+ */
+export function validateGcodeLine(line: string): void {
+  if (
+    typeof line !== 'string' ||
+    line.length > GCODE_LINE_MAX ||
+    !GCODE_LINE_RE.test(line) ||
+    line.trim() === ''
+  ) {
+    throw validationError((m) => m.extended.invalidGcodeLine(GCODE_LINE_MAX));
+  }
+}
+
+/** A parameter of an allowed command: a whole number in a range, or a letter without a value (an axis). */
+export type GcodeParam = { min: number; max: number } | 'flag';
+
+/**
+ * The commands the admin's free line may hold – refused by default, allowed only what no route of its own gives and
+ * what can neither move nor heat nor change a value the next print would inherit – with the parameters each takes
+ * (each at most once). The reasons are in docs/ARCHITECTURE.md, "Extended control".
+ */
+export const GCODE_ALLOWLIST: Readonly<Record<string, Readonly<Record<string, GcodeParam>>>> = {
+  // The part cooling fan (P1, ha-bambulab's index) at a speed of 0–255; the other indices are unproven on the P2S.
+  M106: { P: { min: 1, max: 1 }, S: { min: 0, max: 255 } },
+  // The part cooling fan off.
+  M107: { P: { min: 1, max: 1 } },
+  // Waits until moves have ended; does nothing itself.
+  M400: {},
+  // Motors on: they hold where they are.
+  M17: { X: 'flag', Y: 'flag', Z: 'flag', E: 'flag' },
+  // Motors off, e.g. to move the head by hand (no delay: it would stay set).
+  M18: { X: 'flag', Y: 'flag', Z: 'flag', E: 'flag' },
+  M84: { X: 'flag', Y: 'flag', Z: 'flag', E: 'flag' },
+  // The progress (percent) and remaining minutes the screen shows.
+  M73: { P: { min: 0, max: 100 }, R: { min: 0, max: 9999 } },
+};
+
+/** Heater codes: the temperature route sets them, with its plate rule and its time limit. */
+const GCODE_HEATERS: ReadonlySet<string> = new Set(['M104', 'M109', 'M140', 'M190', 'M141', 'M191', 'M303']);
+
+/** A parameter word: its letter and, if any, a whole number without sign, point or exponent. */
+const GCODE_WORD_RE = /^([A-Z])(\d+)?$/;
+
+/** The parameters of an allowed command as the refusal names them, e.g. `P1, S0–255` or `X, Y, Z, E`. */
+function describeGcodeParams(params: Readonly<Record<string, GcodeParam>>): string {
+  return Object.entries(params)
+    .map(([letter, rule]) =>
+      rule === 'flag'
+        ? letter
+        : rule.min === rule.max
+          ? `${letter}${rule.min}`
+          : `${letter}${rule.min}–${rule.max}`,
+    )
+    .join(', ');
+}
+
+/**
+ * Checks a line against the allowlist and returns the form that is sent: the command and its parameters in
+ * capitals, one blank between them, numbers without leading zeros, the comment after `;` dropped – exactly what was
+ * checked. Refuses (400 naming the rule) every G-code (moves, homing, probing), every heater code (the temperature
+ * route has a limit), anything else not listed – settings (`M500`–`M504`), files (`M23`, `M24`), firmware (`M997`),
+ * Bambu's macros (`M1002`, `M620`–`M623`) among them – a parameter the command does not take or out of its range,
+ * and a line that is only a comment (nothing to send).
+ */
+export function checkGcodeAllowlist(line: string): string {
+  const code = (line.split(';')[0] ?? '').trim();
+  if (code === '') throw validationError((m) => m.extended.gcodeOnlyComment);
+  const [head = '', ...words] = code.toUpperCase().split(/\s+/);
+  const command = /^([GMT])0*(\d+)$/.exec(head);
+  const name = command ? `${command[1]}${command[2]}` : head.slice(0, 12);
+  if (command?.[1] === 'G') throw validationError((m) => m.extended.gcodeMove(name));
+  if (GCODE_HEATERS.has(name)) throw validationError((m) => m.extended.gcodeHeater(name));
+  const params = command && Object.hasOwn(GCODE_ALLOWLIST, name) ? GCODE_ALLOWLIST[name] : undefined;
+  if (params === undefined) {
+    const allowed = Object.keys(GCODE_ALLOWLIST).join(', ');
+    throw validationError((m) => m.extended.gcodeNotAllowed(name, allowed));
+  }
+  const refuse = () => validationError((m) => m.extended.gcodeParams(name, describeGcodeParams(params)));
+  const seen = new Set<string>();
+  const sent = [name];
+  for (const word of words) {
+    const [, letter = '', digits] = GCODE_WORD_RE.exec(word) ?? [];
+    const rule = Object.hasOwn(params, letter) ? params[letter] : undefined;
+    if (rule === undefined || seen.has(letter)) throw refuse();
+    seen.add(letter);
+    if (rule === 'flag') {
+      if (digits !== undefined) throw refuse();
+      sent.push(letter);
+      continue;
+    }
+    const value = digits === undefined ? Number.NaN : Number(digits);
+    if (!Number.isSafeInteger(value) || value < rule.min || value > rule.max) throw refuse();
+    sent.push(`${letter}${value}`);
+  }
+  return sent.join(' ');
+}
+
+/** One free G-code line for the admin from the allowlist, sent in its checked form with the line end it expects. */
+export function buildGcodeLineCommand(sequenceId: string, line: string): PrinterCommand {
+  validateGcodeLine(line);
+  return gcodeCommand(sequenceId, `${checkGcodeAllowlist(line)}\n`);
+}
+
+/** The highest target of a heater. */
+export const HEATER_MAX_C: Record<Heater, number> = { nozzle: NOZZLE_MAX_C, bed: BED_MAX_C };
+
+/** Refuses a target that is not a whole number from 0 (off) to the heater's limit. */
+export function validateTemperatureTarget(heater: Heater, target: number): void {
+  if (!Object.hasOwn(HEATER_MAX_C, heater)) throw validationError((m) => m.extended.invalidHeater);
+  const max = HEATER_MAX_C[heater];
+  if (!Number.isInteger(target) || target < 0 || target > max) {
+    throw validationError((m) =>
+      heater === 'nozzle' ? m.extended.invalidNozzleTarget(max) : m.extended.invalidBedTarget(max),
+    );
+  }
+}
+
+/** `M104 S<t>` for the nozzle, `M140 S<t>` for the bed; 0 switches the heater off. */
+export function buildTemperatureCommand(sequenceId: string, heater: Heater, target: number): PrinterCommand {
+  validateTemperatureTarget(heater, target);
+  return gcodeCommand(sequenceId, `${heater === 'nozzle' ? 'M104' : 'M140'} S${target}\n`);
+}
+
+/** The `M106` fan index of each fan the bridge sets. */
+export const FAN_INDEX: Record<Fan, 1> = { part: 1 };
+
+/** A percentage as the `S` value of `M106`, 0–255. */
+export function fanPwm(percent: number): number {
+  return Math.ceil((255 * percent) / 100);
+}
+
+/** `M106 P<n> S<0–255>`: the fan's speed in the screen's steps of 10 %; 0 switches it off. */
+export function buildFanCommand(sequenceId: string, fan: Fan, percent: number): PrinterCommand {
+  if (!Object.hasOwn(FAN_INDEX, fan)) throw validationError((m) => m.extended.invalidFan);
+  if (!Number.isInteger(percent) || percent < 0 || percent > 100 || percent % FAN_STEP_PERCENT !== 0) {
+    throw validationError((m) => m.extended.invalidFanPercent(FAN_STEP_PERCENT));
+  }
+  return gcodeCommand(sequenceId, `M106 P${FAN_INDEX[fan]} S${fanPwm(percent)}\n`);
+}
+
+/** The `modeId` of each airduct mode, as the P2S lists them in `device.airduct.modeList`. */
+export const AIRDUCT_MODE_ID: Record<AirductMode, 0 | 1> = { cooling: 0, heating: 1 };
+
+/** `set_airduct`: switches the air duct of the P2S to mode 0 or 1 (names unconfirmed, see the header). */
+export function buildAirductCommand(sequenceId: string, mode: AirductMode): PrinterCommand {
+  if (!Object.hasOwn(AIRDUCT_MODE_ID, mode)) throw validationError((m) => m.extended.invalidAirductMode);
+  const modeId = AIRDUCT_MODE_ID[mode];
+  return {
+    namespace: 'print',
+    command: 'set_airduct',
+    sequenceId,
+    payload: { print: { sequence_id: sequenceId, command: 'set_airduct', modeId, submode: -1 } },
+  };
+}
+
+/** A nozzle temperature for a filament change (`filamentChangeTemperature` in ./control-rules.ts chooses it). */
+function validChangeTemperature(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= NOZZLE_MAX_C;
+}
+
+/** No filament is loaded and none is targeted: the `target` and `slot_id` of an unload. */
+const UNLOAD_TARGET = 255;
+
+/**
+ * `ams_change_filament` loading an AMS slot into the empty extruder. `tarTemp` is the slot's change temperature
+ * (`filamentChangeTemperature`); with nothing loaded `curr_temp` is the same.
+ */
+export function buildLoadFilamentCommand(
+  sequenceId: string,
+  address: SlotAddress,
+  tarTemp: number,
+): PrinterCommand {
+  validateAmsSlotAddress(address);
+  if (!validChangeTemperature(tarTemp)) throw validationError((m) => m.extended.slotWithoutTemperatures);
+  return {
+    namespace: 'print',
+    command: 'ams_change_filament',
+    sequenceId,
+    payload: {
+      print: {
+        sequence_id: sequenceId,
+        command: 'ams_change_filament',
+        ams_id: address.amsId,
+        slot_id: address.trayId,
+        target: globalTrayId(address),
+        curr_temp: tarTemp,
+        tar_temp: tarTemp,
+      },
+    },
+  };
+}
+
+/**
+ * `ams_change_filament` unloading the AMS slot that is loaded (`from`) at its change temperature `currTemp`; the
+ * extruder is empty afterwards (`target` 255).
+ */
+export function buildUnloadFilamentCommand(
+  sequenceId: string,
+  from: SlotAddress,
+  currTemp: number,
+): PrinterCommand {
+  validateAmsSlotAddress(from);
+  if (!validChangeTemperature(currTemp)) throw validationError((m) => m.extended.slotWithoutTemperatures);
+  return {
+    namespace: 'print',
+    command: 'ams_change_filament',
+    sequenceId,
+    payload: {
+      print: {
+        sequence_id: sequenceId,
+        command: 'ams_change_filament',
+        ams_id: from.amsId,
+        slot_id: UNLOAD_TARGET,
+        target: UNLOAD_TARGET,
+        curr_temp: currTemp,
+        tar_temp: currTemp,
+      },
+    },
+  };
 }
 
 /**

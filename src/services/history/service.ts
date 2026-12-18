@@ -16,6 +16,9 @@
 //
 // Writing a record never stands in the way of the queue: every write runs in a savepoint of its own, and one that
 // fails is undone and logged (once for a run of failures), while the queue's change goes through.
+//
+// When a record ends – with its job, by the printer's state, or unseen – `onRecordEnded` hears of it inside the same
+// savepoint, so that what the print took (AP-34) is booked in the transaction of the end, or not at all.
 
 import type { Database } from '../../db/database.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -40,6 +43,12 @@ export type PrintHistoryDeps = {
   now?: () => string;
   /** Default: the slot assignment and the spool copy in the same database. */
   spoolInSlot?: SpoolInSlot;
+  /**
+   * Told inside the savepoint of a record's end, with the record as it ended (the usage bookings). A record that
+   * ends before anything was sent is not told. It must not throw for a failure of its own: one that does undoes the
+   * end with it.
+   */
+  onRecordEnded?: (record: PrintRecord) => void;
 };
 
 export type HistoryWatchOptions = {
@@ -78,7 +87,13 @@ function slotOf(mapping: PrintAmsMapping | null, filamentId: number): RecordFila
 const otherPrint = (recorded: string | null, shown: string | null) =>
   recorded !== null && shown !== null && recorded !== shown;
 
-export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: PrintHistoryDeps): PrintHistory {
+export function createPrintHistory({
+  db,
+  log,
+  now = isoNow,
+  spoolInSlot,
+  onRecordEnded,
+}: PrintHistoryDeps): PrintHistory {
   const store = createRecordStore(db);
   const slots = createSlotAssignmentStore(db);
   const copy = createSpoolCopyStore(db);
@@ -91,6 +106,8 @@ export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: Print
 
   /** The kinds of write (`job`, `watch`) whose last attempt failed: the next failure of a run is not logged again. */
   const failing = new Set<string>();
+  /** Kinds of writes whose savepoint was left open and rolled back, logged once for a run of them. */
+  const leftOpen = new Set<string>();
 
   /**
    * Runs `work` in a savepoint: a failure undoes its writes only, never reaches the caller, and is logged once for a
@@ -102,6 +119,9 @@ export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: Print
         log.error('A print record could not be written', { what, ...fields, err: error });
       failing.add(what);
     };
+    // Outside any transaction (the printer watch, after the queue's change) the savepoint opens one itself: then this
+    // is the code that must end it, whatever fails.
+    const outermost = !db.inTransaction();
     try {
       db.exec('SAVEPOINT print_record');
     } catch (error) {
@@ -112,6 +132,7 @@ export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: Print
       work();
       db.exec('RELEASE print_record');
       failing.delete(what);
+      leftOpen.delete(what);
     } catch (error) {
       try {
         db.exec('ROLLBACK TO print_record');
@@ -119,14 +140,38 @@ export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: Print
       } catch {
         // The transaction around it is gone already; nothing more to undo here.
       }
+      if (outermost && db.inTransaction()) {
+        // Neither the release nor the undo went through, and no transaction of the queue owns this one: left open,
+        // it would refuse every later transaction of the bridge. Undo it here, where it was opened.
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Only an error of the disk makes a ROLLBACK fail, and then SQLite has undone the transaction itself.
+        }
+        if (!leftOpen.has(what))
+          log.error('A print record left its transaction open; it was rolled back', {
+            what,
+            ...fields,
+            err: error,
+          });
+        leftOpen.add(what);
+      }
       failed(error);
     }
+  }
+
+  /** Tells `onRecordEnded` of a record that has just ended, as it is now. */
+  function ended(id: number): void {
+    if (!onRecordEnded) return;
+    const row = store.byId(id);
+    if (row) onRecordEnded(recordOf(row));
   }
 
   /** Ends a record that is still open although another print begins: the bridge did not see how it ended. */
   function endLost(record: RecordRow, at: string): void {
     store.update(record.id, { finished_at: at, result: 'failed', failure_reason: 'printer_lost_print' }, at);
     log.warn('A print record ended unseen', { record: record.id, job: record.job_id });
+    ended(record.id);
   }
 
   function filamentsAtStart(job: JobRecord): RecordFilament[] {
@@ -218,6 +263,7 @@ export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: Print
     }
     store.update(record.id, change, at);
     log.info('Print record ended', { record: record.id, job: job.id, result, reason: job.failureReason });
+    ended(record.id);
   }
 
   /**
@@ -256,6 +302,7 @@ export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: Print
     }
     store.update(record.id, change, at);
     log.info('Print record ended', { record: record.id, job: record.job_id, result: change.result });
+    ended(record.id);
   }
 
   /**

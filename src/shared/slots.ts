@@ -9,8 +9,8 @@ import { SpoolSchema } from './spools.ts';
 
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-18T14:03:00Z' });
 
-/** How an assignment came about. `scan` (after an NFC scan) is kept free in the database for the next step. */
-export const SLOT_ASSIGNMENT_SOURCES = ['manual', 'bambu'] as const;
+/** How an assignment came about: by hand through the API, an original Bambu spool by its spool ID, or after a scan. */
+export const SLOT_ASSIGNMENT_SOURCES = ['manual', 'bambu', 'scan'] as const;
 export type SlotAssignmentSource = (typeof SLOT_ASSIGNMENT_SOURCES)[number];
 
 /** Why an assignment ended. */
@@ -55,7 +55,8 @@ export const KProfileResultSchema = z
     status: z.enum(K_PROFILE_STATUSES).meta({
       description:
         '`set`: the one K profile for the filament ID and the nozzle was selected and the printer reported it; ' +
-        '`unchanged`: it was selected already; `default`: no single profile fits, the slot uses the printer ' +
+        '`unchanged`: it was selected already, or the slot shows one of several fitting profiles, which stays ' +
+        '(a person selected it at the printer); `default`: no single profile fits, the slot uses the printer ' +
         'default (`cali_idx` -1); `failed`: the K profile could not be read or selected – the filament values ' +
         'are written all the same',
     }),
@@ -112,7 +113,9 @@ export const SlotAssignmentSchema = z
     spool_id: z.number().int().positive(),
     source: z.enum(SLOT_ASSIGNMENT_SOURCES).meta({
       description:
-        '`manual`: assigned through the API; `bambu`: an original Bambu spool known by its spool ID',
+        '`manual`: assigned through the API; `bambu`: an original Bambu spool known by its spool ID; `scan`: ' +
+        'scanned at the NFC reader and pushed in or chosen within the load window (`GET /api/spool-load`) – ' +
+        'written by the bridge like a `manual` one',
     }),
     assigned_at: timestamp(),
     cali_idx: z.number().int().nullable().meta({
@@ -271,3 +274,45 @@ export const SlotRereadResultSchema = z
   })
   .meta({ id: 'SlotRereadResult' });
 export type SlotRereadResult = z.infer<typeof SlotRereadResultSchema>;
+
+/** A spool pushed into a slot of the simulated AMS (`MOCK_HARDWARE=true`), for tests and development without hardware. */
+export const SlotMockInsertSchema = z
+  .object({
+    bambu: z.boolean().optional().meta({
+      description:
+        'An original Bambu spool, which the AMS reads; default: a third-party spool, which it cannot read',
+    }),
+    tray_uuid: z
+      .string()
+      .regex(/^(?!0{32}$)[0-9A-Fa-f]{32}$/, { error: 'trayUuid' })
+      .optional()
+      .meta({ description: 'Bambu only: its spool ID. Default: one no spool of the fake app has' }),
+    tag_uid: z
+      .string()
+      .regex(/^[0-9A-Fa-f]{8}$/, { error: 'nfcUid' })
+      .optional()
+      .meta({
+        description:
+          'Bambu only: the UID of the tag facing the AMS’s reader, 4 bytes in hex; reported as `tag_uid` with ' +
+          '`00000100` appended',
+        example: 'A1B2C3D4',
+      }),
+    material: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9 +-]{0,19}$/, { error: 'openSpoolType' })
+      .optional()
+      .meta({ description: 'Bambu only; default `PLA`' }),
+    color_hex: z
+      .string()
+      .regex(/^#?[0-9A-Fa-f]{6}$/, { error: 'spoolColor' })
+      .optional()
+      .meta({ description: 'Bambu only: `RRGGBB` or `#RRGGBB`' }),
+    filament_id: z
+      .string()
+      .regex(/^[A-Za-z0-9]{2,16}$/, { error: 'trayInfoIdx' })
+      .optional()
+      .meta({ description: 'Bambu only; default `GFA00`' }),
+    remain_percent: z.number().int().min(0).max(100).optional().meta({ description: 'Bambu only' }),
+  })
+  .meta({ id: 'SlotMockInsertRequest' });
+export type SlotMockInsert = z.infer<typeof SlotMockInsertSchema>;

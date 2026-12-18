@@ -42,6 +42,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     app: null,
     appMissing: null,
     appSyncMinutes: 10,
+    appSendBookings: false,
     endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
     logLevel: 'info',
     ...overrides,
@@ -80,7 +81,11 @@ export function testPrinter(
   });
 }
 
-/** The NFC service on the mock reader, started: the reader is plugged in, no tag on it. */
+/**
+ * The NFC service on the mock reader, started: the reader is plugged in, no tag on it. Every tag placed counts as
+ * placed by a person: neither the settle time after the reader came up nor the one after a tag was taken off
+ * applies, which these tests would otherwise have to wait out.
+ */
 export function testNfc(log: Logger = silentLogger): { nfc: NfcService; mock: MockNfcControls } {
   const { hardware, controls } = createMockNfcHardware();
   const nfc = createNfcService({
@@ -88,6 +93,8 @@ export function testNfc(log: Logger = silentLogger): { nfc: NfcService; mock: Mo
     readerMatch: 'PICC',
     log,
     now: () => new Date('2026-12-18T12:00:00Z'),
+    attachSettleMs: 0,
+    returnSettleMs: 0,
   });
   nfc.start();
   return { nfc, mock: controls };
@@ -110,6 +117,10 @@ export function testApp(
     spools?: AppDeps['spools'];
     /** The slot assignment; none unless given (its routes answer 503). */
     slots?: AppDeps['slots'];
+    /** The simulated AMS's controls; with the default control its own, with another control none unless given. */
+    slotMock?: AppDeps['slotMock'];
+    /** The load window; none unless given. */
+    spoolLoad?: AppDeps['spoolLoad'];
     /** The print records; none unless given (`GET /api/history` answers 503). */
     history?: AppDeps['history'];
     /** The outbox; none unless given (`GET /api/outbox` answers 503). */
@@ -128,14 +139,15 @@ export function testApp(
       return { state, since, type };
     });
   const live = extra.live ?? createPrinterLive({ printer: resolvedPrinter, log, nfc: nfc?.nfc ?? null });
-  const control =
-    extra.control ??
-    createSimulatedPrinterControl({
-      source: createPrinterSimulation({ now: () => new Date('2026-12-16T12:00:00Z') }),
-      plate: () => queue.plate(),
-      log,
-      now: () => '2026-12-16T12:00:00Z',
-    }).control;
+  const simulated = extra.control
+    ? null
+    : createSimulatedPrinterControl({
+        source: createPrinterSimulation({ now: () => new Date('2026-12-16T12:00:00Z') }),
+        plate: () => queue.plate(),
+        log,
+        now: () => '2026-12-16T12:00:00Z',
+      });
+  const control = extra.control ?? simulated?.control;
   // Lazy folder creation: tests that never upload create nothing on disk.
   const jobFiles = extra.jobFiles ?? createJobFileStore(join(tmpdir(), 'bonzai-test-unused'));
   return createApp(testConfig(overrides), {
@@ -152,6 +164,8 @@ export function testApp(
     nfcMock: nfc?.mock ?? null,
     spools: extra.spools,
     slots: extra.slots,
+    slotMock: extra.slotMock === undefined ? (simulated?.slotControls ?? null) : extra.slotMock,
+    spoolLoad: extra.spoolLoad,
     history: extra.history,
     outbox: extra.outbox,
   });

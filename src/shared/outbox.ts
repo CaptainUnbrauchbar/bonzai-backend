@@ -105,6 +105,15 @@ export const OutboxSummarySchema = z
         'next try), `delivering`, `paused` (the gate is closed, see `gate`), `stopped`',
     }),
     pending: z.number().int().min(0).meta({ description: 'Entries waiting for their delivery' }),
+    held: z
+      .number()
+      .int()
+      .min(0)
+      .meta({
+        description:
+          'Of the waiting entries, those held back and not sent: the usage bookings while `APP_SEND_BOOKINGS` is off. ' +
+          'They go once the switch is on again',
+      }),
     parked: z
       .number()
       .int()
@@ -123,6 +132,18 @@ export const OutboxSummarySchema = z
       description:
         'Why the next entry in line waits: how its last try failed; `null` when it was not tried yet',
     }),
+    lost: z
+      .object({
+        count: z.number().int().min(0),
+        last_at: timestamp().nullable(),
+        last_kind: z.string().nullable().meta({ example: 'job_completed' }),
+      })
+      .meta({
+        description:
+          'Entries that could not be written since the bridge started – a job event whose change was kept ' +
+          'without it, so the app never hears of it: how many, when the last one was and its kind. Counted in ' +
+          'memory, from 0 after every start; each run of them is also a line in the log',
+      }),
   })
   .meta({ id: 'OutboxSummary' });
 export type OutboxSummary = z.infer<typeof OutboxSummarySchema>;

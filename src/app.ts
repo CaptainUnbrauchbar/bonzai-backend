@@ -20,10 +20,13 @@ import { outboxRoutes } from './routes/outbox.ts';
 import { panelRoutes } from './routes/panel.ts';
 import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
+import { printerControlRoutes } from './routes/printer-control.ts';
 import { slicerRoutes } from './routes/slicer.ts';
 import { slotRoutes } from './routes/slots.ts';
+import { spoolLoadRoutes } from './routes/spool-load.ts';
 import { spoolRoutes } from './routes/spools.ts';
 import type { MockNfcControls } from './adapters/nfc/mock.ts';
+import type { MockSlotControls } from './adapters/printer/control-mock.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
 import type { PrintHistory } from './services/history/service.ts';
 import type { NfcService } from './services/nfc/service.ts';
@@ -35,6 +38,7 @@ import type { JobFileStore } from './services/queue/files.ts';
 import type { QueueRunner } from './services/queue/runner.ts';
 import type { QueueService } from './services/queue/service.ts';
 import type { SlotService } from './services/slots/service.ts';
+import type { SpoolLoadService } from './services/spool-load/service.ts';
 import { offSpoolService, type SpoolService } from './services/spools/service.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
 import { VERSION } from './version.ts';
@@ -55,7 +59,7 @@ export type AppDeps = {
   printer: PrinterService;
   /** The live feed of the printer snapshot behind the WebSocket; `src/index.ts` closes it at the stop. */
   live: PrinterLive;
-  /** Printer commands (pause, resume, stop, speed, light, start); read-only unless given. */
+  /** Printer commands (pause, resume, stop, speed, light, start, the extended control); read-only unless given. */
   control?: PrinterControlService;
   /** The machine queue and plate state (AP-22). */
   queue: QueueService;
@@ -78,6 +82,10 @@ export type AppDeps = {
   spools?: SpoolService;
   /** The spools in the slots (AP-33); `null` or not given: the slot routes answer 503. */
   slots?: SlotService | null;
+  /** The simulated AMS's controls, with the simulated printer only: they add the routes under `/api/slots/mock`. */
+  slotMock?: MockSlotControls | null;
+  /** The load window after an NFC scan (AP-33, step 2); `null` or not given: none. `src/index.ts` closes it. */
+  spoolLoad?: SpoolLoadService | null;
   /** The print records (AP-27); `null` or not given: `GET /api/history` answers 503. */
   history?: PrintHistory | null;
   /** The outbox to the app (AP-27); `null` or not given: `GET /api/outbox` answers 503. */
@@ -101,6 +109,8 @@ export function createApp(
     nfcMock = null,
     spools = offSpoolService(config.appSyncMinutes, config.appMissing),
     slots = null,
+    slotMock = null,
+    spoolLoad = null,
     history = null,
     outbox = null,
   }: AppDeps,
@@ -129,6 +139,7 @@ export function createApp(
       defaultLanguage: config.defaultLanguage,
     }),
   );
+  app.route('/', printerControlRoutes({ control }));
   app.route('/', plateRoutes({ queue, control }));
   app.route(
     '/',
@@ -147,7 +158,8 @@ export function createApp(
   app.route('/', cameraRoutes({ camera, tickets, log }));
   app.route('/', nfcRoutes({ nfc, mock: nfcMock }));
   app.route('/', spoolRoutes({ spools, outbox, defaultLanguage: config.defaultLanguage }));
-  app.route('/', slotRoutes({ slots }));
+  app.route('/', slotRoutes({ slots, mock: slotMock }));
+  app.route('/', spoolLoadRoutes({ spoolLoad }));
   app.route('/', historyRoutes({ history }));
   app.route('/', outboxRoutes({ outbox, defaultLanguage: config.defaultLanguage }));
   // The pages outside /api and without a token; their requests to /api carry one (OrcaSlicer or the kiosk proxy).

@@ -126,6 +126,7 @@ export type TapGuard = {
   pointerCancel(id: number): void;
   click(id: number, nowMs: number): boolean;
   swallowedIds(): number[];
+  downCount(): number;
 };
 export function createTapGuard(): TapGuard;
 export function layoutKey(parts?: {
@@ -167,6 +168,8 @@ export function plateHoldBlock(
   phase?: 'start' | 'keep',
 ): PlateHoldBlock | null;
 export function streamLossView(lastState: unknown): 'shield' | 'awake';
+export const SELF_WAKE_ABSORB_MS: number;
+export function wokeByItself(previous: unknown): boolean;
 export function plateConfirmOutcome(
   lastJob: { status?: string } | null | undefined,
   button: 'clear' | 'failed',
@@ -378,3 +381,22 @@ export function kProfileOutcome(
   t: Record<string, unknown>,
 ): { tone: 'ok' | 'warn' | 'muted'; text: string };
 export function releaseReasonText(reason: unknown, t: Record<string, unknown>): string;
+export const RELOAD_IDLE_MS: number;
+export const RELOAD_RECHECK_MS: number;
+export const BUILD_CHECK_MS: number;
+export function validBuild(value: unknown): string | null;
+export function pageBuildFromHtml(html: unknown): string | null;
+export function reloadDecision(ctx: {
+  loaded: unknown;
+  current: unknown;
+  attempted?: string | null;
+  bridgeHealthy: boolean;
+  sheetOpen: boolean;
+  busy: boolean;
+  pointerDown: boolean;
+  inputFocused: boolean;
+  idleMs: number;
+  kiosk?: boolean;
+  asleep?: boolean;
+}): 'none' | 'given_up' | 'wait' | 'reload';
+export function reloadAsleepState(value: unknown): 'standby' | 'off' | 'shield' | null;

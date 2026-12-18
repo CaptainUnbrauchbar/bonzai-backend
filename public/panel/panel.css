@@ -1955,6 +1955,19 @@ svg.i {
 }
 
 /* Low-power sleep (standby or display-off): remove the panel DOM from layout/paint and stop animations */
+/* Until the script has looked whether the page was reloaded on a sleeping display (`resumeAsleep`): no frame of the
+   loading view before the shield. Without the script the page shows after 3 s, as before. */
+html.is-booting .shell {
+  visibility: hidden;
+  animation: boot-reveal 0s linear 3s forwards;
+}
+
+@keyframes boot-reveal {
+  to {
+    visibility: visible;
+  }
+}
+
 body.is-sleeping {
   background: #000000;
 }

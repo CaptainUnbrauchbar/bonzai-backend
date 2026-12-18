@@ -2,7 +2,8 @@
 // Enforces the same rules as the real `PrinterControlService` – reachability, valid state transitions, and for the
 // start the same gate (`prepareStart`: the pre-flight of phase `start` and the released mapping) – and reflects
 // confirmed changes in the simulated snapshot so the app and touch panel can exercise control actions without
-// hardware. The simulation has no reports, so there is no report age to check, and no filament change.
+// hardware. The simulation has no reports, so there is no report age to check, and no filament change but the one
+// the mock's own load or unload runs.
 //
 // A print it starts runs a short timeline of its own (preparing, printing, finished) under the `task_id` it was
 // sent with, as the P2S does: `printRefOf` names it to the queue's watcher by that `task_id`, so that the queue
@@ -13,8 +14,19 @@
 // and the chosen K profile (from a small fixed list of profiles) in every reading afterwards. The feed check and the
 // re-read of an AMS slot take a short while (`MOCK_SLOT_TIMELINE`): the slot shows `state` 27 with its hall bit, or
 // `state` 5 with its read bit, so that the slot assignment's watcher sees the read; meanwhile the mock is busy.
+//
+// Extended control (AP-42): ./control-mock-extended.ts – heaters that follow their targets and fall back to 0 after
+// the bridge's limit, the part cooling fan, the air duct mode, a G-code line answered `sent`, and a filament change
+// that walks through the recorded AMS states and nozzle targets.
+//
+// Spools in and out (AP-33, step 2; `slotControls`): a spool can be taken out of a simulated AMS slot and one pushed
+// in – a third-party spool, which the AMS cannot read, or an original Bambu spool with its spool ID and tag UID. The
+// slot then shows what the real AMS shows (HARDWARE.md): empty (`state` 10), a read (`state` 5 with its read bit, the
+// values gone) for `insertReadMs`, then ready – a Bambu spool with its IDs, a third-party spool with the slot's old
+// manual values. During a print or with filament loaded the AMS reads no tag: the slot is back at once with the
+// values of before, as recorded. So the load window after an NFC scan can be tried without hardware.
 
-import { conflict, unavailable } from '../../lib/errors.ts';
+import { conflict, notFound, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { ExternalSpool, PrinterReading, PrinterStateName, SpeedLevel } from '../../shared/printer.ts';
@@ -35,7 +47,8 @@ import {
   type PlateView,
   type PrinterControlService,
 } from '../../services/printer/control.ts';
-import { chooseKProfile, DEFAULT_CALI_IDX, type KProfile } from '../../services/printer/kprofile.ts';
+import { spoolIdsOfSlots } from '../../services/preflight/check.ts';
+import { DEFAULT_CALI_IDX, kProfileTarget, type KProfile } from '../../services/printer/kprofile.ts';
 import {
   EXTERNAL_AMS_ID,
   EXTERNAL_TRAY_ID,
@@ -45,14 +58,18 @@ import {
 import type { SlotObservation } from '../../services/slots/source.ts';
 import type { PrinterStateSource } from '../../services/printer/source.ts';
 import { simulatedPrintRef } from '../../services/queue/wiring.ts';
+import { createSimulatedExtendedControl, type SimulatedExtendedControl } from './control-mock-extended.ts';
 
 const ACTIVE_STATES = new Set<PrinterStateName>(['preparing', 'printing', 'paused']);
 
 /** How long a print started by the mock prepares and prints. */
 export const MOCK_PRINT_TIMELINE = { prepareMs: 5_000, printMs: 60_000 } as const;
 
-/** How long the mock's feed check and re-read of a slot take (the real ones: about 3.6 s and 21–37 s). */
-export const MOCK_SLOT_TIMELINE = { checkMs: 2_000, rereadMs: 5_000 } as const;
+/**
+ * How long the mock's feed check and re-read of a slot take (the real ones: about 3.6 s and 21–37 s), and the read
+ * of a spool pushed in (about 21 s and 37 s).
+ */
+export const MOCK_SLOT_TIMELINE = { checkMs: 2_000, rereadMs: 5_000, insertReadMs: 5_000 } as const;
 
 /**
  * Spool IDs of the simulated Bambu spools, by `<ams_id>/<tray_id>`: slot 0 is the fake app's PLA Basic White, slot
@@ -86,6 +103,90 @@ export const MOCK_K_PROFILES: readonly KProfile[] = [
 /** What the mock wrote into a slot. */
 type SlotOverride = { setting: SlotSetting; caliIdx: number };
 
+/** The spool ID of an original Bambu spool pushed into the mock's AMS without one: no spool of the fake app has it. */
+export const MOCK_INSERTED_TRAY_UUID = 'AB12CD34EF56AB12CD34EF56AB12CD34';
+
+/** A spool pushed into a slot of the mock's AMS. */
+export type MockSpoolInsert = {
+  /** An original Bambu spool, which the AMS reads; otherwise a third-party spool, which it cannot read. */
+  bambu?: boolean;
+  /** Bambu only: the spool ID (`tray_uuid`), 32 hex digits. Default `MOCK_INSERTED_TRAY_UUID`. */
+  trayUuid?: string;
+  /** Bambu only: the UID of the tag facing the AMS's reader, 8 hex digits; reported with `00000100` appended. */
+  tagUid?: string;
+  /** Bambu only: what its tag says. Defaults: PLA, green, `GFA00`, full. */
+  material?: string;
+  colorHex?: string;
+  filamentId?: string;
+  remainPercent?: number;
+};
+
+/** Taking spools out of the mock's AMS and pushing them in (`MOCK_HARDWARE=true`, for development and tests). */
+export interface MockSlotControls {
+  /** Takes the spool out of an AMS slot; an empty slot stays empty. Refuses the slot that feeds the extruder. */
+  remove(address: SlotAddress): void;
+  /** Pushes a spool into an empty AMS slot. */
+  insert(address: SlotAddress, spool?: MockSpoolInsert): void;
+}
+
+/** What a slot of the mock's AMS holds instead of the simulation's tray, once a spool was taken out or pushed in. */
+type SlotContent =
+  | { kind: 'empty' }
+  /** `readMs` 0: pushed in while the AMS reads no tag (a print, filament loaded). */
+  | { kind: 'spool'; spool: MockSpoolInsert; insertedAtMs: number; readMs: number };
+
+/** `reading`: the AMS reads the tag; `read`: it has; `unread`: back at once with the values of before. */
+type ContentPhase = 'empty' | 'reading' | 'read' | 'unread';
+
+function phaseOf(content: SlotContent, nowMs: number): ContentPhase {
+  if (content.kind === 'empty') return 'empty';
+  if (content.readMs === 0) return 'unread';
+  return nowMs < content.insertedAtMs + content.readMs ? 'reading' : 'read';
+}
+
+const NOTHING = {
+  material: null,
+  name: null,
+  color_hex: null,
+  remain_percent: null,
+  bambu_spool: null,
+  filament_id: null,
+} as const;
+
+/** A position of the reading with what was taken out of it or pushed into it. */
+function withContent<T extends ExternalSpool>(
+  position: T,
+  content: SlotContent | undefined,
+  nowMs: number,
+): T {
+  if (!content) return position;
+  const phase = phaseOf(content, nowMs);
+  if (phase === 'empty') return { ...position, ...NOTHING, present: false, in_use: false };
+  // While the AMS reads, the slot reports the spool without its values (recording `slot-insert`).
+  if (phase === 'reading') return { ...position, ...NOTHING, present: true, in_use: false };
+  const spool = content.kind === 'spool' ? content.spool : {};
+  if (phase === 'read' && spool.bambu) {
+    const material = spool.material ?? 'PLA';
+    return {
+      ...position,
+      present: true,
+      in_use: false,
+      material,
+      name: `${material} Basic`,
+      color_hex: spool.colorHex ?? '#00AE42',
+      remain_percent: spool.remainPercent ?? 100,
+      bambu_spool: true,
+      filament_id: spool.filamentId ?? 'GFA00',
+    };
+  }
+  // Not read: the values of before, whatever they were. Read as third-party: the slot's old manual values.
+  const stale = phase === 'unread' ? position.bambu_spool === true : false;
+  const keeps = position.material !== null && (stale || position.bambu_spool === false);
+  return keeps
+    ? { ...position, present: true, in_use: false }
+    : { ...position, ...NOTHING, present: true, in_use: false, bambu_spool: false };
+}
+
 /** The slot the mock's AMS is checking or reading right now. */
 type AmsWork = { amsId: number; trayId: number; kind: 'check' | 'reread' };
 
@@ -95,24 +196,34 @@ const slotKey = (amsId: number, trayId: number) => `${amsId}/${trayId}`;
 function slotOf(
   position: ExternalSpool,
   address: { ams_id: number; tray_id: number },
-  override: SlotOverride | undefined,
+  written: SlotOverride | undefined,
   work: AmsWork['kind'] | null = null,
+  content: { phase: ContentPhase; spool: MockSpoolInsert } | null = null,
 ): SlotDetail {
   const external = address.ams_id === EXTERNAL_AMS_ID;
+  // An empty slot and one being read show nothing; an original Bambu spool pushed in shows its own values.
+  const fromTag = content?.phase === 'read' && content.spool.bambu === true;
+  const override =
+    content && (content.phase === 'empty' || content.phase === 'reading' || fromTag) ? undefined : written;
+  const reading = work === 'reread' || content?.phase === 'reading';
   const readyState =
     position.present === true ? TRAY_READY : position.present === false ? TRAY_EMPTY_STATE : null;
   // A loaded slot sits at 27 with its hall bit (spike B); a feed check shows the same for a moment, a read state 5.
   const state = external
     ? null
-    : work === 'reread'
+    : reading
       ? TRAY_READING_STATE
       : work === 'check' || position.in_use
         ? TRAY_MOVING_STATE
         : readyState;
   const color = position.color_hex?.slice(1) ?? null;
-  const uuid = position.bambu_spool
-    ? (MOCK_TRAY_UUIDS[slotKey(address.ams_id, address.tray_id)] ?? null)
-    : null;
+  const uuid = !position.bambu_spool
+    ? null
+    : fromTag
+      ? (content.spool.trayUuid ?? MOCK_INSERTED_TRAY_UUID).toUpperCase()
+      : (MOCK_TRAY_UUIDS[slotKey(address.ams_id, address.tray_id)] ?? null);
+  const tagUid =
+    fromTag && content.spool.tagUid !== undefined ? `${content.spool.tagUid.toUpperCase()}00000100` : null;
   return {
     ...address,
     state,
@@ -123,12 +234,12 @@ function slotOf(
     nozzle_temp_min: override?.setting.nozzle_temp_min ?? null,
     nozzle_temp_max: override?.setting.nozzle_temp_max ?? null,
     tray_uuid: uuid,
-    tag_uid: null,
+    tag_uid: tagUid,
     cali_idx: override?.caliIdx ?? (position.material === null ? null : DEFAULT_CALI_IDX),
     remain: position.remain_percent,
     bambu: position.bambu_spool,
     in_use: position.in_use,
-    reading: external ? null : work === 'reread',
+    reading: external ? null : reading,
     hall_out: external ? null : work === 'check' || position.in_use,
   };
 }
@@ -142,17 +253,23 @@ export function slotsOfReading(
   reading: PrinterReading,
   overrides: ReadonlyMap<string, SlotOverride> = new Map(),
   work: AmsWork | null = null,
+  contents: ReadonlyMap<string, SlotContent> = new Map(),
+  nowMs = 0,
 ): SlotDetail[] {
   const slots: SlotDetail[] = [];
   for (const unit of reading.ams) {
     for (const tray of unit.trays) {
       const busyHere = work !== null && work.amsId === unit.id && work.trayId === tray.slot;
+      const content = contents.get(slotKey(unit.id, tray.slot));
       slots.push(
         slotOf(
           tray,
           { ams_id: unit.id, tray_id: tray.slot },
           overrides.get(slotKey(unit.id, tray.slot)),
           busyHere ? work.kind : null,
+          content
+            ? { phase: phaseOf(content, nowMs), spool: content.kind === 'spool' ? content.spool : {} }
+            : null,
         ),
       );
     }
@@ -189,9 +306,18 @@ export type SimulatedControlOptions = {
   /** The clock of the mock's own print, in milliseconds. */
   nowMs?: () => number;
   timeline?: { prepareMs: number; printMs: number };
-  slotTimeline?: { checkMs: number; rereadMs: number };
+  slotTimeline?: { checkMs: number; rereadMs: number; insertReadMs?: number };
   /** Waits; the tests pass their own. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Whether the queue has an active job: the extended commands that heat or feed refuse then. Without it they
+   * always refuse, as the real control does.
+   */
+  queueActive?: () => boolean;
+  /** How long the mock's filament change takes. */
+  filamentTimeline?: { loadMs: number; unloadMs: number };
+  /** Every how many confirmed extended commands one comes too late (504); 0 never. */
+  controlLateEvery?: number;
 };
 
 const realSleep = (ms: number) =>
@@ -221,6 +347,9 @@ export function createSimulatedPrinterControl({
   timeline = MOCK_PRINT_TIMELINE,
   slotTimeline = MOCK_SLOT_TIMELINE,
   sleep = realSleep,
+  queueActive = () => true,
+  filamentTimeline,
+  controlLateEvery,
 }: SimulatedControlOptions): {
   source: PrinterStateSource;
   control: PrinterControlService;
@@ -228,6 +357,10 @@ export function createSimulatedPrinterControl({
   printRefOf: (reading: PrinterReading) => string | null;
   /** The slot details of the reading now, for the slot assignment; `null` while nothing is known. */
   slots: () => SlotObservation | null;
+  /** The extended control's own state: the AMS status of a change, the air duct's mode id. */
+  extended: Pick<SimulatedExtendedControl, 'amsStatus' | 'airduct'>;
+  /** Spools out of the simulated AMS and into it. */
+  slotControls: MockSlotControls;
 } {
   /** For the simulation's own print, which the mock does not run: what a command made of it. */
   let stateOverride: PrinterStateName | null = null;
@@ -236,7 +369,13 @@ export function createSimulatedPrinterControl({
   let detectedPlateOverride: { id: string; type: PlateView['type'] } | null = null;
   let print: MockPrint | null = null;
   const slotOverrides = new Map<string, SlotOverride>();
+  /** Slots a spool was taken out of or pushed into: what they hold instead of the simulation's tray. */
+  const slotContents = new Map<string, SlotContent>();
   let amsWork: AmsWork | null = null;
+  const insertReadMs = slotTimeline.insertReadMs ?? MOCK_SLOT_TIMELINE.insertReadMs;
+  /** The slot details of a reading of `wrappedSource`, with everything the mock keeps. */
+  const detailsOf = (reading: PrinterReading) =>
+    slotsOfReading(reading, slotOverrides, amsWork, slotContents, nowMs());
 
   /** Milliseconds the mock's print has been running, pauses left out. */
   const runMs = (p: MockPrint): number => (p.pausedAt ?? nowMs()) - p.startMs - p.pausedMs;
@@ -249,20 +388,28 @@ export function createSimulatedPrinterControl({
     return ms < timeline.prepareMs + timeline.printMs ? 'printing' : 'finished';
   };
 
-  const wrappedSource: PrinterStateSource = {
+  const baseSource: PrinterStateSource = {
     kind: source.kind,
     current(): PrinterReading {
       const raw = source.current();
+      const at = nowMs();
       const reading: PrinterReading =
-        slotOverrides.size === 0
+        slotOverrides.size === 0 && slotContents.size === 0
           ? raw
           : {
               ...raw,
               ams: raw.ams.map((unit) => ({
                 ...unit,
-                trays: unit.trays.map((tray) =>
-                  withOverride(tray, slotOverrides.get(slotKey(unit.id, tray.slot))),
-                ),
+                trays: unit.trays.map((tray) => {
+                  const key = slotKey(unit.id, tray.slot);
+                  const content = slotContents.get(key);
+                  const held = withContent(tray, content, at);
+                  // What the mock wrote stays with the slot, but shows only while a spool sits in it that the AMS
+                  // did not read as an original Bambu spool.
+                  const shows =
+                    held.present === true && held.bambu_spool !== true && held.bambu_spool !== null;
+                  return content && !shows ? held : withOverride(held, slotOverrides.get(key));
+                }),
               })),
               external_spool: raw.external_spool
                 ? withOverride(
@@ -307,6 +454,25 @@ export function createSimulatedPrinterControl({
     },
   };
 
+  const extended = createSimulatedExtendedControl({
+    reading: () => wrappedSource.current(),
+    slots: (reading) => detailsOf(reading),
+    plate,
+    queueActive,
+    otherBusy: () => amsWork !== null,
+    log,
+    now,
+    nowMs,
+    sleep,
+    timeline: filamentTimeline,
+    lateEvery: controlLateEvery,
+  });
+  // The extended control's effect last: heaters, and the feed during and after a filament change.
+  const wrappedSource: PrinterStateSource = {
+    kind: source.kind,
+    current: () => extended.overlay(baseSource.current()),
+  };
+
   const printRefOf = (reading: PrinterReading): string | null =>
     print !== null && reading.job?.started_at === print.startedAt && reading.job.name === print.name
       ? print.taskId
@@ -320,19 +486,22 @@ export function createSimulatedPrinterControl({
     return reading;
   }
 
-  /** The mock's only command that waits is a feed check or a re-read; meanwhile the others refuse, as for real. */
+  const extruderEmpty = (reading: PrinterReading): boolean =>
+    !(
+      reading.ams.some((unit) => unit.trays.some((tray) => tray.in_use)) ||
+      reading.external_spool?.in_use === true
+    );
+
+  /** The mock's commands that wait: a feed check, a re-read, a filament change; meanwhile the others refuse. */
   function requireIdle(): void {
-    if (amsWork !== null) throw conflict((m) => m.control.commandInProgress);
+    if (amsWork !== null || extended.busy()) throw conflict((m) => m.control.commandInProgress);
   }
 
   const feederPrinter = (reading: PrinterReading): FeederPrinter => ({
     state: reading.state,
-    filamentChanging: false,
-    extruderEmpty: !(
-      reading.ams.some((unit) => unit.trays.some((tray) => tray.in_use)) ||
-      reading.external_spool?.in_use === true
-    ),
-    slots: slotsOfReading(reading, slotOverrides, amsWork),
+    filamentChanging: extended.filamentChanging(),
+    extruderEmpty: extruderEmpty(reading),
+    slots: detailsOf(reading),
   });
 
   /** Lets the mock's AMS check or read a slot for a while. */
@@ -441,8 +610,14 @@ export function createSimulatedPrinterControl({
       const reading = requireReachable();
       requireIdle();
       // The same gate as the real printer; the command it builds is what the real one would send.
-      const command = prepareStart(input, 'mock', { reading, plate: plate(), filamentChanging: false });
-      beforeSend();
+      const command = prepareStart(input, 'mock', {
+        reading,
+        plate: plate(),
+        filamentChanging: extended.filamentChanging(),
+        spoolIds: spoolIdsOfSlots(slotsOfReading(reading)),
+      });
+      // The simulated printer keeps the K profiles the mock selected: none to select again, nothing to warn of.
+      beforeSend({ warnings: [] });
       const subtask = command.payload.print?.subtask_name;
       print = {
         name: typeof subtask === 'string' ? subtask : input.fileName,
@@ -463,9 +638,8 @@ export function createSimulatedPrinterControl({
       validateSlotAddress(address);
       const reading = requireReachable();
       requireIdle();
-      // The real service also refuses during a filament change, which the simulation does not have (as for the
-      // start, `filamentChanging: false`). Every other refusal is the real one's.
-      const slot = requireWritableSlot(slotsOfReading(reading, slotOverrides, amsWork), address);
+      // During the mock's filament change `requireIdle` has refused already, as the real service's lock does.
+      const slot = requireWritableSlot(detailsOf(reading), address);
       // The same checks of the values as for the real printer.
       buildAmsFilamentSettingCommand('mock', address, setting);
       const written = {
@@ -473,12 +647,18 @@ export function createSimulatedPrinterControl({
         tray_type: setting.tray_type.trim(),
         tray_color: setting.tray_color.toUpperCase(),
       };
-      const choice = chooseKProfile(MOCK_K_PROFILES, written.tray_info_idx, reading.nozzle_diameter ?? null);
+      // The one rule of the real control (`kProfileTarget`).
+      const choice = kProfileTarget(
+        MOCK_K_PROFILES,
+        written.tray_info_idx,
+        reading.nozzle_diameter ?? null,
+        slot.cali_idx,
+      );
       const matched = choice.reason === 'matched';
       const unchanged = slot.cali_idx === choice.cali_idx;
       slotOverrides.set(slotKey(amsId, trayId), { setting: written, caliIdx: choice.cali_idx });
       const kProfile: KProfileResult = {
-        status: matched ? (unchanged ? 'unchanged' : 'set') : 'default',
+        status: choice.kept ? 'unchanged' : matched ? (unchanged ? 'unchanged' : 'set') : 'default',
         cali_idx: choice.cali_idx,
         name: choice.name,
         reason: choice.reason,
@@ -509,20 +689,62 @@ export function createSimulatedPrinterControl({
       requireFeederSlot(feederPrinter(reading), address, 'reread');
       const startedAt = now();
       await runAmsWork(address, 'reread');
-      const slot = findSlot(slotsOfReading(wrappedSource.current(), slotOverrides), address);
+      const slot = findSlot(detailsOf(wrappedSource.current()), address);
       if (!slot) throw unavailable((m) => m.control.printerUnreachable);
       return { started_at: startedAt, finished_at: now(), slot };
     },
 
-    // Only a feed check or a re-read takes a while; every other simulated command is confirmed at once.
-    busy: () => amsWork !== null,
+    ...extended.control,
+
+    // A feed check, a re-read and a filament change take a while; every other simulated command is confirmed at once.
+    busy: () => amsWork !== null || extended.busy(),
   };
 
   const slots = (): SlotObservation | null => {
     const reading = wrappedSource.current();
     if (reading.connection.last_report_at === null) return null;
-    return { slots: slotsOfReading(reading, slotOverrides, amsWork), fresh: reading.connection.reachable };
+    return { slots: detailsOf(reading), fresh: reading.connection.reachable };
   };
 
-  return { source: wrappedSource, control, printRefOf, slots };
+  /** The AMS slot of the simulation a spool is taken out of or pushed into; throws for any other address. */
+  function simulatedSlot(address: SlotAddress): { reading: PrinterReading; slot: SlotDetail } {
+    validateAmsSlotAddress(address);
+    const reading = wrappedSource.current();
+    const slot = findSlot(detailsOf(reading), address);
+    if (!slot) throw notFound((m) => m.slots.unknownSlot(address.amsId, address.trayId));
+    return { reading, slot };
+  }
+
+  const slotControls: MockSlotControls = {
+    remove(address) {
+      const { slot } = simulatedSlot(address);
+      if (slot.in_use) throw conflict((m) => m.slots.slotInUse);
+      slotContents.set(slotKey(address.amsId, address.trayId), { kind: 'empty' });
+      log.info('Simulated AMS: spool taken out', { ams_id: address.amsId, tray_id: address.trayId });
+    },
+
+    insert(address, spool = {}) {
+      const { reading, slot } = simulatedSlot(address);
+      if (slot.present !== false) throw conflict((m) => m.slots.mockSlotOccupied);
+      // During a print or with filament loaded the AMS reads no tag (spike B).
+      const reads = !ACTIVE_STATES.has(reading.state) && extruderEmpty(reading);
+      const key = slotKey(address.amsId, address.trayId);
+      // An original Bambu spool brings its own values; what the mock wrote for the spool before is gone.
+      if (spool.bambu && reads) slotOverrides.delete(key);
+      slotContents.set(key, {
+        kind: 'spool',
+        spool,
+        insertedAtMs: nowMs(),
+        readMs: reads ? Math.max(1, insertReadMs) : 0,
+      });
+      log.info('Simulated AMS: spool pushed in', {
+        ams_id: address.amsId,
+        tray_id: address.trayId,
+        bambu: spool.bambu === true,
+        read: reads,
+      });
+    },
+  };
+
+  return { source: wrappedSource, control, printRefOf, slots, slotControls, extended };
 }

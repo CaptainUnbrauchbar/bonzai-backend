@@ -15,8 +15,15 @@
 // never tried again. The token, the URL and the app's headers are never logged and never part of an error message.
 
 import { z } from 'zod';
+import {
+  ProgressAnswerSchema,
+  progressPath,
+  type ProgressAnswer,
+  type ProgressBody,
+} from '../../shared/channel.ts';
 import type { AppFailure } from '../../shared/spools.ts';
 import type { Language } from '../../shared/i18n/core.ts';
+import { isoNow } from '../../lib/time.ts';
 import { VERSION } from '../../version.ts';
 
 /** A value of the app's `attributes`. */
@@ -30,6 +37,11 @@ export const AppItemSchema = z.looseObject({
   quantity: z.number(),
   attributes: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
   updated_at: z.string(),
+  /**
+   * Filament: the OrcaSlicer filament preset of the item's category (derived, read-only in the app). Absent from an
+   * app without it (v1.9.0 and older); a value that is no string counts as none rather than dropping the item.
+   */
+  slicer_preset: z.string().nullable().optional().catch(null),
 });
 export type AppItem = z.infer<typeof AppItemSchema>;
 
@@ -113,6 +125,14 @@ export interface AppInventory {
 
 /** The header that carries an outbox entry's id; the app takes a request with a key it has seen as done. */
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
+/**
+ * The header that carries the bridge's clock on every call to the channel (`/api/bridge/*`), set anew for each
+ * attempt and never stored with an outbox entry: the app corrects the `occurred_at` of an event by the difference to
+ * its own clock before it compares it with a person's last change (contract 1, section 2).
+ */
+export const BRIDGE_TIME_HEADER = 'X-Bridge-Time';
+/** The paths of the channel; every call to them carries `X-Bridge-Time`. */
+const CHANNEL_PREFIX = '/api/bridge/';
 
 /**
  * The contract of the bridge → app channel this bridge speaks (`docs/BRIDGE_APP_CHANNEL.md` of the main repository).
@@ -154,7 +174,18 @@ export interface AppDelivery {
    * the contract's shape.
    */
   hello(options?: CallOptions): Promise<AppHello>;
-  deliver(request: AppDeliveryRequest, options?: CallOptions): Promise<void>;
+  /**
+   * Delivers an outbox entry. Resolves with the app's answer, `null` for a 2xx whose body cannot be read: the app
+   * took the entry either way.
+   */
+  deliver(request: AppDeliveryRequest, options?: CallOptions): Promise<unknown>;
+  /**
+   * Puts the latest progress snapshot of a request (`PUT /api/bridge/requests/{request_id}/progress`). Never through
+   * the outbox and never sent again once the app may have seen it (only a connection that was never made is tried
+   * again): a snapshot that failed is dropped, the next one goes at its time. Rejects with an `AppRequestError` –
+   * `not_found` when the app has no such request, or it is no 3D request.
+   */
+  putProgress(requestId: number, body: ProgressBody, options?: CallOptions): Promise<ProgressAnswer>;
 }
 
 export type AppClientOptions = {
@@ -170,6 +201,8 @@ export type AppClientOptions = {
   backoffMs?: number;
   fetch?: typeof fetch;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** The bridge's clock, for `X-Bridge-Time`. */
+  now?: () => Date;
 };
 
 /** At most this much of an answer is read; the list of a workshop's spools is a few hundred kilobytes. */
@@ -251,6 +284,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
     backoffMs = 500,
     fetch: fetchImpl = fetch,
     sleep = defaultSleep,
+    now = () => new Date(),
   } = options;
   const origin = new URL(url).origin;
 
@@ -265,6 +299,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
     if (callOptions.language) headers['Accept-Language'] = callOptions.language;
     if (spec.body !== undefined) headers['Content-Type'] = 'application/json';
     if (spec.idempotencyKey !== undefined) headers[IDEMPOTENCY_KEY_HEADER] = spec.idempotencyKey;
+    if (spec.path.startsWith(CHANNEL_PREFIX)) headers[BRIDGE_TIME_HEADER] = isoNow(now());
 
     let text: string;
     let status: number;
@@ -346,16 +381,37 @@ export function createAppClient(options: AppClientOptions): AppClient {
 
     async deliver({ method, path, body, idempotencyKey }, callOptions) {
       try {
-        await request({ method, path, body, idempotent: false, idempotencyKey }, callOptions);
+        return await request({ method, path, body, idempotent: false, idempotencyKey }, callOptions);
       } catch (error) {
-        // A 2xx whose body cannot be read: the app took the entry, and the outbox needs no answer.
+        // A 2xx whose body cannot be read: the app took the entry; there is no answer to read.
         if (
           error instanceof AppRequestError &&
           error.status !== null &&
           error.status >= 200 &&
           error.status < 300
         )
-          return;
+          return null;
+        throw error;
+      }
+    },
+
+    async putProgress(requestId, body, callOptions) {
+      try {
+        const answer = await request(
+          { method: 'PUT', path: progressPath(requestId), body, idempotent: false },
+          callOptions,
+        );
+        const parsed = ProgressAnswerSchema.safeParse(answer);
+        return parsed.success ? parsed.data : { stored: true };
+      } catch (error) {
+        // A 2xx whose body cannot be read: the app took the snapshot.
+        if (
+          error instanceof AppRequestError &&
+          error.status !== null &&
+          error.status >= 200 &&
+          error.status < 300
+        )
+          return { stored: true };
         throw error;
       }
     },

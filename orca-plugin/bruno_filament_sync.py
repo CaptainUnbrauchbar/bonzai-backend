@@ -3,7 +3,7 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "bruno filament sync"
-# version = "0.3.0"
+# version = "0.3.1"
 # description = "The filament list of the bruno bridge's printer preset follows the AMS: OrcaSlicer's own AMS sync through a printer agent, then your own filament presets per slot."
 # author = "bruno"
 # ///
@@ -58,7 +58,7 @@ try:  # OrcaSlicer provides the module; the tests and a plain import run without
 except ImportError:
     orca = None
 
-PLUGIN_VERSION = "0.3.0"
+PLUGIN_VERSION = "0.3.1"
 SNAPSHOT_VERSION = 1  # the bridge's PRINTER_SNAPSHOT_VERSION this plug-in reads (src/shared/printer.ts)
 
 AGENT_ID = "bruno-bridge"  # stored in the printer preset's printer_agent; never change it lightly
@@ -745,6 +745,13 @@ def _is_generic_for(preset, base):
     return _norm(preset["filament_type"]) == base or name == "GENERIC " + base or name.startswith("GENERIC " + base + " ")
 
 
+def preset_fits_material(preset, material):
+    """Whether a preset is for the material the slot reports ('TPU-AMS' fits a TPU preset). Unknown on either side
+    does not fit: the bridge names no preset then either."""
+    kind = _norm(preset.get("filament_type"))
+    return bool(kind) and kind in _material_bases(material)
+
+
 def spool_filament_ids(spool, id_map=None):
     """The ids a preset may carry for this spool: Bambu's id as the printer reports it and, if OrcaSlicer's
     Bambu catalog map has a row for it, OrcaSlicer's own id (2.5.4 profiles carry minted 'OF...' ids)."""
@@ -774,7 +781,8 @@ def choose_preset(spool, catalog, current=None, id_map=None):
 
     Returns (preset name or None, rule, reason). Rules, in order:
       1. 'slicer_preset': the preset the bridge names for the spool, if the slot's dropdown offers it
-         (find_named_preset);
+         (find_named_preset) and it is for the material the slot reports (preset_fits_material; a stale name in
+         the bridge must not put a PLA preset on a PETG slot);
       2. 'filament_id': presets with the spool's filament id (Bambu's tray_info_idx, or OrcaSlicer's id for
          it from id_map), the user's own first;
       3. 'material': a 'Generic <TYPE>' preset for the spool's material.
@@ -782,14 +790,23 @@ def choose_preset(spool, catalog, current=None, id_map=None):
     """
     offered = [p for p in catalog if _offered(p)]
     notes = []
+    refused = ""  # a named preset refused for its material: said with whatever rule picks instead
 
     wanted = spool.get("slicer_preset")
     if wanted:
         hit = find_named_preset(wanted, offered, current)
-        if hit:
+        if hit and preset_fits_material(hit, spool.get("material")):
             return hit["name"], "slicer_preset", "named by the bridge"
-        hidden = find_named_preset(wanted, catalog, current)
-        notes.append("preset %r %s" % (wanted, "is hidden or not compatible" if hidden else "does not exist"))
+        if hit:
+            refused = "preset %r is for %s, the slot reports %s" % (
+                hit["name"],
+                _norm(hit["filament_type"]) or "no material",
+                _norm(spool.get("material")) or "none",
+            )
+            notes.append(refused)
+        else:
+            hidden = find_named_preset(wanted, catalog, current)
+            notes.append("preset %r %s" % (wanted, "is hidden or not compatible" if hidden else "does not exist"))
 
     filament_id = _norm(spool.get("filament_id"))
     ids = spool_filament_ids(spool, id_map)
@@ -802,6 +819,8 @@ def choose_preset(spool, catalog, current=None, id_map=None):
                 reason += " (OrcaSlicer %s)" % translated
             if len(hits) > 1:
                 reason += " (%d candidates)" % len(hits)
+            if refused:
+                reason += "; " + refused
             return hits[0]["name"], "filament_id", reason
         hidden = [p["name"] for p in catalog if _norm(p["filament_id"]) in ids]
         if hidden:
@@ -817,7 +836,7 @@ def choose_preset(spool, catalog, current=None, id_map=None):
         else:
             hits.sort(key=lambda p: _rank(p, current))
         if hits:
-            return hits[0]["name"], "material", "Generic preset for %s" % base
+            return hits[0]["name"], "material", "Generic preset for %s" % base + ("; " + refused if refused else "")
     if material:
         notes.append("no offered 'Generic %s' preset" % _norm(material))
     else:
@@ -1776,6 +1795,11 @@ if orca is not None:
                     len(view["assigned"]),
                     len(view["catalog"]),
                 )
+                if self._stop.is_set():
+                    # Unloaded while the snapshot was fetched: OrcaSlicer may be tearing the plug-in down.
+                    result["message"] = "stopped: the plug-in was unloaded"
+                    log.info("sync (%s) not applied: the plug-in was unloaded", reason)
+                    return result
                 self._applying = True
                 try:
                     self._select_presets(result)
@@ -1801,6 +1825,9 @@ if orca is not None:
             filament = orca.host.preset.filament
             set_colour = getattr(filament, "set_slot_color", None)  # not in 2.5.4; used if a later version has it
             for row in result["rows"]:
+                if self._stop.is_set():  # unloaded meanwhile: no further slot
+                    result["message"] = "stopped: the plug-in was unloaded"
+                    break
                 if row["action"] == "leave":
                     row["result"] = "left"
                     continue

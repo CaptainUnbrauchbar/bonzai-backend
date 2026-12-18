@@ -7,6 +7,8 @@
 //   POST   /api/jobs/{id}/preflight  run the release pre-flight of a queued job again (admin, panel)
 //   POST   /api/jobs/{id}/release    run the release pre-flight again; release the job if it passed (admin, panel)
 //   POST   /api/jobs/{id}/hold       put a queued job on hold (admin, panel)
+//   PATCH  /api/jobs/{id}            change the slots chosen by hand or the print options of a job on hold (admin, panel)
+//   PUT    /api/jobs/{id}/request    link a job on hold to a print request of the app, or remove the link (admin)
 //   POST   /api/jobs/{id}/move       move a queued job in the queue (admin, panel)
 //   POST   /api/jobs/{id}/cancel     cancel the active job (admin, panel)
 //   POST   /api/jobs/{id}/requeue    queue an ended job again as a new job on hold (admin, panel)
@@ -18,26 +20,31 @@
 
 import { createRoute, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
 import { drainingBodyLimit } from '../lib/body-limit.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { requestMessages } from '../lib/language.ts';
-import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
+import { createRouter, errorResponses, jsonBody, jsonContent, zodToAppError } from '../lib/openapi.ts';
 import type { PrinterService } from '../services/printer/snapshot.ts';
 import type { JobFileStore } from '../services/queue/files.ts';
 import { deleteJobWithFiles, queueUploadedThreeMf, releasePreflightCheck } from '../services/queue/intake.ts';
 import { serializeDecision, serializeJob, serializePlate } from '../services/queue/serialize.ts';
-import type { QueueService } from '../services/queue/service.ts';
+import type { JobEdit, QueueService } from '../services/queue/service.ts';
 import type { JobRecord } from '../services/queue/store.ts';
 import { hasStoredFile } from '../services/retention/service.ts';
 import type { Language } from '../shared/i18n/core.ts';
 import {
   DEFAULT_ENDED_JOBS,
+  EditJobRequestSchema,
   JobListQuerySchema,
+  LinkJobRequestRequestSchema,
   JobListSchema,
   JobSchema,
   MoveJobRequestSchema,
   QueueOverviewSchema,
+  ReleaseConflictSchema,
+  ReleaseJobRequestSchema,
 } from '../shared/queue.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 
@@ -51,6 +58,9 @@ export type JobRouteDeps = {
   /** The cancel as the queue runner does it (it stops the printer); `queue.cancel` unless given. */
   cancel?: (id: number) => Promise<JobRecord>;
 };
+
+/** Who may read the queue (`GET /api/queue`); the live feed's `queue` messages go to the same kinds. */
+export const QUEUE_ROLES = ['admin', 'panel'] as const;
 
 const JobIdParams = z.object({
   id: z.coerce.number().int().min(1).meta({ description: 'Job id' }),
@@ -98,7 +108,7 @@ export function jobRoutes({
     const m = requestMessages(c, defaultLanguage);
     return (job: JobRecord) => serializeJob(job, m, hasStoredFile(files, job.filePath));
   };
-  const check = releasePreflightCheck(() => printer.snapshot());
+  const check = releasePreflightCheck(printer);
 
   // The body of an upload is read in memory before the form is parsed: refuse it at the limit, also when it comes
   // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved. A body
@@ -119,7 +129,7 @@ export function jobRoutes({
     createRoute({
       method: 'get',
       path: '/api/queue',
-      ...allow('admin', 'panel'),
+      ...allow(...QUEUE_ROLES),
       tags: ['Queue'],
       summary: 'Queue overview',
       description:
@@ -294,37 +304,90 @@ export function jobRoutes({
     },
   );
 
+  // The body names at most what the person was shown: a few bytes. Read only up to a limit, and only for a token
+  // that may release (the token kind first, as for the upload).
+  const releaser = allow('admin', 'panel');
+  const releaseLimit = bodyLimit({
+    maxSize: RELEASE_MAX_BODY_BYTES,
+    onError: () => {
+      throw payloadTooLarge((m) => m.errors.bodyTooLarge);
+    },
+  });
+  // The body is documented as a component but read by the handler, not by the framework: its media-type gate and JSON
+  // validator would refuse an empty body with a Content-Type (415, 400), where a release without a body is as before.
+  app.openAPIRegistry.registerComponent(
+    'schemas',
+    'ReleaseJobRequest',
+    jsonSchemaOf(ReleaseJobRequestSchema),
+  );
+
   app.openapi(
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/release',
-      ...allow('admin', 'panel'),
+      ...releaser,
+      middleware: [releaser.middleware, releaseLimit] as const,
       tags: ['Queue'],
       summary: 'Release a queued job',
       description:
         'Runs the release pre-flight (phase `release`) again against the live printer and the plate type set ' +
         'on the bed, keeps its result (`preflight`, `preflight_result`) and releases the job only if it ' +
         'passed; the queue then starts it once the plate is clear. A blocked result is refused with 409 ' +
-        '`conflict`, its blockers in `details` (`path`: `preflight.<code>`); a passed one whose filament ' +
-        'mapping differs from the one kept before is refused with 409 too and stays on hold, so that a person ' +
-        'sees the new mapping first. Either way the job keeps the new result. 409 also for a job that is not ' +
+        '`conflict`, its blockers in `details` (`path`: `preflight.<code>`). With `preflight_fingerprint` in the ' +
+        'body (the job’s value as the person was shown it), a passed result is refused with 409 too when it maps ' +
+        'the filaments differently, finds another spool in a mapped slot, has a warning that was not shown, or ' +
+        'when the job had no result to show; without it, when its filament mapping ' +
+        'differs from the one kept before. Such a job stays on hold and the answer carries it as `job`, with ' +
+        'the new result and value, so that a person sees it first. Either way the job keeps the new result. ' +
+        'Check and release are one step: no re-check comes between them. 409 also for a job that is not ' +
         '`QUEUED`.',
-      request: { params: JobIdParams },
+      request: {
+        params: JobIdParams,
+        body: {
+          required: false,
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ReleaseJobRequest' } } },
+        },
+      },
       responses: {
         200: jsonContent(JobSchema, 'Released job'),
         400: errorResponses[400],
         404: errorResponses[404],
         409: {
           description:
-            'The job is not `QUEUED`, its fresh pre-flight is blocked (blockers in `details`), or its filament ' +
-            'mapping changed (`conflict`)',
+            'The job is not `QUEUED`, its fresh pre-flight is blocked (blockers in `details`), or it no longer ' +
+            'stands for what was shown: another filament mapping, another spool in a mapped slot, a new warning ' +
+            'or no result shown at all (`conflict`, the job in `job`)',
+          content: { 'application/json': { schema: ReleaseConflictSchema } },
+        },
+        413: { description: 'The body is larger than 1 KiB (`payload_too_large`)', content: errorContent },
+        415: {
+          description: 'A body that is not `application/json` (`validation_error`)',
           content: errorContent,
         },
       },
     }),
-    (c) => {
+    async (c) => {
       const { id } = c.req.valid('param');
-      return c.json(jobOf(c)(queue.release(id, check)), 200);
+      // No body, as before, or `{ preflight_fingerprint }`. An empty or blank body is no body, whatever its
+      // Content-Type says (a script's `curl -X POST -H 'Content-Type: application/json'`).
+      let seen: string | undefined;
+      const raw = (await c.req.text()).trim();
+      if (raw !== '') {
+        const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
+        if (!contentType.includes('application/json')) {
+          throw new AppError('validation_error', 415, (m) => m.errors.unsupportedContentType);
+        }
+        let body: unknown;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          throw validationError((m) => m.errors.invalidJson);
+        }
+        const parsed = ReleaseJobRequestSchema.safeParse(body);
+        if (!parsed.success) throw zodToAppError(parsed.error);
+        seen = parsed.data.preflight_fingerprint;
+      }
+      return c.json(jobOf(c)(queue.release(id, check, seen)), 200);
     },
   );
 
@@ -376,6 +439,69 @@ export function jobRoutes({
     (c) => {
       const { id } = c.req.valid('param');
       return c.json(jobOf(c)(queue.hold(id)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'patch',
+      path: '/api/jobs/{id}',
+      ...allow('admin', 'panel'),
+      tags: ['Queue'],
+      summary: 'Change the slots chosen by hand or the print options of a job on hold',
+      description:
+        'For a job that is `QUEUED` and on hold (hold a released job first). `filament_overrides` replaces the ' +
+        'slots chosen by hand (`null` or `[]`: every filament automatic again); every pre-flight of the job – the ' +
+        'release, the start and the automatic re-check – then maps those filaments there: a slot with another ' +
+        'material blocks (`filament_material_mismatch`), an empty one too (`filament_target_empty`), a strongly ' +
+        'different colour only warns. `print_options` changes bed levelling, flow calibration or timelapse for ' +
+        'the start. The release pre-flight runs right after the change and its result is kept, so the answer ' +
+        'shows the new `preflight_result` and `preflight_fingerprint`. Never releases or starts the job. 409 for ' +
+        'a job that is not on hold; 400 for a slot given to a filament the print does not use (0 g counts as ' +
+        'unused), or twice.',
+      request: { params: JobIdParams, body: jsonBody(EditJobRequestSchema) },
+      responses: {
+        200: jsonContent(JobSchema, 'The changed job with its new pre-flight result'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const change: JobEdit = {
+        ...(body.filament_overrides !== undefined
+          ? { filamentOverrides: body.filament_overrides ?? [] }
+          : {}),
+        ...(body.print_options !== undefined ? { printOptions: body.print_options } : {}),
+      };
+      return c.json(jobOf(c)(queue.edit(id, change, check)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/jobs/{id}/request',
+      ...allow('admin'),
+      tags: ['Queue'],
+      summary: 'Link a job on hold to a print request, or remove the link',
+      description:
+        'Sets `request_id` – the print request in `bruno-workshop` this job belongs to – or removes it (`null`). ' +
+        'For a job that is `QUEUED` and on hold; 409 otherwise. Admin only: the link is the app’s bookkeeping.',
+      request: { params: JobIdParams, body: jsonBody(LinkJobRequestRequestSchema) },
+      responses: {
+        200: jsonContent(JobSchema, 'The job with its link'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      const { request_id: requestId } = c.req.valid('json');
+      return c.json(jobOf(c)(queue.linkRequest(id, requestId)), 200);
     },
   );
 
@@ -483,3 +609,19 @@ export function jobRoutes({
 
   return app;
 }
+
+/** A zod schema with an `id` as a plain JSON Schema object, for a component the framework does not validate with. */
+function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
+  const {
+    $schema: _dialect,
+    $defs,
+    ...root
+  } = z.toJSONSchema(schema) as Record<string, unknown> & {
+    $defs?: Record<string, Record<string, unknown>>;
+  };
+  const id = z.globalRegistry.get(schema)?.id;
+  return (id !== undefined ? $defs?.[id] : undefined) ?? root;
+}
+
+/** The largest body of a release: `{ preflight_fingerprint }` is a few dozen bytes. */
+const RELEASE_MAX_BODY_BYTES = 1024;

@@ -7,6 +7,8 @@
 // `public/panel/` (no build step), served from a fixed allowlist – nothing else of the folder and no path a request
 // names can be reached. Read on every request: a few kilobytes, loaded once at kiosk boot.
 
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { Context } from 'hono';
 import { createRouter } from '../lib/openapi.ts';
@@ -59,17 +61,59 @@ const COMMON_HEADERS = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
 
+/** The `<meta>` of the page that carries its build (`panelBuild`); the file has it with an empty `content`. */
+const BUILD_META = /(<meta name="panel-build" content=")[^"]*(")/;
+
+let build: string | null = null;
+
+/**
+ * The build of the panel this bridge serves: the first 16 hex digits of a SHA-256 over the page and every file of its
+ * allowlist, read once per process. It changes exactly when a release changes what the page loads – not at a restart
+ * of the same release, and not with a release that leaves the panel alone (its page would be the same). Opaque: no
+ * path, host or anything of the environment goes into it. The page carries it in a `<meta>` and compares it with
+ * `GET /api/health` to reload itself after a deploy.
+ */
+export function panelBuild(): string {
+  if (build !== null) return build;
+  const hash = createHash('sha256');
+  const files: [string, URL, string][] = [
+    ['index.html', ROOT, 'index.html'],
+    ...[...ASSETS].map(([name, asset]): [string, URL, string] => [name, asset.root, asset.file]),
+  ];
+  for (const [name, root, file] of files) {
+    const body = readFileSync(new URL(file, root));
+    hash.update(`${name}\0${body.length}\0`);
+    hash.update(body);
+  }
+  build = hash.digest('hex').slice(0, 16);
+  return build;
+}
+
 async function serve(c: Context, root: URL, file: string, type: string, cache: string) {
   const body = await readFile(new URL(file, root));
   return c.body(body, 200, { ...COMMON_HEADERS, 'Content-Type': type, 'Cache-Control': cache });
 }
 
+/** The page with its build in the `<meta name="panel-build">`. */
+async function servePage(c: Context) {
+  const html = (await readFile(new URL('index.html', ROOT), 'utf8')).replace(
+    BUILD_META,
+    `$1${panelBuild()}$2`,
+  );
+  return c.body(html, 200, {
+    ...COMMON_HEADERS,
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+}
+
 export function panelRoutes() {
   const app = createRouter();
+  // Pinned when the bridge starts, so that the value names the release that runs.
+  panelBuild();
 
-  const page = (c: Context) => serve(c, ROOT, 'index.html', 'text/html; charset=utf-8', 'no-store');
-  app.get(PANEL_PATH, page);
-  app.get(`${PANEL_PATH}/`, page);
+  app.get(PANEL_PATH, servePage);
+  app.get(`${PANEL_PATH}/`, servePage);
 
   app.get(`${PANEL_PATH}/assets/:name`, (c) => {
     const asset = ASSETS.get(c.req.param('name'));
