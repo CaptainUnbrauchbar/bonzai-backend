@@ -291,8 +291,11 @@ describe('formatting, slot display and filament chips', () => {
     expect(jobDisplayName({ filename: 'bracket.gcode.3mf', plate: 2 }, TEXTS.de)).toBe('bracket · Platte 2');
     expect(jobDisplayName({ filename: 'part.3mf', plate: 3 }, TEXTS.en)).toBe('part · Plate 3');
 
-    expect(plateTypeName('textured_plate', TEXTS.de, false)).toBe('Strukturierte PEI-Platte');
-    expect(plateTypeName('textured_plate', TEXTS.de, true)).toBe('Texturiertes PEI');
+    // The plates keep their English original names in German too (owner, 2026-12-19).
+    expect(plateTypeName('textured_plate', TEXTS.de, false)).toBe('Textured PEI Plate');
+    expect(plateTypeName('textured_plate', TEXTS.de, true)).toBe('Textured PEI');
+    expect(TEXTS.de.plateTypes).toEqual(TEXTS.en.plateTypes);
+    expect(TEXTS.de.plateTypesShort).toEqual(TEXTS.en.plateTypesShort);
     expect(plateTypeName('future_plate', TEXTS.de, true)).toBe('future_plate');
     expect(plateTypeName(null, TEXTS.de, true)).toBeNull();
 
@@ -571,7 +574,7 @@ describe('panel mode derivation and queue selectors', () => {
     );
     expect(passed).toEqual([
       { tone: 'pass', text: 'Drucker und Düse passen', colorHex: null },
-      { tone: 'pass', text: 'Platte: Texturiertes PEI', colorHex: null },
+      { tone: 'pass', text: 'Platte: Textured PEI', colorHex: null },
       { tone: 'pass', text: 'PLA → A2', colorHex: '#FFFFFF' },
       { tone: 'warn', text: 'Farbe weicht ab.', colorHex: null },
     ]);

@@ -974,6 +974,20 @@ svg.i {
   background: color-mix(in oklab, var(--bad) 30%, transparent);
 }
 
+/* While the printer prints: the emergency stop on a hold of 10 s, its fill in a stronger red so the long hold reads */
+.plate-hold.btn-danger-line.is-emergency {
+  border-width: 1.5px;
+}
+
+.plate-hold.btn-danger-line.is-emergency::before {
+  background: color-mix(in oklab, var(--bad) 55%, transparent);
+}
+
+/* The plug sheet's hints, one per line */
+.plug-notes {
+  white-space: pre-line;
+}
+
 .plug-head {
   display: flex;
   align-items: baseline;

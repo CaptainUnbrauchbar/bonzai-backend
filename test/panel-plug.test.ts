@@ -10,6 +10,11 @@ import {
   layoutKey,
   parseLiveMessage,
   plugOffBlock,
+  plugOffHold,
+  plugOffHoldMs,
+  plugOffWarnings,
+  plugSwitchFailure,
+  EMERGENCY_OFF_HOLD_MS,
   plugOnBlock,
   plugReading,
   plugSheet,
@@ -25,7 +30,7 @@ import {
 } from '../public/panel/logic.js';
 import {
   offPlugStatus,
-  PLUG_OFF_REFUSALS,
+  PLUG_OFF_WARNINGS,
   PLUG_UNAVAILABLE_REASONS,
   type PlugStatus,
 } from '../src/shared/plug.ts';
@@ -33,7 +38,8 @@ import {
 const en = TEXTS.en as unknown as {
   power: Record<string, string>;
   plug: Record<string, string> & {
-    offRefused: Record<string, string>;
+    offWarnings: Record<string, string>;
+    emergencyHold: (seconds: number) => string;
     unavailable: Record<string, string>;
   };
   startWaits: Record<string, string>;
@@ -66,7 +72,8 @@ function plug(overrides: Partial<Omit<PlugStatus, 'switch'>> & { switch?: Switch
       can_on: true,
       can_off: true,
       unavailable: null,
-      off_refused: null,
+      off_hold: 'normal',
+      off_warnings: [],
       pending: null,
       ...overrides.switch,
     },
@@ -85,7 +92,7 @@ describe('the panel and the smart plug', () => {
   it('has a text for every refusal and every reason the bridge names, in both languages', () => {
     for (const lang of ['en', 'de'] as const) {
       const t = TEXTS[lang] as typeof en;
-      expect(Object.keys(t.plug.offRefused).sort()).toEqual([...PLUG_OFF_REFUSALS].sort());
+      expect(Object.keys(t.plug.offWarnings).sort()).toEqual([...PLUG_OFF_WARNINGS].sort());
       expect(Object.keys(t.plug.unavailable).sort()).toEqual([...PLUG_UNAVAILABLE_REASONS].sort());
     }
     expect(PLUG_HOLD_MS).toBe(2_000);
@@ -258,7 +265,7 @@ describe('the panel and the smart plug', () => {
       ...over,
     });
 
-    it('may be held only while the plug is on, nothing prints and the bridge would take it', () => {
+    it('may be held whenever the plug is on and can be switched – heat or high power no longer stop it', () => {
       expect(plugOffBlock(ctx())).toBeNull();
       expect(plugOffBlock(ctx({ stopped: true }))).toBe('stopped');
       expect(plugOffBlock(ctx({ busy: true }))).toBe('busy');
@@ -270,19 +277,54 @@ describe('the panel and the smart plug', () => {
       expect(plugOffBlock(ctx({ plug: plug({ state: 'off' }) }))).toBe('off');
       expect(plugOffBlock(ctx({ plug: offPlugStatus() }))).toBe('off');
       expect(plugOffBlock(ctx({ plug: plug({ switch: { pending: 'off' } }) }))).toBe('off');
-      expect(plugOffBlock(ctx({ mode: 'printing' }))).toBe('printing');
-      for (const code of ['off_job_active', 'off_printing'] as const) {
-        expect(plugOffBlock(ctx({ plug: plug({ switch: { can_off: false, off_refused: code } }) }))).toBe(
-          'printing',
-        );
+      for (const code of PLUG_OFF_WARNINGS) {
+        expect(plugOffBlock(ctx({ plug: plug({ switch: { off_warnings: [code] } }) })), code).toBeNull();
       }
-      for (const code of ['off_hot', 'off_power_high', 'off_unverified'] as const) {
-        expect(plugOffBlock(ctx({ plug: plug({ switch: { can_off: false, off_refused: code } }) }))).toBe(
-          'refused',
-        );
-      }
-      // A print that begins during the hold stops it.
-      expect(plugOffBlock(ctx({ mode: 'printing' }), 'keep')).toBe('printing');
+      // While printing it may be held too – as the emergency stop.
+      expect(plugOffBlock(ctx({ mode: 'printing', startedAs: 'emergency' }), 'keep')).toBeNull();
+      // The plug cannot be switched at all (or an older bridge refuses): disabled.
+      expect(
+        plugOffBlock(ctx({ plug: plug({ switch: { can_off: false, unavailable: 'unavailable' } }) })),
+      ).toBe('refused');
+    });
+
+    it('takes 2 s, and 10 s as the emergency stop while printing; a print beginning stops a 2 s hold', () => {
+      expect(EMERGENCY_OFF_HOLD_MS).toBe(10_000);
+      expect(plugOffHold(plug(), 'idle')).toBe('normal');
+      expect(plugOffHold(plug({ switch: { off_hold: 'emergency' } }), 'idle')).toBe('emergency');
+      // The panel's own view of a print is enough.
+      expect(plugOffHold(plug(), 'printing')).toBe('emergency');
+      expect(plugOffHoldMs('normal')).toBe(PLUG_HOLD_MS);
+      expect(plugOffHoldMs('emergency')).toBe(EMERGENCY_OFF_HOLD_MS);
+      const printing = plug({ switch: { off_hold: 'emergency', off_warnings: ['off_printing'] } });
+      expect(plugOffBlock(ctx({ plug: printing, startedAs: 'normal' }), 'keep')).toBe('hold_changed');
+      expect(plugOffBlock(ctx({ plug: printing, startedAs: 'emergency' }), 'keep')).toBeNull();
+      // The print ended during a 10 s hold: it may go on (the off is only less urgent).
+      expect(plugOffBlock(ctx({ startedAs: 'emergency' }), 'keep')).toBeNull();
+    });
+
+    it('lists the warnings as hints, most important first', () => {
+      expect(plugOffWarnings(plug({ switch: { off_warnings: ['off_printing', 'off_hot'] } }), en)).toEqual([
+        en.plug.offWarnings.off_printing,
+        en.plug.offWarnings.off_hot,
+      ]);
+      const unknown = plug({ switch: { off_warnings: ['off_hot'] } });
+      (unknown.switch.off_warnings as string[]).unshift('off_unknown');
+      expect(plugOffWarnings(unknown, en)).toEqual([en.plug.offWarnings.off_hot]);
+      expect(plugOffWarnings(plug(), en)).toEqual([]);
+      expect(plugOffWarnings(null, en)).toEqual([]);
+    });
+
+    it('shows the bridge\u2019s "hold for 10 s" after a 409 off_needs_emergency, else its message', () => {
+      const details = [
+        { path: 'plug.off_needs_emergency', message: 'Hold the button for 10 s.' },
+        { path: 'plug.off_printing', message: 'Printing.' },
+      ];
+      expect(plugSwitchFailure('Printing.', details)).toBe('Hold the button for 10 s.');
+      expect(plugSwitchFailure('Unavailable.', [{ path: 'plug.unavailable', message: 'x' }])).toBe(
+        'Unavailable.',
+      );
+      expect(plugSwitchFailure(null, null)).toBeNull();
     });
 
     const sheetCtx = {
@@ -293,7 +335,7 @@ describe('the panel and the smart plug', () => {
       now: new Date('2026-12-18T14:05:00Z'),
     };
 
-    it('shows the readings and offers the hold when the plug may go off', () => {
+    it('shows the readings and offers the 2 s hold, with a hint under it', () => {
       const sheet = plugSheet(plug(), sheetCtx, en, 'en');
       expect(sheet.state).toEqual({ text: 'on', tone: 's-ready', live: false });
       expect(sheet.stale).toBeNull();
@@ -304,8 +346,14 @@ describe('the panel and the smart plug', () => {
         { label: 'Frequency', value: '49 Hz', mono: true },
         { label: 'Today', value: '0.48 kWh', mono: true },
       ]);
-      expect(sheet.note).toBeNull();
-      expect(sheet).toMatchObject({ offShown: true, offEnabled: true });
+      expect(sheet).toMatchObject({ notes: [], offShown: true, offEnabled: true, offHold: 'normal' });
+      const hot = plugSheet(plug({ switch: { off_warnings: ['off_hot'] } }), sheetCtx, TEXTS.de, 'de');
+      expect(hot).toMatchObject({
+        offShown: true,
+        offEnabled: true,
+        offHold: 'normal',
+        notes: [{ text: 'Düse oder Bett ist noch heiß.', tone: 'warn' }],
+      });
       // A switch under way: the button waits.
       expect(plugSheet(plug(), { ...sheetCtx, busy: true }, en, 'en')).toMatchObject({
         offShown: true,
@@ -313,39 +361,27 @@ describe('the panel and the smart plug', () => {
       });
     });
 
-    it('never offers it while printing, and says why', () => {
+    it('offers it while printing as the 10 s emergency stop, with what it would do as a hint', () => {
       const printing = plugSheet(
-        plug({ power_w: 180, switch: { can_off: false, off_refused: 'off_printing' } }),
-        sheetCtx,
+        plug({ power_w: 180, switch: { off_hold: 'emergency', off_warnings: ['off_printing', 'off_hot'] } }),
+        { ...sheetCtx, mode: 'printing' },
         en,
         'en',
       );
       expect(printing).toMatchObject({
-        offShown: false,
-        offEnabled: false,
-        note: { text: en.plug.offRefused.off_printing, tone: 'muted' },
+        offShown: true,
+        offEnabled: true,
+        offHold: 'emergency',
+        notes: [
+          { text: en.plug.offWarnings.off_printing, tone: 'warn' },
+          { text: en.plug.offWarnings.off_hot, tone: 'warn' },
+        ],
       });
-      // The panel's own mode says printing before the bridge's reason does.
-      expect(plugSheet(plug(), { ...sheetCtx, mode: 'printing' }, en, 'en')).toMatchObject({
-        offShown: false,
-        note: { text: en.plug.offRefused.off_printing },
-      });
-      expect(
-        plugSheet(plug({ switch: { can_off: false, off_refused: 'off_job_active' } }), sheetCtx, en, 'en'),
-      ).toMatchObject({ offShown: false, note: { text: en.plug.offRefused.off_job_active } });
+      expect(en.plug.emergencyHold(10)).toBe('hold for 10 s – emergency stop');
+      expect((TEXTS.de as typeof en).plug.emergencyHold(10)).toBe('10 s halten – Not-Aus');
     });
 
-    it('shows the button disabled with the reason before a hold when the bridge would refuse it', () => {
-      for (const code of ['off_hot', 'off_power_high', 'off_unverified'] as const) {
-        expect(
-          plugSheet(plug({ switch: { can_off: false, off_refused: code } }), sheetCtx, TEXTS.de, 'de'),
-          code,
-        ).toMatchObject({
-          offShown: true,
-          offEnabled: false,
-          note: { text: (TEXTS.de as typeof en).plug.offRefused[code], tone: 'warn' },
-        });
-      }
+    it('disables it only when the plug cannot be switched, and shows a failed switch first', () => {
       expect(
         plugSheet(
           plug({ switch: { can_off: false, can_on: false, unavailable: 'unavailable' } }),
@@ -353,12 +389,22 @@ describe('the panel and the smart plug', () => {
           en,
           'en',
         ),
-      ).toMatchObject({ offShown: true, offEnabled: false, note: { text: en.plug.unavailable.unavailable } });
-      // The bridge's text of a switch that failed wins.
-      expect(plugSheet(plug(), { ...sheetCtx, failure: 'Refused.' }, en, 'en').note).toEqual({
-        text: 'Refused.',
-        tone: 'bad',
+      ).toMatchObject({
+        offShown: true,
+        offEnabled: false,
+        notes: [{ text: en.plug.unavailable.unavailable, tone: 'warn' }],
       });
+      // The bridge's text of a switch that failed (a 409 off_needs_emergency: a print began during a 2 s hold).
+      const failed = plugSheet(
+        plug({ switch: { off_warnings: ['off_printing'] } }),
+        { ...sheetCtx, failure: 'Needs 10 s.' },
+        en,
+        'en',
+      );
+      expect(failed.notes).toEqual([
+        { text: 'Needs 10 s.', tone: 'bad' },
+        { text: en.plug.offWarnings.off_printing, tone: 'warn' },
+      ]);
     });
 
     it('marks stale values with their time, names a switch under way and the automatic off', () => {

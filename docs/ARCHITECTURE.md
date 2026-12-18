@@ -488,7 +488,8 @@ when they need it. Read the section of the area you change; keep it current in t
   queue never move when the bed crosses 45 °C), and confirms on a **hold of 1 s** (to-do `panel-plate-hold-confirm`,
   owner 2026-12-18: the panel stands at the printer, so there is no confirmation sheet; the app keeps its sheet, as
   it may confirm from afar; 2 s at first, 1 s since the owner's wish of the same day, while the plug's switches hold
-  for 2 s, `PLUG_HOLD_MS`): **Plate is clear** and, after a print of the queue, **Print failed**, each with the hint
+  for 2 s, `PLUG_HOLD_MS`, and switching off while the printer prints for 10 s as the emergency stop,
+  `EMERGENCY_OFF_HOLD_MS`, owner 2026-12-19): **Plate is clear** and, after a print of the queue, **Print failed**, each with the hint
   `hold for 1 s` (`holdHintText`); a teal fill grows over the button (`--hold` through the CSSOM, on animation
   frames only while held), runs back when the finger lets go early or leaves the button, and the one
   `POST /api/plate/confirm` goes out when the hold completes (`holdProgress`, `PLATE_HOLD_MS`). **Plate is clear**
@@ -637,7 +638,11 @@ when they need it. Read the section of the area you change; keep it current in t
   warning that it could not be selected). The list is rebuilt only on opening, loading and a chip, so a live update
   keeps its scroll position. Creating a spool from the panel is the later to-do `panel-spool-dialogs`. Tried with
   `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. The smart plug (AP-44) has its own
-  routes and live message (below, "Smart plug").
+  routes and live message (below, "Smart plug"); the panel's plug sheet (a tap on the top bar's reading) offers
+  "Switch the printer off" whenever the plug is on – a hold of 2 s, of 10 s while the printer prints (`switch.off_hold`
+  `emergency`, sent with `"emergency": true`) – and lists `switch.off_warnings` under it as hints, never as a lock
+  (owner, 2026-12-19). The plate types keep their English original names in both languages (`PLATE_NAMES`), as the
+  printer and the slicer name them.
 - Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
   wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
   snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`) or a new job arrives (the highest id in

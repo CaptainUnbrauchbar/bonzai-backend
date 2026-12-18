@@ -78,6 +78,9 @@ import {
   plateConfirmOutcome,
   plateHoldBlock,
   plugOffBlock,
+  plugOffHold,
+  plugOffHoldMs,
+  plugSwitchFailure,
   plugReading,
   plugSheet,
   plugWentOn,
@@ -599,7 +602,7 @@ function currentLayout() {
     bar: $('btn-plug').hidden ? null : 'plug',
     plugView: $('modal-plug').hidden
       ? null
-      : `note:${!$('mpl-note').hidden}|off:${!$('btn-power-off').hidden}`,
+      : `note:${!$('mpl-note').hidden}|off:${!$('btn-power-off').hidden}|hold:${$('btn-power-off').dataset.hold ?? ''}`,
   });
 }
 
@@ -642,7 +645,8 @@ new MutationObserver(noteLayout).observe(document.body, {
   subtree: true,
   attributes: true,
   // `data-action`: the job rail's main button changes its action in place (Hold, Release, Start).
-  attributeFilter: ['hidden', 'data-action'],
+  // `data-hold`: the switch-off turns from the 2 s hold to the 10 s emergency hold in place.
+  attributeFilter: ['hidden', 'data-action', 'data-hold'],
 });
 
 $('wake-shield').addEventListener('pointerdown', dismissWakeShield);
@@ -2422,14 +2426,22 @@ function renderPlugModal(mode) {
   const facts = $('mpl-facts');
   facts.replaceChildren();
   for (const fact of sheet.facts) appendFact(facts, fact.label, fact.value, { mono: fact.mono });
+  // The hints, one per line: the failure of the last switch in red, the rest as warnings.
   const note = $('mpl-note');
-  note.hidden = sheet.note === null;
-  note.className = sheet.note ? `modal-alert ${sheet.note.tone}` : 'modal-alert';
-  note.textContent = sheet.note?.text ?? '';
+  note.hidden = sheet.notes.length === 0;
+  note.className = `modal-alert plug-notes ${sheet.notes.some((n) => n.tone === 'bad') ? 'bad' : 'warn'}`;
+  note.textContent = sheet.notes.map((n) => n.text).join('\n');
   const offBtn = $('btn-power-off');
   offBtn.hidden = !sheet.offShown;
   offBtn.disabled = !sheet.offEnabled;
+  // A held button keeps its kind until the hold ends (`attachHold`); the attribute is part of the layout.
+  offBtn.dataset.hold = sheet.offHold;
+  offBtn.classList.toggle('is-emergency', sheet.offHold === 'emergency');
   $('power-off-label').textContent = busy.plug === 'off' ? t.plug.switchingOff : t.plug.switchOff;
+  $('power-off-hold-hint').textContent =
+    sheet.offHold === 'emergency'
+      ? t.plug.emergencyHold(Math.round(plugOffHoldMs('emergency') / 1000))
+      : holdHintText(PLUG_HOLD_MS, t, lang);
 }
 
 function closePlugSheet() {
@@ -2473,23 +2485,24 @@ async function refreshPlug() {
  * Switches the plug: `on` from the off view's button (one tap: switching on is harmless), `off` from the plug sheet's
  * hold. A refusal shows the bridge's text where the switch was asked for; the plug is read again either way.
  */
-async function switchPlug(state) {
+async function switchPlug(state, { emergency = false } = {}) {
   if (stopped || busy.plug !== null) return;
   busy.plug = state;
   plugFailure = null;
   renderAll();
   try {
-    const result = await apiPost(
-      '/api/plug/switch',
-      { state },
-      { signal: timeLimit(PLUG_SWITCH_TIMEOUT_MS) },
-    );
+    // `emergency` only for an off held 10 s while the printer prints; a 409 `plug.off_needs_emergency` (a print began
+    // during a 2 s hold) shows the bridge's text, and the plug read again turns the button to the 10 s hold.
+    const body = state === 'off' && emergency ? { state, emergency: true } : { state };
+    const result = await apiPost('/api/plug/switch', body, { signal: timeLimit(PLUG_SWITCH_TIMEOUT_MS) });
     if (state === 'on') plugOnSinceMs = Date.now();
     if (state === 'off') plugSheetOpen = false;
     if (result?.plug) applyPlug(result.plug);
   } catch (error) {
     if (!refusal(error)) {
-      plugFailure = error instanceof RequestError && error.apiMessage ? error.apiMessage : t.plug.failed;
+      plugFailure =
+        (error instanceof RequestError ? plugSwitchFailure(error.apiMessage, error.details) : null) ??
+        t.plug.failed;
       void refreshPlug();
     }
   } finally {
@@ -3050,13 +3063,18 @@ function plateHoldContext() {
 }
 
 /**
- * Makes `button` act on a hold of `holdMs`: `block(phase)` names why a hold may not start (`start`) or must stop
- * (`keep`), `null` when it may; `run()` sends the action once the hold completed and returns its promise.
+ * Makes `button` act on a hold of `holdMs`: `block(phase, token)` names why a hold may not start (`start`) or must
+ * stop (`keep`), `null` when it may; `run(token)` sends the action once the hold completed and returns its promise.
+ * `begin()` (optional) gives the hold's token as it starts – what the hold is for, kept until it ends – and
+ * `holdMs` may be a function of it (the switch-off: 2 s, or 10 s as the emergency stop while the printer prints).
  */
-function attachHold(button, { holdMs, block, run }) {
+function attachHold(button, { holdMs, block, run, begin = () => null }) {
   let pointerId = null;
   let startMs = 0;
   let frame = 0;
+  /** What the hold under way is for (`begin()`), and how long it takes. */
+  let token = null;
+  let lengthMs = 0;
   /** The hold completed: the fill stays full while the confirmation runs. */
   let sent = false;
   /** The finger of a completed hold, still down: when it lifts, taps are swallowed as after a layout change. */
@@ -3076,17 +3094,18 @@ function attachHold(button, { holdMs, block, run }) {
   function tick() {
     frame = 0;
     if (pointerId === null) return;
-    if (block('keep') !== null) {
+    if (block('keep', token) !== null) {
       release();
       return;
     }
-    const ratio = holdProgress(startMs, performance.now(), holdMs);
+    const ratio = holdProgress(startMs, performance.now(), lengthMs);
     show(ratio);
     if (ratio >= 1) {
       sent = true;
       lingerId = pointerId;
+      const done = token;
       release();
-      void run().finally(() => {
+      void run(done).finally(() => {
         sent = false;
         show(0);
       });
@@ -3097,7 +3116,10 @@ function attachHold(button, { holdMs, block, run }) {
 
   button.addEventListener('pointerdown', (event) => {
     if (button.disabled || event.button > 0 || pointerId !== null || sent) return;
-    if (block('start') !== null) return;
+    const started = begin();
+    if (block('start', started) !== null) return;
+    token = started;
+    lengthMs = typeof holdMs === 'function' ? holdMs(started) : holdMs;
     pointerId = event.pointerId;
     startMs = performance.now();
     button.classList.add('is-holding');
@@ -3162,10 +3184,13 @@ function plugHoldContext() {
   };
 }
 
+// Switching off: 2 s, or 10 s as the emergency stop while the printer prints (owner, 2026-12-19). The kind is taken as
+// the hold starts; a normal hold stops when a print begins under it, and only a 10 s hold sends `emergency`.
 attachHold($('btn-power-off'), {
-  holdMs: PLUG_HOLD_MS,
-  block: (phase) => plugOffBlock(plugHoldContext(), phase),
-  run: () => switchPlug('off'),
+  begin: () => plugOffHold(latestPlug, derivePanelMode(latestSnapshot, latestQueue, currentPower())),
+  holdMs: (kind) => plugOffHoldMs(kind),
+  block: (phase, kind) => plugOffBlock({ ...plugHoldContext(), startedAs: kind }, phase),
+  run: (kind) => switchPlug('off', { emergency: kind === 'emergency' }),
 });
 
 // Switching on is a hold too (owner, 2026-12-18): a finger that was down before the view turned to "printer off"

@@ -213,10 +213,23 @@ export function plugReading(
   t: Record<string, unknown>,
   lang: string,
 ): { text: string; tone: 'quiet' | 'muted'; tappable: boolean } | null;
-export type PlugOffBlock = 'stopped' | 'busy' | 'waking' | 'off' | 'printing' | 'refused';
+export const EMERGENCY_OFF_HOLD_MS: number;
+export type PlugOffHold = 'normal' | 'emergency';
+export function plugOffHold(plug: unknown, mode: PanelMode | string | null | undefined): PlugOffHold;
+export function plugOffHoldMs(hold: PlugOffHold | string | null | undefined): number;
+export function plugOffWarnings(plug: unknown, t: Record<string, unknown>): string[];
+export function plugSwitchFailure(message: unknown, details: unknown): string | null;
+export type PlugOffBlock = 'stopped' | 'busy' | 'waking' | 'off' | 'refused' | 'hold_changed';
 export function plugOffBlock(
   ctx:
-    | { plug: unknown; mode: PanelMode | string; stopped: boolean; busy: boolean; powerState: string | null }
+    | {
+        plug: unknown;
+        mode: PanelMode | string;
+        stopped: boolean;
+        busy: boolean;
+        powerState: string | null;
+        startedAs?: PlugOffHold | null;
+      }
     | null
     | undefined,
   phase?: 'start' | 'keep',
@@ -230,9 +243,10 @@ export function plugSheet(
   state: { text: string; tone: string; live: boolean };
   stale: string | null;
   facts: { label: string; value: string; mono: boolean }[];
-  note: { text: string; tone: 'bad' | 'warn' | 'muted' } | null;
+  notes: { text: string; tone: 'bad' | 'warn' }[];
   offShown: boolean;
   offEnabled: boolean;
+  offHold: PlugOffHold;
 };
 export function powerOffView(
   plug: unknown,
