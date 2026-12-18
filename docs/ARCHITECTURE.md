@@ -420,7 +420,19 @@ when they need it. Read the section of the area you change; keep it current in t
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
   active brightness (a finger still down as the page appears clicks nothing). When that stream breaks, the panel
   treats the display as awake and runs its own idle timer until the stream is back; a touch on its standby image
-  counts as awake at once, so a helper that stopped in `standby` never keeps the plate gate from confirming. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  counts as awake at once, so a helper that stopped in `standby` never keeps the plate gate from confirming.
+  **Reload after a deploy** (to-do `panel-reload-after-deploy`): the bridge names the build of the panel it serves –
+  the first 16 hex digits of a SHA-256 over `index.html` and every file of the route's allowlist, read once per process
+  (`panelBuild` in `src/routes/panel.ts`), so it changes exactly when a release changes what the page loads, not at a
+  restart and not with a release that leaves the panel alone; nothing of the environment goes into it. The route
+  writes it into the page's `<meta name="panel-build">`, and `GET /api/health` names it as `panel_build` (additive,
+  readable with the panel token). The page asks at every (re)connect of its live feed and every 30 s while it polls;
+  a different build reloads it once, at a safe moment (`reloadDecision`): the bridge answered and its snapshot is
+  back, no sheet is open, no action, confirmation or hold is under way, no finger is on the display, no text is
+  being entered, and the last touch was 30 s ago (the display dims then) – looked at again every 5 s, the page
+  working meanwhile. It reloads only into a page that carries the new build (it reads `/panel` first) and records the
+  attempt in `sessionStorage`; a reload that still brings the old page (a cache or proxy) is not tried again for that
+  build, the console says so once. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
   and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
   grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
   `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends

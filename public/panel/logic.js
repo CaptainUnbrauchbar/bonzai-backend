@@ -1234,6 +1234,10 @@ export function createTapGuard() {
     swallowedIds() {
       return [...swallowed.keys()].sort((a, b) => a - b);
     },
+    /** How many pointers are down now (a finger on the display). */
+    downCount() {
+      return down.size;
+    },
   };
 }
 
@@ -1894,4 +1898,50 @@ export function releaseReasonText(reason, t) {
   return typeof reason === 'string' && Object.hasOwn(t.releaseReasons, reason)
     ? t.releaseReasons[reason]
     : t.releaseReasons.released;
+}
+
+// --- reloading after a deploy ----------------------------------------------------------------------------------
+//
+// The bridge names the build of the panel it serves (`panel_build` of `GET /api/health`, the same value in the page's
+// `<meta name="panel-build">`). When a deploy changes it, the open page reloads itself once, at a safe moment.
+
+/** A touch-free time after which the page may reload itself: the display dims after 30 s without a touch. */
+export const RELOAD_IDLE_MS = 30_000;
+
+/** How often a page that waits for its moment to reload looks again. */
+export const RELOAD_RECHECK_MS = 5_000;
+
+/** How often the page asks for the build while it polls; every (re)connect of the live feed asks at once. */
+export const BUILD_CHECK_MS = 30_000;
+
+/** A build as the bridge names it (hex digits), or `null` for anything else. */
+export function validBuild(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8,64}$/.test(value) ? value : null;
+}
+
+/** The build a panel page was served with: the `content` of its `<meta name="panel-build">`, or `null`. */
+export function pageBuildFromHtml(html) {
+  if (typeof html !== 'string') return null;
+  const match = /<meta\s+name="panel-build"\s+content="([^"]*)"/.exec(html);
+  return match ? validBuild(match[1]) : null;
+}
+
+/**
+ * Whether the page reloads itself for the build the bridge names now (`current`), loaded with `loaded`:
+ * - `none`: the same build, or one of them unknown (a page without the meta, a bridge without the field);
+ * - `given_up`: the page reloaded for this build once already (`attempted`) and is still the old one – a cache or a
+ *   proxy serves the old page: no second try, so it never loops;
+ * - `wait`: not now – the bridge is not back (`bridgeHealthy`: the health answer and the snapshot), a sheet is
+ *   open, an action or a hold is under way (`busy`), a finger is on the display, text is being entered, or the
+ *   last touch is less than RELOAD_IDLE_MS ago; the page keeps working meanwhile;
+ * - `reload`.
+ */
+export function reloadDecision(ctx) {
+  const loaded = validBuild(ctx?.loaded);
+  const current = validBuild(ctx?.current);
+  if (loaded === null || current === null || loaded === current) return 'none';
+  if (ctx.attempted === current) return 'given_up';
+  if (!ctx.bridgeHealthy || ctx.sheetOpen || ctx.busy || ctx.pointerDown || ctx.inputFocused) return 'wait';
+  if (!(Number.isFinite(ctx.idleMs) && ctx.idleMs >= RELOAD_IDLE_MS)) return 'wait';
+  return 'reload';
 }

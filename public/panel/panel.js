@@ -27,6 +27,7 @@
 
 import {
   absorbUntil,
+  BUILD_CHECK_MS,
   actualPrintDurationSeconds,
   cardAction,
   checkVersion,
@@ -63,6 +64,7 @@ import {
   layoutKey,
   materialChips,
   moveOptions,
+  pageBuildFromHtml,
   parseLiveMessage,
   pickIdleTimeouts,
   pickLanguage,
@@ -80,6 +82,8 @@ import {
   releaseAction,
   releaseReasonText,
   releaseRefusal,
+  RELOAD_RECHECK_MS,
+  reloadDecision,
   rereadOutcome,
   selectActiveJob,
   selectHistoryJobs,
@@ -101,6 +105,7 @@ import {
   TAP_ABSORB_MS,
   TEXTS,
   unitLabel,
+  validBuild,
   WARM_BED_C,
   willStartAfterConfirm,
 } from './logic.js';
@@ -2952,7 +2957,10 @@ async function pollLoop(generation) {
     try {
       const snapshot = await apiRequest('/api/printer');
       if (!current()) return;
+      const wasDown = feed.bridgeDown;
       applySnapshot(snapshot);
+      // While polling: every BUILD_CHECK_MS, and at once when the bridge is back.
+      maybeCheckBuild(wasDown);
     } catch (error) {
       if (!refusal(error) && current()) {
         feed.bridgeDown = true;
@@ -3027,6 +3035,8 @@ async function connectFeed() {
       feed.live = true;
       feed.attempt = 0;
       stopPolling();
+      // Every (re)connect: does the bridge serve another build of the panel now?
+      maybeCheckBuild(true);
     }
     applySnapshot(message.snapshot);
   };
@@ -3046,6 +3056,130 @@ setInterval(() => {
 setInterval(() => {
   if (!stopped && !isSleeping()) void refreshAppAccess();
 }, APP_ACCESS_REFRESH_MS);
+
+// --- reloading after a deploy ---------------------------------------------------------------------------------
+//
+// The page carries the build it was served with (`<meta name="panel-build">`); the bridge names the build it serves
+// now (`panel_build` of `GET /api/health`), asked at every (re)connect of the live feed and every BUILD_CHECK_MS while
+// polling. A new build reloads the page once, at a safe moment (`reloadDecision`: the bridge back, no sheet open,
+// nothing under way, no finger on the display, RELOAD_IDLE_MS without a touch), and only into a page that carries
+// the new build. A reload that brought the old page back is not tried again for that build (`sessionStorage`), so it
+// never loops; the log says so once.
+
+const RELOAD_KEY = 'bruno.panel.reloadFor';
+const loadedBuild = validBuild(document.querySelector('meta[name="panel-build"]')?.getAttribute('content'));
+/** The build the bridge serves, from its last health answer; `null` until one came. */
+let bridgeBuild = null;
+let lastBuildCheck = Number.NEGATIVE_INFINITY;
+let reloadTimer = 0;
+let lastTouchMs = performance.now();
+/** A build the page will not reload for (the old page came back, or the attempt could not be recorded). */
+let reloadGivenUp = null;
+/** The build the log named already as not reloaded into. */
+let reloadNoted = null;
+
+window.addEventListener(
+  'pointerdown',
+  () => {
+    lastTouchMs = performance.now();
+  },
+  true,
+);
+
+function reloadAttempted() {
+  try {
+    return sessionStorage.getItem(RELOAD_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Records the one attempt for `build`; `false` when it cannot be recorded (then the page does not reload at all). */
+function recordReloadAttempt(build) {
+  try {
+    sessionStorage.setItem(RELOAD_KEY, build);
+    return sessionStorage.getItem(RELOAD_KEY) === build;
+  } catch {
+    return false;
+  }
+}
+
+function maybeCheckBuild(force = false) {
+  if (loadedBuild === null || stopped) return;
+  if (!force && performance.now() - lastBuildCheck < BUILD_CHECK_MS) return;
+  lastBuildCheck = performance.now();
+  void checkBuild();
+}
+
+async function checkBuild() {
+  try {
+    const health = await apiRequest('/api/health', { signal: timeLimit(5_000) });
+    bridgeBuild = validBuild(health?.panel_build);
+  } catch {
+    return;
+  }
+  considerReload();
+}
+
+function reloadContext() {
+  return {
+    loaded: loadedBuild,
+    current: bridgeBuild,
+    attempted: reloadGivenUp === bridgeBuild ? bridgeBuild : reloadAttempted(),
+    // The bridge answered the health check, and its snapshot is back: a reload into a bridge that is still starting
+    // would show an error page.
+    bridgeHealthy: latestSnapshot !== null && !feed.bridgeDown,
+    sheetOpen: [...document.querySelectorAll('.modal-backdrop')].some((m) => !m.hidden),
+    busy: Object.values(busy).some((value) => value !== false && value !== null) || holdPointerId !== null,
+    pointerDown: tapGuard.downCount() > 0,
+    inputFocused: document.activeElement?.matches?.('input, textarea, select, [contenteditable]') ?? false,
+    idleMs: performance.now() - lastTouchMs,
+  };
+}
+
+function considerReload() {
+  clearTimeout(reloadTimer);
+  reloadTimer = 0;
+  const decision = reloadDecision(reloadContext());
+  if (decision === 'wait') reloadTimer = setTimeout(considerReload, RELOAD_RECHECK_MS);
+  else if (decision === 'given_up') noteReloadGivenUp(bridgeBuild);
+  else if (decision === 'reload') void reloadIntoBuild(bridgeBuild);
+}
+
+/** Reloads the page, but only into one that carries `build`, and only once for it. */
+async function reloadIntoBuild(build) {
+  let served = null;
+  try {
+    const res = await fetch(location.pathname, { cache: 'no-store', signal: timeLimit(5_000) });
+    if (res.ok) served = pageBuildFromHtml(await res.text());
+  } catch {
+    // The bridge went away again: look later.
+  }
+  if (served === null) {
+    reloadTimer = setTimeout(considerReload, RELOAD_RECHECK_MS);
+    return;
+  }
+  // The moment may have passed while the page was read.
+  if (reloadDecision(reloadContext()) !== 'reload' || bridgeBuild !== build) {
+    considerReload();
+    return;
+  }
+  if (served !== build || !recordReloadAttempt(build)) {
+    reloadGivenUp = build;
+    noteReloadGivenUp(build);
+    return;
+  }
+  location.reload();
+}
+
+function noteReloadGivenUp(build) {
+  reloadGivenUp = build;
+  if (reloadNoted === build) return;
+  reloadNoted = build;
+  console.warn(
+    'Panel: the bridge serves a new panel build, but reloading did not bring it; restart the kiosk.',
+  );
+}
 
 // --- start ----------------------------------------------------------------------------------------------------
 

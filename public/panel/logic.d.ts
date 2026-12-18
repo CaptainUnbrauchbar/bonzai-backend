@@ -126,6 +126,7 @@ export type TapGuard = {
   pointerCancel(id: number): void;
   click(id: number, nowMs: number): boolean;
   swallowedIds(): number[];
+  downCount(): number;
 };
 export function createTapGuard(): TapGuard;
 export function layoutKey(parts?: {
@@ -353,3 +354,19 @@ export function kProfileOutcome(
   t: Record<string, unknown>,
 ): { tone: 'ok' | 'warn' | 'muted'; text: string };
 export function releaseReasonText(reason: unknown, t: Record<string, unknown>): string;
+export const RELOAD_IDLE_MS: number;
+export const RELOAD_RECHECK_MS: number;
+export const BUILD_CHECK_MS: number;
+export function validBuild(value: unknown): string | null;
+export function pageBuildFromHtml(html: unknown): string | null;
+export function reloadDecision(ctx: {
+  loaded: unknown;
+  current: unknown;
+  attempted?: string | null;
+  bridgeHealthy: boolean;
+  sheetOpen: boolean;
+  busy: boolean;
+  pointerDown: boolean;
+  inputFocused: boolean;
+  idleMs: number;
+}): 'none' | 'given_up' | 'wait' | 'reload';
