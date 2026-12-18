@@ -94,12 +94,13 @@ export const JobSchema = z
     }),
     preflight_fingerprint: z.string().meta({
       description:
-        'A short value that stands for what a release would start: the filament mapping of `preflight_result` ' +
-        'and its warnings. Send it with `POST /api/jobs/{id}/release` as the one the person was shown: the ' +
-        'release is refused (409) when the fresh pre-flight maps the filaments differently or has a warning ' +
+        'A short value that stands for what a release would start: the filament mapping of `preflight_result`, ' +
+        'what each mapped slot held (material, colour, the tag’s spool id) and its warnings. Send it with ' +
+        '`POST /api/jobs/{id}/release` as the one the person was shown: the release is refused (409) when the ' +
+        'fresh pre-flight maps the filaments differently, finds another spool in a mapped slot or has a warning ' +
         'that is not in it. A fingerprint of the content, not a time: a re-check that changes nothing keeps it, ' +
         'and a warning that went away does not count. Opaque: copy it, never build it',
-      example: '3fa29c1b07.9b0c2d4e11',
+      example: '3fa29c1b07.5d1e08a4c2.9b0c2d4e11',
     }),
     hold_reason: z
       .enum(HOLD_REASONS)
@@ -151,8 +152,9 @@ export const JobListSchema = z
   .meta({ id: 'JobList' });
 export type JobList = z.infer<typeof JobListSchema>;
 
+// Strict: a misspelt key is refused (400), never read as "no value" and so as the old rule.
 export const ReleaseJobRequestSchema = z
-  .object({
+  .strictObject({
     preflight_fingerprint: z
       .string()
       .min(1)

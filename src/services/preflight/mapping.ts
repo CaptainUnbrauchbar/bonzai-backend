@@ -576,8 +576,27 @@ export function mapFilaments({
   return {
     blockers: blockers.map(scopeBlocker),
     warnings: warnings.map(scopeWarning),
-    entries,
+    // What the pre-flight read in each mapped slot: shown beside the file's colour, covered by the release's value.
+    entries: entries.map((entry) =>
+      entry.status === 'mapped' && entry.target !== null
+        ? { ...entry, ...readTarget(entry.target, ams, external_spool) }
+        : entry,
+    ),
     print_mapping: printMapping,
+  };
+}
+
+/** What a slot held when the pre-flight read it: material, colour and the spool's tag id, as the printer gave them. */
+function readTarget(
+  target: FilamentTarget,
+  ams: readonly AmsUnit[],
+  external: ExternalSpool | null,
+): Pick<FilamentMappingEntry, 'target_material' | 'target_color_hex' | 'target_tray_uuid'> {
+  const spool = target.kind === 'external' ? external : findAmsTray(ams, target.unit, target.slot);
+  return {
+    target_material: spool?.material ?? null,
+    target_color_hex: spool?.color_hex ?? null,
+    target_tray_uuid: spool?.tray_uuid ?? null,
   };
 }
 

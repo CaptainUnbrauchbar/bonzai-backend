@@ -18,7 +18,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { requestMessages } from '../lib/language.ts';
-import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
+import { createRouter, errorResponses, jsonBody, jsonContent, zodToAppError } from '../lib/openapi.ts';
 import type { PrinterService } from '../services/printer/snapshot.ts';
 import type { JobFileStore } from '../services/queue/files.ts';
 import { deleteJobWithFiles, queueUploadedThreeMf, releasePreflightCheck } from '../services/queue/intake.ts';
@@ -26,10 +26,15 @@ import { serializeDecision, serializeJob, serializePlate } from '../services/que
 import type { QueueService } from '../services/queue/service.ts';
 import type { JobRecord } from '../services/queue/store.ts';
 import type { Language } from '../shared/i18n/core.ts';
-import { JobListSchema, JobSchema, MoveJobRequestSchema, QueueOverviewSchema } from '../shared/queue.ts';
+import {
+  JobListSchema,
+  JobSchema,
+  MoveJobRequestSchema,
+  QueueOverviewSchema,
+  ReleaseConflictSchema,
+  ReleaseJobRequestSchema,
+} from '../shared/queue.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
-import { zodToAppError } from '../lib/openapi.ts';
-import { ReleaseConflictSchema, ReleaseJobRequestSchema } from '../shared/queue.ts';
 
 export type JobRouteDeps = {
   queue: QueueService;
@@ -250,22 +255,29 @@ export function jobRoutes({
     },
   );
 
-  // The body names at most what the person was shown: a few bytes. Read only up to a limit.
-  app.use(
-    '/api/jobs/:id/release',
-    bodyLimit({
-      maxSize: RELEASE_MAX_BODY_BYTES,
-      onError: () => {
-        throw payloadTooLarge((m) => m.errors.bodyTooLarge);
-      },
-    }),
+  // The body names at most what the person was shown: a few bytes. Read only up to a limit, and only for a token
+  // that may release (the token kind first, as for the upload).
+  const releaser = allow('admin');
+  const releaseLimit = bodyLimit({
+    maxSize: RELEASE_MAX_BODY_BYTES,
+    onError: () => {
+      throw payloadTooLarge((m) => m.errors.bodyTooLarge);
+    },
+  });
+  // The body is documented as a component but read by the handler, not by the framework: its media-type gate and JSON
+  // validator would refuse an empty body with a Content-Type (415, 400), where a release without a body is as before.
+  app.openAPIRegistry.registerComponent(
+    'schemas',
+    'ReleaseJobRequest',
+    jsonSchemaOf(ReleaseJobRequestSchema),
   );
 
   app.openapi(
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/release',
-      ...allow('admin'),
+      ...releaser,
+      middleware: [releaser.middleware, releaseLimit] as const,
       tags: ['Queue'],
       summary: 'Release a queued job',
       description:
@@ -274,7 +286,8 @@ export function jobRoutes({
         'passed; the queue then starts it once the plate is clear. A blocked result is refused with 409 ' +
         '`conflict`, its blockers in `details` (`path`: `preflight.<code>`). With `preflight_fingerprint` in the ' +
         'body (the job’s value as the person was shown it), a passed result is refused with 409 too when it maps ' +
-        'the filaments differently or has a warning that was not shown; without it, when its filament mapping ' +
+        'the filaments differently, finds another spool in a mapped slot, has a warning that was not shown, or ' +
+        'when the job had no result to show; without it, when its filament mapping ' +
         'differs from the one kept before. Such a job stays on hold and the answer carries it as `job`, with ' +
         'the new result and value, so that a person sees it first. Either way the job keeps the new result. ' +
         'Check and release are one step: no re-check comes between them. 409 also for a job that is not ' +
@@ -283,7 +296,7 @@ export function jobRoutes({
         params: JobIdParams,
         body: {
           required: false,
-          content: { 'application/json': { schema: ReleaseJobRequestSchema } },
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/ReleaseJobRequest' } } },
         },
       },
       responses: {
@@ -293,7 +306,8 @@ export function jobRoutes({
         409: {
           description:
             'The job is not `QUEUED`, its fresh pre-flight is blocked (blockers in `details`), or it no longer ' +
-            'stands for what was shown: another filament mapping or a new warning (`conflict`, the job in `job`)',
+            'stands for what was shown: another filament mapping, another spool in a mapped slot, a new warning ' +
+            'or no result shown at all (`conflict`, the job in `job`)',
           content: { 'application/json': { schema: ReleaseConflictSchema } },
         },
         413: { description: 'The body is larger than 1 KiB (`payload_too_large`)', content: errorContent },
@@ -305,7 +319,8 @@ export function jobRoutes({
     }),
     async (c) => {
       const { id } = c.req.valid('param');
-      // No body, as before, or `{ preflight_fingerprint }`.
+      // No body, as before, or `{ preflight_fingerprint }`. An empty or blank body is no body, whatever its
+      // Content-Type says (a script's `curl -X POST -H 'Content-Type: application/json'`).
       let seen: string | undefined;
       const raw = (await c.req.text()).trim();
       if (raw !== '') {
@@ -477,6 +492,19 @@ export function jobRoutes({
   );
 
   return app;
+}
+
+/** A zod schema with an `id` as a plain JSON Schema object, for a component the framework does not validate with. */
+function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
+  const {
+    $schema: _dialect,
+    $defs,
+    ...root
+  } = z.toJSONSchema(schema) as Record<string, unknown> & {
+    $defs?: Record<string, Record<string, unknown>>;
+  };
+  const id = z.globalRegistry.get(schema)?.id;
+  return (id !== undefined ? $defs?.[id] : undefined) ?? root;
 }
 
 /** The largest body of a release: `{ preflight_fingerprint }` is a few dozen bytes. */

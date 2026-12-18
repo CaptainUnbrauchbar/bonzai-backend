@@ -139,6 +139,15 @@ const filamentFields = {
         `for the slot on the printer or by the bridge. Added after schema_version 1. ${unknownNote}`,
       example: 'GFG97',
     }),
+  tray_uuid: z
+    .string()
+    .optional()
+    .meta({
+      description:
+        "The spool's own id from its Bambu tag (`tray_uuid`: the same on both tags of a spool; the AMS spool id the " +
+        'app links a spool by). Present only for a spool with a tag. Added after schema_version 1.',
+      example: 'A1B2C3D4E5F60718293A4B5C6D7E8F90',
+    }),
 };
 
 export const AmsTraySchema = z

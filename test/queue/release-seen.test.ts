@@ -1,6 +1,6 @@
 // A release applies only to what the person saw (to-do `release-seen-mapping`): every job carries
 // `preflight_fingerprint`, and `POST /api/jobs/{id}/release` with it is refused (409, the job in the answer) when
-// the fresh pre-flight maps the filaments differently or has a new warning.
+// the fresh pre-flight maps the filaments differently, finds another spool in a mapped slot or has a new warning.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,8 @@ import { createPrinterService, type PrinterService } from '../../src/services/pr
 import { createJobFileStore, type JobFileStore } from '../../src/services/queue/files.ts';
 import { releasePreflightCheck } from '../../src/services/queue/intake.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
-import type { PreflightWarning, PrintAmsMapping } from '../../src/shared/preflight.ts';
+import { EMPTY_JOB_METADATA, type JobMetadata } from '../../src/services/queue/store.ts';
+import type { FilamentMappingEntry, PreflightWarning, PrintAmsMapping } from '../../src/shared/preflight.ts';
 import { JobSchema, ReleaseConflictSchema, type Job } from '../../src/shared/queue.ts';
 import type { ErrorResponse } from '../../src/shared/schemas.ts';
 import { OctoPrintUploadResponseSchema } from '../../src/shared/slicer.ts';
@@ -33,8 +34,8 @@ let printer: PrinterService;
 let jobFiles: JobFileStore;
 let app: ReturnType<typeof testApp>;
 let clock: string;
-/** The one PLA spool in the AMS: its slot, colour and what is left of it. */
-let spool: { slot: number; color: string; remain: number };
+/** The one PLA spool in the AMS: its slot, colour, what is left of it and its tag's spool id (none without). */
+let spool: { slot: number; color: string; remain: number; uuid?: string };
 
 /** The printer with the spool as `spool` says. */
 function spoolSource(): PrinterStateSource {
@@ -45,7 +46,12 @@ function spoolSource(): PrinterStateSource {
       const snapshot = base.current();
       const [unit] = snapshot.ams;
       const [tray] = unit!.trays;
-      unit!.trays[0] = { ...tray!, color_hex: spool.color, remain_percent: spool.remain };
+      unit!.trays[0] = {
+        ...tray!,
+        color_hex: spool.color,
+        remain_percent: spool.remain,
+        ...(spool.uuid === undefined ? {} : { tray_uuid: spool.uuid }),
+      };
       return snapshot;
     },
   };
@@ -124,15 +130,28 @@ describe('preflight_fingerprint on every job', () => {
   it('is carried by every job answer and stands for the mapping and the warnings of preflight_result', async () => {
     const uploaded = await slicerUpload();
     expect(uploaded.preflight_result?.print_mapping).toEqual(SLOT_0);
-    expect(uploaded.preflight_fingerprint).toMatch(/^[0-9a-f]{10}$/);
+    // The mapping, then what the mapped slots hold; no warning.
+    expect(uploaded.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}$/);
     expect((await getJob(uploaded.id)).preflight_fingerprint).toBe(uploaded.preflight_fingerprint);
+    expect(uploaded.preflight_result?.filaments).toEqual([
+      expect.objectContaining({
+        filament_id: 1,
+        target: { kind: 'ams', unit: 0, slot: 0 },
+        target_material: 'PLA',
+        target_color_hex: '#FFFFFFFF',
+        target_tray_uuid: null,
+      }),
+    ]);
 
     spool.color = '#0000FFFF';
     recheck();
     const warned = await getJob(uploaded.id);
     expect(warned.preflight_result?.warnings.map((w) => w.code)).toEqual(['color_mismatch']);
-    expect(warned.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}$/);
-    expect(warned.preflight_fingerprint.split('.')[0]).toBe(uploaded.preflight_fingerprint);
+    expect(warned.preflight_result?.filaments?.[0]?.target_color_hex).toBe('#0000FFFF');
+    expect(warned.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}\.[0-9a-f]{10}$/);
+    const [mapping, slots] = uploaded.preflight_fingerprint.split('.');
+    expect(warned.preflight_fingerprint.split('.')[0]).toBe(mapping);
+    expect(warned.preflight_fingerprint.split('.')[1]).not.toBe(slots);
   });
 
   it('stays the same through a re-check that changes nothing, and through grams that drift', async () => {
@@ -203,21 +222,83 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
   it('refuses a release when a warning is new, in German too, and not when one went away', async () => {
     const uploaded = await slicerUpload();
 
-    spool.color = '#0000FFFF';
+    // The same spool, nearly used up: the same mapping and slot, a new warning.
+    spool.remain = 1;
     const refused = await release(uploaded.id, uploaded.preflight_fingerprint, 'de');
     expect(refused.status).toBe(409);
     const body = ReleaseConflictSchema.parse(await refused.json());
     expect(body.error.message).toBe(
       'Die Vorabprüfung hat eine neue Warnung gefunden, seit der Job angezeigt wurde. Prüfe den Job und gib ihn erneut frei.',
     );
-    expect(body.job?.preflight_result?.warnings.map((w) => w.code)).toEqual(['color_mismatch']);
+    expect(body.job?.preflight_result?.warnings.map((w) => w.code)).toEqual(['low_filament']);
     expect(body.job?.preflight_result?.print_mapping).toEqual(SLOT_0);
 
     // The person saw the warning; it goes away again before the release: nothing new, released.
     const seenWithWarning = body.job!.preflight_fingerprint;
-    spool.color = '#FFFFFFFF';
+    spool.remain = 80;
     const released = await release(uploaded.id, seenWithWarning);
     expect(released.status).toBe(200);
+  });
+
+  it('refuses another spool in a mapped slot although the mapping stays (a swap within a colour family)', async () => {
+    spool.uuid = 'A1B2C3D4E5F60718293A4B5C6D7E8F90';
+    const uploaded = await slicerUpload();
+    const seen = uploaded.preflight_fingerprint;
+
+    // A re-check, and a re-read of the same spool's tag, report the same values: the value stays.
+    clock = '2026-12-18T10:05:00Z';
+    recheck();
+    expect((await getJob(uploaded.id)).preflight_fingerprint).toBe(seen);
+
+    // Another spool of the same material and colour (another tag id): not what the person saw.
+    spool.uuid = '0F1E2D3C4B5A69788796A5B4C3D2E1F0';
+    const other = await release(uploaded.id, seen);
+    expect(other.status).toBe(409);
+    const body = ReleaseConflictSchema.parse(await other.json());
+    expect(body.error.message).toBe(
+      'Another spool now sits in a slot this job prints from than the pre-flight check showed. Check the job and release it again.',
+    );
+    expect(body.job?.preflight_result?.print_mapping).toEqual(SLOT_0);
+    expect(body.job?.preflight_result?.filaments?.[0]?.target_tray_uuid).toBe(
+      '0F1E2D3C4B5A69788796A5B4C3D2E1F0',
+    );
+
+    // With what the job shows now, it is released.
+    expect((await release(uploaded.id, body.job!.preflight_fingerprint)).status).toBe(200);
+
+    // A spool without a tag in another shade (white for an ivory): same slot and material, another colour.
+    spool.uuid = undefined;
+    const tagless = await slicerUpload();
+    spool.color = '#FFFFF0FF';
+    const shade = await release(tagless.id, tagless.preflight_fingerprint, 'de');
+    expect(shade.status).toBe(409);
+    expect(ReleaseConflictSchema.parse(await shade.json()).error.message).toBe(
+      'In einem Fach, aus dem dieser Job druckt, liegt jetzt eine andere Spule als bei der Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+    );
+    expect(queue.job(tagless.id).onHold).toBe(true);
+  });
+
+  it('refuses a release of a job that had no result when the person saw it, with a text of its own', async () => {
+    // The same file once more, added without a pre-flight (as the upload of the app does before its first check).
+    const { filename, filePath, plate, ...model } = queue.job((await slicerUpload()).id);
+    const metadata = Object.fromEntries(
+      Object.keys(EMPTY_JOB_METADATA).map((key) => [key, model[key as keyof typeof model]]),
+    ) as Partial<JobMetadata>;
+
+    for (const [language, text] of [
+      ['en', 'This job has not been checked yet. Look at its pre-flight check first, then release it.'],
+      [
+        'de',
+        'Dieser Job wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
+      ],
+    ] as const) {
+      const pending = queue.add({ filename, filePath, plate, metadata });
+      expect(pending.preflightResult).toBeNull();
+      const seen = (await getJob(pending.id)).preflight_fingerprint;
+      const res = await release(pending.id, seen, language);
+      expect(res.status, language).toBe(409);
+      expect(((await res.json()) as ErrorResponse).error.message).toBe(text);
+    }
   });
 
   it('releases with a current value, and keeps the value through the release', async () => {
@@ -302,6 +383,79 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
     expect(big.status).toBe(413);
     expect(queue.job(uploaded.id).onHold).toBe(true);
   });
+
+  it.each<[string, Record<string, string>, string | undefined]>([
+    ['a JSON Content-Type and an empty body', { 'Content-Type': 'application/json' }, ''],
+    ['a JSON Content-Type and a blank body', { 'Content-Type': 'application/json; charset=utf-8' }, ' \n '],
+    ['another Content-Type and an empty body', { 'Content-Type': 'text/plain' }, ''],
+    ['a form Content-Type and no body', { 'Content-Type': 'application/x-www-form-urlencoded' }, undefined],
+  ])('takes %s as no body, as before', async (_label, headers, body) => {
+    const uploaded = await slicerUpload();
+
+    const res = await app.request(`/api/jobs/${uploaded.id}/release`, {
+      method: 'POST',
+      headers: as('admin', headers),
+      ...(body === undefined ? {} : { body }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(queue.job(uploaded.id).onHold).toBe(false);
+  });
+
+  it('refuses a token that may not release before it reads a body, also one over the limit', async () => {
+    const uploaded = await slicerUpload();
+    const big = JSON.stringify({ preflight_fingerprint: 'a'.repeat(2000) });
+
+    const slicer = await app.request(`/api/jobs/${uploaded.id}/release`, {
+      method: 'POST',
+      headers: { 'X-API-Key': TEST_TOKENS.slicer, 'Content-Type': 'application/json' },
+      body: big,
+    });
+    expect(slicer.status).toBe(403);
+
+    const admin = await app.request(`/api/jobs/${uploaded.id}/release`, {
+      method: 'POST',
+      headers: as('admin', { 'Content-Type': 'application/json' }),
+      body: big,
+    });
+    expect(admin.status).toBe(413);
+  });
+
+  it('documents the body as a strict component that the framework does not validate on its own', async () => {
+    const res = await app.request('/api/openapi.json', { headers: as() });
+    const doc = (await res.json()) as {
+      components: { schemas: Record<string, { additionalProperties?: boolean }> };
+      paths: Record<string, { post: { requestBody: unknown } }>;
+    };
+    expect(doc.components.schemas.ReleaseJobRequest?.additionalProperties).toBe(false);
+    expect(doc.paths['/api/jobs/{id}/release']?.post.requestBody).toEqual({
+      required: false,
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/ReleaseJobRequest' } } },
+    });
+  });
+
+  it('refuses a misspelt key instead of reading it as "no value"', async () => {
+    const uploaded = await slicerUpload();
+
+    const res = await app.request(`/api/jobs/${uploaded.id}/release`, {
+      method: 'POST',
+      headers: as('admin', { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ preflight_fingerprnt: uploaded.preflight_fingerprint }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as ErrorResponse).error.code).toBe('validation_error');
+    expect(queue.job(uploaded.id).onHold).toBe(true);
+  });
+
+  it('never compares what a person saw with no fresh result', async () => {
+    const uploaded = await slicerUpload();
+    const release3 = queue.release as (id: number, check: undefined, seen: string) => unknown;
+    expect(() => release3(uploaded.id, undefined, uploaded.preflight_fingerprint)).toThrow(
+      /needs a fresh pre-flight/,
+    );
+    expect(queue.job(uploaded.id).onHold).toBe(true);
+  });
 });
 
 describe('the value and the rule for a released job share one notion of "another mapping"', () => {
@@ -378,5 +532,37 @@ describe('the value and the rule for a released job share one notion of "another
     expect(compareSeen(preflightFingerprint(null), { print_mapping: SLOT_0, warnings: [] })).toBe(
       'mapping_changed',
     );
+  });
+});
+
+describe('what the mapped slots held, in the value', () => {
+  const entry = (overrides: Partial<FilamentMappingEntry> = {}): FilamentMappingEntry => ({
+    filament_id: 1,
+    type: 'PLA',
+    color_hex: '#00AE42',
+    used_grams: 5,
+    status: 'mapped',
+    match_kind: 'auto_exact',
+    target: { kind: 'ams', unit: 0, slot: 1 },
+    candidates: [{ kind: 'ams', unit: 0, slot: 1 }],
+    target_material: 'PLA',
+    target_color_hex: '#00AE42FF',
+    target_tray_uuid: null,
+    ...overrides,
+  });
+  const result = (filaments: FilamentMappingEntry[]) => ({ print_mapping: SLOT_0, warnings: [], filaments });
+
+  it('changes with the material, colour or tag id of a mapped slot, not with grams, candidates or unmapped entries', () => {
+    const seen = preflightFingerprint(result([entry()]));
+    expect(compareSeen(seen, result([entry({ used_grams: 9, candidates: [] })]))).toBe('current');
+    expect(
+      compareSeen(seen, result([entry(), entry({ filament_id: 2, status: 'ambiguous', target: null })])),
+    ).toBe('current');
+    expect(compareSeen(seen, result([entry({ target_color_hex: '#1F6C3FFF' })]))).toBe('spool_changed');
+    expect(compareSeen(seen, result([entry({ target_material: 'PETG' })]))).toBe('spool_changed');
+    expect(compareSeen(seen, result([entry({ target_tray_uuid: 'A1B2C3D4E5F60718293A4B5C6D7E8F90' })]))).toBe(
+      'spool_changed',
+    );
+    expect(compareSeen(seen, { ...result([entry()]), print_mapping: SLOT_2 })).toBe('mapping_changed');
   });
 });

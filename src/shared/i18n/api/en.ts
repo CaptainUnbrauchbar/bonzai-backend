@@ -37,6 +37,9 @@ export const en = {
       'The filaments would now come from other slots than the last pre-flight check showed. Check the job and release it again.',
     newWarning:
       'The pre-flight check found a new warning since the job was shown. Check the job and release it again.',
+    spoolChanged:
+      'Another spool now sits in a slot this job prints from than the pre-flight check showed. Check the job and release it again.',
+    notChecked: 'This job has not been checked yet. Look at its pre-flight check first, then release it.',
     /** Why something a person wanted to do with a job is refused. */
     refusals: {
       job_not_queued: 'This job is no longer waiting in the queue.',

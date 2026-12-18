@@ -104,9 +104,13 @@ export type QueueService = {
    * kept whatever comes of the release: a job that is now blocked, or whose filament mapping changed, is refused
    * (409) and keeps the new result. With `seen` (the job's `preflight_fingerprint` as a person was shown it) the
    * fresh result must still stand for it (`compareSeen`), else the release is refused (409, `ReleaseChangedError`);
-   * without it only a mapping that changed with this very check is refused.
+   * without it only a mapping that changed with this very check is refused. `seen` comes only with `check`: what a
+   * person saw is compared with a fresh result, never with none (the second form; an error at run time as well).
    */
-  release(id: number, check?: PreflightCheck, seen?: string): JobRecord;
+  release: {
+    (id: number, check?: PreflightCheck): JobRecord;
+    (id: number, check: PreflightCheck, seen: string | undefined): JobRecord;
+  };
   /**
    * Runs the release pre-flight of a queued job again and keeps its result: status, mapping (by the rules of
    * `setPreflight`) and the whole result. Refused (409) for a job that is not queued.
@@ -177,6 +181,7 @@ function storedResult(result: PreflightResult, checkedAt: string): StoredPreflig
     blockers: result.blockers,
     warnings: result.warnings,
     print_mapping: result.print_mapping,
+    filaments: result.filaments,
   };
 }
 
@@ -193,19 +198,26 @@ function preflightNotPassed(result: StoredPreflightResult | null): AppError {
   );
 }
 
+/** Why a release no longer stands for what the person saw: `compareSeen`, or a job they saw without any result. */
+export type ReleaseChangedReason = Exclude<SeenComparison, 'current'> | 'not_checked';
+
+const RELEASE_CHANGED_TEXTS: Record<ReleaseChangedReason, (m: ApiMessages) => string> = {
+  mapping_changed: (m) => m.queue.mappingChanged,
+  spool_changed: (m) => m.queue.spoolChanged,
+  new_warning: (m) => m.queue.newWarning,
+  not_checked: (m) => m.queue.notChecked,
+};
+
 /**
  * 409 for a release whose fresh pre-flight passed but no longer stands for what the person saw: another filament
- * mapping, or a new warning. The job with that result rides along as `job`, so that a client shows it at once.
+ * mapping, another spool in a mapped slot, a new warning, or a job that had no result when they saw it. The job with
+ * the fresh result rides along as `job`, so that a client shows it at once.
  */
 export class ReleaseChangedError extends AppError {
   readonly job: JobRecord;
 
-  constructor(reason: 'mapping_changed' | 'new_warning', job: JobRecord) {
-    super(
-      'conflict',
-      409,
-      reason === 'new_warning' ? (m) => m.queue.newWarning : (m) => m.queue.mappingChanged,
-    );
+  constructor(reason: ReleaseChangedReason, job: JobRecord) {
+    super('conflict', 409, RELEASE_CHANGED_TEXTS[reason]);
     this.name = 'ReleaseChangedError';
     this.job = job;
   }
@@ -453,23 +465,27 @@ export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueD
         ),
       ),
 
-    release: (id, check, seen) => {
+    release: (id: number, check?: PreflightCheck, seen?: string) => {
+      if (seen !== undefined && check === undefined) {
+        throw new Error('A release with what the person saw needs a fresh pre-flight to compare it with');
+      }
       // The fresh result is kept also when the release is refused: the refusal is thrown after the commit. Check,
       // comparison and release are one synchronous transaction: no re-check can come between them.
       const outcome = db.transaction(
         ():
           | { released: JobRecord }
           | { blocked: JobRecord }
-          | { changed: 'mapping_changed' | 'new_warning'; job: JobRecord } => {
+          | { changed: ReleaseChangedReason; job: JobRecord } => {
           const job = mustFind(id);
           if (!check) return { released: store(job, allowed(releaseRule(core(job)))) };
           const checked = recheck(job, check);
           if (checked.preflight !== 'passed') return { blocked: checked };
-          // The person releases what they saw. Named (`seen`), the fresh result must still stand for it; unnamed,
-          // a mapping that changed with this check is shown first.
-          let changed: SeenComparison = 'current';
+          // The person releases what they saw. Named (`seen`), the fresh result must still stand for it – and a job
+          // without a result had nothing to see –; unnamed, a mapping that changed with this check is shown first.
+          let changed: ReleaseChangedReason | 'current' = 'current';
           if (seen !== undefined) {
-            changed = compareSeen(seen, checked.preflightResult);
+            changed =
+              job.preflightResult === null ? 'not_checked' : compareSeen(seen, checked.preflightResult);
           } else if (
             job.printMapping !== null &&
             checked.printMapping !== null &&

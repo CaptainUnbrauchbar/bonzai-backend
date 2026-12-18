@@ -109,6 +109,14 @@ describe('preflight_result on jobs', () => {
       blockers: [{ code: 'bed_plate_type_unset', scope: 'job', message: BED_UNSET_EN }],
       warnings: [],
       print_mapping: SLOT_0,
+      filaments: [
+        expect.objectContaining({
+          filament_id: 1,
+          status: 'mapped',
+          target: { kind: 'ams', unit: 0, slot: 0 },
+          target_material: 'PLA',
+        }),
+      ],
     });
 
     const german = await getJob(uploaded.id, 'de');
@@ -218,6 +226,14 @@ describe('POST /api/jobs/{id}/preflight', () => {
       blockers: [],
       warnings: [],
       print_mapping: SLOT_0,
+      filaments: [
+        expect.objectContaining({
+          filament_id: 1,
+          status: 'mapped',
+          target: { kind: 'ams', unit: 0, slot: 0 },
+          target_material: 'PLA',
+        }),
+      ],
     });
     expect(await getJob(uploaded.id)).toEqual(job);
   });

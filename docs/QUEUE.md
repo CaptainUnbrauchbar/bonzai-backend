@@ -72,11 +72,18 @@ itself, and a stale `passed` is never trusted: the release still decides on a fr
 **A release applies to what the person saw** (to-do `release-seen-mapping`, 2026-12-18): the re-check may rewrite the
 result of a job on hold at any time – after a spool swap, or when a job that was ambiguous gets a mapping – while the
 panel or the app still shows the old chips. So every job carries `preflight_fingerprint`, a short value for the
-filament mapping and the warnings of its `preflight_result` (`src/services/preflight/fingerprint.ts`), and a release
-names it (`{ "preflight_fingerprint": "…" }`). The bridge releases only while the fresh result of the release's own
-pre-flight still stands for it: the same mapping (the notion of `samePrintMapping`: `use_ams`, `ams_mapping` and
-`ams_mapping2` in order) and no warning the person did not see – a warning that went away does not count, and a
-warning counts by its code, filament, slot and colours, not by its grams. Otherwise the release is refused with 409,
+filament mapping, what each mapped slot held and the warnings of its `preflight_result`
+(`src/services/preflight/fingerprint.ts`), and a release names it (`{ "preflight_fingerprint": "…" }`). The bridge
+releases only while the fresh result of the release's own pre-flight still stands for it: the same mapping (the
+notion of `samePrintMapping`: `use_ams`, `ams_mapping` and `ams_mapping2` in order), the same spool in every mapped
+slot – the material and colour the pre-flight read there and, for a spool with a Bambu tag, its `tray_uuid`; with
+colours matched by family a light green swapped for a dark green keeps the mapping and brings no warning, yet it is
+not what the person saw – and no warning the person did not see – a warning that went away does not count, and a
+warning counts by its code, filament, slot and colours, not by its grams. The AMS reports the same values for one
+spool, so a re-check or a re-read of the same spool's tag keeps the value; a spool without a tag counts by material
+and colour. A job that had no result when the person saw it is refused with a text of its own ("not checked yet").
+The result keeps these per filament (`preflight_result.filaments`: `target_material`, `target_color_hex`,
+`target_tray_uuid` beside the `target`), also for drawing "file colour → slot colour". Otherwise the release is refused with 409,
 the job stays on hold with the new result, and the answer carries the job (`job`, with the new value) so that the
 client shows it at once; releasing with the new value releases it. The value is a fingerprint of the content, not a
 time: a re-check that changes nothing keeps it. The pre-flight, the comparison and the release are one synchronous
@@ -297,10 +304,12 @@ with its one row. The service changes them in transactions: a step that fails ha
     before the send, or a release pre-flight took its release back).
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
     plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
-    queued on hold), `POST /api/jobs/{id}/release` (optional body `{ preflight_fingerprint }`, at most 1 KiB; runs
+    queued on hold), `POST /api/jobs/{id}/release` (optional body `{ preflight_fingerprint }`, strict, at most 1 KiB
+    and read only for a token that may release; an empty or blank body is no body whatever its Content-Type; runs
     the release pre-flight first and keeps its result; 409 `conflict` with the blockers in `details` as
     `preflight.<code>` when it is blocked; 409 when it passes but no longer stands for the value given – another
-    mapping, or a new warning – or, without a value, with another mapping than the one kept before: the job stays
+    mapping, another spool in a mapped slot, a new warning, or a job not checked when it was shown – or, without a
+    value, with another mapping than the one kept before: the job stays
     on hold, the answer carries it as `job` with the new result and value, and a release with that value releases
     it; 409 for a job that is not `QUEUED`), `POST /api/jobs/{id}/hold`,
     `POST /api/jobs/{id}/move`,

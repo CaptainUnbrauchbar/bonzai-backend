@@ -32,6 +32,7 @@ export function serializePreflightResult(result: StoredPreflightResult, m: ApiMe
     blockers: result.blockers.map((blocker) => ({ ...blocker, message: formatPreflightBlocker(blocker, m) })),
     warnings: result.warnings.map((warning) => ({ ...warning, message: formatPreflightWarning(warning, m) })),
     print_mapping: result.print_mapping,
+    ...(result.filaments ? { filaments: result.filaments } : {}),
   };
 }
 
