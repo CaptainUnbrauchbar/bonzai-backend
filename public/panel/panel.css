@@ -462,6 +462,19 @@ svg.i {
   white-space: nowrap;
 }
 
+.card-head-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* A slot list that is not the printer's now: the rows stay (they open their details), dimmed */
+.ams-panel.is-stale .ams-list > *,
+.ams-panel.is-stale .ext-row {
+  opacity: 0.55;
+}
+
 /* --- Left column: AMS Management --- */
 .ams-panel {
   display: flex;
@@ -852,9 +865,12 @@ svg.i {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  overflow: hidden;
 }
 
+/* The stage word may be long ("[automatische bettnivellierung]"): the facts give way, the row stays one line */
 .active-facts {
+  min-width: 0;
   font-size: 12px;
   color: var(--ink-2);
   white-space: nowrap;
@@ -1277,6 +1293,9 @@ svg.i {
 }
 
 .fil-chip-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--accent-ink);
   font-weight: 600;
 }

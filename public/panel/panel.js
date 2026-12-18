@@ -95,7 +95,19 @@ import {
   reconnectDelay,
   releaseAction,
   releaseReasonText,
+  releaseBody,
   releaseRefusal,
+  refusedReleaseJob,
+  RELEASE_REFUSED_INERT_MS,
+  releaseInert,
+  jobRetry,
+  canRequeue,
+  stageWord,
+  firmwareWord,
+  slotFreshness,
+  slotsStaleWord,
+  isAwaitingSlots,
+  withJob,
   RELOAD_RECHECK_MS,
   reloadDecision,
   reloadAsleepState,
@@ -171,11 +183,13 @@ $('power-off-hold-hint').textContent = t.plateHoldHint;
  * `details` (a refused release names its blockers there), or `null`.
  */
 class RequestError extends Error {
-  constructor(status, message = null, details = null) {
+  constructor(status, message = null, details = null, job = null) {
     super(message || `HTTP ${status}`);
     this.status = status;
     this.apiMessage = message;
     this.details = details;
+    /** The job a refused release carries as it is now (`ReleaseConflict.job`), or `null`. */
+    this.job = job;
   }
 }
 
@@ -194,14 +208,16 @@ async function apiRequest(path, init = {}) {
   if (!res.ok) {
     let message = null;
     let details = null;
+    let job = null;
     try {
       const body = await res.json();
       if (typeof body?.error?.message === 'string') message = body.error.message;
       if (Array.isArray(body?.error?.details)) details = body.error.details;
+      if (body?.job !== null && typeof body?.job === 'object') job = body.job;
     } catch {
       // Non-JSON error body (e.g. proxy 502).
     }
-    throw new RequestError(res.status, message, details);
+    throw new RequestError(res.status, message, details, job);
   }
   if (res.status === 204) return null;
   return res.json();
@@ -290,6 +306,14 @@ const busy = {
 };
 
 let platePickerOpen = false;
+/** The job object the open details were drawn from: a release from there names what they showed. */
+let shownDetailsJob = null;
+/**
+ * Until when (`performance.now()`) Start and Release are inert: a refused release brought the job as it is now, and
+ * its new mapping or warning is read before a tap can release it (`RELEASE_REFUSED_INERT_MS`).
+ */
+let releaseInertUntil = 0;
+const releaseHeldBack = () => releaseInert(releaseInertUntil, performance.now());
 /** The printer's smart plug as `GET /api/plug` and the live `plug` message tell it (AP-44); `null` without one. */
 let latestPlug = null;
 /** Whether the plug's status was read once (until then an unreachable printer shows the loading view, no alarm). */
@@ -307,6 +331,8 @@ let inspectedSlot = null;
 let latestSlots = null;
 /** `false` once the bridge answered that it has no slot assignment (503). */
 let slotsAvailable = true;
+/** Whether the slot list is the printer's now (`slotFreshness`): a list that is not stays shown, marked, without the AMS actions. */
+let slotsFreshness = slotFreshness(null);
 /** `GET /api/app-access`; `null` while unknown. */
 let appAccess = null;
 /** The K profile the panel saw when it assigned a spool, by slot: `{ cali_idx, name }` (the list has no names). */
@@ -327,7 +353,11 @@ let inspectedJobId = null;
 let queueView = 'queue';
 /** The scroll position of each view, kept while the other one is shown. */
 const viewScroll = { queue: 0, history: 0 };
-/** What the job details show instead of the details: `{ kind: 'confirm-delete' }` or `{ kind: 'error', action, message }`. */
+/**
+ * What the job details show instead of the details: `{ kind: 'confirm-delete' }` or
+ * `{ kind: 'error', action, message, shownJob }` (`shownJob`: the job as it was shown when the failed run started;
+ * "Try again" sends that, `jobRetry`).
+ */
 let jobWork = null;
 /**
  * A refused release shown in the job details: `{ jobId, kind: 'blocked' | 'mapping_changed', message, blockers,
@@ -531,6 +561,24 @@ const TOP_VIEWS = [
 ];
 let lastLayout = null;
 
+/**
+ * The parts of a centred sheet that come and go and so move its buttons: the slot details' alerts, note, reason line
+ * and actions (a list that stops being fresh brings the reason line), and the job details' notice (a refused release
+ * brings it with the new mapping, and Release stays: a second tap must not release what nobody has looked at yet) and
+ * the rail: its main button (it appears when a re-check passes, and moves the move buttons down) with its hint and
+ * the move buttons. The main button's action counts too: Hold turning into Release in the same place is a new layout.
+ */
+const SLOT_PARTS = [
+  'ms-alert-unverified',
+  'ms-alert-bambu',
+  'ms-note',
+  'ms-reason',
+  'ms-feeder',
+  'btn-slot-release',
+];
+const JOB_PARTS = ['mj-notice', 'btn-job-main', 'mj-main-hint', 'mj-move'];
+const shownParts = (ids) => ids.filter((id) => !$(id).hidden).join(',');
+
 /** The layout under the finger as it is shown now (`layoutKey`). */
 function currentLayout() {
   const jobOpen = !$('modal-job').hidden;
@@ -539,8 +587,10 @@ function currentLayout() {
     top: TOP_VIEWS.find((id) => !$(id).hidden) ?? null,
     sheets: [...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
     jobId: jobOpen ? inspectedJobId : null,
-    jobView: jobOpen ? (jobWork?.kind ?? 'details') : null,
-    slotView: slotOpen ? (slotWork?.kind ?? 'facts') : null,
+    jobView: jobOpen
+      ? (jobWork?.kind ?? `details:${shownParts(JOB_PARTS)}:${$('btn-job-main').dataset.action ?? ''}`)
+      : null,
+    slotView: slotOpen ? (slotWork?.kind ?? `facts:${shownParts(SLOT_PARTS)}`) : null,
     view: queueView,
     // The plug's reading in the top bar comes and goes, and opens the plug sheet; the sheet's note and button too.
     bar: $('btn-plug').hidden ? null : 'plug',
@@ -588,7 +638,8 @@ window.addEventListener(
 new MutationObserver(noteLayout).observe(document.body, {
   subtree: true,
   attributes: true,
-  attributeFilter: ['hidden'],
+  // `data-action`: the job rail's main button changes its action in place (Hold, Release, Start).
+  attributeFilter: ['hidden', 'data-action'],
 });
 
 $('wake-shield').addEventListener('pointerdown', dismissWakeShield);
@@ -704,6 +755,9 @@ function renderTopbar(snapshot, queue, mode = derivePanelMode(snapshot, queue, c
     else if (snapshot.usb_stick === false) setLed($('printer-alert'), t.usbMissing, 's-bad');
     else setLed($('printer-alert'), '', '');
   }
+  // Another firmware than the bridge was tested with: a quiet word beside the printer's state, nothing refused.
+  const firmware = snapshot?.connection?.reachable ? firmwareWord(snapshot, t) : null;
+  setLed($('printer-firmware'), firmware ?? '', firmware ? 's-done' : '');
 
   if (stopped || feed.bridgeDown) {
     setLed($('meta-state'), t.feed.offline, 's-bad');
@@ -782,6 +836,10 @@ function renderAmsPanel(snapshot) {
     envParts.push(`${Math.round(currentUnit.temperature)} °C`);
   }
   $('ams-env').textContent = envParts.join(' · ');
+  // A slot list that is not the printer's now: the rows stay, dimmed, and the head says as of when.
+  const staleWord = slotsStaleWord(slotsFreshness, t, clock);
+  setLed($('ams-stale'), staleWord ?? '', staleWord ? 's-warn' : '');
+  $('card-ams').classList.toggle('is-stale', staleWord !== null);
 
   const list = $('ams-list');
   list.replaceChildren();
@@ -1019,7 +1077,7 @@ function renderActivePrintStrip(box, snapshot, queue) {
       ? t.jobStatus.UPLOADING
       : activeJob?.status === 'STARTING'
         ? t.jobStatus.STARTING
-        : (own(t.states, state) ?? t.states.printing);
+        : (stageWord(snapshot, lang) ?? own(t.states, state) ?? t.states.printing);
   const ledTone = cancelling ? 's-bad' : paused ? 's-warn' : 's-print';
   setLed($('active-led'), ledText, ledTone, !paused && !cancelling);
 
@@ -1324,11 +1382,12 @@ function buildQueueJobCard(job, isNext, snapshot, queue) {
         : action === 'release'
           ? t.releaseJob
           : t.reviewWarnings;
-    btn.disabled = stopped || busy.job !== null;
+    btn.disabled = stopped || busy.job !== null || (action !== 'review' && releaseHeldBack());
     btn.addEventListener('click', (event) => {
       event.stopPropagation();
       if (action === 'review') openJobDetails(job.id);
-      else void runJobAction(job.id, action);
+      // The job object this card was drawn from: a release names what it showed (`releaseBody`).
+      else void runJobAction(job.id, action, job);
     });
     top.append(btn);
   }
@@ -1461,7 +1520,19 @@ function buildFilamentChip(chip) {
   li.append(label);
   const slot = document.createElement('span');
   slot.className = `fil-chip-slot mono${chip.slot ? '' : ' is-open'}`;
-  slot.textContent = `→ ${chip.slot ?? t.unmappedSlot}`;
+  const arrow = document.createElement('span');
+  arrow.textContent = '→';
+  slot.append(arrow);
+  // "file colour → slot colour": the colour the mapped slot held when the pre-flight read it.
+  if (chip.slot && chip.slotColorHex) {
+    const dot = document.createElement('span');
+    dot.className = `spool spool-xs${isDarkColor(chip.slotColorHex) ? ' is-dark' : ''}`;
+    dot.style.setProperty('--c', chip.slotColorHex);
+    slot.append(dot);
+  }
+  const code = document.createElement('span');
+  code.textContent = chip.slot ?? t.unmappedSlot;
+  slot.append(code);
   li.append(slot);
   return li;
 }
@@ -1527,6 +1598,8 @@ function renderPlatePickerModal() {
 function slotContext() {
   return {
     slotsAvailable,
+    slotsFresh: slotsFreshness.fresh,
+    slotsStaleReason: slotsFreshness.reason,
     reachable: !stopped && latestSnapshot?.connection?.reachable === true,
     appConfigured: typeof appAccess?.configured === 'boolean' ? appAccess.configured : null,
     printing: printActive(latestSnapshot),
@@ -2036,6 +2109,7 @@ function jobButtonText(jobId, action, label) {
 function renderJobModal() {
   const modal = $('modal-job');
   const job = inspectedJob();
+  shownDetailsJob = job;
   const ended = job !== null && own(ENDED_TONES, job.status) !== undefined;
   const queued = job?.status === 'QUEUED';
   // A job that started, or is gone, closes its details; an ended one shows the history's details.
@@ -2191,7 +2265,8 @@ function renderJobModal() {
     main.textContent = jobButtonText(job.id, 'requeue', t.requeueJob);
     main.dataset.action = 'requeue';
     hint.hidden = false;
-    hint.textContent = t.requeueHint;
+    // Its file is gone (old ended jobs lose theirs): greyed out, the hint in the same place says why.
+    hint.textContent = canRequeue(job) ? t.requeueHint : t.requeueNoFile;
   } else if (release) {
     main.hidden = false;
     main.className = 'btn btn-primary job-rail-main';
@@ -2206,7 +2281,10 @@ function renderJobModal() {
     main.hidden = true;
     main.dataset.action = '';
   }
-  main.disabled = locked;
+  main.disabled =
+    locked ||
+    (ended && !canRequeue(job)) ||
+    ((main.dataset.action === 'start' || main.dataset.action === 'release') && releaseHeldBack());
 
   const moves = moveOptions(job, latestQueue);
   $('mj-move').hidden = !queued;
@@ -2434,11 +2512,16 @@ async function refreshSlots() {
     if (Array.isArray(answer?.slots)) {
       latestSlots = answer.slots;
       slotsAvailable = true;
+      slotsFreshness = slotFreshness(answer);
     }
     renderAll();
   } catch (error) {
     if (refusal(error)) return;
-    if (error instanceof RequestError && error.status === 503) {
+    if (isAwaitingSlots(error)) {
+      // Not "slots off": the printer has not yet said what is in the AMS; the list of before stays, marked.
+      slotsFreshness = { fresh: false, since: slotsFreshness.since, reason: 'awaiting_slots' };
+      renderAll();
+    } else if (error instanceof RequestError && error.status === 503) {
       slotsAvailable = false;
       renderAll();
     }
@@ -2457,9 +2540,10 @@ async function refreshAppAccess() {
 }
 
 /** Takes the slot list of a live `slots` message; notes a release the panel did not ask for on the open slot. */
-function applySlots(slots, event) {
+function applySlots(slots, event, freshness) {
   latestSlots = slots;
   slotsAvailable = true;
+  slotsFreshness = freshness ?? slotFreshness(null);
   if (
     event?.kind === 'released' &&
     event.reason !== 'released' &&
@@ -2536,6 +2620,12 @@ async function runSlotAction(action, spool) {
   } catch (error) {
     if (refusal(error)) {
       slotWork = null;
+    } else if (isAwaitingSlots(error)) {
+      // A passing state, not a failure: back to the details with the hint; the list says when the AMS is known.
+      slotWork = null;
+      slotNote = { key: slotKey(amsId, trayId), text: t.slotReasons.awaiting_slots };
+      slotsFreshness = { fresh: false, since: slotsFreshness.since, reason: 'awaiting_slots' };
+      void refreshSlots();
     } else {
       const message = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
       slotWork = { kind: 'error', action, spool, message };
@@ -2724,12 +2814,15 @@ async function recheckJob(jobId) {
  * gives the action up (`abandonShownJobAction`). An answer changes only the details of its own job
  * (`jobAnswerTarget`): with another job's details open it goes to the banner, after it was given up nowhere.
  */
-async function runJobAction(jobId, action) {
+async function runJobAction(jobId, action, shownJob = null) {
   if (stopped || busy.job !== null || !Number.isInteger(jobId) || jobId < 1) return;
-  const request = jobActionRequest(jobId, action);
+  // A refusal that brought the job holds Start and Release back for a moment (`RELEASE_REFUSED_INERT_MS`).
+  if ((action === 'start' || action === 'release') && releaseHeldBack()) return;
+  const shown = shownJob?.id === jobId ? shownJob : null;
+  const request = jobActionRequest(jobId, action, shown);
   if (request === null) return;
   const controller = new AbortController();
-  const run = { id: jobId, action, controller, timedOut: false };
+  const run = { id: jobId, action, controller, timedOut: false, shownJob: shown };
   const timer = setTimeout(() => {
     run.timedOut = true;
     controller.abort();
@@ -2769,10 +2862,19 @@ async function runJobAction(jobId, action) {
     } else if (refusal(error)) {
       if (inspectedJobId === jobId) jobWork = null;
     } else {
-      // The queue first, so that the details show the job as the bridge left it (a refused release keeps its result);
-      // the action stays under way meanwhile, so that Close still gives it up.
-      await refreshQueue(timeLimit(QUEUE_AFTER_FAILURE_MS));
-      refreshed = true;
+      const seen = action === 'start' || action === 'release' ? refusedReleaseJob(error) : null;
+      if (seen !== null && seen.id === jobId) {
+        // A release refused because the pre-flight no longer stands for what was shown: the bridge sends the job as
+        // it is now, so the details show it at once (new chips, warnings and value); the queue is read after.
+        latestQueue = withJob(latestQueue, seen);
+        releaseInertUntil = performance.now() + RELEASE_REFUSED_INERT_MS;
+        setTimeout(() => renderAll(), RELEASE_REFUSED_INERT_MS + 50);
+      } else {
+        // The queue first, so that the details show the job as the bridge left it (a refused release keeps its
+        // result); the action stays under way meanwhile, so that Close still gives it up.
+        await refreshQueue(timeLimit(QUEUE_AFTER_FAILURE_MS));
+        refreshed = true;
+      }
       const target = jobAnswerTarget(run, busy.job, inspectedJobId);
       if (target !== 'ignore') showJobFailure(run, error, target);
     }
@@ -2787,10 +2889,14 @@ async function runJobAction(jobId, action) {
   }
 }
 
-/** The request of a job action, given the signal of its time limit; it resolves to the bridge's answer. */
-function jobActionRequest(jobId, action) {
+/**
+ * The request of a job action, given the signal of its time limit; it resolves to the bridge's answer. A release
+ * sends the `preflight_fingerprint` of the job as it was shown (`shownJob`), none without one (an older bridge).
+ */
+function jobActionRequest(jobId, action, shownJob = null) {
   if (action === 'start' || action === 'release') {
-    return (signal) => apiPost(`/api/jobs/${jobId}/release`, undefined, { signal });
+    const body = releaseBody(shownJob);
+    return (signal) => apiPost(`/api/jobs/${jobId}/release`, body, { signal });
   }
   if (action === 'hold') return (signal) => apiPost(`/api/jobs/${jobId}/hold`, undefined, { signal });
   if (action === 'up' || action === 'down') {
@@ -2819,7 +2925,10 @@ function showJobFailure(run, error, target) {
     fresh !== undefined && (fresh.status === 'QUEUED' || own(ENDED_TONES, fresh.status) !== undefined);
   const outcome =
     action === 'start' || action === 'release'
-      ? releaseRefusal({ status: answer.status, message: answer.message, details: answer.details }, fresh)
+      ? releaseRefusal(
+          { status: answer.status, message: answer.message, details: answer.details, job: answer.job },
+          fresh,
+        )
       : null;
   if (outcome?.kind === 'blocked' || outcome?.kind === 'mapping_changed') {
     // The details show the blockers, or the new mapping with the button still there for a second release.
@@ -2839,7 +2948,13 @@ function showJobFailure(run, error, target) {
     showActionError(failure);
   } else {
     inspectedJobId = jobId;
-    jobWork = { kind: 'error', action, message: answer.message || t.actionFailed };
+    // "Try again" sends the job as it was shown when this run started, not as it is drawn later (`jobRetry`).
+    jobWork = {
+      kind: 'error',
+      action,
+      message: answer.message || t.actionFailed,
+      shownJob: run.shownJob ?? null,
+    };
   }
 }
 
@@ -3121,7 +3236,7 @@ $('btn-job-recheck').addEventListener('click', () => {
 });
 $('btn-job-main').addEventListener('click', () => {
   const action = $('btn-job-main').dataset.action;
-  if (inspectedJobId !== null && action) void runJobAction(inspectedJobId, action);
+  if (inspectedJobId !== null && action) void runJobAction(inspectedJobId, action, shownDetailsJob);
 });
 $('btn-job-up').addEventListener('click', () => {
   if (inspectedJobId !== null) void runJobAction(inspectedJobId, 'up');
@@ -3140,8 +3255,9 @@ $('btn-job-work-back').addEventListener('click', () => {
   renderAll();
 });
 $('btn-job-work-main').addEventListener('click', () => {
-  if (inspectedJobId === null || busy.job !== null || !jobWork) return;
-  void runJobAction(inspectedJobId, jobWork.kind === 'confirm-delete' ? 'delete' : jobWork.action);
+  if (inspectedJobId === null || busy.job !== null) return;
+  const retry = jobRetry(jobWork);
+  if (retry !== null) void runJobAction(inspectedJobId, retry.action, retry.shownJob);
 });
 
 $('btn-light').addEventListener('click', () => void toggleLight());
@@ -3305,7 +3421,7 @@ async function connectFeed() {
     if (typeof event.data !== 'string') return;
     const message = parseLiveMessage(event.data);
     if (message.type === 'slots') {
-      applySlots(message.slots, message.event);
+      applySlots(message.slots, message.event, message.freshness);
       return;
     }
     if (message.type === 'plug') {

@@ -32,6 +32,9 @@
 //     merged report keeps those of before an outage. So they are refused (`unavailable`, 503) until the status
 //     reports of the current connection have carried the slot values themselves (`slotPartsMissing`, ./state.ts):
 //     a first report that is partial proves nothing about the slots.
+//   - The extended control (AP-42: temperatures, the part cooling fan, the air duct, a G-code line, loading and
+//     unloading a slot) is ./extended-control.ts with the rules of ./control-rules.ts; it shares the reachability
+//     check and the lock (`busy()`) of this service, and loading and unloading the slot-values check above.
 //   - Before `project_file` (AP-33 step 3), `startPrint` checks the K profile of every slot the print uses that holds
 //     a spool the bridge wrote (`planKProfileReselection` in ./kprofile.ts; the slot assignment names the spools:
 //     option `assignedSlots`). Where the slot shows another profile than the bridge chose last, it chooses again by
@@ -94,6 +97,13 @@ import {
   type SlotAddress,
   type SlotSetting,
 } from './commands.ts';
+import {
+  createExtendedControl,
+  readOnlyExtendedControl,
+  type ExtendedPrinterControl,
+  type ExtendedTimeouts,
+  type HeatHoldStore,
+} from './extended-control.ts';
 import {
   bambuSpoolStatus,
   kProfileTarget,
@@ -312,7 +322,7 @@ export type StartNotes = {
  */
 export type BeforeStartSent = (notes: StartNotes) => void;
 
-export interface PrinterControlService {
+export interface PrinterControlService extends ExtendedPrinterControl {
   pause(): Promise<PrinterControlResult>;
   resume(): Promise<PrinterControlResult>;
   /** Sends `ignore` to skip a recoverable warning pause (e.g. build-plate mismatch 0500-8051 / unread 0500-8062). */
@@ -354,9 +364,9 @@ export interface PrinterControlService {
   rereadSlot(address: SlotAddress): Promise<SlotReread>;
   /**
    * Whether a command sequence is under way (a command waiting for its confirmation, a plate scan, a slot write, a
-   * feed check, a re-read, a start selecting K profiles again): then `startPrint`, `detectPlate`, `writeSlot`,
-   * `checkSlotFeed` and `rereadSlot` refuse with `commandInProgress`. Read-only; the queue runner waits on it before a
-   * start.
+   * feed check, a re-read, a start selecting K profiles again, a filament change the bridge sent until it is over):
+   * then `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed`, `rereadSlot` and the extended commands that heat
+   * or feed refuse with `commandInProgress`. Read-only; the queue runner waits on it before a start.
    */
   busy(): boolean;
 }
@@ -389,6 +399,14 @@ export type PrinterControlOptions = {
   slotCheckTimeoutMs?: number;
   slotReadStartTimeoutMs?: number;
   slotReadTimeoutMs?: number;
+  /**
+   * Whether the queue has an active job (uploading, starting, printing): the extended commands that heat or
+   * feed refuse then. Without it they always refuse – the safe side for a control that does not know the queue.
+   */
+  queueActive?: () => boolean;
+  extendedTimeouts?: Partial<ExtendedTimeouts>;
+  /** Where the extended control's heater holds survive a restart (./heat-holds.ts); memory only without it. */
+  heatHolds?: HeatHoldStore;
   /**
    * The slots holding a spool the bridge wrote, with the K profile it chose last (the slot assignment's
    * `assignedProfiles`): the start checks those slots. Without it the start checks none.
@@ -533,6 +551,9 @@ export function createPrinterControlService({
   slotCheckTimeoutMs = DEFAULT_SLOT_CHECK_TIMEOUT_MS,
   slotReadStartTimeoutMs = DEFAULT_SLOT_READ_START_TIMEOUT_MS,
   slotReadTimeoutMs = DEFAULT_SLOT_READ_TIMEOUT_MS,
+  queueActive = () => true,
+  extendedTimeouts,
+  heatHolds,
   assignedSlots = () => [],
   keepKProfile = () => undefined,
   kProfileReselectBudgetMs = DEFAULT_K_PROFILE_RESELECT_BUDGET_MS,
@@ -546,17 +567,22 @@ export function createPrinterControlService({
   let inFlight = 0;
   /** Waiting until no command is in flight (`waitForNothingInFlight`). */
   const idleWaiters = new Set<() => void>();
+  /** No command in flight, the extended control's own included (it confirms its commands itself). */
+  const nothingInFlight = () => inFlight === 0 && !extended.busy();
+  const wakeIfIdle = () => {
+    if (nothingInFlight()) for (const wake of [...idleWaiters]) wake();
+  };
   /** One command less in flight; at none, the waiters go on. */
   const settledOne = () => {
     inFlight -= 1;
-    if (inFlight === 0) for (const wake of [...idleWaiters]) wake();
+    wakeIfIdle();
   };
   /**
    * Resolves `true` once no command is in flight (at once when none is), `false` after `ms`. Every command has its
    * own time limit, so the wait ends unless new commands keep coming.
    */
   function waitForNothingInFlight(ms: number): Promise<boolean> {
-    if (inFlight === 0) return Promise.resolve(true);
+    if (nothingInFlight()) return Promise.resolve(true);
     return new Promise((resolve) => {
       const done = (idle: boolean) => {
         idleWaiters.delete(wake);
@@ -565,7 +591,7 @@ export function createPrinterControlService({
       };
       const wake = () => done(true);
       idleWaiters.add(wake);
-      const timer = timers.setTimeout(() => done(inFlight === 0), ms);
+      const timer = timers.setTimeout(() => done(nothingInFlight()), ms);
     });
   }
   /** True while an idle plate detection scan (light + macro) is under way. */
@@ -577,7 +603,8 @@ export function createPrinterControlService({
   /** True while a start selects the K profiles of its slots again, until its send. */
   let preparingStart = false;
   /** Another command sequence is under way: a start, a plate scan or a slot write would race against it. */
-  const busy = () => inFlight > 0 || detectingPlate || writingSlot || amsSlotBusy || preparingStart;
+  const busy = (): boolean =>
+    inFlight > 0 || detectingPlate || writingSlot || amsSlotBusy || preparingStart || extended.busy();
 
   /** The printer as the feed check and the re-read see it. */
   const feederPrinter = (status: PrinterStatus): FeederPrinter => ({
@@ -585,6 +612,25 @@ export function createPrinterControlService({
     filamentChanging: status.filament_changing,
     extruderEmpty: status.feed === null ? null : status.feed.kind === 'none',
     slots: status.slots,
+  });
+
+  /** Temperatures, fans, airduct, moves, a G-code line, loading a slot (AP-42): same reachability, same lock. */
+  const extended = createExtendedControl({
+    store,
+    transport,
+    log,
+    timers,
+    now,
+    nowMs,
+    nextSequenceId,
+    requireReachable,
+    requireSlotValues,
+    busy,
+    plate,
+    queueActive,
+    heatHolds,
+    onSettled: wakeIfIdle,
+    timeouts: extendedTimeouts,
   });
 
   /** The printer, if it may take a command now: connected, and a report since the connect within the limit. */
@@ -1304,6 +1350,8 @@ export function createPrinterControlService({
       }
     },
 
+    ...extended.control,
+
     busy,
   };
 }
@@ -1326,6 +1374,7 @@ export function createReadOnlyPrinterControl(log: Logger): PrinterControlService
     writeSlot: () => refuse('write_slot'),
     checkSlotFeed: () => refuse('check_slot_feed'),
     rereadSlot: () => refuse('reread_slot'),
+    ...readOnlyExtendedControl(refuse),
     busy: () => false,
   };
 }

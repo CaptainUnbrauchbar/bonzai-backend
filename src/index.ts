@@ -41,6 +41,7 @@ import {
   createReadOnlyPrinterControl,
   type PrinterControlService,
 } from './services/printer/control.ts';
+import { createHeatHoldFile, HEAT_HOLDS_FILE } from './services/printer/heat-holds.ts';
 import { createPrinterLive } from './services/printer/live.ts';
 import { createQueueRevision } from './services/queue/revision.ts';
 import { watchSlotValues } from './services/printer/slot-resync.ts';
@@ -236,6 +237,9 @@ function openPrinter(): {
       store,
       transport: connection,
       plate: () => queue.plate(),
+      queueActive: () => queue.activeJob() !== null,
+      // A heater the bridge switched on stays limited to 30 minutes across a restart.
+      heatHolds: createHeatHoldFile(join(config.dataDir, HEAT_HOLDS_FILE), log),
       // The slot assignment is made after the control (it uses it); a start calls this long after both exist.
       assignedSlots: () => slots.assignedProfiles(),
       keepKProfile: (address, caliIdx) => slots.keepKProfile(address, caliIdx),
@@ -282,6 +286,7 @@ function openPrinter(): {
   const simulated = createSimulatedPrinterControl({
     source: createPrinterSimulation(),
     plate: () => queue.plate(),
+    queueActive: () => queue.activeJob() !== null,
     log,
   });
   // The queue watches the simulation as the control mock changes it, as it would watch the real printer; a print
@@ -531,6 +536,8 @@ const shutdown = createShutdown({
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     { name: 'job file retention', run: () => retention.stop() },
     { name: 'preflight re-check', run: () => preflightRechecker.close() },
+    // While the connection is still open: a heater the bridge switched on goes off with it (or stays held in the file).
+    { name: 'held heaters', run: () => printerControl.releaseHeat() },
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
     { name: 'print records', run: () => stopHistory() },
