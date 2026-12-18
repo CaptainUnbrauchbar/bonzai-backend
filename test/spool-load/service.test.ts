@@ -69,6 +69,7 @@ const BLUE_SPOOL = {
   },
 };
 const PETG_TAG = '04A1B2C3D4E5F6';
+const GREY_TAG = '04112233445566';
 const BAMBU_TAG = 'A1B2C3D4';
 const START = '2026-12-18T12:00:00Z';
 
@@ -200,6 +201,8 @@ type SetupOptions = {
   fresh?: boolean;
   /** Gives the White Bambu spool a tag UID in the app, as after it was learned. */
   whiteTag?: string;
+  /** Gives the Grey third-party spool a tag UID in the app. */
+  greyTag?: string;
   /** `false`: the slot assignment does not watch the reports (it would recognise a Bambu spool first). */
   watcher?: boolean;
   /** Adds a second original Bambu spool to the app: `BLUE`, with the spool ID `OTHER_UUID`. */
@@ -221,6 +224,11 @@ async function setup(options: SetupOptions = {}) {
   if (options.whiteTag) {
     fake.controls.edit(WHITE, {
       attributes: { ...FAKE_APP_SPOOLS[0]?.attributes, nfc_uid: options.whiteTag },
+    });
+  }
+  if (options.greyTag) {
+    fake.controls.edit(GREY, {
+      attributes: { ...FAKE_APP_SPOOLS[2]?.attributes, nfc_uid: options.greyTag },
     });
   }
   const spools = createSpoolService({
@@ -544,21 +552,36 @@ describe('a tag that lay on the reader when the reader came up', () => {
     expect(load.state().window).toBeNull();
   });
 
-  it('changes no window that is open, whichever tag it is', async () => {
-    const { nfc, win, kinds } = await setup({ whiteTag: BAMBU_TAG });
+  it('leaves an open window to its own tag, and ends it for another tag found there', async () => {
+    const { nfc, load, win, kinds, events, push, writes, assignments } = await setup({ whiteTag: BAMBU_TAG });
     nfc.place(tag(PETG_TAG));
     await vi.advanceTimersByTimeAsync(40_000);
 
-    // The reader reconnects during the window: the same tag is no second scan, another one no replacement.
+    // The reader reconnects during the window with the window's own tag on it: no second scan.
     nfc.comeUpWith(tag(PETG_TAG));
-    nfc.comeUpWith(bambuTag());
-
-    expect(kinds()).toEqual(['opened', 'no_window', 'no_window']);
+    expect(kinds()).toEqual(['opened', 'no_window']);
     expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: PETG_TAG, expires_in_seconds: 20 });
+
+    // It reconnects with another spool's tag on it: nobody knows which spool goes in next.
+    nfc.comeUpWith(bambuTag());
+    expect(
+      events.slice(2).map((e) => [e.event.kind, e.event.window_id, e.event.uid, e.event.reason]),
+    ).toEqual([
+      ['cancelled', 1, PETG_TAG, null],
+      ['no_window', null, BAMBU_TAG, 'already_on_reader'],
+    ]);
+    expect(win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'other_tag' });
+
+    // Nothing opened for the tag that was found, and what is pushed in gets nothing.
+    push(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await load.idle();
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([]);
   });
 
-  it('is the same for a tag the reader lost for a moment and found again', async () => {
-    const { nfc, load, events, win } = await setup();
+  it('opens nothing for a tag back on the reader, and ends the window of another tag', async () => {
+    const { nfc, load, events, win, kinds } = await setup({ whiteTag: BAMBU_TAG });
 
     nfc.comeBackWith(tag(PETG_TAG));
     expect(load.state().window).toBeNull();
@@ -566,16 +589,68 @@ describe('a tag that lay on the reader when the reader came up', () => {
       { kind: 'no_window', at: START, window_id: null, uid: PETG_TAG, reason: 'back_on_reader' },
     ]);
 
-    // An open window stays as it is, whichever tag comes back.
+    // The window's own tag back on the reader changes nothing, not even its time.
     nfc.place(tag(PETG_TAG));
     await vi.advanceTimersByTimeAsync(40_000);
     nfc.comeBackWith(tag(PETG_TAG));
+    expect(kinds()).toEqual(['no_window', 'opened', 'no_window']);
+    expect(win()).toMatchObject({
+      id: 1,
+      status: 'waiting',
+      uid: PETG_TAG,
+      expires_in_seconds: 20,
+      cancel_reason: null,
+      cancel_message: null,
+    });
+
+    // Another tag back on it ends the window, with a text for the person in both languages.
     nfc.comeBackWith(bambuTag());
-    expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: PETG_TAG, expires_in_seconds: 20 });
-    // And the panel can still ask for it.
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(win().status).toBe('expired');
+    expect(
+      events.slice(3).map((e) => [e.event.kind, e.event.window_id, e.event.uid, e.event.reason]),
+    ).toEqual([
+      ['cancelled', 1, PETG_TAG, null],
+      ['no_window', null, BAMBU_TAG, 'back_on_reader'],
+    ]);
+    expect(win()).toMatchObject({
+      id: 1,
+      status: 'cancelled',
+      cancel_reason: 'other_tag',
+      cancel_message: {
+        en: API_MESSAGES.en.spoolLoad.otherTagShowed,
+        de: API_MESSAGES.de.spoolLoad.otherTagShowed,
+      },
+    });
+    expect(win().cancel_message?.en).toContain('scan the spool again');
+    expect(win().cancel_message?.de).toContain('scanne die Spule noch einmal');
+
+    // The time of the ended window never runs out, and the panel can still ask for the tag on the reader.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(kinds()).toHaveLength(5);
     expect(load.rescan()).toMatchObject({ opened: true, reason: null });
+    expect(win()).toMatchObject({ id: 2, status: 'waiting', uid: BAMBU_TAG, spool: { id: WHITE } });
+  });
+
+  it('ends an open window for a card back on the reader or found there that could not be read', async () => {
+    const nobody = () => tag(null as unknown as string, { kind: 'unreadable', uid: null });
+    const { log, lines } = capturingLogger();
+    const back = await setup({ log });
+    back.nfc.place(tag(PETG_TAG));
+    back.nfc.comeBackWith(nobody());
+    expect(back.kinds()).toEqual(['opened', 'cancelled', 'no_window']);
+    expect(back.win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'other_tag' });
+    expect(back.events.at(-1)?.event).toMatchObject({ uid: null, reason: 'back_on_reader' });
+    // The log says why the window ended: at the reader this is what tells a tag that showed from a person.
+    expect(lines.find((line) => line.msg === 'Load window ended')).toMatchObject({
+      status: 'cancelled',
+      cancel_reason: 'other_tag',
+    });
+
+    const found = await setup();
+    found.nfc.place(tag(PETG_TAG));
+    found.nfc.comeUpWith(nobody());
+    expect(found.kinds()).toEqual(['opened', 'cancelled', 'no_window']);
+    expect(found.win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'other_tag' });
+    expect(found.events.at(-1)?.event).toMatchObject({ uid: null, reason: 'already_on_reader' });
   });
 
   it('gets its window when the panel asks for it on purpose', async () => {
@@ -669,17 +744,38 @@ describe('another scan during a window', () => {
     expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
   });
 
-  it('ends the window for a tag that opens none, but not for one that could not be read', async () => {
+  it('ends the window for a tag that opens none, and for a card that could not be read', async () => {
     const { nfc, events, win, kinds } = await setup();
     nfc.place(tag(PETG_TAG));
 
-    nfc.place(tag(null as unknown as string, { kind: 'unreadable', uid: null }));
+    // The window's own tag, read by its UID and no further: it is that tag, and the window waits on.
+    nfc.place(tag(PETG_TAG, { kind: 'unreadable' }));
     expect(win().status).toBe('waiting');
+    expect(events.at(-1)?.event).toMatchObject({ kind: 'no_window', uid: PETG_TAG, reason: 'unreadable' });
+
+    // A card nobody can name may be another spool's: nothing is written for what comes next.
+    nfc.place(tag(null as unknown as string, { kind: 'unreadable', uid: null }));
+    expect(kinds()).toEqual(['opened', 'no_window', 'cancelled', 'no_window']);
+    expect(win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'other_tag' });
+    expect(win().cancel_message?.en).toBe(API_MESSAGES.en.spoolLoad.otherTagShowed);
     expect(events.at(-1)?.event).toMatchObject({ kind: 'no_window', uid: null, reason: 'unreadable' });
 
+    // Another tag read by its UID only is another tag all the same.
+    nfc.place(tag(PETG_TAG));
+    nfc.place(tag('04FFFFFFFFFFFF', { kind: 'unreadable' }));
+    expect(kinds().slice(4)).toEqual(['opened', 'cancelled', 'no_window']);
+    expect(win()).toMatchObject({ id: 2, status: 'cancelled', cancel_reason: 'other_tag' });
+
+    // A scanned tag that opens no window replaces it: that is a scan, and says so.
+    nfc.place(tag(PETG_TAG));
     nfc.place(tag('04FFFFFFFFFFFF', { kind: 'empty' }));
-    expect(kinds()).toEqual(['opened', 'no_window', 'cancelled', 'no_window']);
-    expect(win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'replaced' });
+    expect(kinds().slice(7)).toEqual(['opened', 'cancelled', 'no_window']);
+    expect(win()).toMatchObject({
+      id: 3,
+      status: 'cancelled',
+      cancel_reason: 'replaced',
+      cancel_message: null,
+    });
     expect(events.at(-1)?.event).toEqual({
       kind: 'no_window',
       at: START,
@@ -700,6 +796,28 @@ describe('another scan during a window', () => {
     expect(events.map((e) => [e.event.kind, e.event.reason])).toEqual([
       ['opened', null],
       ['slot_detected', null],
+      ['no_window', 'busy'],
+    ]);
+    expect(win()).toMatchObject({ id: 1, status: 'reading', uid: PETG_TAG });
+    push(3);
+    await load.idle();
+    expect(assignments()).toEqual([[0, 3, PETG, 'scan']]);
+  });
+
+  it('lets no tag that shows without a scan end a window whose slot is being read', async () => {
+    const { nfc, feed, events, win, push, load, assignments } = await setup({ whiteTag: BAMBU_TAG });
+    nfc.place(tag(PETG_TAG));
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+
+    nfc.comeBackWith(bambuTag());
+    nfc.comeUpWith(bambuTag());
+    nfc.place(tag(null as unknown as string, { kind: 'unreadable', uid: null }));
+
+    expect(events.map((e) => [e.event.kind, e.event.reason])).toEqual([
+      ['opened', null],
+      ['slot_detected', null],
+      ['no_window', 'back_on_reader'],
+      ['no_window', 'already_on_reader'],
       ['no_window', 'busy'],
     ]);
     expect(win()).toMatchObject({ id: 1, status: 'reading', uid: PETG_TAG });
@@ -1954,7 +2072,7 @@ describe('with the real NFC service on the mock reader', () => {
     ]);
   });
 
-  it('keeps the window of a scanned spool when it is taken away and the reader finds a tag under it', async () => {
+  it('ends the window of a scanned spool when it is taken away and the reader finds a tag under it', async () => {
     // The White Bambu spool's tag lies parked on the reader since the start: no window.
     const parked = () => emulatedMifareClassic({ uid: fromHex(BAMBU_TAG) });
     const { reader, mock, load, win, kinds, events, push, writes, assignments } = await bridge(parked(), {
@@ -1968,30 +2086,130 @@ describe('with the real NFC service on the mock reader', () => {
     await reader.idle();
     expect(win()).toMatchObject({ id: 1, mode: 'load', status: 'waiting', spool: { id: PETG } });
 
-    // Twenty seconds later the PETG spool is taken away, and the reader finds the parked tag again.
+    // Twenty seconds later the PETG spool is taken away, and the reader finds the parked tag again. It cannot tell
+    // that from a person who picked the white spool up again: the window ends, and nothing opens for the white one.
     await vi.advanceTimersByTimeAsync(20_000);
     mock.removeTag();
     await vi.advanceTimersByTimeAsync(300);
     mock.placeTag(parked());
     await reader.idle();
 
-    // The window is still the PETG spool's, with the time it had.
     expect(reader.state().tag?.uid).toBe(BAMBU_TAG);
-    expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: PETG_TAG, spool: { id: PETG } });
-    expect(win().expires_in_seconds).toBe(40);
-    expect(kinds()).toEqual(['no_window', 'opened', 'no_window']);
+    expect(kinds()).toEqual(['no_window', 'opened', 'cancelled', 'no_window']);
+    expect(win()).toMatchObject({ id: 1, status: 'cancelled', uid: PETG_TAG, cancel_reason: 'other_tag' });
     expect(events.at(-1)?.event).toMatchObject({
       kind: 'no_window',
       uid: BAMBU_TAG,
       reason: 'back_on_reader',
     });
 
-    // Pushed into slot 3, the spool gets its own values and assignment, not the parked spool's.
+    // Pushed into slot 3, the spool gets nothing: neither the parked spool's values nor an assignment.
     push(3);
+    await vi.advanceTimersByTimeAsync(10_000);
     await load.idle();
-    expect(win()).toMatchObject({ id: 1, status: 'assigned', spool: { id: PETG }, source: 'scan' });
-    expect(writes.map((write) => write.setting.tray_type)).toEqual(['PETG']);
-    expect(assignments()).toEqual([[0, 3, PETG, 'scan']]);
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([]);
+    expect(win()).toMatchObject({ id: 1, status: 'cancelled', slot: null });
+  });
+
+  it('writes nothing when a spool scanned before is picked up again within seconds: grey, PETG, grey', async () => {
+    const greyNtag = () => emulatedNtag({ uid: fromHex(GREY_TAG) });
+    const { reader, mock, load, slots, win, events, push, writes, assignments } = await bridge(null, {
+      greyTag: GREY_TAG,
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    /** The spool on the reader is taken away, and `ms` later another one is held to it. */
+    const swap = async (ms: number, next: ReturnType<typeof emulatedNtag>) => {
+      mock.removeTag();
+      await vi.advanceTimersByTimeAsync(ms);
+      mock.placeTag(next);
+      await reader.idle();
+    };
+
+    // A person takes the grey PLA spool, then the PETG spool after all, each scanned with two seconds between.
+    mock.placeTag(greyNtag());
+    await reader.idle();
+    expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: GREY_TAG, spool: { id: GREY } });
+    await swap(2_000, petgNtag());
+    expect(win()).toMatchObject({ id: 2, status: 'waiting', uid: PETG_TAG, spool: { id: PETG } });
+
+    // Then the grey one again. The reader has held its tag: it may as well have lain under the PETG spool all
+    // along, so this is no scan – and the PETG spool's window is no longer sure of its spool.
+    await swap(2_000, greyNtag());
+    expect(
+      events.slice(-2).map((e) => [e.event.kind, e.event.window_id, e.event.uid, e.event.reason]),
+    ).toEqual([
+      ['cancelled', 2, PETG_TAG, null],
+      ['no_window', null, GREY_TAG, 'back_on_reader'],
+    ]);
+    expect(win()).toMatchObject({ id: 2, status: 'cancelled', cancel_reason: 'other_tag' });
+
+    // The grey spool pushed into slot 3 gets nothing of the PETG spool: the slot stays as the AMS reports it.
+    mock.removeTag();
+    push(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await load.idle();
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([]);
+    expect(slots.list().slots.find((s) => s.tray_id === 3)).toMatchObject({
+      present: true,
+      assignment: null,
+      spool: null,
+      reported: { tray_type: 'PLA', tray_info_idx: 'GFL99' },
+    });
+
+    // The reader was empty for 10 s meanwhile: the grey spool held to it now is a scan, and what is pushed in
+    // next gets the grey spool's values.
+    mock.placeTag(greyNtag());
+    await reader.idle();
+    expect(win()).toMatchObject({ id: 3, status: 'waiting', uid: GREY_TAG, spool: { id: GREY } });
+    push(1, slot(0, 1), [slot(0, 3)]);
+    await load.idle();
+    expect(win()).toMatchObject({ id: 3, status: 'assigned', spool: { id: GREY }, source: 'scan' });
+    expect(writes.map((write) => [write.trayId, write.setting.tray_type])).toEqual([[1, 'PLA']]);
+    expect(assignments()).toEqual([[0, 1, GREY, 'scan']]);
+  });
+
+  it('holds for three spools: each one scanned for the first time replaces, any of them shown again ends', async () => {
+    const greyNtag = () => emulatedNtag({ uid: fromHex(GREY_TAG) });
+    const white = () => emulatedMifareClassic({ uid: fromHex(BAMBU_TAG) });
+    const { reader, mock, load, win, kinds, events, push, writes, assignments } = await bridge(null, {
+      greyTag: GREY_TAG,
+      whiteTag: BAMBU_TAG,
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const swap = async (ms: number, next: ReturnType<typeof emulatedNtag>) => {
+      mock.removeTag();
+      await vi.advanceTimersByTimeAsync(ms);
+      mock.placeTag(next);
+      await reader.idle();
+    };
+
+    mock.placeTag(greyNtag());
+    await reader.idle();
+    await swap(2_000, petgNtag());
+    await swap(2_000, white());
+    expect(kinds()).toEqual(['opened', 'cancelled', 'opened', 'cancelled', 'opened']);
+    expect(win()).toMatchObject({ id: 3, status: 'waiting', uid: BAMBU_TAG, spool: { id: WHITE } });
+
+    // The second spool once more: the white spool's window ends, and nothing opens.
+    await swap(2_000, petgNtag());
+    expect(win()).toMatchObject({ id: 3, status: 'cancelled', cancel_reason: 'other_tag' });
+    // With no window open, the others shown again are only named.
+    await swap(2_000, greyNtag());
+    await swap(2_000, white());
+    expect(events.slice(5).map((e) => [e.event.kind, e.event.uid, e.event.reason])).toEqual([
+      ['cancelled', BAMBU_TAG, null],
+      ['no_window', PETG_TAG, 'back_on_reader'],
+      ['no_window', GREY_TAG, 'back_on_reader'],
+      ['no_window', BAMBU_TAG, 'back_on_reader'],
+    ]);
+
+    push(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await load.idle();
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([]);
   });
 
   it('opens the window at once for a spool held to the reader again after a read that failed', async () => {
@@ -2011,21 +2229,31 @@ describe('with the real NFC service on the mock reader', () => {
     expect(win()).toMatchObject({ id: 1, mode: 'load', status: 'waiting', spool: { id: PETG } });
   });
 
-  it('does not start the time of an open window anew when the reader loses its tag for a moment', async () => {
-    const { reader, mock, win, kinds } = await bridge(null);
+  it('keeps an open window, with the time it had, when the reader loses its own tag for a moment', async () => {
+    const { reader, mock, load, win, kinds, push, writes, assignments } = await bridge(null);
     await vi.advanceTimersByTimeAsync(30_000);
     mock.placeTag(petgNtag());
     await reader.idle();
     await vi.advanceTimersByTimeAsync(40_000);
 
+    // Off and on again 200 ms later, and once more reported without a removal anyone could see.
     mock.removeTag();
     await vi.advanceTimersByTimeAsync(200);
     mock.placeTag(petgNtag());
     await reader.idle();
+    mock.placeTag(petgNtag());
+    await reader.idle();
 
-    expect(win()).toMatchObject({ id: 1, status: 'waiting' });
+    expect(win()).toMatchObject({ id: 1, status: 'waiting', cancel_reason: null });
     expect(win().expires_in_seconds).toBe(20);
-    expect(kinds()).toEqual(['opened', 'no_window']);
+    expect(kinds()).toEqual(['opened', 'no_window', 'no_window']);
+
+    // It is still the PETG spool's window: pushed in, the spool gets its values.
+    push(3);
+    await load.idle();
+    expect(win()).toMatchObject({ id: 1, status: 'assigned', spool: { id: PETG }, source: 'scan' });
+    expect(writes.map((write) => write.setting.tray_type)).toEqual(['PETG']);
+    expect(assignments()).toEqual([[0, 3, PETG, 'scan']]);
   });
 
   it('leaves an open window as it is when the reader reconnects with the tag still on it', async () => {

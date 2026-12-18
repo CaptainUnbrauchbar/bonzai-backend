@@ -46,7 +46,9 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         'AMS). Only a tag a person placed does: one that lay on the reader when the reader came up (a start of ' +
         'the bridge, the reader plugged in again) opens nothing by itself (`no_window`, `already_on_reader`), nor ' +
         'does one the reader lost for a moment, that was lifted for less than 10 s or that lay under the ' +
-        'scanned tag (`back_on_reader`). It ' +
+        'scanned tag (`back_on_reader`). While a window waits, such a tag that is not the window’s own – and a ' +
+        'card that could not be read – ends it (`cancelled`, `cancel_reason` `other_tag`, `cancel_message`): the ' +
+        'bridge never writes values for a spool it is not sure of, so the spool is scanned again. The window ' +
         'waits `window_seconds` (`expires_in_seconds` counts down) for the AMS to report filament pushed into a ' +
         'slot that was empty – or for a slot chosen by hand – then until the AMS has read the slot and, with an ' +
         'original Bambu spool, measured what is left on it (`reading`; 75 s at most together with the wait for a ' +
@@ -77,8 +79,9 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         'Takes the tag that lies on the NFC reader as placed just now: opens its window, or starts the time of its ' +
         'waiting window anew. For the panel once it has created or linked a spool for a tag that opened no window ' +
         '(`no_window`, `unknown_tag`), so that the spool can be pushed in without lifting it off the reader first, ' +
-        'to try again after a window expired, and for a tag that lay on the reader when the reader came up or ' +
-        'came back onto it (`no_window`, `already_on_reader` or `back_on_reader`). `opened` says whether a window ' +
+        'to try again after a window expired or was cancelled because another tag showed (`other_tag`), and for ' +
+        'a tag that lay on the reader when the reader came up or came back onto it (`no_window`, ' +
+        '`already_on_reader` or `back_on_reader`). `opened` says whether a window ' +
         'waits for the tag now, `reason` why not – `busy` while a slot is being read or set up, also for the tag ' +
         'of that very window. 409 without a tag on the reader.',
       responses: {

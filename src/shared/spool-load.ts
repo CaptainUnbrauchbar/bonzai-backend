@@ -38,6 +38,10 @@ export const SPOOL_LOAD_FAILURES = [
 ] as const;
 export type SpoolLoadFailureCode = (typeof SPOOL_LOAD_FAILURES)[number];
 
+/** Why a window was cancelled. */
+export const SPOOL_LOAD_CANCEL_REASONS = ['user', 'replaced', 'other_tag'] as const;
+export type SpoolLoadCancelReason = (typeof SPOOL_LOAD_CANCEL_REASONS)[number];
+
 /** Why a tag that was placed opened no window. */
 export const SPOOL_LOAD_NO_WINDOW_REASONS = [
   'busy',
@@ -215,9 +219,20 @@ export const SpoolLoadWindowSchema = z
         '`assigned` with `not_verified`, and nothing is stored',
     }),
     failure: SpoolLoadFailureSchema.nullable().meta({ description: 'With `failed`' }),
-    cancel_reason: z.enum(['user', 'replaced']).nullable().meta({
-      description:
-        'With `cancelled`: `user` (`DELETE /api/spool-load`) or `replaced` (another tag was scanned)',
+    cancel_reason: z
+      .enum(SPOOL_LOAD_CANCEL_REASONS)
+      .nullable()
+      .meta({
+        description:
+          'With `cancelled`: `user` (`DELETE /api/spool-load`), `replaced` (another tag was scanned; its own window ' +
+          'or `no_window` follows) or `other_tag` (another card showed on the reader without a scan while the window ' +
+          'waited: a tag the reader has held and shows again – a spool picked up once more within seconds, or a tag ' +
+          'that rests on the reader and shows when the scanned one is taken away –, a tag found when the reader came ' +
+          'up, or a card that could not be read. The bridge then no longer knows which spool is pushed in next and ' +
+          'writes nothing: show `cancel_message`)',
+      }),
+    cancel_message: LocalisedTextSchema.nullable().meta({
+      description: 'With `cancelled` as `other_tag`: what to tell the person; `null` otherwise',
     }),
     finished_at: timestamp().nullable(),
   })
@@ -248,8 +263,8 @@ export const SpoolLoadEventSchema = z
         'before the slot was set up; the window waits again. `writing`: the AMS has read the slot, the bridge ' +
         'sets it up. `assigned`, `unknown_spool`, `expired`, `cancelled`, `failed`: the window ended that way. ' +
         '`taught`: the link of a learned tag to its spool in the app ended, after `assigned`: `window.teach` is no ' +
-        'longer `pending` (the window is still `assigned`). `no_window`: a tag was placed and opened none ' +
-        '(`reason`); the state is unchanged',
+        'longer `pending` (the window is still `assigned`). `no_window`: a tag showed on the reader and opened ' +
+        'none (`reason`); the state is as the event before left it',
     }),
     at: timestamp(),
     window_id: z
@@ -273,9 +288,10 @@ export const SpoolLoadEventSchema = z
           '`already_on_reader` (nobody placed the tag: it lay on the reader when the reader came up – a start of ' +
           'the bridge, the reader plugged in again; `POST /api/spool-load` opens its window on purpose), ' +
           '`back_on_reader` (nobody placed the tag either: the reader lost it for a moment, it was lifted for ' +
-          'less than 10 s, or it lay under a scanned tag that was taken away; no error to show, the window of ' +
-          'the scanned tag stays; `POST /api/spool-load`, or taking everything off the reader for 10 s, opens ' +
-          'its window)',
+          'less than 10 s, or it lay under a scanned tag that was taken away; no error to show for the tag ' +
+          'itself; `POST /api/spool-load`, or taking everything off the reader for 10 s, opens its window). A ' +
+          'window that waited for another tag was cancelled just before (`cancelled`, `cancel_reason` ' +
+          '`other_tag`) when the reason is `already_on_reader`, `back_on_reader` or `unreadable`',
       }),
   })
   .meta({ id: 'SpoolLoadEvent' });

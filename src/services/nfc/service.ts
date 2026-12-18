@@ -28,9 +28,16 @@
 //   - a card whose UID was not read (a tag that answers no command, a card gone before it was read) and that lay
 //     first on the empty reader: if a person placed it, the scan goes on for a minute (`scanFreshMs`) – the next
 //     card counts as placed, so that "take it off and place it again" works at once for a tag that was not read;
-//     after that minute, or if the card was found when the reader came up, nobody knows which tag lies there, and
-//     nothing counts as placed until the reader was empty for the 10 s
-//   - a card not read on top of tags the reader has shown is back, and changes nothing
+//     the tag read that way is taken for that card, which is known from then on. After that minute, or if the card
+//     was found when the reader came up, nobody knows which tag lies there, and nothing counts as placed until the
+//     reader was empty for the 10 s – not after a tag was read there either (it may have been another one on top),
+//     nor once that card left (a reader that loses a card it could not read and reads it a moment later would
+//     report a tag nobody placed as placed)
+//   - a card not read on top of tags the reader has shown is back
+// A tag that is back is no scan, but it is news all the same: another tag than the one scanned last lies on the
+// reader. `back_on_reader` only names it; what follows is the listener's (the load window ends a window that waits
+// for another tag, ../spool-load/).
+//
 // A person who lifts a tag and puts it back within the 10 s is not told from the reader losing it: the tag counts
 // as never taken off – the safe side, and why the time is no shorter. The absence is the same for a tag that lay
 // there for an hour and one placed a moment ago: no reader has been seen to lose a card for longer than moments,
@@ -361,11 +368,13 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
       const tag = await inspectTag(card, at());
       if (s.ended) return;
       s.tag = tag;
-      const backOnReader = !alreadyOnReader && !isPlaced(s, tag, pile);
+      const placed = isPlaced(s, tag, pile);
+      const backOnReader = !alreadyOnReader && !placed;
       if (tag.uid !== null) {
         pile.known.add(tag.uid);
-        // Read after all: it is no longer the card not read.
-        if (s.notedUnread) pile.unread = null;
+        // The card not read is known now: read after all by the session that noted it, or the tag a person's scan
+        // of it ended in. Its mark must not outlive it, or every tag placed later would count as back.
+        if (s.notedUnread || placed) pile.unread = null;
       }
       log.info('NFC tag placed', {
         kind: tag.kind,

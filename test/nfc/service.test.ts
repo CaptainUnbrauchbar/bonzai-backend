@@ -665,6 +665,45 @@ describe('a tag the reader loses for a moment', () => {
     expect(soon.placings).toEqual(['placed', 'placed']);
   });
 
+  it('forgets a card not read once the person’s scan of it ended in a tag that was read', async () => {
+    const { nfc, mock, placings, advance, liftAndPlace } = clocked();
+    advance(60_000);
+    // A spool held to the reader answers nothing; held there again two seconds later, it is read.
+    mock.placeTag(silentTag());
+    await nfc.idle();
+    await liftAndPlace(2_000, ntag());
+    expect(placings).toEqual(['placed', 'placed']);
+
+    // It rests there for an hour. Five seconds after it left another spool is held to the reader: a scan, as it
+    // would be had the first read not failed.
+    advance(3_600_000);
+    await liftAndPlace(5_000, emulatedNtag({ uid: fromHex(OTHER_UID) }));
+    expect(placings).toEqual(['placed', 'placed', 'placed']);
+
+    // The first one is known as any tag the reader has held: shown again, it is back.
+    await liftAndPlace(500, ntag());
+    expect(placings.at(-1)).toBe('back');
+  });
+
+  it('keeps a card not read in mind while nobody knows which tag it was, also after a tag was read there', async () => {
+    const { nfc, mock, placings, advance, liftAndPlace } = clocked();
+    advance(60_000);
+    mock.placeTag(silentTag());
+    await nfc.idle();
+    // Two minutes later the reader reads a tag: that card at last, or another one held on top of it.
+    advance(120_000);
+    mock.placeTag(ntag());
+    await nfc.idle();
+    expect(placings).toEqual(['placed', 'back']);
+
+    // So a tag held there five seconds after that one left is no scan yet; after 10 s of an empty reader it is.
+    advance(3_600_000);
+    await liftAndPlace(5_000, emulatedNtag({ uid: fromHex(OTHER_UID) }));
+    expect(placings.at(-1)).toBe('back');
+    await liftAndPlace(10_000, emulatedNtag({ uid: fromHex(OTHER_UID) }));
+    expect(placings.at(-1)).toBe('placed');
+  });
+
   it('keeps the time of the person’s scan through tries that read nothing: it ends after a minute', async () => {
     const { nfc, mock, placings, advance } = clocked();
     advance(60_000);

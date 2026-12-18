@@ -12,18 +12,27 @@
 //   waiting ──insertion / slot chosen──▶ reading ──read, ready──▶ writing ──▶ assigned | unknown_spool | failed
 //      │  ▲                                 │                        │
 //      │  └────────── spool pulled out again (slot_lost) ◀───────────┘
-//      └─▶ expired (no insertion in time) · cancelled (by a person, or another tag was scanned)
+//      └─▶ expired (no insertion in time) · cancelled (by a person, another tag was scanned, or another tag showed)
 //
 // Rules besides those of ./rules.ts:
 //   - Only a tag a person placed opens a window. One that lay on the reader when the reader came up – a start of
 //     the bridge, the reader plugged in again, PC/SC restarted – is no scan (`already_on_reader` of the NFC
-//     service), nor is one the reader lost for a moment and found again (`back_on_reader`): it opens nothing and
-//     changes no window (`no_window` with the same reason). A spool parked on the reader must never give its
-//     values to whatever is pushed in next. `rescan` is the deliberate way for such a tag.
-//   - The same tag scanned again while the window waits starts its time anew. Another tag ends it (`cancelled`,
-//     `replaced`) and opens its own window if it has one. While a slot is being read or written, a scan changes
-//     nothing (`no_window`, `busy`): what was pushed in is finished first. That holds for the window's own tag
-//     too, which `rescan` answers with `busy`, not with a window opened.
+//     service), nor is one the reader has held and shows again (`back_on_reader`): it opens nothing (`no_window`
+//     with the same reason). A spool parked on the reader must never give its values to whatever is pushed in
+//     next. `rescan` is the deliberate way for such a tag.
+//   - Never values the bridge is not sure of (owner, 2026-12-18): a waiting window is its tag's only as long as no
+//     other tag shows on the reader. The same tag scanned again starts its time anew; shown again without a scan
+//     (back on the reader, found when it came up) it changes nothing. Another tag that is scanned ends the window
+//     (`cancelled`, `replaced`) and opens its own if it has one. Any other card that shows ends it too
+//     (`cancelled`, `other_tag`, with a text for the person) and opens nothing: a tag back on the reader or found
+//     when it came up that is not the window's own, and a card that could not be read, of which nobody knows
+//     whose it is. The reader cannot tell a spool picked up again (white, black, white within seconds) from a
+//     parked tag that shows when the scanned one leaves, so both end the window: what is pushed in then gets
+//     nothing written, and the person scans again – after 10 s of an empty reader, or through `rescan`. The price:
+//     while a tag rests on the reader, no window outlives its spool being lifted off.
+//   - While a slot is being read or written, no card on the reader changes anything (`no_window`, `busy` for a
+//     scan): what was pushed in is finished first. That holds for the window's own tag too, which `rescan` answers
+//     with `busy`, not with a window opened.
 //   - The first slot filled after the scan is the slot; a second one filled later is not looked at. Several filled in
 //     the same report are `candidates`: the detection stops, the time starts anew, a person chooses.
 //   - Detection needs fresh reports. While the printer is out of sight nothing is detected; a slot seen empty before
@@ -341,6 +350,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       tray_id: w.view.slot?.tray_id ?? null,
       spool_id: w.view.spool?.id ?? null,
       failure: w.view.failure?.code ?? null,
+      cancel_reason: w.view.cancel_reason,
       teach: w.view.teach?.status ?? null,
     });
     emit(status, w);
@@ -383,6 +393,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
         teach: null,
         failure: null,
         cancel_reason: null,
+        cancel_message: null,
         finished_at: null,
       },
       deadlineMs: null,
@@ -398,6 +409,17 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     armExpiry(w);
     log.info('Load window opened', { id: w.view.id, mode, spool_id: spool?.id ?? null });
     emit('opened', w);
+  }
+
+  /**
+   * Another card than the window's own tag showed while the window waited: the bridge no longer knows which spool
+   * is pushed in next, so the window ends and nothing is written.
+   */
+  function endForOtherTag(w: Window): void {
+    finish(w, 'cancelled', {
+      cancel_reason: 'other_tag',
+      cancel_message: both((m) => m.spoolLoad.otherTagShowed),
+    });
   }
 
   function noWindow(uid: string | null, reason: SpoolLoadNoWindowReason): void {
@@ -417,15 +439,17 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       return 'busy';
     }
     if (isOpen(w)) {
-      // A tag that could not be read says nothing about which tag it is: the window waits on.
-      if (scan.opens === null && scan.reason === 'unreadable') {
-        noWindow(scan.uid, 'unreadable');
-        return 'unreadable';
-      }
       if (scan.opens !== null && scan.uid === w.view.uid) {
         armExpiry(w);
         emit('extended', w);
         return null;
+      }
+      if (scan.opens === null && scan.reason === 'unreadable') {
+        // Not read beyond its UID, the window's own tag changes nothing. Any other card that could not be read may
+        // be another spool's: the window ends, and nothing opens for a card nobody can name.
+        if (scan.uid !== w.view.uid) endForOtherTag(w);
+        noWindow(scan.uid, 'unreadable');
+        return 'unreadable';
       }
       // Another tag: whatever is pushed in next is no longer this window's spool.
       finish(w, 'cancelled', { cancel_reason: 'replaced' });
@@ -437,6 +461,18 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       return scan.reason;
     }
     return null;
+  }
+
+  /**
+   * A tag shows on the reader that nobody scanned: found when the reader came up, or one the reader has held and
+   * shows again. It opens nothing. While a window waits, any such tag but the window's own ends the window: the
+   * person may have picked that spool up again, and the reader cannot tell.
+   */
+  function shown(tag: NfcTag, reason: 'already_on_reader' | 'back_on_reader'): void {
+    const w = current;
+    // A card that was not read has no UID: it is not known to be the window's own either.
+    if (isOpen(w) && w.view.status === 'waiting' && tag.uid !== w.view.uid) endForOtherTag(w);
+    noWindow(tag.uid, reason);
   }
 
   /** The window has its slot: wait for the AMS to read it. `watch`: what is known of the read already. */
@@ -830,10 +866,10 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
         nfc.subscribe((event) => {
           if (stopped || event?.kind !== 'tag_placed') return;
           try {
-            // Found on a reader that came up, or back after the reader lost it for a moment: not placed by a
-            // person, so no scan, whatever lies there.
-            if (event.already_on_reader) noWindow(event.tag.uid, 'already_on_reader');
-            else if (event.back_on_reader) noWindow(event.tag.uid, 'back_on_reader');
+            // Found on a reader that came up, or one the reader has held: not placed by a person, so no scan,
+            // whatever lies there.
+            if (event.already_on_reader) shown(event.tag, 'already_on_reader');
+            else if (event.back_on_reader) shown(event.tag, 'back_on_reader');
             else scanned(event.tag);
           } catch (err) {
             log.error('The load window could not take a scan', { err });
