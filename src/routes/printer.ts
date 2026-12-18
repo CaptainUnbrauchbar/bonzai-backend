@@ -29,6 +29,7 @@ import type { Role } from '../shared/roles.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 import { QUEUE_ROLES } from './jobs.ts';
 import { NFC_ROLES } from './nfc.ts';
+import { PLUG_ROLES } from './plug.ts';
 import { SLOT_ROLES } from './slots.ts';
 import { SPOOL_LOAD_ROLES } from './spool-load.ts';
 
@@ -56,6 +57,8 @@ const SLOT_READERS: readonly Role[] = SLOT_ROLES;
 const SPOOL_LOAD_READERS: readonly Role[] = SPOOL_LOAD_ROLES;
 /** Who gets the `queue` messages on the live WebSocket: the kinds `GET /api/queue` is open to. */
 const QUEUE_READERS: readonly Role[] = QUEUE_ROLES;
+/** Who gets the `plug` messages on the live WebSocket: the kinds `GET /api/plug` is open to. */
+const PLUG_READERS: readonly Role[] = PLUG_ROLES;
 
 export function printerRoutes({
   printer,
@@ -134,7 +137,9 @@ export function printerRoutes({
         'scan right after that and then at every event of it (`GET /api/spool-load`). ' +
         'for the admin and the panel `{"type":"queue","revision":…,"summary":{…}}` with the queue\'s revision right ' +
         'after that and then whenever `GET /api/queue` would answer something else, at most one per second (fetch ' +
-        'it when `revision` differs from the one you have). ' +
+        'it when `revision` differs from the one you have); on a bridge with a smart plug, for the admin and the ' +
+        'panel `{"type":"plug","plug":{…}}` with the plug right after that and then whenever `GET /api/plug` would ' +
+        'answer something else, at most one per second. ' +
         'Ignore a ' +
         '`type` you do not know. The bridge pings every 30 s and drops a client that does not answer; it expects ' +
         'no messages and closes the connection for one over 4 KiB (1009). Close codes: 1001 the bridge stops, ' +
@@ -166,6 +171,7 @@ export function printerRoutes({
       const slots = SLOT_READERS.includes(c.get('role'));
       const spoolLoad = SPOOL_LOAD_READERS.includes(c.get('role'));
       const queue = QUEUE_READERS.includes(c.get('role'));
+      const plug = PLUG_READERS.includes(c.get('role'));
       // A browser's handshake carries the browser's languages, not the page's: the ticket's language first.
       const language = c.get('ticketLanguage') ?? requestLanguage(c, defaultLanguage);
 
@@ -184,7 +190,7 @@ export function printerRoutes({
                 terminate: () => socket.terminate(),
                 buffered: () => socket.bufferedAmount,
               },
-              { nfc, slots, spoolLoad, queue, language },
+              { nfc, slots, spoolLoad, queue, plug, language },
             );
             // Full since the check above (another handshake was faster), or stopping.
             if (!session) return socket.close(LIVE_CLOSE.tryAgainLater, 'Too many connections');

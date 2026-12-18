@@ -48,8 +48,103 @@ describe('loadConfig', () => {
       appSyncMinutes: 10,
       appSendBookings: false,
       endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
+      plug: null,
       logLevel: 'info',
     });
+  });
+
+  it('has a smart plug through the MQTT bridge with PLUG_MQTT_URL, with the default topics', () => {
+    expect(loadConfig({ ...PRINTER, PLUG_MQTT_URL: 'mqtt://127.0.0.1:1883' }).plug).toEqual({
+      connection: {
+        kind: 'mqtt',
+        url: 'mqtt://127.0.0.1:1883',
+        username: null,
+        password: null,
+        topicPrefix: 'sem6000/printer',
+        bridgeStatusTopic: 'sem6000/bridge/status',
+      },
+      autoOffMinutes: null,
+      eurPerKwh: null,
+    });
+  });
+
+  it('takes the plug’s topics, login, automatic off and price when given', () => {
+    expect(
+      loadConfig({
+        ...PRINTER,
+        PLUG_MQTT_URL: 'mqtts://broker.example:8883',
+        PLUG_TOPIC_PREFIX: 'plugs/printer',
+        PLUG_BRIDGE_STATUS_TOPIC: 'plugs/bridge/status',
+        PLUG_MQTT_USERNAME: 'bruno',
+        PLUG_MQTT_PASSWORD: 'secret pass',
+        PLUG_AUTO_OFF_MINUTES: '30',
+        PLUG_EUR_PER_KWH: '0.32',
+      }).plug,
+    ).toEqual({
+      connection: {
+        kind: 'mqtt',
+        url: 'mqtts://broker.example:8883',
+        username: 'bruno',
+        password: 'secret pass',
+        topicPrefix: 'plugs/printer',
+        bridgeStatusTopic: 'plugs/bridge/status',
+      },
+      autoOffMinutes: 30,
+      eurPerKwh: 0.32,
+    });
+  });
+
+  it('has the simulated plug with MOCK_HARDWARE=true, also without PLUG_MQTT_URL, and never the real one', () => {
+    expect(loadConfig({ ...TOKENS, MOCK_HARDWARE: 'true' }).plug).toEqual({
+      connection: { kind: 'simulation' },
+      autoOffMinutes: null,
+      eurPerKwh: null,
+    });
+    expect(
+      loadConfig({ ...TOKENS, MOCK_HARDWARE: 'true', PLUG_MQTT_URL: 'mqtt://127.0.0.1:1883' }).plug
+        ?.connection,
+    ).toEqual({ kind: 'simulation' });
+  });
+
+  it.each([
+    'http://127.0.0.1:1883',
+    'mqtt://user:pass@127.0.0.1:1883',
+    'mqtt://127.0.0.1:1883/topic',
+    '127.0.0.1:1883',
+    'mqtt://',
+  ])('rejects PLUG_MQTT_URL=%s', (value) => {
+    expect(problemsOf({ ...PRINTER, PLUG_MQTT_URL: value })).toEqual([
+      'PLUG_MQTT_URL: must be the address of the MQTT broker such as mqtt://127.0.0.1:1883 (or mqtts://), without credentials or a path',
+    ]);
+  });
+
+  it.each(['sem6000/#', 'sem6000/+/state', '/sem6000', 'sem6000/', 'sem 6000', 'a//b'])(
+    'rejects the topic %s',
+    (value) => {
+      expect(problemsOf({ ...PRINTER, PLUG_TOPIC_PREFIX: value, PLUG_BRIDGE_STATUS_TOPIC: value })).toEqual([
+        'PLUG_TOPIC_PREFIX: must be an MQTT topic without + or #, spaces, or a / at the start or end',
+        'PLUG_BRIDGE_STATUS_TOPIC: must be an MQTT topic without + or #, spaces, or a / at the start or end',
+      ]);
+    },
+  );
+
+  it('rejects a plug password without a user name, a bad automatic off and a bad price', () => {
+    expect(
+      problemsOf({
+        ...PRINTER,
+        PLUG_MQTT_URL: 'mqtt://127.0.0.1:1883',
+        PLUG_MQTT_PASSWORD: 'secret',
+        PLUG_AUTO_OFF_MINUTES: '4',
+        PLUG_EUR_PER_KWH: '-1',
+      }),
+    ).toEqual([
+      'PLUG_AUTO_OFF_MINUTES: must be a whole number of minutes between 5 and 1440',
+      'PLUG_EUR_PER_KWH: must be a price in euros per kWh between 0 and 10, such as 0.32',
+      'PLUG_MQTT_PASSWORD: needs PLUG_MQTT_USERNAME',
+    ]);
+    expect(problemsOf({ ...PRINTER, PLUG_AUTO_OFF_MINUTES: '1441' })).toEqual([
+      'PLUG_AUTO_OFF_MINUTES: must be a whole number of minutes between 5 and 1440',
+    ]);
   });
 
   it('sends no bookings unless APP_SEND_BOOKINGS=true', () => {

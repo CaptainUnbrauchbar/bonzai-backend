@@ -241,8 +241,9 @@
       no_log: true
       diff: false
 
-# The role's own values: Tailscale Serve, the backup and the unit's ReadWritePaths depend on them.
-- name: Keep the listen address, port and data folder in the environment file
+# The role's own values: Tailscale Serve, the backup and the unit's ReadWritePaths depend on them; the plug's broker is
+# the server's own.
+- name: Keep the listen address, port, data folder and plug broker in the environment file
   ansible.builtin.lineinfile:
     path: '{{ bridge_env_file }}'
     regexp: '^{{ item.key }}='
@@ -251,6 +252,7 @@
     - { key: HOST, value: '{{ bridge_host }}' }
     - { key: PORT, value: '{{ bridge_port }}' }
     - { key: DATA_DIR, value: '{{ bridge_data_dir }}' }
+    - { key: PLUG_MQTT_URL, value: '{{ bridge_plug_mqtt_url }}' }
   loop_control:
     label: '{{ item.key }}'
   diff: false

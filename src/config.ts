@@ -44,6 +44,36 @@ export type AppAccessConfig = {
   token: string;
 };
 
+/** How the bridge reaches the smart plug (AP-44). */
+export type PlugConnectionConfig =
+  /**
+   * The MQTT bridge on the server that owns the plug (Home Assistant shares it; the plug takes one Bluetooth
+   * connection at a time, so bruno never connects to it itself), through the local broker.
+   */
+  | {
+      kind: 'mqtt';
+      /** `mqtt://` or `mqtts://` with host and port, without credentials or a path. */
+      url: string;
+      /** Optional login at the broker. The password is a secret: never log it. */
+      username: string | null;
+      password: string | null;
+      /** The plug's topics: `<prefix>/state`, `<prefix>/energy`, `<prefix>/availability`, `<prefix>/set`. */
+      topicPrefix: string;
+      /** Where the MQTT bridge says whether it is online. */
+      bridgeStatusTopic: string;
+    }
+  /** A simulated plug, with `MOCK_HARDWARE=true`. */
+  | { kind: 'simulation' };
+
+/** The printer's smart plug (AP-44). */
+export type PlugConfig = {
+  connection: PlugConnectionConfig;
+  /** Minutes of a cold, idle printer without work before the plug goes off; `null`: never automatically. */
+  autoOffMinutes: number | null;
+  /** The price of a kWh in euros for the cost of a print's energy; `null`: no cost. */
+  eurPerKwh: number | null;
+};
+
 export type Config = {
   /** Address the HTTP server listens on. Loopback unless set otherwise. */
   host: string;
@@ -89,6 +119,11 @@ export type Config = {
    * (`ENDED_JOB_FILES_MAX_GIB`, default 20 GiB). The files of queued and active jobs are never removed.
    */
   endedJobFiles: { keep: number; maxBytes: number };
+  /**
+   * `null`: no smart plug (`PLUG_MQTT_URL` not set, without mock hardware). With `MOCK_HARDWARE=true` a simulated
+   * plug stands in.
+   */
+  plug: PlugConfig | null;
   logLevel: LogLevel;
 };
 
@@ -126,6 +161,13 @@ const APP_SYNC_FORM = 'must be a whole number of minutes between 1 and 1440';
 const ENDED_KEEP_FORM = 'must be a whole number of jobs between 0 and 10000';
 const ENDED_GIB_FORM = 'must be a whole number of GiB between 1 and 10000';
 const READER_MATCH_FORM = 'must be 1 to 64 printable characters, part of the name of the reader';
+const PLUG_URL_FORM =
+  'must be the address of the MQTT broker such as mqtt://127.0.0.1:1883 (or mqtts://), without credentials or a path';
+// A topic the bridge subscribes to or publishes on: no wildcards, no empty level, no slash at either end.
+const TOPIC_FORM = 'must be an MQTT topic without + or #, spaces, or a / at the start or end';
+const PLUG_USERNAME_FORM = 'must be 1 to 128 characters without spaces';
+const PLUG_AUTO_OFF_FORM = 'must be a whole number of minutes between 5 and 1440';
+const PLUG_PRICE_FORM = 'must be a price in euros per kWh between 0 and 10, such as 0.32';
 const GIB = 1024 * 1024 * 1024;
 /** Where go2rtc's API listens on the server (role go2rtc). */
 export const GO2RTC_DEFAULT_URL = 'http://127.0.0.1:1984';
@@ -169,6 +211,20 @@ const appUrl = z
   .string()
   .refine(isAppOrigin, { error: APP_URL_FORM })
   .transform((value) => new URL(value).origin);
+
+/** The broker's address: `mqtt://` or `mqtts://`, a host and optionally a port, nothing else. */
+function isBrokerUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const scheme = url.protocol === 'mqtt:' || url.protocol === 'mqtts:';
+    const bare = (url.pathname === '' || url.pathname === '/') && !url.search && !url.hash;
+    return scheme && url.hostname !== '' && bare && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+const topic = () => z.string().regex(/^(?!\/)(?!.*\/$)(?!.*\/\/)[^\s+#]{1,200}$/, { error: TOPIC_FORM });
 
 const go2rtcUrl = z
   .string()
@@ -236,6 +292,25 @@ const EnvSchema = z.object({
     .min(1, { error: ENDED_GIB_FORM })
     .max(10000, { error: ENDED_GIB_FORM })
     .default(20),
+  PLUG_MQTT_URL: z.string().refine(isBrokerUrl, { error: PLUG_URL_FORM }).optional(),
+  PLUG_TOPIC_PREFIX: topic().default('sem6000/printer'),
+  PLUG_BRIDGE_STATUS_TOPIC: topic().default('sem6000/bridge/status'),
+  PLUG_MQTT_USERNAME: z
+    .string()
+    .regex(/^\S{1,128}$/, { error: PLUG_USERNAME_FORM })
+    .optional(),
+  PLUG_MQTT_PASSWORD: z.string().optional(),
+  PLUG_AUTO_OFF_MINUTES: z.coerce
+    .number({ error: PLUG_AUTO_OFF_FORM })
+    .int({ error: PLUG_AUTO_OFF_FORM })
+    .min(5, { error: PLUG_AUTO_OFF_FORM })
+    .max(1440, { error: PLUG_AUTO_OFF_FORM })
+    .optional(),
+  PLUG_EUR_PER_KWH: z.coerce
+    .number({ error: PLUG_PRICE_FORM })
+    .min(0, { error: PLUG_PRICE_FORM })
+    .max(10, { error: PLUG_PRICE_FORM })
+    .optional(),
 });
 
 type EnvKey = keyof z.infer<typeof EnvSchema>;
@@ -281,6 +356,10 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     if (twin) problems.push(`${key}: must differ from ${twin}`);
   }
 
+  if (given.PLUG_MQTT_PASSWORD && !given.PLUG_MQTT_USERNAME) {
+    problems.push('PLUG_MQTT_PASSWORD: needs PLUG_MQTT_USERNAME');
+  }
+
   if (!parsed.success || problems.length > 0) throw new ConfigError(problems);
 
   const { data } = parsed;
@@ -321,6 +400,29 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     appSyncMinutes: data.APP_SYNC_MINUTES,
     appSendBookings: data.APP_SEND_BOOKINGS === 'true',
     endedJobFiles: { keep: data.ENDED_JOB_FILES_KEEP, maxBytes: data.ENDED_JOB_FILES_MAX_GIB * GIB },
+    plug: plugConfig(data, mockHardware),
     logLevel: data.LOG_LEVEL,
+  };
+}
+
+/** The smart plug: the simulated one with mock hardware, the MQTT bridge's with `PLUG_MQTT_URL`, else none. */
+function plugConfig(data: z.infer<typeof EnvSchema>, mockHardware: boolean): PlugConfig | null {
+  const connection: PlugConnectionConfig | null = mockHardware
+    ? { kind: 'simulation' }
+    : data.PLUG_MQTT_URL
+      ? {
+          kind: 'mqtt',
+          url: data.PLUG_MQTT_URL,
+          username: data.PLUG_MQTT_USERNAME ?? null,
+          password: data.PLUG_MQTT_PASSWORD ?? null,
+          topicPrefix: data.PLUG_TOPIC_PREFIX,
+          bridgeStatusTopic: data.PLUG_BRIDGE_STATUS_TOPIC,
+        }
+      : null;
+  if (!connection) return null;
+  return {
+    connection,
+    autoOffMinutes: data.PLUG_AUTO_OFF_MINUTES ?? null,
+    eurPerKwh: data.PLUG_EUR_PER_KWH ?? null,
   };
 }

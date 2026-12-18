@@ -22,6 +22,12 @@ bridge_build_home: /var/cache/bruno-build
 # Folder of the environment file (bridge_env_file in group_vars/all.yml).
 bridge_config_dir: /etc/bruno-bridge
 
+# The printer's smart plug (AP-44): the server's local MQTT broker, through which the MQTT bridge that owns the plug
+# (Home Assistant shares it) reports it and takes `ON`/`OFF`. bruno never connects to the plug itself. Written to
+# PLUG_MQTT_URL in the environment file at every run; an empty value: no plug. The unit allows loopback TCP
+# (RestrictAddressFamilies has AF_INET and no IPAddressDeny), so nothing else is needed for the broker.
+bridge_plug_mqtt_url: mqtt://127.0.0.1:1883
+
 # Upper limit of the service's memory; systemd stops it beyond (and starts it again).
 bridge_memory_max: 512M
 

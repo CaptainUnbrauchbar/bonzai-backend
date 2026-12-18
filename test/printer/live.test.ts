@@ -5,6 +5,7 @@ import {
   LIVE_CLOSE,
   LIVE_DEFAULTS,
   type LiveClient,
+  type LivePlugSource,
   type LiveQueueSource,
   type LiveSession,
   type LiveSlotSource,
@@ -13,6 +14,7 @@ import {
 import type { PrinterService } from '../../src/services/printer/snapshot.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
 import { PrinterLiveMessageSchema, type PrinterLiveMessage } from '../../src/shared/live.ts';
+import { offPlugStatus } from '../../src/shared/plug.ts';
 import { PRINTER_SNAPSHOT_VERSION, type PrinterSnapshot } from '../../src/shared/printer.ts';
 import type { SlotEvent, SlotFreshness, SlotList } from '../../src/shared/slots.ts';
 
@@ -589,5 +591,89 @@ describe('the queue in the live feed', () => {
 
     expect(slow.events).toContain('terminate');
     expect(live.size).toBe(0);
+  });
+});
+
+describe('the plug in the live feed', () => {
+  /** A plug whose power the test moves; `reads` counts how often the feed asked for its status. */
+  function fakePlug() {
+    let power = 13.2;
+    let reads = 0;
+    const source: LivePlugSource = {
+      status: () => {
+        reads += 1;
+        return { ...offPlugStatus(), configured: true, state: 'on', power_w: power };
+      },
+    };
+    return {
+      source,
+      reads: () => reads,
+      setPower: (watts: number) => {
+        power = watts;
+      },
+    };
+  }
+  const plugOf = (client: ReturnType<typeof fakeClient>) =>
+    client.sent.flatMap((m) => (m.type === 'plug' ? [m.plug.power_w] : []));
+
+  it('sends the plug right after the queue to a client of the plug, and none to another', () => {
+    const plug = fakePlug();
+    const { live } = setup({ plug: plug.source });
+    const panel = fakeClient();
+    const slicer = fakeClient();
+
+    live.open(panel.client, { plug: true });
+    live.open(slicer.client);
+
+    expect(panel.sent.map((m) => m.type)).toEqual(['snapshot', 'plug']);
+    expect(plugOf(panel)).toEqual([13.2]);
+    expect(plugOf(slicer)).toEqual([]);
+  });
+
+  it('sends a change within a second, at most one per second, and nothing while it stays', () => {
+    const plug = fakePlug();
+    const { live } = setup({ plug: plug.source });
+    const panel = fakeClient();
+    live.open(panel.client, { plug: true });
+    vi.advanceTimersByTime(10_000);
+    expect(plugOf(panel)).toEqual([13.2]);
+
+    for (let i = 1; i <= 8; i++) {
+      plug.setPower(13.2 + i);
+      vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+    }
+    vi.advanceTimersByTime(LIVE_DEFAULTS.minIntervalMs);
+
+    const powers = plugOf(panel);
+    expect(powers.length).toBeLessThanOrEqual(1 + 3);
+    expect(powers.at(-1)).toBe(21.2);
+  });
+
+  it('reads the status once per look for all clients, and not at all without a client of the plug', () => {
+    const plug = fakePlug();
+    const { live } = setup({ plug: plug.source });
+    live.open(fakeClient().client);
+    vi.advanceTimersByTime(10_000);
+    expect(plug.reads()).toBe(0);
+
+    const a = fakeClient();
+    const b = fakeClient();
+    live.open(a.client, { plug: true });
+    live.open(b.client, { plug: true });
+    const afterOpen = plug.reads();
+    plug.setPower(150);
+    vi.advanceTimersByTime(LIVE_DEFAULTS.minIntervalMs);
+
+    expect(plug.reads() - afterOpen).toBe(1);
+    expect(plugOf(a).at(-1)).toBe(150);
+    expect(plugOf(b).at(-1)).toBe(150);
+  });
+
+  it('sends no plug message on a bridge without a plug', () => {
+    const { live } = setup();
+    const panel = fakeClient();
+    live.open(panel.client, { plug: true });
+    vi.advanceTimersByTime(5_000);
+    expect(plugOf(panel)).toEqual([]);
   });
 });
