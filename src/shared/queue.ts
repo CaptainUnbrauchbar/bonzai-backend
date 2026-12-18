@@ -126,6 +126,14 @@ export const JobSchema = z
     has_thumbnail: z.boolean().meta({
       description: 'True when `GET /api/jobs/{id}/thumbnail` serves a PNG preview for this job',
     }),
+    has_file: z.boolean().meta({
+      description:
+        "True while the job's `.gcode.3mf` is stored on the bridge. The bridge keeps the files of queued and " +
+        'active jobs, and of the newest ended jobs within a size cap (`ENDED_JOB_FILES_KEEP`, default 100; ' +
+        '`ENDED_JOB_FILES_MAX_GIB`, default 20); an older ended job keeps its row and thumbnail but loses its ' +
+        'file, and then cannot be queued again (`POST /api/jobs/{id}/requeue` answers 409). Upload the file again ' +
+        'to print it',
+    }),
     estimated_time_s: z.number().int().min(0).nullable(),
     weight_grams: z.number().min(0).nullable(),
     plate_type: z.string().nullable().meta({
@@ -145,9 +153,43 @@ export const JobSchema = z
   .meta({ id: 'Job' });
 export type Job = z.infer<typeof JobSchema>;
 
+/** How many ended jobs a list shows unless the request asks for another number (`ended`). */
+export const DEFAULT_ENDED_JOBS = 50;
+/** The most ended jobs a list shows on request. */
+export const MAX_ENDED_JOBS = 1000;
+
+const endedTotal = () =>
+  z
+    .number()
+    .int()
+    .min(0)
+    .meta({
+      description:
+        'How many ended jobs there are in all; `jobs` holds only the newest of them (`ended`, default ' +
+        `${DEFAULT_ENDED_JOBS})`,
+    });
+
+/** The query of the job lists: how many of the ended jobs, the newest. */
+export const JobListQuerySchema = z.object({
+  ended: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_ENDED_JOBS)
+    .optional()
+    .meta({
+      description:
+        `How many of the ended jobs (newest first) the list holds, 0 to ${MAX_ENDED_JOBS}; default ` +
+        `${DEFAULT_ENDED_JOBS} (also when empty). The active and the queued jobs are always all there, and so is ` +
+        'the job whose print is on the plate (`plate.last_job_id`). The whole history of prints is ' +
+        '`GET /api/history`',
+    }),
+});
+
 export const JobListSchema = z
   .object({
     jobs: z.array(JobSchema),
+    ended_total: endedTotal(),
   })
   .meta({ id: 'JobList' });
 export type JobList = z.infer<typeof JobListSchema>;
@@ -208,6 +250,7 @@ export const QueueOverviewSchema = z
     plate: PlateStatusSchema,
     decision: QueueDecisionSchema,
     jobs: z.array(JobSchema),
+    ended_total: endedTotal(),
   })
   .meta({ id: 'QueueOverview' });
 export type QueueOverview = z.infer<typeof QueueOverviewSchema>;

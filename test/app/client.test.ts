@@ -110,7 +110,7 @@ describe('requests', () => {
     expect(skipped).toBe(2);
   });
 
-  it('creates and updates items', async () => {
+  it('creates items and sets their spool fields through the key-only route, sending only those keys', async () => {
     const app = client();
     const created = await app.createItem({
       item_type: 'filament',
@@ -119,14 +119,43 @@ describe('requests', () => {
     });
     expect(created).toMatchObject({ name: 'ASA Red', attributes: { nfc_uid: '04AABBCCDDEEFF' } });
 
-    const updated = await app.updateItem(created.id, {
-      attributes: { ...created.attributes, tray_info_idx: 'GFB98' },
+    const updated = await app.setSpoolFields(created.id, { tray_info_idx: 'GFB98' });
+    expect(updated.attributes).toEqual({
+      material: 'ASA',
+      farbe_name: 'Red',
+      nfc_uid: '04AABBCCDDEEFF',
+      tray_info_idx: 'GFB98',
     });
-    expect(updated.attributes).toMatchObject({ material: 'ASA', tray_info_idx: 'GFB98' });
     expect(server.requests.at(-1)).toMatchObject({
       method: 'PATCH',
-      url: `/api/admin/inventory/items/${created.id}`,
+      url: `/api/admin/inventory/items/${created.id}/spool-fields`,
+      body: { tray_info_idx: 'GFB98' },
     });
+
+    // `null` removes a key.
+    const removed = await app.setSpoolFields(created.id, { nfc_uid: null });
+    expect(removed.attributes).toEqual({ material: 'ASA', farbe_name: 'Red', tray_info_idx: 'GFB98' });
+    expect(server.requests.at(-1)?.body).toEqual({ nfc_uid: null });
+  });
+
+  it('never sends a PATCH of a whole item', async () => {
+    const app = client();
+    await app.listFilaments();
+    await app.getItem(3);
+    await app.setSpoolFields(3, { nfc_uid: '04AABBCCDDEE11' });
+
+    const patches = server.requests.filter((r) => r.method === 'PATCH');
+    expect(patches.map((r) => r.url)).toEqual(['/api/admin/inventory/items/3/spool-fields']);
+    expect('updateItem' in app).toBe(false);
+  });
+
+  it('reports the 404 of an app older than v1.8.1, which lacks the key-only route', async () => {
+    server.controls.setSpoolFieldsRoute(false);
+
+    const error = await failureOf(client().setSpoolFields(3, { nfc_uid: '04AABBCCDDEE11' }));
+
+    expect(error).toMatchObject({ failure: 'not_found', status: 404 });
+    expect(server.controls.items().find((item) => item.id === 3)?.attributes.nfc_uid).toBeUndefined();
   });
 });
 
@@ -220,10 +249,10 @@ describe('retries', () => {
     expect((await failureOf(client({ timeoutMs: 100, retries: 1 }).getItem(1))).failure).toBe('timeout');
   });
 
-  it('sends a PATCH again, as it is the same change twice', async () => {
+  it('sends the PATCH of spool fields again, as it is the same change twice', async () => {
     server.script.push({ kind: 'status', status: 503 });
 
-    const item = await client().updateItem(3, { attributes: { material: 'PLA', nfc_uid: '04AABBCCDDEE11' } });
+    const item = await client().setSpoolFields(3, { nfc_uid: '04AABBCCDDEE11' });
 
     expect(item.attributes.nfc_uid).toBe('04AABBCCDDEE11');
     expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(2);

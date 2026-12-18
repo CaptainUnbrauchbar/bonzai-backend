@@ -652,6 +652,9 @@ No pictures in the 3MF ("no OpenGL context"), as expected without Xvfb.
 
 ## Spike E – OrcaSlicer plug-in (AP-03, addition)
 
+> **The product is `orca-plugin/` at the top of this repository** (AP-37, 2026-12-18): this spike's code stays
+> here unchanged as the record of the live tests.
+
 The slots server runs on the server at the printer (or anywhere with `--fixture`), OrcaSlicer on the development
 machine. Nothing is printed; the only message to the printer is `pushall` after each connect.
 

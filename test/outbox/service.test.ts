@@ -8,7 +8,9 @@ import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { capturingLogger } from '../helpers.ts';
+import { AppError } from '../../src/lib/errors.ts';
 import { createOutbox, signalReachable, type Outbox } from '../../src/services/outbox/service.ts';
+import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 
 let db: Database;
 let fake: ReturnType<typeof createFakeApp>;
@@ -527,6 +529,150 @@ describe('the signal from the spool copy', () => {
     db.exec('DROP TABLE outbox');
 
     await expect(inventory.listFilaments()).resolves.toMatchObject({ skipped: 0 });
+  });
+});
+
+describe('sending a parked entry again', () => {
+  const DAY = 24 * 3_600_000;
+
+  /** The error `work` throws, which must be one of the API's. */
+  function refusal(work: () => unknown): AppError {
+    let caught: unknown = null;
+    try {
+      work();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(AppError);
+    return caught as AppError;
+  }
+
+  it('delivers it once after the app was fixed, with its same id, keeping why it was parked until then', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('rejected');
+    const id = outbox.enqueue(event(1));
+    await advance();
+    expect(entry(outbox, id)).toMatchObject({
+      state: 'parked',
+      attempts: 1,
+      last_error: 'rejected',
+      last_status: 400,
+      app_error: { code: 'rejected', message: 'The fake app answers 400.' },
+    });
+    expect(outbox.status().parked).toBe(1);
+
+    expect(outbox.retry(id)).toMatchObject({
+      id,
+      state: 'pending',
+      attempts: 1,
+      next_attempt_at: '2026-12-18T12:00:00Z',
+      last_error: 'rejected',
+      app_error: { code: 'rejected' },
+    });
+    await advance();
+
+    expect(fake.controls.received()).toEqual([expect.objectContaining({ id, receipts: 1 })]);
+    expect(entry(outbox, id)).toMatchObject({ state: 'delivered', attempts: 2 });
+    expect(outbox.status()).toMatchObject({ pending: 0, parked: 0 });
+    await advance(DAY);
+    expect(fake.controls.deliveryAttempts()).toHaveLength(2);
+  });
+
+  it('puts it back at its old place in the order, before the entries made after it', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('rejected');
+    const first = outbox.enqueue(event(1));
+    await advance();
+    fake.controls.setFailure('network');
+    outbox.enqueue(event(2));
+    outbox.enqueue(event(3));
+    await advance();
+
+    outbox.retry(first);
+    fake.controls.setFailure(null);
+    outbox.appReachable();
+    await advance();
+
+    expect(received()).toEqual([1, 2, 3]);
+  });
+
+  it('refuses an entry that is not parked, and an unknown one, changing nothing', async () => {
+    const outbox = open();
+    const delivered = outbox.enqueue(event(1));
+    await advance();
+    fake.controls.setFailure('network');
+    const waiting = outbox.enqueue(event(2));
+    await advance();
+    const unknown = '00000000-0000-4000-8000-000000000000';
+
+    const cases: [string, number, string][] = [
+      [delivered, 409, 'The app took this entry already.'],
+      [waiting, 409, 'This entry waits for its delivery already.'],
+      [unknown, 404, `There is no outbox entry ${unknown}.`],
+    ];
+    for (const [id, status, text] of cases) {
+      const error = refusal(() => outbox.retry(id));
+      expect(error.status).toBe(status);
+      expect(error.text(API_MESSAGES.en)).toBe(text);
+    }
+    expect(entry(outbox, delivered)?.state).toBe('delivered');
+    expect(entry(outbox, waiting)).toMatchObject({ state: 'pending', attempts: 1 });
+  });
+
+  it('refuses a parked entry whose time to live has run out and marks it expired; nothing is sent', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('rejected');
+    const id = outbox.enqueue({ ...event(1), ttlMs: 10_000 });
+    await advance();
+    await advance(10_000);
+    // Nothing waits, so no round ran since: parked until somebody looks.
+    expect(entry(outbox, id)?.state).toBe('parked');
+
+    const error = refusal(() => outbox.retry(id));
+
+    expect(error.status).toBe(409);
+    expect(error.text(API_MESSAGES.de)).toBe(
+      'Die Lebensdauer dieses Eintrags ist abgelaufen; er wird nicht mehr gesendet.',
+    );
+    expect(entry(outbox, id)).toMatchObject({ state: 'expired', last_error: 'rejected' });
+    expect(outbox.status()).toMatchObject({ pending: 0, parked: 0, expired: 1 });
+    await advance(60_000);
+    expect(fake.controls.deliveryAttempts()).toHaveLength(1);
+  });
+
+  it('counts a parked entry past its time to live as expired from the next round on', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('rejected');
+    const id = outbox.enqueue({ ...event(1), ttlMs: 10_000 });
+    await advance(10_000);
+
+    outbox.appReachable();
+    await advance();
+
+    expect(entry(outbox, id)?.state).toBe('expired');
+    expect(outbox.status()).toMatchObject({ parked: 0, expired: 1 });
+  });
+
+  it('keeps an entry parked again after a retry for 30 days from that try, not from its making', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('rejected', 'rejected');
+    const id = outbox.enqueue(event(1));
+    await advance();
+    await advance(29 * DAY);
+    outbox.retry(id);
+    await advance();
+    expect(entry(outbox, id)).toMatchObject({ state: 'parked', attempts: 2 });
+
+    // Made 31 days ago, but tried again two days ago: the prune of the next round keeps it.
+    await advance(2 * DAY);
+    outbox.enqueue(event(2));
+    await advance();
+    expect(entry(outbox, id)?.state).toBe('parked');
+
+    await advance(29 * DAY);
+    outbox.enqueue(event(3));
+    await advance();
+    expect(entry(outbox, id)).toBeUndefined();
   });
 });
 

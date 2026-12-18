@@ -36,8 +36,11 @@ export function serializePreflightResult(result: StoredPreflightResult, m: ApiMe
   };
 }
 
-/** A job for the API; `m` is the catalog of the request's language. */
-export function serializeJob(job: JobRecord, m: ApiMessages): Job {
+/**
+ * A job for the API; `m` is the catalog of the request's language, `hasFile` whether the job's file is still stored
+ * (the retention of the files of ended jobs removes old ones).
+ */
+export function serializeJob(job: JobRecord, m: ApiMessages, hasFile: boolean): Job {
   return {
     id: job.id,
     request_id: job.requestId,
@@ -55,6 +58,7 @@ export function serializeJob(job: JobRecord, m: ApiMessages): Job {
     outcome: job.outcome,
     requeued_from: job.requeuedFrom,
     has_thumbnail: job.thumbnailPath !== null,
+    has_file: hasFile,
     estimated_time_s: job.estimatedTimeSeconds,
     weight_grams: job.weightGrams,
     plate_type: job.plateType,

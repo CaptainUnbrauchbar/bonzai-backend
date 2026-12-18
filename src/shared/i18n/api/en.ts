@@ -40,6 +40,8 @@ export const en = {
     spoolChanged:
       'Another spool now sits in a slot this job prints from than the pre-flight check showed. Check the job and release it again.',
     notChecked: 'This job has not been checked yet. Look at its pre-flight check first, then release it.',
+    fileGone:
+      'The file of this job is no longer stored on the bridge, so it cannot be queued again. Upload the file again to print it.',
     /** Why something a person wanted to do with a job is refused. */
     refusals: {
       job_not_queued: 'This job is no longer waiting in the queue.',
@@ -118,6 +120,8 @@ export const en = {
     unknownSlot: (amsId: number, trayId: number) => `The printer reports no slot ${trayId} on AMS ${amsId}.`,
     printerUnknown:
       'The bridge has no recent report of the printer, so it does not know what is in the slots right now.',
+    awaitingSlots:
+      'The printer is connected, but since the connection was made it has not yet reported what is in the AMS and on the external holder. The bridge does nothing with the slots until it has. Try again in a moment.',
     bambuSpool:
       "This slot holds an original Bambu spool. The bridge never changes its values: the printer reads them from the spool's tag.",
     bambuMismatch:
@@ -250,6 +254,8 @@ export const en = {
       `The spool “${name}” already has another tag or Bambu spool ID. Confirm to replace it.`,
     conflict: 'The app refused the change because of a conflict with its data.',
     rejected: (reason: string) => `The app refused the values: ${reason}`,
+    appOutdated:
+      'The app is too old to link spools: it needs version 1.8.1 or newer. Update the app; nothing was changed.',
     /** Why a request to the app failed, by the code the status names. */
     failures: {
       network: 'The bridge cannot reach the app.',
@@ -264,6 +270,32 @@ export const en = {
       invalid_response: "The app's answer could not be read. Check APP_URL.",
       aborted: 'The bridge is stopping.',
     },
+  },
+  /** The printer snapshot's named values in words (src/services/printer/snapshot.ts). */
+  printer: {
+    /** One per named stage (`PRINTER_STAGES` without `unknown`). */
+    stages: {
+      none: 'No print step',
+      printing: 'Printing',
+      auto_bed_leveling: 'Auto bed levelling',
+      heatbed_preheating: 'Preheating the bed',
+      sweeping_xy_mech_mode: 'Sweeping the X and Y axes',
+      changing_filament: 'Changing filament',
+      heating_hotend: 'Heating the nozzle',
+      calibrating_extrusion: 'Calibrating the extrusion',
+      identifying_build_plate_type: 'Identifying the build plate',
+      homing_toolhead: 'Homing the toolhead',
+      cleaning_nozzle_tip: 'Cleaning the nozzle tip',
+      print_calibration_lines: 'Printing calibration lines',
+      waiting_for_heatbed_temperature: 'Waiting for the bed temperature',
+      purifying_chamber_air: 'Purifying the chamber air',
+    },
+    unknownStage: (code: number) => `Unknown stage (${code})`,
+    airductModes: {
+      cooling: 'Cooling',
+      heating: 'Heating',
+    },
+    unknownAirductMode: (code: number) => `Unknown mode (${code})`,
   },
   /**
    * Our own texts of printer codes confirmed on the P2S, used when the HMS catalogue (src/services/hms/) has none for
@@ -282,6 +314,13 @@ export const en = {
   },
   outbox: {
     off: 'The outbox to the app is not available on this bridge.',
+    unknownEntry: (id: string) => `There is no outbox entry ${id}.`,
+    /** Why an entry cannot be sent again: only a parked one can. */
+    notParked: {
+      pending: 'This entry waits for its delivery already.',
+      delivered: 'The app took this entry already.',
+      expired: 'The time to live of this entry has run out; it is not sent any more.',
+    },
     /** Why the gate is closed: nothing is delivered, nothing is lost. */
     gate: {
       no_endpoints:
