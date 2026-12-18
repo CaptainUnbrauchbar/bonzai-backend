@@ -26,14 +26,17 @@ export type PlugRouteDeps = {
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
 const SAFETY =
-  "An `off` is refused (409 `conflict`, the reason's text as `message`, `details[0].path` `plug.<code>`) while a " +
-  'queue job is being uploaded, started, printed or paused (`off_job_active`), while the printer prepares, prints ' +
-  'or pauses a print (`off_printing`), while the nozzle is above 50 °C or the bed above 45 °C (`off_hot`; with the ' +
-  'printer out of sight, as it last reported them less than 20 min ago), while the plug drew more than 60 W in the ' +
-  'last 3 min (`off_power_high`; its highest fresh report, never one sample; the P2S draws about 13 W idle and well ' +
-  'over 100 W while it heats or prints), and – with the printer out of sight – while the plug gave fewer than 6 ' +
-  'fresh power reports in those 3 min (`off_unverified`; also for the first minute after a start of the bridge). ' +
-  "Switching on is never refused for safety. A switch never changes the plate's state.";
+  "A person may always switch off (the owner's rule of 2026-12-19): `switch.off_warnings` lists the hints that " +
+  'apply, most important first – `off_printing`, `off_job_active`, `off_hot` (nozzle above 50 °C or bed above 45 °C; ' +
+  'out of sight as it last reported them less than 20 min ago), `off_power_high` (the plug drew more than 60 W in the ' +
+  'last 3 min, its highest fresh report) and `off_unverified` (out of sight with fewer than 6 fresh power reports in ' +
+  'those 3 min). While the printer may be printing – it reports preparing, printing or paused, a queue job is ' +
+  'uploading, starting, printing or paused, or, out of sight, the plug drew more than 60 W in the last 3 min – ' +
+  '`switch.off_hold` is `emergency`: the off is an emergency stop that ends the print, held 10 s, and needs ' +
+  '`"emergency": true` in the body (else 409 `conflict`, `details[0].path` `plug.off_needs_emergency`, then one entry ' +
+  "per hint; the message is the first hint's text). Otherwise `normal` (a 2 s hold). Switching on is never refused. " +
+  "A switch never changes the plate's state; a print that a power cut ended ends by the queue's own rule " +
+  '(`printer_lost_print`).';
 
 export function plugRoutes({ plug }: PlugRouteDeps) {
   const app = createRouter();
@@ -80,7 +83,9 @@ export function plugRoutes({ plug }: PlugRouteDeps) {
           content: errorContent,
         },
         409: {
-          description: 'An `off` the safety rule refuses (`conflict`, `details[0].path` `plug.off_…`)',
+          description:
+            'An off while the printer may be printing without `"emergency": true` (`conflict`, `details[0].path` ' +
+            '`plug.off_needs_emergency`, then one entry per hint)',
           content: errorContent,
         },
         503: {
@@ -93,8 +98,8 @@ export function plugRoutes({ plug }: PlugRouteDeps) {
     }),
     async (c) => {
       if (!plug) throw plugUnavailable('not_configured');
-      const { state } = c.req.valid('json');
-      const result = await plug.switchTo(state, 'person');
+      const { state, emergency } = c.req.valid('json');
+      const result = await plug.switchTo(state, 'person', { emergency });
       return c.json(result, result.followed ? 200 : 202);
     },
   );

@@ -14,11 +14,17 @@ export interface PlugService {
   /** The plug as the bridge sees it now, with what a switch would do. */
   status(): PlugStatus;
   /**
-   * Switches the plug: refuses an `off` the safety rule forbids (409) and any switch the plug cannot take now (503),
-   * publishes it and waits up to `PLUG_SWITCH_WAIT_MS` for the state to follow. `by` says who asked: a person (through
-   * a route; resets the automatic off's clock) or the automatic off.
+   * Switches the plug: refuses any switch the plug cannot take now (503) and a person's off while the printer may be
+   * printing unless `emergency` is set (409 `plug.off_needs_emergency`; the owner's rule of 2026-12-19); the
+   * automatic off only when there is nothing to warn about. Publishes it and waits up to `PLUG_SWITCH_WAIT_MS` for the
+   * state to follow. `by` says who asked: a person (through a route; an on resets the automatic off's clock) or the
+   * automatic off.
    */
-  switchTo(state: PlugState, by: 'person' | 'auto'): Promise<PlugSwitchResult>;
+  switchTo(
+    state: PlugState,
+    by: 'person' | 'auto',
+    options?: { emergency?: boolean },
+  ): Promise<PlugSwitchResult>;
   /** Called when the status may have changed (a message from the broker, a switch, the connection); unthrottled. */
   subscribe(listener: () => void): () => void;
   /** The energy counter as last reported, while it is not stale; `null` otherwise. */

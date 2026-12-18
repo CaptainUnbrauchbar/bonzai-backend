@@ -1,15 +1,18 @@
-// When the plug may be switched off (AP-44), as pure functions over what the bridge knows. The project's decision:
-// switching off is never automatic while a print runs or the nozzle is hot – and the bridge refuses a person's
-// switch then too. Switching on is always allowed. docs/ARCHITECTURE.md, "Smart plug".
+// What a person should know before switching the plug off, and how the off is held (AP-44), as pure functions over
+// what the bridge knows. docs/ARCHITECTURE.md, "Smart plug".
+//
+// The owner's rule of 2026-12-19: a person may always switch the printer off – a hot nozzle or bed does no harm – and
+// what the bridge knows is shown as hints (`offWarnings`). Only while the printer may be printing is the off an
+// emergency stop (`offHold` `emergency`: held 10 s instead of 2 s, and asked for as such), because it ends the print.
+// The automatic off stays strict (`autoOffHolds`): never while anything is warned about. Switching on is always
+// allowed.
 //
 // The printer counts as in sight while the bridge is connected to it and its last report is at most
-// `PRINTER_SIGHT_MS` old; then its own state and temperatures decide, and a plug that drew more than
-// `PLUG_OFF_MAX_POWER_W` in the last `PLUG_POWER_WINDOW_MS` refuses as a second guard. Out of sight (switched off at
-// its own switch, booting, the network gone) the bridge has the plug only: the temperatures it last reported count
-// for `PLUG_LAST_SEEN_HOT_MS`, and then the plug's power decides – by the highest of its fresh reports in the window,
-// never one sample (a bed heater between two pulses draws little for a few seconds), and only with at least
-// `PLUG_POWER_MIN_REPORTS` of them; fewer leave nothing that shows an off to be safe. The plug's state counts only
-// while it is fresh, like its power.
+// `PRINTER_SIGHT_MS` old; then its own state and temperatures speak. Out of sight (switched off at its own switch,
+// booting, the network gone) the bridge has the plug only: the temperatures it last reported count for
+// `PLUG_LAST_SEEN_HOT_MS`, and the plug's power is judged by the highest of its fresh reports in the window, never
+// one sample (a bed heater between two pulses draws little for a few seconds), and only with at least
+// `PLUG_POWER_MIN_REPORTS` of them. The plug's state counts only while it is fresh, like its power.
 
 import {
   PLUG_LAST_SEEN_HOT_MS,
@@ -17,7 +20,8 @@ import {
   PLUG_OFF_MAX_BED_C,
   PLUG_OFF_MAX_NOZZLE_C,
   PLUG_OFF_MAX_POWER_W,
-  type PlugOffRefusal,
+  type PlugOffHold,
+  type PlugOffWarning,
   type PlugState,
 } from '../../shared/plug.ts';
 import type { PrinterReading, PrinterStateName } from '../../shared/printer.ts';
@@ -58,26 +62,34 @@ export type OffSafetyInput = {
 const hot = (nozzleC: number | null, bedC: number | null): boolean =>
   (nozzleC !== null && nozzleC > PLUG_OFF_MAX_NOZZLE_C) || (bedC !== null && bedC > PLUG_OFF_MAX_BED_C);
 
-/** Why an `off` is refused now, the first reason that holds; `null` when it may go. */
-export function offRefusal({ activeJob, printer, plug }: OffSafetyInput): PlugOffRefusal | null {
-  if (activeJob !== null && ACTIVE_STATUSES.includes(activeJob)) return 'off_job_active';
+/** Every hint about an off now, most important first (`PLUG_OFF_WARNINGS`); empty when there is none. */
+export function offWarnings({ activeJob, printer, plug }: OffSafetyInput): PlugOffWarning[] {
+  const warnings: PlugOffWarning[] = [];
   const temperaturesKnown = printer.nozzleC !== null && printer.bedC !== null;
   const drawsMuch = plug.maxPowerW !== null && plug.maxPowerW > PLUG_OFF_MAX_POWER_W;
-  if (printer.inSight) {
-    if (PRINTING.has(printer.state)) return 'off_printing';
-    if (temperaturesKnown) {
-      if (hot(printer.nozzleC, printer.bedC)) return 'off_hot';
-      // A second guard: whatever the printer says, a plug that drew much just now feeds one that heats.
-      return drawsMuch ? 'off_power_high' : null;
-    }
-  }
-  // Out of sight, or in sight without its temperatures: what it last reported, while recent enough.
+  // In sight with its temperatures the printer speaks for itself; else what it last said, and the plug.
+  const seen = printer.inSight && temperaturesKnown;
   const recent = printer.lastReportAgoMs !== null && printer.lastReportAgoMs <= PLUG_LAST_SEEN_HOT_MS;
-  if (recent && hot(printer.nozzleC, printer.bedC)) return 'off_hot';
-  // A plug that is off already (and says so now) feeds nothing: switching it off again is harmless.
-  if (plug.state === 'off') return null;
-  if (drawsMuch) return 'off_power_high';
-  return plug.reports < PLUG_POWER_MIN_REPORTS ? 'off_unverified' : null;
+  if (printer.inSight && PRINTING.has(printer.state)) warnings.push('off_printing');
+  if (activeJob !== null && ACTIVE_STATUSES.includes(activeJob)) warnings.push('off_job_active');
+  if ((seen || recent) && hot(printer.nozzleC, printer.bedC)) warnings.push('off_hot');
+  if (drawsMuch) warnings.push('off_power_high');
+  // A plug that says now that it is off feeds nothing; one with too few reports leaves the printer unknown.
+  if (!seen && plug.state !== 'off' && !drawsMuch && plug.reports < PLUG_POWER_MIN_REPORTS)
+    warnings.push('off_unverified');
+  return warnings;
+}
+
+/**
+ * How a person's off is held: `emergency` while the printer may be printing – it reports preparing, printing or
+ * paused, a queue job is active, or, out of sight, the plug drew more than 60 W in the last 3 minutes; `normal`
+ * otherwise, also when it is hot or not seen.
+ */
+export function offHold({ activeJob, printer, plug }: OffSafetyInput): PlugOffHold {
+  if (printer.inSight && PRINTING.has(printer.state)) return 'emergency';
+  if (activeJob !== null && ACTIVE_STATUSES.includes(activeJob)) return 'emergency';
+  const drawsMuch = plug.maxPowerW !== null && plug.maxPowerW > PLUG_OFF_MAX_POWER_W;
+  return !printer.inSight && drawsMuch ? 'emergency' : 'normal';
 }
 
 /** The input of the safety rule from the printer's reading and the time now. */
@@ -105,8 +117,8 @@ export type AutoOffInput = OffSafetyInput & {
 
 /**
  * Whether every condition of the automatic off holds now: the plug is on, no job is active or released and waiting,
- * the printer is in sight and rests (idle, finished or failed) with both temperatures known and cold, and the
- * safety rule lets an `off` go. Out of sight the bridge never switches off by itself.
+ * the printer is in sight and rests (idle, finished or failed) with both temperatures known and cold, and there is
+ * nothing to warn about. Out of sight the bridge never switches off by itself. Stricter than a person's off.
  */
 export function autoOffHolds(input: AutoOffInput): boolean {
   const { printer, plug } = input;
@@ -114,5 +126,5 @@ export function autoOffHolds(input: AutoOffInput): boolean {
   if (input.activeJob !== null || input.releasedWaiting) return false;
   if (!printer.inSight || !RESTING.has(printer.state)) return false;
   if (printer.nozzleC === null || printer.bedC === null || hot(printer.nozzleC, printer.bedC)) return false;
-  return offRefusal(input) === null;
+  return offWarnings(input).length === 0;
 }

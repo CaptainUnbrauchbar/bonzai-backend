@@ -441,14 +441,16 @@ export const en = {
     /** 503, `plug.unavailable`. */
     unavailable:
       'The smart plug cannot be reached right now: the MQTT bridge that owns it is offline or does not reach it.',
-    /** 409 for an `off`: the message and `details[0].message`, one text per refusal. */
-    offJobActive: 'A job of the queue is being uploaded, started or printed. Switch off once it has ended.',
-    offPrinting: 'The printer is printing or paused. Switch off once the print has ended.',
-    offHot: 'The nozzle or the bed is still hot. Switch off once both have cooled down.',
-    offPowerHigh:
-      'The printer is out of sight and the plug draws a lot of power: it may be heating or printing. Switch off at the printer once it is idle.',
+    /** The hints about an off (`switch.off_warnings`), shown under the button; never a lock. */
+    offPrinting: 'The printer is printing – switching off ends the print.',
+    offJobActive: 'A job of the queue is being sent, started or printed – switching off ends it.',
+    offHot: 'The nozzle or the bed is still hot.',
+    offPowerHigh: 'The printer draws a lot of power – it may be heating or printing.',
     offUnverified:
-      'The printer is out of sight and the plug reports no current power, so nothing shows that switching off is safe.',
+      'The printer is out of sight and the plug reports no current power: what it does now is not known.',
+    /** 409 `plug.off_needs_emergency`: an off while the printer may be printing needs the emergency stop. */
+    offNeedsEmergency:
+      'The printer may be printing: switching off is an emergency stop – hold the button for 10 s.',
   },
   history: {
     off: 'The print history is not available on this bridge.',
