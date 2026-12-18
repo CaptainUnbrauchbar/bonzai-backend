@@ -84,7 +84,7 @@ export function createMqttPrinterConnection({
   now = () => new Date(),
   timers = nodeTimers,
 }: MqttPrinterOptions): MqttPrinterConnection {
-  const clientId = `bonzai_${randomBytes(4).toString('hex')}`;
+  const clientId = `bruno_${randomBytes(4).toString('hex')}`;
   const report = reportTopic(printer.serial);
   let client: MqttClient | null = null;
   let timer: unknown = null;

@@ -63,7 +63,7 @@ const lang = pickLanguage(location.search, navigator.languages);
 const idleConfig = pickIdleTimeouts(location.search);
 const t = TEXTS[lang];
 document.documentElement.lang = lang;
-document.title = `bonzai · ${t.title}`;
+document.title = `bruno · ${t.title}`;
 for (const element of document.querySelectorAll('[data-t]')) {
   element.textContent = t[element.dataset.t];
 }

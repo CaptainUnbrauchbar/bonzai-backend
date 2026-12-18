@@ -45,7 +45,7 @@ new MutationObserver(applyTheme).observe(root, { attributes: true, attributeFilt
 const lang = pickLanguage(location.search, navigator.languages);
 const t = TEXTS[lang];
 root.lang = lang;
-document.title = `bonzai · ${t.title}`;
+document.title = `bruno · ${t.title}`;
 for (const element of document.querySelectorAll('[data-t]')) element.textContent = t[element.dataset.t];
 
 const $ = (id) => document.getElementById(id);

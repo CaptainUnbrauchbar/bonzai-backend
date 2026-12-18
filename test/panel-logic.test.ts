@@ -186,7 +186,7 @@ describe('formatting, slot display and filament chips', () => {
         firmware: { modules: [{ name: 'ota', product: 'Bambu Lab P2S', version: '01.03' }] },
       }),
     ).toBe('P2S');
-    expect(printerDisplayName({})).toBe('bonzai');
+    expect(printerDisplayName({})).toBe('bruno');
 
     expect(jobDisplayName({ filename: 'bracket.gcode.3mf', plate: 1 }, TEXTS.de)).toBe('bracket');
     expect(jobDisplayName({ filename: 'bracket.gcode.3mf', plate: 2 }, TEXTS.de)).toBe('bracket · Platte 2');
