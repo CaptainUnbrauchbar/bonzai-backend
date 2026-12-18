@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { pageBuildFromHtml } from '../public/panel/logic.js';
+import { panelBuild } from '../src/routes/panel.ts';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
 import { as, testApp } from './helpers.ts';
 
@@ -36,6 +38,23 @@ describe('the touch-panel page (/panel, AP-45)', () => {
     expect(res.headers.get('Cache-Control')).toBe('no-store');
     expectStrictHeaders(res);
     expect(await res.text()).toContain('<script type="module" src="/panel/assets/panel.js"></script>');
+  });
+
+  it('carries the build of the panel files, the same that GET /api/health names', async () => {
+    const app = testApp();
+    const html = await (await app.request('/panel')).text();
+    const health = (await (await app.request('/api/health', { headers: as('panel') })).json()) as {
+      panel_build: string;
+    };
+
+    expect(health.panel_build).toMatch(/^[0-9a-f]{16}$/);
+    expect(pageBuildFromHtml(html)).toBe(health.panel_build);
+    expect(html).toContain(`<meta name="panel-build" content="${panelBuild()}" />`);
+    // Stable within the process: a restart of the same files gives the same value (it hashes only their content).
+    expect(panelBuild()).toBe(health.panel_build);
+    // The file itself has it empty; nothing of the environment is in it.
+    const file = readFileSync(new URL('../public/panel/index.html', import.meta.url), 'utf8');
+    expect(file).toContain('<meta name="panel-build" content="" />');
   });
 
   it('is the same with a token, which it does not need', async () => {

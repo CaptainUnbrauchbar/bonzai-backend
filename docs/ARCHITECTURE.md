@@ -298,7 +298,14 @@ when they need it. Read the section of the area you change; keep it current in t
   token to requests to `/api/*`, forwards WebSocket upgrades without a key (the page gets a ticket first), rewrites
   `Origin` and `Host` to the bridge's loopback address and talks to the bridge on `127.0.0.1:8787`. **The page never
   holds the token**: it stays in a root-only file that systemd hands to the proxy as a credential, and the bridge's
-  own rules (`allow(...)`, no upload, G-code or settings for the panel) still apply behind it.
+  own rules (`allow(...)`, no upload, G-code or settings for the panel) still apply behind it. A page load (a GET
+  outside `/api/` that Chromium marks as a document, or that accepts HTML) that the bridge cannot answer – down,
+  still starting, or a 502/503/504 – gets the proxy's own small page instead of an error: dark, in German and
+  English, "the bridge is starting", 503 with `Retry-After` and a meta refresh every 3 s, no script, no external
+  asset, no token. Chromium never retries a failed navigation and its plain error page has no script, so without it
+  a kiosk that loaded `/panel` while the bridge was down (a reload at the wrong moment, or a boot: the kiosk waits
+  for the proxy, not for the bridge) stayed dead until restarted; now it comes back by itself. Calls of the page's
+  script keep the plain 502 (`test/kiosk-proxy.test.ts`).
 - Deployment (steps 1.11 and 1.12; details and commands in `deploy/ansible/README.md`): the server is provisioned
   with the Ansible playbook in `deploy/ansible/`, run on the server itself – Windows cannot be an Ansible control
   node – from a checkout brought over as a git bundle, because the server has no GitHub credentials. The bridge and
@@ -531,7 +538,25 @@ when they need it. Read the section of the area you change; keep it current in t
   the page stays behind the standby shield and the first touch only reveals it, never acting on what lies under the
   finger. A touch on the standby image counts as awake at once, so a helper that stopped in `standby` or `off`
   never keeps the plate gate from confirming. The tap guard forgets, at each press, the lifted pointers whose click
-  can no longer come. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  can no longer come.
+  **Reload after a deploy** (to-do `panel-reload-after-deploy`): the bridge names the build of the panel it serves –
+  the first 16 hex digits of a SHA-256 over `index.html` and every file of the route's allowlist, read once per process
+  (`panelBuild` in `src/routes/panel.ts`), so it changes exactly when a release changes what the page loads, not at a
+  restart and not with a release that leaves the panel alone; nothing of the environment goes into it. The route
+  writes it into the page's `<meta name="panel-build">`, and `GET /api/health` names it as `panel_build` (additive,
+  readable with the panel token). The page asks at every (re)connect of its live feed and every 30 s while it polls,
+  and again every 30 s after a check that failed. A different build is noted and the page works on; it reloads once
+  when nobody can be about to touch the display (`reloadDecision`): at the kiosk only while the helper reports
+  `standby` or `off`, or behind the standby shield after its stream was lost – never while `active` or `dimmed`,
+  because the fresh page's view and scroll have reset and its shield lasts only about half a second, so a finger
+  reaching then would act on another view (owner's decision, 2026-12-18); in a browser without the helper when no
+  sheet is open and the last touch (its start or its end) was 30 s ago. Always: the bridge answered and its snapshot
+  is back, no action, confirmation or hold is under way, no finger is on the display, no text is being entered;
+  looked at again every 5 s. It reloads only into a page that carries the new build (it reads `/panel` first) and
+  records the attempt in `sessionStorage`; a reload that still brings the old page (a cache or proxy) is not tried
+  again for that build, and without `sessionStorage` it is not tried at all – the console says which, once. The
+  reloaded page starts hidden and takes the state it was reloaded in (`standby`, `off` or the shield) before its
+  first frame, until the helper names the state again; without its script it shows after 3 s. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
   and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
   grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
   `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends
