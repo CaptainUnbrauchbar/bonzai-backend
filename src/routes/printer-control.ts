@@ -9,6 +9,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
 import { payloadTooLarge } from '../lib/errors.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
+import { GCODE_ALLOWLIST } from '../services/printer/commands.ts';
 import type { ExtendedPrinterControl } from '../services/printer/extended-control.ts';
 import {
   AirductControlResultSchema,
@@ -77,14 +78,16 @@ export function printerControlRoutes({ control }: PrinterControlRouteDeps) {
       tags: ['Printer'],
       summary: 'Set the nozzle or bed target temperature',
       description:
-        `Sends \`M104\` (nozzle, 0–${NOZZLE_MAX_C} °C) or \`M140\` (bed, 0–${BED_MAX_C} °C) as a G-code line; 0 ` +
-        'switches the heater off. A target above 0 only over a build plate confirmed clear (409 otherwise: a part on ' +
-        'a heated bed deforms). Answers once a later status report shows the target – or another one the printer ' +
-        'set instead (`reported_target`, then that one holds); after 10 s 504, whose message says that the command ' +
-        `went out and which target the printer reports. **The bridge sets the heater back to 0 after ${minutes} ` +
-        'minutes** (`off_at`), unless a print is under way then or the printer reports another target. A restart ' +
-        'of the bridge forgets that: it never switches off a target it did not set since its start. ' +
-        `${QUIET_NOTE} Not tried at the printer yet.`,
+        `Sends \`M104\` (nozzle, 0–${NOZZLE_MAX_C} °C) or \`M140\` (bed, 0–${BED_MAX_C} °C) as a G-code line. ` +
+        '**0 switches the heater off and always passes outside a print** (refused only during a print or with the ' +
+        'state unknown). A target above 0 only over a build plate confirmed clear (409 otherwise: a part on a heated ' +
+        `bed deforms), and as the other commands: ${QUIET_NOTE} Answers once a later status report shows the target ` +
+        '– or another one the printer set instead (`reported_target`, then that one holds); after 10 s 504, whose ' +
+        'message says that the command went out and which target the printer reports. **The bridge sets the heater ' +
+        `back to 0 after ${minutes} minutes** (\`off_at\`), unless a print runs then or the printer reports another ` +
+        'target; anything else that keeps it from switching off makes it try again every minute. The limit survives ' +
+        'a restart of the bridge (a file in its data folder), and a graceful stop switches the held heaters off. ' +
+        'The G-code line cannot heat. Not tried at the printer yet.',
       request: { body: jsonBody(SetTemperatureBodySchema) },
       responses: {
         200: jsonContent(TemperatureControlResultSchema, 'The printer reported the target'),
@@ -143,8 +146,8 @@ export function printerControlRoutes({ control }: PrinterControlRouteDeps) {
         'Sends `set_airduct` with mode id 0 (`cooling`) or 1 (`heating`). **The names are ha-bambulab’s and not ' +
         'confirmed on the P2S**: its reports show only mode 1, and the snapshot sends the mode as `unknown` with its ' +
         'code until someone compared them with the screen. Answers once a later status report shows the mode id ' +
-        '(10 s, then 504). Refused (409) while a print is active (its G-code chooses the mode), the state is ' +
-        'unknown, the printer reports no air duct or does not list the mode. Not tried at the printer yet.',
+        '(10 s, then 504). Refused (409) while the printer reports no air duct or does not list the mode, and as ' +
+        `the other commands (a print's G-code chooses the mode itself): ${QUIET_NOTE} Not tried at the printer yet.`,
       request: { body: jsonBody(SetAirductBodySchema) },
       responses: {
         200: jsonContent(AirductControlResultSchema, 'The printer reported the new mode'),
@@ -168,10 +171,12 @@ export function printerControlRoutes({ control }: PrinterControlRouteDeps) {
       summary: 'Send one G-code line (admin only)',
       description:
         `Sends one G-code line as it is: 1 to ${GCODE_LINE_MAX} printable ASCII characters, no line break ` +
-        '(400 otherwise), only with `confirm: true` – the person was asked first. **The line is the admin’s own ' +
-        'and passes every bound of the bridge**: no temperature limit, no time limit, nothing the other routes ' +
-        'check reaches into it. The bridge does not read it, so the strictest rules hold around it: only over a ' +
-        'build plate confirmed clear, never during a print. No status report shows what a line did: the bridge ' +
+        '(400 otherwise), only with `confirm: true` – the person was asked first. **Only commands of an allowlist, ' +
+        `which can neither move nor heat:** ${Object.keys(GCODE_ALLOWLIST).join(', ')} (each with its own ` +
+        'parameters), or a line that is only a comment. Everything else is refused with 400 naming the rule: every ' +
+        'G-code (moves, homing, probing), every heater code (use `POST /api/printer/temperature`), settings, files, ' +
+        'firmware and Bambu macros. The strict rules hold around it as well: only over a build plate confirmed ' +
+        'clear, never during a print. No status report shows what a line did: the bridge ' +
         'publishes it, waits up to 3 s for the printer’s answer and answers **202 with `status: "sent"`** – sent, ' +
         'not done; `printer_reply` says whether the printer answered success, a `FAIL` answer is refused (409 for ' +
         `\`ERROR STATE\`, otherwise 503). ${QUIET_NOTE} Only the admin token may send G-code.`,

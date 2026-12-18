@@ -32,12 +32,16 @@
 // while waiting is 503.
 //
 // Heat with a time limit: a target above 0 the bridge sent is set back to 0 by the bridge after `HEAT_HOLD_MS` (30
-// minutes), unless a print is under way then, a filament change runs, or the printer reports another target than the
-// one it confirmed (someone else set it, or a print began and ended meanwhile). A target no report confirmed (504,
-// a lost connection) is held too, and then any target above 0 is switched off at the end: the command may have taken
-// late. The answer says when (`off_at`). Not reachable at the end: it tries again every minute. The limit lives in
-// this process: after a restart of the bridge it does not touch a target it did not set since the start – it cannot
-// know who set it (docs/PRINTER_TESTS.md says so).
+// minutes). At the end it lets go only when the target is no longer its business: a print that runs (it sets its own
+// temperatures), the nozzle during a filament change (the printer sets it itself), a target already 0, or another
+// target than the one the printer confirmed (someone else set it, or a print began and ended meanwhile). Whatever
+// else keeps it from switching off – no fresh report, a queue job that is not printing yet, the bed during a
+// filament change, a failed command – makes it try again every minute: a hold is never dropped for it. A target no
+// report confirmed (504, a lost connection) is held too, and then any target above 0 is switched off: the command
+// may have taken late. The answer says when (`off_at`). The holds survive a restart: each is kept in a small JSON
+// file in `DATA_DIR` (`heatHolds`, ./heat-holds.ts) and armed again at the start – one whose time has passed is
+// switched off as soon as this connection's reports show the printer. At a graceful stop (`releaseHeat`) the bridge
+// switches off the heaters it holds first. The G-code line cannot heat (its allowlist, ./commands.ts).
 
 import type { PrinterCommandTransport, Timers } from '../../adapters/printer/connection.ts';
 import { AppError, conflict, gatewayTimeout, unavailable, validationError } from '../../lib/errors.ts';
@@ -102,7 +106,22 @@ export interface ExtendedPrinterControl {
   loadFilament(address: SlotAddress): Promise<FilamentChangeResult>;
   /** Unloads the AMS slot that is loaded; answers once a report shows the change from it running. */
   unloadFilament(): Promise<FilamentChangeResult>;
+  /**
+   * At a graceful stop of the bridge: switches off the heaters it holds (the 30-minute limit) where it may, and stops
+   * its timers. A hold it cannot end stays in the file and is armed again at the next start. No HTTP route.
+   */
+  releaseHeat(): Promise<void>;
 }
+
+/** A hold as the file keeps it (./heat-holds.ts). */
+export type StoredHeatHold = { heater: Heater; expected: number | null; off_at: string };
+
+/** Where the holds survive a restart. */
+export type HeatHoldStore = {
+  load(): StoredHeatHold[];
+  /** Never throws: a failed write is logged and the holds go on in memory. */
+  save(holds: readonly StoredHeatHold[]): void;
+};
 
 export type ExtendedTimeouts = {
   /** Until a report shows a heater's new target (the next report, about 1 s). */
@@ -121,6 +140,8 @@ export type ExtendedTimeouts = {
   heatHoldMs: number;
   /** When the switch-off after the limit could not be sent (no printer, a failure): the next try. */
   heatRetryMs: number;
+  /** How long the switch-off at a graceful stop waits for its report (the stop has 10 s in all). */
+  heatReleaseMs: number;
 };
 
 export const DEFAULT_EXTENDED_TIMEOUTS: ExtendedTimeouts = {
@@ -132,6 +153,7 @@ export const DEFAULT_EXTENDED_TIMEOUTS: ExtendedTimeouts = {
   filamentChangeMs: 300_000,
   heatHoldMs: HEAT_HOLD_MS,
   heatRetryMs: 60_000,
+  heatReleaseMs: 5_000,
 };
 
 export type ExtendedControlDeps = {
@@ -159,6 +181,8 @@ export type ExtendedControlDeps = {
   plate: () => PlateView;
   /** Whether the queue has an active job (uploading, starting, printing). */
   queueActive: () => boolean;
+  /** Where the heater holds survive a restart; without it they live in memory only. */
+  heatHolds?: HeatHoldStore;
   timeouts?: Partial<ExtendedTimeouts>;
 };
 
@@ -212,6 +236,31 @@ type HeatHold = {
   timer: unknown;
 };
 
+/** What to do with a hold whose time has come: switch off, let go, or try again in a minute. */
+type HoldDecision = { kind: 'off' } | { kind: 'drop' | 'retry'; why: string };
+
+/** The rule at the end of a hold, from the printer's status. Never drops for something that may pass. */
+function decideHold(
+  heater: Heater,
+  hold: HeatHold,
+  status: PrinterStatus,
+  queueActive: boolean,
+): HoldDecision {
+  if (PRINT_ACTIVE.has(status.state)) return { kind: 'drop', why: 'print' };
+  if (status.filament_changing) {
+    // The printer sets the nozzle itself during a change and 0 at its end; the bed is still the bridge's.
+    return heater === 'nozzle'
+      ? { kind: 'drop', why: 'filament_change' }
+      : { kind: 'retry', why: 'filament_change' };
+  }
+  const target = status.temperatures[heater].target;
+  if (target === 0) return { kind: 'drop', why: 'already_off' };
+  if (hold.expected !== null && target !== hold.expected) return { kind: 'drop', why: 'target_changed' };
+  // A queue job that is not printing yet (uploading, starting) may still fail: the heater would stay on.
+  if (queueActive) return { kind: 'retry', why: 'queue_job_starting' };
+  return { kind: 'off' };
+}
+
 export function createExtendedControl({
   store,
   transport,
@@ -225,6 +274,7 @@ export function createExtendedControl({
   busy,
   plate,
   queueActive,
+  heatHolds,
   timeouts = {},
 }: ExtendedControlDeps): { control: ExtendedPrinterControl; busy: () => boolean } {
   const limits: ExtendedTimeouts = { ...DEFAULT_EXTENDED_TIMEOUTS, ...timeouts };
@@ -236,12 +286,26 @@ export function createExtendedControl({
   /** What the status reports of the current connection have carried; emptied at every connect and disconnect. */
   const carried = new Set<CarriedPart>();
   const holds: Partial<Record<Heater, HeatHold>> = {};
+  /** Heaters whose switch-off at the end of their hold runs now. */
+  const expiring = new Set<Heater>();
+  /** After `releaseHeat`: no timer is armed again. */
+  let released = false;
+  /** Whether this connection's reports carried what a switch-off needs. */
+  const inSight = () => carried.has('gcode_state') && carried.has('ams_status');
 
   store.subscribe((update) => {
     const event = update.event;
     if (event.type === 'connected' || event.type === 'disconnected') carried.clear();
     else if (update.isStatusReport && event.type === 'message') {
+      const before = inSight();
       for (const part of partsOf(event.payload)) carried.add(part);
+      // A hold whose time passed while the printer was out of sight (a restart, an outage): at once.
+      if (!before && inSight()) {
+        for (const heater of ['nozzle', 'bed'] as const) {
+          const hold = holds[heater];
+          if (hold && hold.offAtMs <= nowMs()) void expireHold(heater);
+        }
+      }
     }
   });
 
@@ -377,66 +441,159 @@ export function createExtendedControl({
 
   // --- Heat with a time limit ---
 
+  /** Writes the holds into the file, if there is one. */
+  function persistHolds(): void {
+    heatHolds?.save(
+      (['nozzle', 'bed'] as const).flatMap((heater) => {
+        const hold = holds[heater];
+        return hold
+          ? [{ heater, expected: hold.expected, off_at: new Date(hold.offAtMs).toISOString() }]
+          : [];
+      }),
+    );
+  }
+
+  /** Arms a hold's timer `ms` from now, replacing the one before. */
+  function arm(heater: Heater, hold: HeatHold, ms: number): void {
+    timers.clearTimeout(hold.timer);
+    hold.timer = released ? null : timers.setTimeout(() => void expireHold(heater), ms);
+  }
+
   function dropHold(heater: Heater, why: string): void {
     const hold = holds[heater];
     if (!hold) return;
     timers.clearTimeout(hold.timer);
     delete holds[heater];
+    persistHolds();
     log.info('The bridge no longer holds a heater target', { heater, why });
   }
 
   /** Keeps a target the bridge set, to set it back to 0 after the limit; returns when. */
   function holdTarget(heater: Heater, expected: number | null): number {
-    dropHold(heater, 'replaced');
+    const old = holds[heater];
+    if (old) timers.clearTimeout(old.timer);
     const offAtMs = nowMs() + limits.heatHoldMs;
-    holds[heater] = {
-      expected,
-      offAtMs,
-      timer: timers.setTimeout(() => void expireHold(heater), limits.heatHoldMs),
-    };
+    const hold: HeatHold = { expected, offAtMs, timer: null };
+    holds[heater] = hold;
+    arm(heater, hold, limits.heatHoldMs);
+    persistHolds();
     return offAtMs;
   }
 
-  function retryHold(heater: Heater, hold: HeatHold): void {
-    hold.timer = timers.setTimeout(() => void expireHold(heater), limits.heatRetryMs);
+  /** Sends 0 to a heater and waits for the report; throws when it does not come. */
+  function switchOff(heater: Heater, timeoutMs: number): Promise<true> {
+    const command = buildTemperatureCommand(nextSequenceId(), heater, 0);
+    return watch({
+      command,
+      timeoutMs,
+      onTimeout: timedOut(command, (m) => m.extended.timeoutHeatOff, timeoutMs),
+      onReport: (state) => (state.status?.temperatures[heater].target === 0 ? true : null),
+    });
   }
 
-  /** The limit has passed: set the heater back to 0, unless a print or someone else took it over. */
+  /** The limit has passed: set the heater back to 0, unless the target is no longer the bridge's (`decideHold`). */
   async function expireHold(heater: Heater): Promise<void> {
     const hold = holds[heater];
-    if (!hold) return;
-    let status: PrinterStatus;
+    if (!hold || expiring.has(heater) || released) return;
+    expiring.add(heater);
+    // Started by the printer coming in sight too: no other try stays armed meanwhile.
+    timers.clearTimeout(hold.timer);
+    hold.timer = null;
     try {
-      status = requireCarried(requireReachable(), ['gcode_state', 'ams_status']).status as PrinterStatus;
-    } catch {
-      log.warn('The heater target the bridge set could not be switched off yet: no fresh report', { heater });
-      retryHold(heater, hold);
-      return;
-    }
-    if (PRINT_ACTIVE.has(status.state) || queueActive()) return dropHold(heater, 'print');
-    if (status.filament_changing) return dropHold(heater, 'filament_change');
-    const target = status.temperatures[heater].target;
-    if (target === 0) return dropHold(heater, 'already_off');
-    if (hold.expected !== null && target !== hold.expected) return dropHold(heater, 'target_changed');
-
-    const command = buildTemperatureCommand(nextSequenceId(), heater, 0);
-    try {
-      await watch({
-        command,
-        timeoutMs: limits.temperatureMs,
-        onTimeout: timedOut(command, (m) => m.extended.timeoutHeatOff, limits.temperatureMs),
-        onReport: (state) => (state.status?.temperatures[heater].target === 0 ? true : null),
+      let status: PrinterStatus;
+      try {
+        status = requireCarried(requireReachable(), ['gcode_state', 'ams_status']).status as PrinterStatus;
+      } catch {
+        log.warn('The heater target the bridge set could not be switched off yet: no fresh report', {
+          heater,
+        });
+        arm(heater, hold, limits.heatRetryMs);
+        return;
+      }
+      const decision = decideHold(heater, hold, status, queueActive());
+      if (decision.kind === 'drop') return dropHold(heater, decision.why);
+      if (decision.kind === 'retry') {
+        log.info('The heater target the bridge set stays a while longer; it tries again', {
+          heater,
+          why: decision.why,
+        });
+        arm(heater, hold, limits.heatRetryMs);
+        return;
+      }
+      try {
+        await switchOff(heater, limits.temperatureMs);
+      } catch {
+        log.warn('The heater target the bridge set could not be switched off; it tries again', { heater });
+        if (holds[heater] === hold) arm(heater, hold, limits.heatRetryMs);
+        return;
+      }
+      if (holds[heater] === hold) {
+        delete holds[heater];
+        persistHolds();
+      }
+      log.info('Switched off a heater the bridge had set, after the time limit', {
+        heater,
+        hold_ms: limits.heatHoldMs,
       });
-    } catch {
-      log.warn('The heater target the bridge set could not be switched off; it tries again', { heater });
-      if (holds[heater] === hold) retryHold(heater, hold);
-      return;
+    } finally {
+      expiring.delete(heater);
     }
-    if (holds[heater] === hold) delete holds[heater];
-    log.info('Switched off a heater the bridge had set, after the time limit', {
-      heater,
-      hold_ms: limits.heatHoldMs,
+  }
+
+  /** The holds of the file, armed again; one whose time has passed waits for the printer to be in sight. */
+  function restoreHolds(): void {
+    for (const stored of heatHolds?.load() ?? []) {
+      const offAtMs = Date.parse(stored.off_at);
+      if (!Number.isFinite(offAtMs) || holds[stored.heater]) continue;
+      const hold: HeatHold = { expected: stored.expected, offAtMs, timer: null };
+      holds[stored.heater] = hold;
+      arm(stored.heater, hold, Math.max(0, offAtMs - nowMs()));
+      log.info('Armed again a heater target the bridge had set before its restart', {
+        heater: stored.heater,
+        off_at: stored.off_at,
+      });
+    }
+  }
+  restoreHolds();
+
+  /** At a graceful stop: the held heaters off where the rule lets it, the timers stopped. */
+  async function releaseHeat(): Promise<void> {
+    released = true;
+    const attempts = (['nozzle', 'bed'] as const).map(async (heater) => {
+      const hold = holds[heater];
+      if (!hold) return;
+      timers.clearTimeout(hold.timer);
+      hold.timer = null;
+      let status: PrinterStatus;
+      try {
+        status = requireCarried(requireReachable(), ['gcode_state', 'ams_status']).status as PrinterStatus;
+      } catch {
+        log.warn('A held heater could not be switched off at the stop: it is armed again at the start', {
+          heater,
+        });
+        return;
+      }
+      const decision = decideHold(heater, hold, status, queueActive());
+      if (decision.kind === 'drop') return dropHold(heater, decision.why);
+      if (decision.kind === 'retry') {
+        log.warn('A held heater stays on at the stop: it is armed again at the start', {
+          heater,
+          why: decision.why,
+        });
+        return;
+      }
+      try {
+        await switchOff(heater, limits.heatReleaseMs);
+        delete holds[heater];
+        persistHolds();
+        log.info('Switched off a heater the bridge had set, at the stop', { heater });
+      } catch {
+        log.warn('A held heater could not be switched off at the stop: it is armed again at the start', {
+          heater,
+        });
+      }
     });
+    await Promise.allSettled(attempts);
   }
 
   // --- Filament changes ---
@@ -510,7 +667,11 @@ export function createExtendedControl({
     async setTemperature(heater, target) {
       // The builder checks the input first: a bad target is 400 whatever the printer does.
       const command = buildTemperatureCommand(nextSequenceId(), heater, target);
-      const current = requireCarried(requireReachable(), ['gcode_state', 'ams_status']);
+      // Off needs only to know that no print runs; above 0 also whether a filament change runs.
+      const current = requireCarried(
+        requireReachable(),
+        target === 0 ? ['gcode_state'] : ['gcode_state', 'ams_status'],
+      );
       requireTemperatureAllowed(context(current), target);
       const before = current.status?.temperatures[heater].target ?? null;
       log.info('Setting a heater target', { heater, target });
@@ -571,7 +732,8 @@ export function createExtendedControl({
 
     async setFan(fan, percent) {
       const command = buildFanCommand(nextSequenceId(), fan, percent);
-      requireFanAllowed(context(requireCarried(requireReachable(), ['gcode_state'])));
+      // The fan's target comes from `device.airduct`: only this connection's counts.
+      requireFanAllowed(context(requireCarried(requireReachable(), ['gcode_state', 'airduct'])));
       log.info('Setting a fan', { fan, percent });
       return watch({
         command,
@@ -636,6 +798,8 @@ export function createExtendedControl({
         },
       );
     },
+
+    releaseHeat,
   };
 
   return { control, busy: ownBusy };
@@ -653,5 +817,6 @@ export function readOnlyExtendedControl(refuse: (action: string) => Promise<neve
     sendGcodeLine: () => refuse('gcode_line'),
     loadFilament: () => refuse('load'),
     unloadFilament: () => refuse('unload'),
+    releaseHeat: async () => undefined,
   };
 }

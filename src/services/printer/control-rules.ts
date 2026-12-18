@@ -6,19 +6,21 @@
 // (the state, the filament change, the slots, the air duct), checked by the control service before these rules.
 //
 //   Command       Allowed while                                Why
-//   temperature   not printing; no filament change; no other   A print sets its own temperatures, and the next line
-//                 command waits; no queue job under way; above  of its G-code would undo ours. The scope says nothing
-//                 0 only over a plate confirmed clear           about heating during a print: refused (an open
-//                                                               decision). A filament change heats the nozzle
+//   temperature   0 (off): not printing, nothing else           A print sets its own temperatures, and the next line
+//                 above 0: not printing; no filament change;   of its G-code would undo ours. The scope says nothing
+//                 no other command waits; no queue job under   about heating during a print: refused (an open
+//                 way; the plate confirmed clear                decision). A filament change heats the nozzle
 //                                                               itself. A part on a heated bed deforms, and a hot
-//                                                               nozzle oozes onto it; switching off is always fine
+//                                                               nozzle oozes onto it. Switching off makes the printer
+//                                                               safe: it always passes outside a print
 //   fan           any known state, a print included             Moves, heats and feeds nothing; the printer's own
 //                                                               screen sets fans during a print too
-//   airduct       not printing; the printer reports an airduct Refused during a print (the safer option; an open
-//                 and offers the mode                           decision): the print's G-code chooses the mode
-//   gcode_line    not printing; no filament change; no other   The admin's line is not read: it may move, heat or
-//                 command waits; no queue job under way; the   feed. Beyond these rules it is the admin's own: no
-//                 plate confirmed clear                         bound of the bridge reaches into the line
+//   airduct       not printing; no filament change; no other   Refused during a print (the safer option; an open
+//                 command waits; no queue job under way; the   decision): the print's G-code chooses the mode; the
+//                 printer reports an airduct and offers the mode same lock as the other commands
+//   gcode_line    not printing; no filament change; no other   Only lines of the allowlist (./commands.ts), which can
+//                 command waits; no queue job under way; the   neither move nor heat; the strict rules stay around
+//                 plate confirmed clear                         them all the same
 //   load          not printing; no filament change; no other   It heats and feeds. Into an empty extruder only (the
 //                 command waits; no queue job under way; the   change of a loaded slot is two steps, unload and
 //                 AMS reads and moves no slot; the extruder    load, as the screen did in `filament-change`); the
@@ -73,11 +75,16 @@ function requireQuietPrinter(ctx: ControlContext): void {
   if (ctx.queueActive) throw conflict((m) => m.extended.queueActive);
 }
 
-/** A heater's target: above 0 only over a plate confirmed clear; 0 (off) whenever no print runs. */
+/**
+ * A heater's target. Switching off (0) always passes outside a print – also during a filament change, another
+ * command or a queue job that is not printing yet: it is the way to make the printer safe. Above 0 also no filament
+ * change, no other command, no queue job, and only over a plate confirmed clear.
+ */
 export function requireTemperatureAllowed(ctx: ControlContext, target: number): void {
   requireNotPrinting(ctx, (m) => m.extended.heatingDuringPrint);
+  if (target === 0) return;
   requireQuietPrinter(ctx);
-  if (target > 0 && ctx.plate !== 'clear') throw conflict((m) => m.extended.plateNotClearForHeat);
+  if (ctx.plate !== 'clear') throw conflict((m) => m.extended.plateNotClearForHeat);
 }
 
 export function requireFanAllowed(ctx: ControlContext): void {
@@ -86,6 +93,7 @@ export function requireFanAllowed(ctx: ControlContext): void {
 
 export function requireAirductAllowed(ctx: ControlContext, mode: AirductMode): void {
   requireNotPrinting(ctx, (m) => m.extended.airductDuringPrint);
+  requireQuietPrinter(ctx);
   if (ctx.airduct === null || ctx.airduct.current === null) throw conflict((m) => m.extended.noAirduct);
   if (ctx.airduct.modes !== null && !ctx.airduct.modes.includes(AIRDUCT_MODE_ID[mode])) {
     throw conflict((m) => m.extended.airductModeUnavailable);

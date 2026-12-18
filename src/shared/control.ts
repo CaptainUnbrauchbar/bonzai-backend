@@ -157,7 +157,9 @@ export const GcodeLineBodySchema = z
       .max(GCODE_LINE_MAX)
       .regex(/^[\x20-\x7e]+$/, { error: 'gcodeLine' })
       .meta({
-        description: `One G-code line, sent as it is: up to ${GCODE_LINE_MAX} printable ASCII characters, no line break`,
+        description:
+          `One G-code line of the allowlist, sent as it is: up to ${GCODE_LINE_MAX} printable ASCII characters, no ` +
+          'line break',
         example: 'M400',
       }),
     confirm: z.literal(true, { error: 'gcodeConfirm' }).meta({

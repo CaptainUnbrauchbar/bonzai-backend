@@ -152,6 +152,16 @@ export const de = {
     invalidAirductMode: 'Der Luftkanal-Modus muss Kühlen oder Heizen sein.',
     invalidGcodeLine: (max: number) =>
       `Der G-Code muss genau eine Zeile aus 1 bis ${max} druckbaren ASCII-Zeichen sein, ohne Zeilenumbruch.`,
+    gcodeMove: (code: string) =>
+      `${code} ist nicht erlaubt: Die freie Zeile verfährt, referenziert und tastet keine Achse ab (jeder G-Code wird abgelehnt).`,
+    gcodeHeater: (code: string) =>
+      `${code} ist nicht erlaubt: Stell Temperaturen über POST /api/printer/temperature ein, das die Heizung nach 30 Minuten wieder abschaltet.`,
+    gcodeNotAllowed: (code: string, allowed: string) =>
+      `${code} steht nicht auf der Liste der freien Zeile, die nur Befehle erlaubt, die weder verfahren noch heizen: ${allowed}.`,
+    gcodeParams: (code: string, letters: string) =>
+      letters === ''
+        ? `${code} nimmt keine Parameter.`
+        : `${code} nimmt nur die Parameter ${letters}, jeden höchstens einmal.`,
     gcodeNotConfirmed: 'Eine G-Code-Zeile geht erst raus, wenn die Person sie bestätigt hat (confirm: true).',
     slotWithoutTemperatures: 'Das Fach hat keine Düsentemperaturen. Trag zuerst sein Filament ein.',
     slotTooHot: (max: number) =>

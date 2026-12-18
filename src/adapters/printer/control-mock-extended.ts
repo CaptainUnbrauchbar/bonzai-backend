@@ -440,6 +440,17 @@ export function createSimulatedExtendedControl({
       const { from, temperature } = requireUnloadAllowed(context(current()));
       return after(MOCK_CONTROL_LATENCY.changeStartMs, () => startChange('unload', from, temperature));
     },
+
+    async releaseHeat() {
+      // As the real control at a graceful stop: the heaters it holds off.
+      for (const heater of ['nozzle', 'bed'] as const) {
+        const h = heaters[heater];
+        if (!h || h.offAtMs === null) continue;
+        const from = heaterNow(heater, h).current ?? AMBIENT;
+        heaters = { ...heaters, [heater]: { target: 0, from, atMs: nowMs(), offAtMs: null } };
+        log.info('Simulated heater switched off at the stop', { heater });
+      }
+    },
   };
 
   return {

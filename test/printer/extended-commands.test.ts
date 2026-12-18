@@ -9,6 +9,7 @@ import {
   buildUnloadFilamentCommand,
   encodePrinterCommand,
   fanPwm,
+  GCODE_ALLOWLIST,
 } from '../../src/services/printer/commands.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { readRecording, recordingFile } from './recordings.ts';
@@ -32,20 +33,76 @@ function refusal(call: () => unknown): string {
 
 describe('gcode_line: one free line', () => {
   it('sends the line as it is, with the line end the printer expects', () => {
-    const cmd = buildGcodeLineCommand(SEQ, 'M104 S0 ; nozzle off');
+    const cmd = buildGcodeLineCommand(SEQ, 'M106 P3 S128 ; chamber fan?');
     expect(cmd).toEqual({
       namespace: 'print',
       command: 'gcode_line',
       sequenceId: SEQ,
-      payload: { print: { sequence_id: SEQ, command: 'gcode_line', param: 'M104 S0 ; nozzle off\n' } },
+      payload: { print: { sequence_id: SEQ, command: 'gcode_line', param: 'M106 P3 S128 ; chamber fan?\n' } },
     });
     // Compact JSON without whitespace outside the strings (scope section 4 item 2).
     expect(encodePrinterCommand(cmd.payload)).toBe(
-      '{"print":{"sequence_id":"30001","command":"gcode_line","param":"M104 S0 ; nozzle off\\n"}}',
+      '{"print":{"sequence_id":"30001","command":"gcode_line","param":"M106 P3 S128 ; chamber fan?\\n"}}',
     );
     // Leading blanks are kept: the line is not rewritten.
-    expect(paramOf(buildGcodeLineCommand(SEQ, '  G4 P100'))).toBe('  G4 P100\n');
-    expect(paramOf(buildGcodeLineCommand(SEQ, 'M'.repeat(120)))).toBe(`${'M'.repeat(120)}\n`);
+    expect(paramOf(buildGcodeLineCommand(SEQ, '  M400'))).toBe('  M400\n');
+    expect(paramOf(buildGcodeLineCommand(SEQ, `;${'x'.repeat(119)}`))).toBe(`;${'x'.repeat(119)}\n`);
+  });
+
+  it.each([
+    'M106 P1 S255',
+    'm106 p2 s0',
+    'M107',
+    'M107 P3',
+    'M220 S80',
+    'M221 S95',
+    'M400',
+    'M17',
+    'M18 X Y',
+    'M84 S30',
+    'M73 P50 R12',
+    'M0106 S128',
+    '; only a comment',
+  ])('allows %s', (line) => {
+    expect(() => buildGcodeLineCommand(SEQ, line)).not.toThrow();
+  });
+
+  it.each([
+    ['a move without homing', 'G1 Z-20', 'never moves, homes or probes'],
+    ['a rapid move', 'G0 X10', 'never moves, homes or probes'],
+    ['an arc', 'G2 X1 Y1 I1', 'never moves, homes or probes'],
+    ['homing', 'G28', 'never moves, homes or probes'],
+    ['bed levelling', 'G29', 'never moves, homes or probes'],
+    ['a dwell', 'G4 P100', 'never moves, homes or probes'],
+    ['the nozzle heater', 'M104 S200', 'POST /api/printer/temperature'],
+    ['a blocking nozzle wait', 'M109 S200', 'POST /api/printer/temperature'],
+    ['the bed heater', 'M140 S110', 'POST /api/printer/temperature'],
+    ['a blocking bed wait', 'M190 S60', 'POST /api/printer/temperature'],
+    ['a PID tuning', 'M303 E0 S200', 'POST /api/printer/temperature'],
+    ['saving settings', 'M500', 'not on the allowlist'],
+    ['loading settings', 'M501', 'not on the allowlist'],
+    ['factory settings', 'M502', 'not on the allowlist'],
+    ['selecting a file', 'M23 /cube.gcode', 'not on the allowlist'],
+    ['starting a file', 'M24', 'not on the allowlist'],
+    ['a firmware update', 'M997', 'not on the allowlist'],
+    ['a Bambu macro', 'M1002 gcode_claim_action : 0', 'not on the allowlist'],
+    ['an AMS macro', 'M620 S0A', 'not on the allowlist'],
+    ['another AMS macro', 'M623', 'not on the allowlist'],
+    ['a tool change', 'T1', 'not on the allowlist'],
+    ['no command at all', 'hello', 'not on the allowlist'],
+    ['a second command on the line', 'M400 G28', 'takes no parameters'],
+    ['a parameter the command does not take', 'M106 P1 S128 Z5', 'only the parameters P, S'],
+    ['a parameter twice', 'M220 S80 S200', 'only the parameters S'],
+    ['a parameter that is not a number', 'M106 Sx', 'only the parameters P, S'],
+  ])('refuses %s (%s)', (_name, line, rule) => {
+    expect(refusal(() => buildGcodeLineCommand(SEQ, line))).toContain(rule);
+  });
+
+  it('names the allowed commands when it refuses one that is not listed', () => {
+    expect(refusal(() => buildGcodeLineCommand(SEQ, 'M500'))).toBe(
+      'M500 is not on the allowlist of the free line, which allows only commands that neither move nor heat: ' +
+        `${Object.keys(GCODE_ALLOWLIST).join(', ')}.`,
+    );
   });
 
   it.each([

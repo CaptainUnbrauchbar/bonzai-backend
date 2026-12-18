@@ -145,6 +145,16 @@ export const en = {
     invalidAirductMode: 'The air duct mode must be cooling or heating.',
     invalidGcodeLine: (max: number) =>
       `The G-code must be exactly one line of 1 to ${max} printable ASCII characters, without line breaks.`,
+    gcodeMove: (code: string) =>
+      `${code} is refused: the free line never moves, homes or probes an axis (every G-code is refused).`,
+    gcodeHeater: (code: string) =>
+      `${code} is refused: set a temperature through POST /api/printer/temperature, which switches the heater off after 30 minutes.`,
+    gcodeNotAllowed: (code: string, allowed: string) =>
+      `${code} is not on the allowlist of the free line, which allows only commands that neither move nor heat: ${allowed}.`,
+    gcodeParams: (code: string, letters: string) =>
+      letters === ''
+        ? `${code} takes no parameters.`
+        : `${code} takes only the parameters ${letters}, each at most once.`,
     gcodeNotConfirmed: 'A G-code line is sent only once the person confirmed it (confirm: true).',
     slotWithoutTemperatures: 'The slot has no nozzle temperatures. Set its filament first.',
     slotTooHot: (max: number) =>

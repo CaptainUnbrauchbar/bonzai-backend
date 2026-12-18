@@ -10,6 +10,7 @@ import {
   type PlateView,
   type PrinterControlService,
 } from '../../src/services/printer/control.ts';
+import type { HeatHoldStore, StoredHeatHold } from '../../src/services/printer/extended-control.ts';
 import { createPrinterStateStore, type PrinterStateStore } from '../../src/services/printer/state.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { capturingLogger } from '../helpers.ts';
@@ -93,6 +94,7 @@ const T0 = Date.parse('2026-12-18T12:00:00.000Z');
 function harness(
   initialPlate: PlateView = { state: 'clear', type: 'textured_plate' },
   log: Logger = silentLogger,
+  heatHolds?: HeatHoldStore,
 ) {
   const store = createPrinterStateStore({ kind: 'printer', startedAt: new Date(T0).toISOString() });
   const published: Record<string, Record<string, unknown>>[] = [];
@@ -116,6 +118,7 @@ function harness(
     timers: clock.timers,
     now: () => at(),
     nowMs: () => nowMs,
+    ...(heatHolds ? { heatHolds } : {}),
   });
   store.handle({ type: 'connected', at: at() });
   const report = (patch: Record<string, unknown> = {}) => {
@@ -247,14 +250,28 @@ describe('temperatures', () => {
       status: 409,
       message: expect.stringContaining('sets the temperatures itself') as unknown,
     });
+    await expect(h.control.setTemperature('nozzle', 0)).rejects.toMatchObject({ status: 409 });
     h.report({ gcode_state: 'FINISH' });
     h.setQueueActive(true);
-    await expect(h.control.setTemperature('nozzle', 0)).rejects.toMatchObject({
+    await expect(h.control.setTemperature('nozzle', 200)).rejects.toMatchObject({
       status: 409,
       message: expect.stringContaining('job of the queue') as unknown,
     });
     await flush();
     expect(h.published).toEqual([]);
+  });
+
+  it('switches off outside a print whatever else goes on: a queue job, another command, a filament change', async () => {
+    const h = harness({ state: 'occupied', type: 'textured_plate' });
+    h.setQueueActive(true);
+    h.report({ ams_status: 261, nozzle_target_temper: 255 });
+    const other = h.control.setFan('part', 50);
+    const off = h.control.setTemperature('nozzle', 0);
+    await flush();
+    expect(h.published.at(-1)?.print).toMatchObject({ param: 'M104 S0\n' });
+    h.report({ ams_status: 261, nozzle_target_temper: 0, cooling_fan_speed: '8' });
+    expect(await off).toMatchObject({ target: 0, reported_target: 0, off_at: null });
+    await other;
   });
 
   it('refuses a printer that has gone quiet, and fails fast on FAIL, a lost connection or a failed publish', async () => {
@@ -296,10 +313,22 @@ describe('temperatures', () => {
   });
 });
 
+/** A file of heater holds in memory: what was saved last, and what a restart loads. */
+function memoryHolds(initial: StoredHeatHold[] = []) {
+  let saved: StoredHeatHold[] = initial;
+  const store: HeatHoldStore = {
+    load: () => saved,
+    save: (holds) => {
+      saved = [...holds];
+    },
+  };
+  return { store, saved: () => saved };
+}
+
 describe('the time limit of a target the bridge set', () => {
   /** A harness with the nozzle at 220, set and confirmed by the bridge. */
-  async function heated() {
-    const h = harness();
+  async function heated(holds?: HeatHoldStore) {
+    const h = harness(undefined, silentLogger, holds);
     const pending = h.control.setTemperature('nozzle', 220);
     await flush();
     h.report({ nozzle_target_temper: 220 });
@@ -323,13 +352,11 @@ describe('the time limit of a target the bridge set', () => {
     expect(h.clock.pending).toEqual([]);
   });
 
-  it('leaves it to a print that is under way, to a queue job and to a target someone else set', async () => {
+  it('lets go only for a print that runs or a target that is no longer the bridge’s', async () => {
     for (const situation of [
       (h: Harness) => h.report({ gcode_state: 'RUNNING', nozzle_target_temper: 220 }),
-      (h: Harness) => {
-        h.report({ nozzle_target_temper: 220 });
-        h.setQueueActive(true);
-      },
+      // The printer sets the nozzle itself during a filament change, and 0 at its end.
+      (h: Harness) => h.report({ ams_status: 261, nozzle_target_temper: 255 }),
       // A target set at the screen, or a print that began and ended meanwhile.
       (h: Harness) => h.report({ nozzle_target_temper: 200 }),
       (h: Harness) => h.report({ nozzle_target_temper: 0 }),
@@ -341,6 +368,39 @@ describe('the time limit of a target the bridge set', () => {
       expect(h.published).toEqual([]);
       expect(h.clock.pending).toEqual([]);
     }
+  });
+
+  it('tries again in a minute, never lets go, for a queue job not printing yet', async () => {
+    const h = await heated();
+    h.report({ nozzle_target_temper: 220 });
+    h.setQueueActive(true);
+    h.clock.fire(HOLD);
+    await flush();
+    expect(h.published).toEqual([]);
+    expect(h.clock.pending.map((p) => p.ms)).toEqual([60_000]);
+    // The start failed: the job is back on hold, the heater still on.
+    h.setQueueActive(false);
+    h.report({ nozzle_target_temper: 220 });
+    h.clock.fire(60_000);
+    await flush();
+    expect(h.published.at(-1)?.print).toMatchObject({ param: 'M104 S0\n' });
+  });
+
+  it('tries again in a minute for the bed during a filament change', async () => {
+    const h = harness();
+    const pending = h.control.setTemperature('bed', 100);
+    await flush();
+    h.report({ bed_target_temper: 100 });
+    await pending;
+    h.report({ ams_status: 261, bed_target_temper: 100 });
+    h.clock.fire(HOLD);
+    await flush();
+    expect(h.published.filter((p) => p.print?.param === 'M140 S0\n')).toEqual([]);
+    expect(h.clock.pending.map((p) => p.ms)).toEqual([60_000]);
+    h.report({ ams_status: 768, bed_target_temper: 100 });
+    h.clock.fire(60_000);
+    await flush();
+    expect(h.published.at(-1)?.print).toMatchObject({ param: 'M140 S0\n' });
   });
 
   it('tries again every minute while the printer is not reachable', async () => {
@@ -387,12 +447,84 @@ describe('the time limit of a target the bridge set', () => {
     expect(h.clock.pending.map((p) => p.ms)).toEqual([HOLD]);
   });
 
-  it('never touches a target it did not set since its start (a restart forgets)', async () => {
+  it('never touches a target the bridge did not set', async () => {
     const h = harness();
-    // The printer reports a heater on, set before this process started or at the screen.
+    // The printer reports a heater on, set at the screen.
     h.report({ nozzle_target_temper: 220, bed_target_temper: 60 });
     expect(h.clock.pending).toEqual([]);
     expect(h.published).toEqual([]);
+  });
+
+  it('keeps every hold in the file while it lasts', async () => {
+    const file = memoryHolds();
+    const h = await heated(file.store);
+    expect(file.saved()).toEqual([{ heater: 'nozzle', expected: 220, off_at: '2026-12-18T12:30:02.000Z' }]);
+    h.report({ nozzle_target_temper: 220 });
+    h.clock.fire(HOLD);
+    await flush();
+    h.report({ nozzle_target_temper: 0 });
+    await flush();
+    expect(file.saved()).toEqual([]);
+  });
+
+  it('arms a hold of the file again after a restart, for the time it has left', async () => {
+    const file = memoryHolds([{ heater: 'bed', expected: 60, off_at: '2026-12-18T12:20:00.000Z' }]);
+    const h = harness(undefined, silentLogger, file.store);
+    h.report({ bed_target_temper: 60 });
+    await flush();
+    expect(h.published).toEqual([]);
+    expect(h.clock.pending.map((p) => p.ms)).toEqual([20 * 60_000]);
+    h.clock.fire(20 * 60_000);
+    await flush();
+    expect(h.published.at(-1)?.print).toMatchObject({ param: 'M140 S0\n' });
+  });
+
+  it('switches a past hold off as soon as the printer is in sight after a restart', async () => {
+    const file = memoryHolds([{ heater: 'nozzle', expected: null, off_at: '2026-12-18T11:50:00.000Z' }]);
+    const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-18T12:00:00.000Z' });
+    const published: Record<string, Record<string, unknown>>[] = [];
+    let nowMs = T0;
+    createPrinterControlService({
+      store,
+      transport: { publish: async (payload) => void published.push(payload as never) },
+      plate: () => ({ state: 'clear', type: null }),
+      queueActive: () => false,
+      log: silentLogger,
+      timers: manualTimers().timers,
+      nowMs: () => nowMs,
+      heatHolds: file.store,
+    });
+    store.handle({ type: 'connected', at: '2026-12-18T12:00:00.000Z' });
+    nowMs += 1000;
+    store.handle({
+      type: 'message',
+      at: '2026-12-18T12:00:01.000Z',
+      payload: { print: { ...IDLE, nozzle_target_temper: 220 } },
+    });
+    await flush();
+    expect(published.at(-1)?.print).toMatchObject({ param: 'M104 S0\n' });
+  });
+
+  it('switches the held heaters off at a graceful stop, and keeps in the file what it could not', async () => {
+    const file = memoryHolds();
+    const h = await heated(file.store);
+    h.report({ nozzle_target_temper: 220 });
+    const release = h.control.releaseHeat();
+    await flush();
+    expect(h.published.at(-1)?.print).toMatchObject({ param: 'M104 S0\n' });
+    h.report({ nozzle_target_temper: 0 });
+    await release;
+    expect(file.saved()).toEqual([]);
+    expect(h.clock.pending).toEqual([]);
+
+    // The printer away at the stop: the hold stays in the file for the next start.
+    const away = memoryHolds();
+    const g = await heated(away.store);
+    g.advance(REPORT_STALE_MS + 1);
+    await g.control.releaseHeat();
+    expect(g.published).toEqual([]);
+    expect(away.saved()).toHaveLength(1);
+    expect(g.clock.pending).toEqual([]);
   });
 });
 
@@ -419,24 +551,26 @@ describe('only this connection’s values: after a reconnect nothing goes out be
         message: expect.stringContaining('has not reported its state since the connection') as unknown,
       });
     }
-    // The state alone: enough for the fan, not for heat (the filament change) or the air duct.
+    // The state alone: enough to switch a heater off, not to heat (the filament change), not for the fan or the
+    // air duct (their values come with `device.airduct`).
     h.advance(1000);
     h.store.handle({
       type: 'message',
       at: '2026-12-18T12:00:04.000Z',
       payload: { print: { command: 'push_status', gcode_state: 'IDLE' } },
     });
-    await expect(h.control.setTemperature('nozzle', 0)).rejects.toMatchObject({ status: 503 });
+    await expect(h.control.setTemperature('nozzle', 60)).rejects.toMatchObject({ status: 503 });
+    await expect(h.control.setFan('part', 0)).rejects.toMatchObject({ status: 503 });
     await expect(h.control.setAirduct('heating')).rejects.toMatchObject({ status: 503 });
+    const off = h.control.setTemperature('nozzle', 0);
+    await flush();
+    h.report();
+    await off;
+    // That full report carried everything.
     const fan = h.control.setFan('part', 0);
     await flush();
     h.report();
     await fan;
-    // That full report carried everything.
-    const heat = h.control.setTemperature('nozzle', 0);
-    await flush();
-    h.report();
-    await heat;
     expect(h.published).toHaveLength(2);
   });
 });
@@ -571,11 +705,17 @@ describe('a free G-code line', () => {
 
   it('refuses a FAIL answer, lines that are not exactly one line, and an unclear plate or a print', async () => {
     const h = harness();
-    const pending = h.control.sendGcodeLine('G28', true);
+    const pending = h.control.sendGcodeLine('M400', true);
     await flush();
     h.answer({ result: 'FAIL', reason: 'ERROR STATE' });
     await expect(pending).rejects.toMatchObject({ status: 409 });
-    await expect(h.control.sendGcodeLine('G28\nG1 Z200', true)).rejects.toMatchObject({ status: 400 });
+    await expect(h.control.sendGcodeLine('M400\nG28', true)).rejects.toMatchObject({ status: 400 });
+    // Off the allowlist: refused before anything is sent.
+    await expect(h.control.sendGcodeLine('G1 Z-20', true)).rejects.toMatchObject({ status: 400 });
+    await expect(h.control.sendGcodeLine('M140 S110', true)).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('POST /api/printer/temperature') as unknown,
+    });
     h.setPlate({ state: 'occupied', type: 'textured_plate' });
     await expect(h.control.sendGcodeLine('M400', true)).rejects.toMatchObject({
       status: 409,
@@ -590,13 +730,13 @@ describe('a free G-code line', () => {
   it('logs that a line went out and its length, never the line', async () => {
     const { log, lines } = capturingLogger();
     const h = harness(undefined, log);
-    const pending = h.control.sendGcodeLine('M117 secret-word', true);
+    const pending = h.control.sendGcodeLine('M400 ; secret-word', true);
     await flush();
     h.answer({ result: 'SUCCESS' });
     await pending;
     expect(JSON.stringify(lines)).not.toContain('secret-word');
     expect(lines).toContainEqual(
-      expect.objectContaining({ msg: 'Sending a G-code line of the admin', length: 16 }),
+      expect.objectContaining({ msg: 'Sending a G-code line of the admin', length: 18 }),
     );
   });
 });

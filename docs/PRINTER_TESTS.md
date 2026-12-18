@@ -38,11 +38,12 @@ AMS whose material is set, and for step 7 one AMS slot loaded (from the screen, 
 
 **The stop for everything:** `POST /api/printer/stop` does not cover these commands. Use the printer's screen; for a
 G-code line that does something unexpected, **the printer's power switch** is the stop – the bridge cannot take back
-a line it sent.
+a line it sent (the line takes only commands of an allowlist that neither move nor heat, docs/ARCHITECTURE.md).
 
 **Heat and a restart:** a target the bridge set is set back to 0 by the bridge after 30 minutes (`off_at` in the
-answer). A restart of the bridge forgets that: it never switches off a target it did not set since its start. After
-a restart with a heater on, switch it off yourself (step 4's off call, or the screen).
+answer). The limit survives a restart (`heat-holds.json` in the data folder), and a graceful stop switches the held
+heaters off first. A target set at the screen is never the bridge's: switch it off yourself (step 4's off call, or
+the screen).
 
 ### 1. Look only: what the idle printer reports
 
@@ -103,9 +104,9 @@ a restart with a heater on, switch it off yourself (step 4's off call, or the sc
 ### 5. One G-code line (harmless lines)
 
 - **Needs:** the plate confirmed clear in the bridge, and **no released job in the queue or `QUEUE_AUTOSTART=false`**
-  (confirming the plate clear starts a released job by itself). The bridge does not read the line, so it treats every
-  line as one that could move the nozzle. **The line passes every bound of the bridge** – no temperature limit, no
-  time limit: what it switches on stays on. The power switch is its stop.
+  (confirming the plate clear starts a released job by itself). The line takes only the allowlist (fans, speed and
+  flow factors, `M400`, motors on and off, the progress shown): no move, no homing, no heat, refused with 400
+  otherwise. The power switch is its stop all the same.
 - **Send:** `/api/printer/gcode` with `{"line":"M400","confirm":true}` (waits for moves to end: nothing happens
   while idle). Then `{"line":"M106 P3 S128","confirm":true}` and `{"line":"M106 P3 S0","confirm":true}` to see what
   `P3` drives on the P2S.

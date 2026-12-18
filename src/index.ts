@@ -37,6 +37,7 @@ import {
   createReadOnlyPrinterControl,
   type PrinterControlService,
 } from './services/printer/control.ts';
+import { createHeatHoldFile, HEAT_HOLDS_FILE } from './services/printer/heat-holds.ts';
 import { createPrinterLive } from './services/printer/live.ts';
 import { watchSlotValues } from './services/printer/slot-resync.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
@@ -173,6 +174,8 @@ function openPrinter(): {
       transport: connection,
       plate: () => queue.plate(),
       queueActive: () => queue.activeJob() !== null,
+      // A heater the bridge switched on stays limited to 30 minutes across a restart.
+      heatHolds: createHeatHoldFile(join(config.dataDir, HEAT_HOLDS_FILE), log),
       log,
     });
     // Says so and asks again when the reports of a connection do not carry the slot values.
@@ -433,6 +436,8 @@ const shutdown = createShutdown({
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     { name: 'job file retention', run: () => retention.stop() },
     { name: 'preflight re-check', run: () => preflightRechecker.close() },
+    // While the connection is still open: a heater the bridge switched on goes off with it (or stays held in the file).
+    { name: 'held heaters', run: () => printerControl.releaseHeat() },
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
     { name: 'print records', run: () => stopHistory() },

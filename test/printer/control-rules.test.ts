@@ -107,10 +107,19 @@ describe('temperature', () => {
   });
 
   it.each<Row>([
-    ...quietRows('sets the temperatures itself'),
-    // Switching off is always fine outside a print, whatever is on the plate.
+    // Switching off makes the printer safe: it always passes outside a print, whatever else goes on.
+    ['idle', idle, ALLOWED],
+    ['finished', ctx({ state: 'finished' }), ALLOWED],
+    ['failed (after a stop)', ctx({ state: 'failed' }), ALLOWED],
+    ['a filament change', changing, ALLOWED],
+    ['another command waiting', busy, ALLOWED],
+    ['a queue job under way, not printing yet', queue, ALLOWED],
     ['the plate occupied', plateOccupied, ALLOWED],
     ['the plate unknown', plateUnknown, ALLOWED],
+    ['printing', printing, 'sets the temperatures itself'],
+    ['preparing', preparing, 'sets the temperatures itself'],
+    ['paused', paused, 'sets the temperatures itself'],
+    ['the state unknown', unknown, 'does not know what the printer is doing'],
   ])('%s, switching off', (_name, context, expected) => {
     const result = outcome(() => requireTemperatureAllowed(context, 0));
     if (expected === null) expect(result).toBeNull();
@@ -151,6 +160,10 @@ describe('airduct', () => {
     ['printing', printing, 'cooling', 'air duct mode changes only'],
     ['paused', paused, 'cooling', 'air duct mode changes only'],
     ['the state unknown', unknown, 'cooling', 'does not know what the printer is doing'],
+    // The same lock as the other commands.
+    ['a filament change', changing, 'cooling', 'filament change is still running'],
+    ['another command waiting', busy, 'cooling', 'Another printer command'],
+    ['a queue job under way', queue, 'cooling', 'job of the queue'],
     ['no airduct in the report', ctx({ airduct: null }), 'cooling', 'reports no air duct'],
     ['a mode not offered', ctx({ airduct: { current: 1, modes: [1] } }), 'cooling', 'does not offer'],
     ['no mode list: not refused for it', ctx({ airduct: { current: 1, modes: null } }), 'cooling', ALLOWED],

@@ -40,7 +40,8 @@
 //   - `gcode_line`: `{ print: { sequence_id, command: "gcode_line", param } }` (OpenBambuAPI `mqtt.md`, GFDL-1.3,
 //     which also says that one param may hold several lines). The bridge sends exactly one line and ends it with
 //     "\n", as every line the P2S itself sent in the recordings ends; the plate scan went out from the bridge this
-//     way with success (2026-12-18).
+//     way with success (2026-12-18). The admin's free line holds only a command of `GCODE_ALLOWLIST`: nothing that
+//     moves, homes or heats, refused by default.
 //   - Temperatures: `M104 S<t>` (nozzle) and `M140 S<t>` (bed) in one `gcode_line` (ha-bambulab, MIT,
 //     `pybambu/utils.py` `set_temperature_to_gcode`). The P2S's limits: hot end 300 °C, heatbed 110 °C.
 //   - The part cooling fan: `M106 P1 S<0–255>`, the percentage in the screen's steps of 10 as `ceil(255 × p / 100)`
@@ -526,9 +527,67 @@ export function validateGcodeLine(line: string): void {
   }
 }
 
-/** One free G-code line for the admin, sent as it is with the line end the printer expects. */
+/**
+ * The commands the admin's free line may hold – refused by default, allowed only what no route of its own gives and
+ * what can neither move nor heat – with the parameter letters each takes (each at most once). The reasons are in
+ * docs/ARCHITECTURE.md, "Extended control".
+ */
+export const GCODE_ALLOWLIST: Readonly<Record<string, string>> = {
+  // A fan by its index and speed (0–255): also those the fan route does not set.
+  M106: 'PS',
+  // A fan off.
+  M107: 'P',
+  // The speed factor in percent.
+  M220: 'S',
+  // The flow factor in percent.
+  M221: 'S',
+  // Waits until moves have ended; does nothing itself.
+  M400: '',
+  // Motors on: they hold where they are.
+  M17: 'XYZE',
+  // Motors off, e.g. to move the head by hand; S is a delay.
+  M18: 'XYZES',
+  M84: 'XYZES',
+  // The progress the screen shows.
+  M73: 'PR',
+};
+
+/** Heater codes: the temperature route sets them, with its plate rule and its time limit. */
+const GCODE_HEATERS: ReadonlySet<string> = new Set(['M104', 'M109', 'M140', 'M190', 'M141', 'M191', 'M303']);
+
+const GCODE_WORD_RE = /^([A-Z])(?:[+-]?\d+(?:\.\d+)?)?$/;
+
+/**
+ * Refuses a line whose command is not on the allowlist (400 naming the rule): every G-code (moves, homing,
+ * probing), every heater code (the temperature route has a limit), and anything else not listed – settings
+ * (`M500`–`M504`), files (`M23`, `M24`), firmware (`M997`), Bambu's macros (`M1002`, `M620`–`M623`) among them. A line
+ * that is only a comment (`;`) is allowed: nothing happens.
+ */
+export function checkGcodeAllowlist(line: string): void {
+  const code = (line.split(';')[0] ?? '').trim();
+  if (code === '') return;
+  const [head = '', ...params] = code.toUpperCase().split(/\s+/);
+  const command = /^([GMT])0*(\d+)$/.exec(head);
+  const name = command ? `${command[1]}${command[2]}` : head.slice(0, 12);
+  const allowed = Object.keys(GCODE_ALLOWLIST).join(', ');
+  if (command?.[1] === 'G') throw validationError((m) => m.extended.gcodeMove(name));
+  if (GCODE_HEATERS.has(name)) throw validationError((m) => m.extended.gcodeHeater(name));
+  const letters = command ? GCODE_ALLOWLIST[name] : undefined;
+  if (letters === undefined) throw validationError((m) => m.extended.gcodeNotAllowed(name, allowed));
+  const seen = new Set<string>();
+  for (const word of params) {
+    const letter = GCODE_WORD_RE.exec(word)?.[1];
+    if (letter === undefined || !letters.includes(letter) || seen.has(letter)) {
+      throw validationError((m) => m.extended.gcodeParams(name, letters.split('').join(', ')));
+    }
+    seen.add(letter);
+  }
+}
+
+/** One free G-code line for the admin from the allowlist, sent as it is with the line end the printer expects. */
 export function buildGcodeLineCommand(sequenceId: string, line: string): PrinterCommand {
   validateGcodeLine(line);
+  checkGcodeAllowlist(line);
   return gcodeCommand(sequenceId, `${line}\n`);
 }
 

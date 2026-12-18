@@ -85,6 +85,7 @@ import {
   readOnlyExtendedControl,
   type ExtendedPrinterControl,
   type ExtendedTimeouts,
+  type HeatHoldStore,
 } from './extended-control.ts';
 import { chooseKProfile, parseKProfiles } from './kprofile.ts';
 import {
@@ -357,6 +358,8 @@ export type PrinterControlOptions = {
    */
   queueActive?: () => boolean;
   extendedTimeouts?: Partial<ExtendedTimeouts>;
+  /** Where the extended control's heater holds survive a restart (./heat-holds.ts); memory only without it. */
+  heatHolds?: HeatHoldStore;
 };
 
 const ACTIVE_STATES: ReadonlySet<PrinterStateName> = new Set(['preparing', 'printing', 'paused']);
@@ -476,6 +479,7 @@ export function createPrinterControlService({
   slotReadTimeoutMs = DEFAULT_SLOT_READ_TIMEOUT_MS,
   queueActive = () => true,
   extendedTimeouts,
+  heatHolds,
 }: PrinterControlOptions): PrinterControlService {
   let sequence = 20_000;
   const nextSequenceId = () => {
@@ -515,6 +519,7 @@ export function createPrinterControlService({
     busy,
     plate,
     queueActive,
+    heatHolds,
     timeouts: extendedTimeouts,
   });
 

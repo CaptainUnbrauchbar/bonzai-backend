@@ -184,6 +184,9 @@ describe('a G-code line in the simulation', () => {
       printer_reply: 'success',
     });
     await expect(m.control.sendGcodeLine('M400\nG28', true)).rejects.toMatchObject({ status: 400 });
+    // The allowlist as in the real control.
+    await expect(m.control.sendGcodeLine('G28', true)).rejects.toMatchObject({ status: 400 });
+    await expect(m.control.sendGcodeLine('M104 S200', true)).rejects.toMatchObject({ status: 400 });
   });
 });
 
