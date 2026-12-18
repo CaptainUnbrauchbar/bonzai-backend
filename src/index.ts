@@ -30,6 +30,7 @@ import { createFakeApp } from './adapters/app/fake.ts';
 import { HMS_CATALOGUE_FILE, loadHmsCatalogue } from './services/hms/catalogue.ts';
 import { createNfcService, type NfcService } from './services/nfc/service.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
+import { createUsageBookings, type UsageBookings } from './services/channel/bookings.ts';
 import { createJobEvents } from './services/channel/events.ts';
 import { createProgressReporter } from './services/channel/progress.ts';
 import { createPrintHistory } from './services/history/service.ts';
@@ -140,14 +141,32 @@ const appAccess = openAppAccess();
 if (config.appMissing) {
   log.warn('App access is off: APP_URL and APP_API_TOKEN are both needed', { missing: config.appMissing });
 }
+// The usage bookings read the app's answer to each booking the outbox delivers (AP-34); made below, with the outbox.
+let usageBookings: UsageBookings | null = null;
 // The outbox of events and usage bookings for the app (AP-27): delivers what waited from before a restart, and keeps
 // entries waiting while the app access is off. Before the queue: the queue's opening may end a job already.
-const outbox = createOutbox({ db, log, delivery: appAccess.delivery });
+const outbox = createOutbox({
+  db,
+  log,
+  delivery: appAccess.delivery,
+  onDelivered: (entry, answer) => usageBookings?.answered(entry, answer),
+});
 outbox.start();
-// The print records (AP-27) follow the queue's changes inside its transactions, from its opening on: first.
-const history = createPrintHistory({ db, log });
-// The job events for the app (AP-27, contract 1 of the channel), in the queue's transactions after the print records;
-// off without app access, so that nothing piles up for an app that is not there.
+// What a print took per spool (AP-34): computed when its record ends and kept on it; sent as bookings only with
+// APP_SEND_BOOKINGS=true and app access (off by default: contract 1, section 5.1).
+usageBookings = createUsageBookings({
+  db,
+  log,
+  outbox,
+  send: config.appSendBookings && appAccess.delivery !== null,
+});
+const bookings = usageBookings;
+// The print records (AP-27) follow the queue's changes inside its transactions, from its opening on; a record that
+// ends tells the usage bookings in the same savepoint.
+const history = createPrintHistory({ db, log, onRecordEnded: (record) => bookings.recordEnded(record) });
+// The job events for the app (AP-27, contract 1 of the channel), in the queue's transactions before the print records,
+// so that a job's end event goes into the outbox ahead of the bookings of its print; off without app access, so that
+// nothing piles up for an app that is not there.
 const jobEvents = appAccess.delivery
   ? createJobEvents({ db, log, outbox, recordOf: (jobId) => history.byJob(jobId) })
   : null;
@@ -157,8 +176,8 @@ const queue = createQueueService({
   log,
   onJobSaved: jobEvents
     ? (before, after) => {
-        history.jobSaved(before, after);
         jobEvents.jobSaved(before, after);
+        history.jobSaved(before, after);
       }
     : history.jobSaved,
   onJobDeleted: jobEvents?.jobDeleted,

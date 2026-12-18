@@ -363,10 +363,19 @@ describe('deliveries of the outbox', () => {
     expect(await failureOf(client().hello())).toMatchObject({ failure: 'invalid_response', status: 200 });
   });
 
-  it('counts a 2xx whose body cannot be read as delivered', async () => {
+  it('counts a 2xx whose body cannot be read as delivered, without an answer', async () => {
     server.script.push({ kind: 'status', status: 200, raw: 'OK' });
 
-    await expect(client().deliver(entry(KEY))).resolves.toBeUndefined();
+    await expect(client().deliver(entry(KEY))).resolves.toBeNull();
+  });
+
+  it('gives the app’s answer to a delivery back, for the outbox to read', async () => {
+    const answer = {
+      results: [{ id: KEY, result: 'booked', duplicate: false, spool: { id: 2, remaining_g: 900 } }],
+    };
+    server.script.push({ kind: 'status', status: 200, body: answer });
+
+    await expect(client().deliver(entry(KEY))).resolves.toEqual(answer);
   });
 });
 

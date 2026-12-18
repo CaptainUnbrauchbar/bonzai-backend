@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { FAILURE_REASONS } from '../services/queue/machine.ts';
 import { PRINT_OUTCOMES } from '../services/queue/store.ts';
+import { BOOKING_RESULTS } from './channel.ts';
 
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-18T14:03:00Z' });
 
@@ -47,6 +48,65 @@ export const RecordFilamentSchema = z
   })
   .meta({ id: 'RecordFilament' });
 export type RecordFilament = z.infer<typeof RecordFilamentSchema>;
+
+/** One booking of a print: what it took of one filament, for the spool in its slot at the start (AP-34). */
+export const RecordBookingSchema = z
+  .object({
+    id: z.string().nullable().meta({
+      description: "The booking's id, its idempotency key in the app; `null` when it was not sent",
+    }),
+    filament_id: z.number().int().min(1).meta({ description: '1-based filament of the file' }),
+    material: z.string().nullable().meta({ example: 'PETG' }),
+    color_hex: z.string().nullable().meta({ example: '#1A1A1A' }),
+    slot: z
+      .object({ ams_id: z.number().int().min(0).max(255), tray_id: z.number().int().min(0).max(254) })
+      .nullable(),
+    spool_id: z.number().int().positive().nullable().meta({
+      description: 'The spool assigned to the slot at the start; `null`: none was – the usage has no spool',
+    }),
+    spool_name: z.string().nullable(),
+    grams: z.number().positive().meta({ description: 'What the print took, in g', example: 23.4 }),
+    result: z
+      .enum(BOOKING_RESULTS)
+      .nullable()
+      .meta({
+        description:
+          "The app's answer: `booked` (taken off the spool), `unassigned` (no spool: stored for the request, " +
+          'nothing deducted), `spool_missing` (the spool is gone in the app: nothing deducted). `null` until it ' +
+          'came, and for a booking that was not sent',
+      }),
+    remaining_g: z.number().min(0).nullable().meta({
+      description: 'What the app said was left on the spool after this booking (`booked`)',
+    }),
+  })
+  .meta({ id: 'RecordBooking' });
+export type RecordBooking = z.infer<typeof RecordBookingSchema>;
+
+/** What a print took: its bookings, how they were scaled, whether they went to the app (AP-34). */
+export const RecordUsageSchema = z
+  .object({
+    cause: z.enum(PRINT_RESULTS).meta({ description: 'How the print ended' }),
+    share: z
+      .number()
+      .min(0)
+      .max(1)
+      .meta({
+        description:
+          "The printed share the file's grams were scaled with: 1 for a completed print, the highest progress the " +
+          'printer reported for a failed or cancelled one',
+      }),
+    sent: z.boolean().meta({
+      description:
+        'Whether the bookings went to the app. `false`: sending was off (`APP_SEND_BOOKINGS`) or the app access ' +
+        'was, when the print ended – the usage is only kept here and is never sent later',
+    }),
+    computed_at: timestamp(),
+    bookings: z
+      .array(RecordBookingSchema)
+      .meta({ description: 'One per filament the print used; empty when it used none' }),
+  })
+  .meta({ id: 'RecordUsage' });
+export type RecordUsage = z.infer<typeof RecordUsageSchema>;
 
 export const PrintRecordSchema = z
   .object({
@@ -115,6 +175,12 @@ export const PrintRecordSchema = z
       .min(0)
       .nullable()
       .meta({ description: 'The price per kWh the record was costed with (AP-44)' }),
+    usage: RecordUsageSchema.nullable().meta({
+      description:
+        "What the print took per filament and spool (AP-34), from the file's grams. `null` while it runs, for a " +
+        "print that never printed, and for a print from the printer's screen: without the file's data nothing " +
+        'can be booked, and its usage is deducted by hand in the app',
+    }),
   })
   .meta({ id: 'PrintRecord' });
 export type PrintRecord = z.infer<typeof PrintRecordSchema>;

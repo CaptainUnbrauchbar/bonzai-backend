@@ -42,6 +42,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     app: null,
     appMissing: null,
     appSyncMinutes: 10,
+    appSendBookings: false,
     logLevel: 'info',
     ...overrides,
   };

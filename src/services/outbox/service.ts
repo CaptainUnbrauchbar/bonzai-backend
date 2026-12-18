@@ -163,6 +163,11 @@ export type OutboxOptions = {
    * it is asked again. Default 1 h.
    */
   helloRecheckMs?: number;
+  /**
+   * Told after an entry was delivered, with the app's answer (`null` for a 2xx without a body the bridge can read):
+   * the usage bookings read the result per booking. It never changes the entry's fate; one that throws is logged.
+   */
+  onDelivered?: (entry: { id: string; kind: string; path: string }, answer: unknown) => void;
 };
 
 /** Delivered entries are kept this long, parked and expired ones this long, for a look afterwards. */
@@ -453,9 +458,10 @@ export function createOutbox(options: OutboxOptions): Outbox {
   async function deliverOne(entry: OutboxRow): Promise<void> {
     let outcome: Outcome;
     let appError: OutboxAppError | null = null;
+    let answer: unknown = null;
     delivering = true;
     try {
-      await (delivery as AppDelivery).deliver(
+      answer = await (delivery as AppDelivery).deliver(
         {
           method: entry.method,
           path: entry.path,
@@ -483,6 +489,11 @@ export function createOutbox(options: OutboxOptions): Outbox {
         if (failingWith) log.info('The outbox reaches the app again', { ...fields, after: failingWith });
         failingWith = null;
         log.debug('Outbox entry delivered', { ...fields, attempts: entry.attempts + 1 });
+        try {
+          options.onDelivered?.({ id: entry.id, kind: entry.kind, path: entry.path }, answer);
+        } catch (error) {
+          log.error('The answer to a delivered outbox entry could not be taken', { ...fields, err: error });
+        }
         return;
       case 'park':
         streak = 0;

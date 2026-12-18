@@ -169,7 +169,11 @@ export interface AppDelivery {
    * the contract's shape.
    */
   hello(options?: CallOptions): Promise<AppHello>;
-  deliver(request: AppDeliveryRequest, options?: CallOptions): Promise<void>;
+  /**
+   * Delivers an outbox entry. Resolves with the app's answer, `null` for a 2xx whose body cannot be read: the app
+   * took the entry either way.
+   */
+  deliver(request: AppDeliveryRequest, options?: CallOptions): Promise<unknown>;
   /**
    * Puts the latest progress snapshot of a request (`PUT /api/bridge/requests/{request_id}/progress`). Never through
    * the outbox and never sent again once the app may have seen it (only a connection that was never made is tried
@@ -372,16 +376,16 @@ export function createAppClient(options: AppClientOptions): AppClient {
 
     async deliver({ method, path, body, idempotencyKey }, callOptions) {
       try {
-        await request({ method, path, body, idempotent: false, idempotencyKey }, callOptions);
+        return await request({ method, path, body, idempotent: false, idempotencyKey }, callOptions);
       } catch (error) {
-        // A 2xx whose body cannot be read: the app took the entry, and the outbox needs no answer.
+        // A 2xx whose body cannot be read: the app took the entry; there is no answer to read.
         if (
           error instanceof AppRequestError &&
           error.status !== null &&
           error.status >= 200 &&
           error.status < 300
         )
-          return;
+          return null;
         throw error;
       }
     },

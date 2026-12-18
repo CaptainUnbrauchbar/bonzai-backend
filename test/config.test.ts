@@ -46,8 +46,18 @@ describe('loadConfig', () => {
       app: null,
       appMissing: null,
       appSyncMinutes: 10,
+      appSendBookings: false,
       logLevel: 'info',
     });
+  });
+
+  it('sends no bookings unless APP_SEND_BOOKINGS=true', () => {
+    expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'true' }).appSendBookings).toBe(true);
+    expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'false' }).appSendBookings).toBe(false);
+    expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: '' }).appSendBookings).toBe(false);
+    expect(problemsOf({ ...PRINTER, APP_SEND_BOOKINGS: 'yes' })).toEqual([
+      'APP_SEND_BOOKINGS: must be true or false',
+    ]);
   });
 
   it('lets the queue start jobs unless QUEUE_AUTOSTART=false', () => {

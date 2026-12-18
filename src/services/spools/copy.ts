@@ -81,6 +81,19 @@ export function createSpoolCopyStore(db: Database) {
       });
     },
 
+    /**
+     * What the app says is left on a spool after a booking (AP-34): the copy follows at once, without waiting for the
+     * next refresh. A spool the copy does not have stays out of it.
+     */
+    setQuantity(appId: number, quantityG: number, syncedAt: string): void {
+      db.run(
+        'UPDATE spool_copy SET quantity_g = ?, synced_at = ? WHERE app_id = ?',
+        quantityG,
+        syncedAt,
+        appId,
+      );
+    },
+
     recordFailure(attemptAt: string, failure: AppFailure): void {
       db.run(
         'UPDATE spool_sync SET last_attempt_at = ?, last_error = ?, last_error_at = ? WHERE id = 1',
