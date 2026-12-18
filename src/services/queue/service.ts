@@ -5,7 +5,8 @@
 // This service does not talk to the printer. Uploading a file, sending the start or the stop command and reading
 // reports is the work of the queue runner (`runner.ts`) and the printer wiring; they call `beginStart`,
 // `startSent`, `printerObserved` and the others, and the runner acts on a cancel that `cancel` only notes. Every
-// change is told to the listeners of `subscribe` after its transaction, so that the runner can look again.
+// change is told to the listeners of `subscribe` after its transaction, so that the runner can look again; and every
+// job written is told to `onJobSaved` inside the transaction (the print records, AP-27).
 
 import type { Database } from '../../db/database.ts';
 import { AppError, conflict, notFound } from '../../lib/errors.ts';
@@ -152,7 +153,13 @@ export type QueueService = {
   startTimedOut(id: number): JobRecord;
 };
 
-export type QueueDeps = { db: Database; log: Logger; now?: () => string };
+/**
+ * Told inside the transaction of a change, right after a job was written: its status, its outcome or anything else
+ * changed. Synchronous; it must not throw and must not open a transaction (the print records, AP-27).
+ */
+export type JobSavedHook = (before: JobRecord, after: JobRecord) => void;
+
+export type QueueDeps = { db: Database; log: Logger; now?: () => string; onJobSaved?: JobSavedHook };
 
 /** The whole result of a pre-flight as a job keeps it. */
 function storedResult(result: PreflightResult, checkedAt: string): StoredPreflightResult {
@@ -201,7 +208,7 @@ function core(job: JobRecord): QueueJob {
  * Opens the queue. This is a start of the bridge, so it does what the rules say for one: the plate is `unknown`,
  * and a job whose upload was cut off has failed. There is no way to a queue without this.
  */
-export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueService {
+export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueDeps): QueueService {
   /** What the printer was last seen doing. Not stored: after a restart nothing is known. */
   let view: PrinterView | null = null;
 
@@ -241,6 +248,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
       },
       at,
     );
+    onJobSaved?.(before, saved);
     if (leavesQueue) closeRanks();
     // A job back from a start that failed goes in front: it was the next one, and a person should see it first.
     if (entersQueue) {
@@ -494,7 +502,10 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         // The outcome belongs to the job whose print was on the plate. It is asked once.
         const before = readPlate(db);
         const last = before.lastJobId === null ? undefined : findJob(db, before.lastJobId, corrupt);
-        if (outcome && last && isFinal(last.status)) saveJob(db, { ...last, outcome }, now());
+        if (outcome && last && isFinal(last.status)) {
+          const saved = saveJob(db, { ...last, outcome }, now());
+          onJobSaved?.(last, saved);
+        }
         return setPlate(result.value, null);
       }),
 

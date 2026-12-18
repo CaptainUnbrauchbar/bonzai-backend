@@ -1,13 +1,14 @@
 // The bridge's client of the app's API (to-do `bridge-app-access`). The bridge always starts the connection: HTTPS
-// with an admin API token of the app as `Authorization: Bearer`. Today it reads and writes the app's inventory
-// (filament items); the outbox of usage bookings and events (AP-27, AP-34) adds its calls here, on the same
-// `request` with its timeouts and retries.
+// with an admin API token of the app as `Authorization: Bearer`. It reads and writes the app's inventory (filament
+// items) and delivers the entries of the outbox (AP-27: events and usage bookings, `deliver`), on the same `request`
+// with its timeouts and retries.
 //
 // Every attempt has a time limit. Network errors, timeouts and 5xx answers are tried again a few times with a
 // growing pause – a request that changes nothing or the same thing twice (GET, PATCH with the whole object) after
 // any of them, a POST only when the connection was never made, since the app may have created the item before the
-// answer was lost. A 4xx answer is never tried again. The token, the URL and the app's headers are never logged and
-// never part of an error message.
+// answer was lost. **A request with an idempotency key** (`Idempotency-Key`, the outbox's deliveries) is the
+// exception: the app ignores a repeat of its key, so it is tried again after any of them, like a GET. A 4xx answer is
+// never tried again. The token, the URL and the app's headers are never logged and never part of an error message.
 
 import { z } from 'zod';
 import type { AppFailure } from '../../shared/spools.ts';
@@ -96,6 +97,27 @@ export interface AppInventory {
   updateItem(id: number, patch: AppItemPatch, options?: CallOptions): Promise<AppItem>;
 }
 
+/** The header that carries an outbox entry's id; the app takes a request with a key it has seen as done. */
+export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
+
+/** One entry of the outbox on its way to the app. */
+export type AppDeliveryRequest = {
+  method: 'POST' | 'PUT';
+  /** A path of the app's API, such as `/api/bridge/events`. */
+  path: string;
+  body: unknown;
+  /** The entry's id, a UUID: the app ignores a request whose key it has seen. */
+  idempotencyKey: string;
+};
+
+/**
+ * Delivers outbox entries to the app (AP-27). Resolves when the app took the entry (any 2xx); rejects with an
+ * `AppRequestError` otherwise. Implemented over HTTP and, for mock hardware and tests, in memory.
+ */
+export interface AppDelivery {
+  deliver(request: AppDeliveryRequest, options?: CallOptions): Promise<void>;
+}
+
 export type AppClientOptions = {
   /** Origin of the app. */
   url: string;
@@ -163,17 +185,23 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 type RequestSpec = {
-  method: 'GET' | 'POST' | 'PATCH';
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH';
   path: string;
   body?: unknown;
   /** Whether sending the request twice does no harm (GET, PATCH with the whole object). */
   idempotent: boolean;
+  /**
+   * Sent as `Idempotency-Key`. The app ignores a repeat of the key, so the request is tried again like an
+   * idempotent one (after a time-out and a 5xx too) – also a POST.
+   */
+  idempotencyKey?: string;
 };
 
-export type AppClient = AppInventory & {
-  /** One request with time limit, retries and error mapping; answers the parsed JSON body. For later callers. */
-  request(spec: RequestSpec, options?: CallOptions): Promise<unknown>;
-};
+export type AppClient = AppInventory &
+  AppDelivery & {
+    /** One request with time limit, retries and error mapping; answers the parsed JSON body. For later callers. */
+    request(spec: RequestSpec, options?: CallOptions): Promise<unknown>;
+  };
 
 export function createAppClient(options: AppClientOptions): AppClient {
   const {
@@ -197,6 +225,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
     };
     if (callOptions.language) headers['Accept-Language'] = callOptions.language;
     if (spec.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (spec.idempotencyKey !== undefined) headers[IDEMPOTENCY_KEY_HEADER] = spec.idempotencyKey;
 
     let text: string;
     let status: number;
@@ -242,7 +271,8 @@ export function createAppClient(options: AppClientOptions): AppClient {
 
   function mayRetry(error: unknown, spec: RequestSpec): boolean {
     if (!(error instanceof AppRequestError)) return false;
-    if (spec.idempotent) {
+    // A key the app has seen makes the repeat harmless: this is the one loosening of the POST rule, and only here.
+    if (spec.idempotent || spec.idempotencyKey !== undefined) {
       return error.failure === 'network' || error.failure === 'timeout' || error.failure === 'server_error';
     }
     return error.failure === 'network' && error.notSent;
@@ -267,6 +297,22 @@ export function createAppClient(options: AppClientOptions): AppClient {
 
   return {
     request,
+
+    async deliver({ method, path, body, idempotencyKey }, callOptions) {
+      try {
+        await request({ method, path, body, idempotent: false, idempotencyKey }, callOptions);
+      } catch (error) {
+        // A 2xx whose body cannot be read: the app took the entry, and the outbox needs no answer.
+        if (
+          error instanceof AppRequestError &&
+          error.status !== null &&
+          error.status >= 200 &&
+          error.status < 300
+        )
+          return;
+        throw error;
+      }
+    },
 
     async listFilaments(callOptions) {
       const items: AppItem[] = [];

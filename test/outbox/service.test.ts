@@ -1,0 +1,400 @@
+// The outbox (AP-27) against the fake app's receiver: every delivery outcome, the order, one delivery at a time,
+// the time to live, a restart with entries waiting, the stop in the middle of a delivery, and invariant 10 of the
+// development plan: an entry reaches the app exactly once, also after an internet outage.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createFakeApp, type FakeDeliveryOutcome } from '../../src/adapters/app/fake.ts';
+import { openDatabase, type Database } from '../../src/db/database.ts';
+import { migrate } from '../../src/db/migrate.ts';
+import { silentLogger } from '../../src/lib/log.ts';
+import { createOutbox, signalReachable, type Outbox } from '../../src/services/outbox/service.ts';
+
+let db: Database;
+let fake: ReturnType<typeof createFakeApp>;
+let outboxes: Outbox[];
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date('2026-12-18T12:00:00Z') });
+  db = openDatabase(':memory:');
+  migrate(db);
+  fake = createFakeApp();
+  outboxes = [];
+});
+
+afterEach(async () => {
+  for (const outbox of outboxes) await outbox.stop();
+  vi.useRealTimers();
+  db.close();
+});
+
+/** An outbox on the test database; started unless said otherwise. */
+function open(options: { start?: boolean; delivery?: 'fake' | null } = {}): Outbox {
+  const outbox = createOutbox({
+    db,
+    log: silentLogger,
+    delivery: options.delivery === null ? null : fake.delivery,
+  });
+  outboxes.push(outbox);
+  if (options.start !== false) outbox.start();
+  return outbox;
+}
+
+/** Lets the clock run on by `ms`, with every timer and promise that falls due. */
+const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+
+const event = (n: number) => ({ kind: 'job_event', path: '/api/bridge/events', payload: { n } });
+const received = () => fake.controls.received().map((receipt) => (receipt.body as { n: number }).n);
+const entry = (outbox: Outbox, id: string) => outbox.list({ limit: 200 }).find((e) => e.id === id);
+
+describe('a delivery', () => {
+  it('goes out with its id as the idempotency key and counts as delivered', async () => {
+    const outbox = open();
+    const id = outbox.enqueue(event(1));
+    await advance();
+
+    expect(fake.controls.received()).toEqual([
+      { id, method: 'POST', path: '/api/bridge/events', body: { n: 1 }, receipts: 1 },
+    ]);
+    expect(entry(outbox, id)).toMatchObject({
+      state: 'delivered',
+      attempts: 1,
+      delivered_at: '2026-12-18T12:00:00Z',
+    });
+    expect(outbox.status()).toMatchObject({
+      worker: 'idle',
+      pending: 0,
+      lastDeliveredAt: '2026-12-18T12:00:00Z',
+    });
+  });
+
+  it('takes a PUT and an id the caller chose, to put it into the payload as well', async () => {
+    const outbox = open();
+    const id = '0f9e8d7c-6b5a-4f3e-9d2c-1b0a9f8e7d6c';
+    outbox.enqueue({ kind: 'progress', method: 'PUT', path: '/api/bridge/progress/17', payload: { id }, id });
+    await advance();
+
+    expect(fake.controls.received()).toEqual([
+      { id, method: 'PUT', path: '/api/bridge/progress/17', body: { id }, receipts: 1 },
+    ]);
+  });
+
+  it('goes again with the same id after a time-out, and the app takes the repeat as one', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('accept_then_timeout');
+    const id = outbox.enqueue(event(1));
+    await advance();
+
+    expect(entry(outbox, id)).toMatchObject({ state: 'pending', attempts: 1, last_error: 'timeout' });
+    await advance(2000);
+
+    expect(fake.controls.deliveryAttempts()).toEqual([
+      { id, outcome: 'accept_then_timeout' },
+      { id, outcome: 'accept' },
+    ]);
+    // Two receipts, one effect.
+    expect(fake.controls.received()).toEqual([expect.objectContaining({ id, receipts: 2 })]);
+    expect(entry(outbox, id)).toMatchObject({ state: 'delivered', attempts: 2 });
+  });
+
+  it.each<[string, FakeDeliveryOutcome, number | null]>([
+    ['a time-out', 'timeout', null],
+    ['a lost connection', 'network', null],
+    ['a 5xx', 'server_error', 503],
+    ['a 429', 'too_many_requests', 429],
+    ['a 408', 'request_timeout', 408],
+  ])('waits after %s and goes again', async (_name, outcome, status) => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes(outcome);
+    const id = outbox.enqueue(event(1));
+    await advance();
+
+    expect(entry(outbox, id)).toMatchObject({
+      state: 'pending',
+      attempts: 1,
+      last_status: status,
+      next_attempt_at: '2026-12-18T12:00:02Z',
+    });
+    expect(outbox.status()).toMatchObject({
+      worker: 'waiting',
+      pending: 1,
+      nextAttemptAt: '2026-12-18T12:00:02Z',
+    });
+    expect(outbox.status().lastError?.status).toBe(status);
+    await advance(1900);
+    expect(fake.controls.received()).toEqual([]);
+    await advance(100);
+    expect(received()).toEqual([1]);
+  });
+
+  it('waits longer after each failure, up to five minutes', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes(...Array<FakeDeliveryOutcome>(10).fill('server_error'));
+    const id = outbox.enqueue(event(1));
+
+    const waits: number[] = [];
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      await advance(attempt === 1 ? 0 : waits.at(-1));
+      waits.push(Date.parse(entry(outbox, id)?.next_attempt_at ?? '') - Date.now());
+    }
+    expect(waits).toEqual([2, 4, 8, 16, 32, 64, 128, 256, 300, 300].map((s) => s * 1000));
+    await advance(300_000);
+    expect(received()).toEqual([1]);
+  });
+
+  it('parks an entry the app refuses for good, and the next one goes', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('rejected', 'not_found');
+    const refused = outbox.enqueue(event(1));
+    const unknown = outbox.enqueue(event(2));
+    const fine = outbox.enqueue(event(3));
+    await advance();
+
+    expect(received()).toEqual([3]);
+    expect(entry(outbox, refused)).toMatchObject({
+      state: 'parked',
+      attempts: 1,
+      last_error: 'rejected',
+      last_status: 400,
+    });
+    expect(entry(outbox, unknown)).toMatchObject({
+      state: 'parked',
+      last_error: 'not_found',
+      last_status: 404,
+    });
+    expect(entry(outbox, fine)).toMatchObject({ state: 'delivered', attempts: 1, last_error: null });
+    expect(outbox.status()).toMatchObject({ worker: 'idle', pending: 0, parked: 2 });
+    // Never again by itself.
+    await advance(3_600_000);
+    expect(fake.controls.deliveryAttempts()).toHaveLength(3);
+  });
+
+  it.each<[FakeDeliveryOutcome, string]>([
+    ['unauthorized', 'unauthorized'],
+    ['forbidden', 'forbidden'],
+  ])('pauses the whole outbox on %s until the app is reached again', async (outcome, code) => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes(outcome);
+    const first = outbox.enqueue(event(1));
+    outbox.enqueue(event(2));
+    await advance(60_000);
+
+    expect(fake.controls.deliveryAttempts()).toEqual([{ id: first, outcome }]);
+    expect(outbox.status()).toMatchObject({
+      worker: 'paused',
+      pending: 2,
+      paused: { code, at: '2026-12-18T12:00:00Z' },
+    });
+
+    // Another request of the bridge reaches the app: the token works again.
+    outbox.appReachable();
+    await advance();
+    expect(received()).toEqual([1, 2]);
+    expect(outbox.status()).toMatchObject({ worker: 'idle', paused: null });
+  });
+
+  it('tries once more after a pause of 15 minutes', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('unauthorized', 'unauthorized');
+    outbox.enqueue(event(1));
+    await advance(15 * 60_000 - 1000);
+    expect(fake.controls.deliveryAttempts()).toHaveLength(1);
+
+    await advance(1000);
+    expect(fake.controls.deliveryAttempts()).toHaveLength(2);
+    expect(outbox.status().worker).toBe('paused');
+
+    await advance(15 * 60_000);
+    expect(received()).toEqual([1]);
+  });
+
+  it('goes at once when the app is reached again, without waiting out its delay', async () => {
+    const outbox = open();
+    fake.controls.setFailure('network');
+    outbox.enqueue(event(1));
+    for (const ms of [0, 2000, 4000, 8000]) await advance(ms);
+    expect(outbox.status().nextAttemptAt).toBe('2026-12-18T12:00:30Z');
+
+    fake.controls.setFailure(null);
+    outbox.appReachable();
+    await advance();
+    expect(received()).toEqual([1]);
+  });
+
+  it('hears that the app is reachable from every successful request of the spool copy', async () => {
+    const outbox = open();
+    const inventory = signalReachable(fake.inventory, () => outbox.appReachable());
+    fake.controls.setFailure('network');
+    outbox.enqueue(event(1));
+    await advance();
+    fake.controls.setFailure(null);
+
+    await inventory.listFilaments();
+    await advance();
+
+    expect(received()).toEqual([1]);
+  });
+});
+
+describe('the time to live', () => {
+  it('drops an entry that could not be delivered in time and marks it expired', async () => {
+    const outbox = open();
+    fake.controls.setFailure('server_error');
+    const progress = outbox.enqueue({ ...event(1), ttlMs: 10_000 });
+    const booking = outbox.enqueue(event(2));
+    await advance(0);
+    await advance(2000);
+    await advance(4000);
+    await advance(4000);
+
+    expect(entry(outbox, progress)).toMatchObject({ state: 'expired', expires_at: '2026-12-18T12:00:10Z' });
+    expect(entry(outbox, booking)).toMatchObject({ state: 'pending', expires_at: null });
+    expect(outbox.status()).toMatchObject({ pending: 1, expired: 1 });
+
+    fake.controls.setFailure(null);
+    outbox.appReachable();
+    await advance();
+    expect(received()).toEqual([2]);
+  });
+
+  it('marks an entry expired also while the outbox is paused', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('unauthorized');
+    const progress = outbox.enqueue({ ...event(1), ttlMs: 30_000 });
+    await advance();
+    expect(outbox.status().worker).toBe('paused');
+
+    await advance(30_000);
+
+    expect(entry(outbox, progress)?.state).toBe('expired');
+    expect(outbox.status()).toMatchObject({ worker: 'paused', pending: 0, expired: 1 });
+  });
+});
+
+describe('the order', () => {
+  it('delivers the entries in the order they were made, the later ones waiting behind a failure', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('server_error', 'timeout');
+    for (const n of [1, 2, 3, 4, 5]) outbox.enqueue(event(n));
+    await advance();
+
+    expect(received()).toEqual([]);
+    await advance(2000);
+    expect(received()).toEqual([]);
+    await advance(4000);
+    expect(received()).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('never has two deliveries under way at the same time', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('hang');
+    outbox.enqueue(event(1));
+    await advance();
+    outbox.enqueue(event(2));
+    outbox.enqueue(event(3));
+    outbox.appReachable();
+    await advance(60_000);
+
+    expect(fake.controls.maxConcurrentDeliveries()).toBe(1);
+    expect(outbox.status().worker).toBe('delivering');
+  });
+});
+
+describe('a restart and the stop', () => {
+  it('delivers after a restart what waited before it, with the same ids', async () => {
+    const before = open();
+    fake.controls.setFailure('network');
+    const ids = [before.enqueue(event(1)), before.enqueue(event(2))];
+    await advance();
+    await before.stop();
+    fake.controls.setFailure(null);
+
+    // The wait the first one got before the restart still holds.
+    open();
+    await advance();
+    expect(fake.controls.received()).toEqual([]);
+    await advance(2000);
+
+    expect(fake.controls.received().map((receipt) => receipt.id)).toEqual(ids);
+  });
+
+  it('cuts off the delivery under way at the stop; after the restart it goes again with its id, once', async () => {
+    const before = open();
+    fake.controls.queueDeliveryOutcomes('hang');
+    const id = before.enqueue(event(1));
+    await advance();
+    expect(before.status().worker).toBe('delivering');
+
+    await before.stop();
+    expect(before.status().worker).toBe('stopped');
+    expect(entry(before, id)).toMatchObject({ state: 'pending' });
+
+    const after = open();
+    await advance();
+    expect(fake.controls.received()).toEqual([expect.objectContaining({ id, receipts: 1 })]);
+    expect(entry(after, id)?.state).toBe('delivered');
+  });
+
+  it('keeps what is enqueued before the start and delivers it once started', async () => {
+    const outbox = open({ start: false });
+    outbox.enqueue(event(1));
+    await advance(10_000);
+    expect(received()).toEqual([]);
+
+    outbox.start();
+    await advance();
+    expect(received()).toEqual([1]);
+  });
+});
+
+describe('enqueueing', () => {
+  it('belongs to the caller’s transaction: rolled back, nothing goes out', async () => {
+    const outbox = open();
+    expect(() =>
+      db.transaction(() => {
+        outbox.enqueue(event(1));
+        throw new Error('the change failed');
+      }),
+    ).toThrow('the change failed');
+    db.transaction(() => outbox.enqueue(event(2)));
+    await advance();
+
+    expect(received()).toEqual([2]);
+    expect(outbox.list({ limit: 10 })).toHaveLength(1);
+  });
+
+  it('refuses an id that is not a UUID in lower case and a path outside the app’s API', () => {
+    const outbox = open();
+
+    expect(() => outbox.enqueue({ ...event(1), id: 'not-a-uuid' })).toThrow();
+    expect(() => outbox.enqueue({ ...event(1), id: '0F9E8D7C-6B5A-4F3E-9D2C-1B0A9F8E7D6C' })).toThrow();
+    expect(() => outbox.enqueue({ ...event(1), path: 'https://elsewhere.example/api' })).toThrow();
+  });
+
+  it('keeps entries waiting while the app access is off', async () => {
+    const outbox = open({ delivery: null });
+    outbox.enqueue(event(1));
+    await advance(60_000);
+
+    expect(outbox.status()).toMatchObject({ worker: 'off', pending: 1 });
+  });
+});
+
+describe('invariant 10', () => {
+  it('delivers every entry exactly once, also after an internet outage', async () => {
+    const outbox = open();
+    fake.controls.setFailure('network');
+    for (const n of [1, 2, 3]) outbox.enqueue(event(n));
+    // An hour without the internet, entries added meanwhile, and one answer lost on the way back afterwards.
+    for (let minute = 0; minute < 60; minute += 1) await advance(60_000);
+    outbox.enqueue(event(4));
+    fake.controls.setFailure(null);
+    fake.controls.queueDeliveryOutcomes('accept_then_timeout');
+    outbox.appReachable();
+    await advance();
+    await advance(2000);
+
+    expect(received()).toEqual([1, 2, 3, 4]);
+    expect(fake.controls.received().every((receipt) => receipt.receipts <= 2)).toBe(true);
+    expect(outbox.status()).toMatchObject({ pending: 0, worker: 'idle' });
+  });
+});

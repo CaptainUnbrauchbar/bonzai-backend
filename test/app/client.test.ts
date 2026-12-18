@@ -264,6 +264,67 @@ describe('retries', () => {
   });
 });
 
+describe('deliveries of the outbox', () => {
+  const entry = (key: string) => ({
+    method: 'POST' as const,
+    path: '/api/bridge/events',
+    body: { type: 'job_finished', job_id: 4 },
+    idempotencyKey: key,
+  });
+  const KEY = '5b1f0c2e-8d4a-4c3b-9e7f-0a1b2c3d4e5f';
+
+  it('sends the entry with its id as Idempotency-Key and the token', async () => {
+    await client().deliver(entry(KEY));
+
+    expect(server.requests[0]).toMatchObject({
+      method: 'POST',
+      url: '/api/bridge/events',
+      authorization: `Bearer ${FAKE_APP_TOKEN}`,
+      idempotencyKey: KEY,
+      body: { type: 'job_finished', job_id: 4 },
+    });
+    expect(server.controls.received()).toEqual([expect.objectContaining({ id: KEY, receipts: 1 })]);
+  });
+
+  it('sends a POST with a key again after a time-out, with the same key; the app takes it once', async () => {
+    // The first attempt reaches the app, which answers too late.
+    server.script.push({ kind: 'delay', ms: 400 });
+
+    await client({ timeoutMs: 150 }).deliver(entry(KEY));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+
+    expect(server.requests.map((r) => r.idempotencyKey)).toEqual([KEY, KEY]);
+    expect(server.controls.received()).toEqual([expect.objectContaining({ id: KEY, receipts: 2 })]);
+  });
+
+  it('sends it again after a 5xx and a dropped connection, unlike a POST without a key', async () => {
+    server.script.push({ kind: 'status', status: 503 }, { kind: 'drop' });
+
+    await client().deliver(entry(KEY));
+
+    expect(server.requests).toHaveLength(3);
+    expect(pauses).toEqual([500, 1000]);
+    expect(server.controls.received()).toEqual([expect.objectContaining({ id: KEY, receipts: 1 })]);
+  });
+
+  it('never sends it again after a 4xx', async () => {
+    server.script.push({
+      kind: 'status',
+      status: 422,
+      body: { error: { code: 'validation_error', message: 'No.' } },
+    });
+
+    expect(await failureOf(client().deliver(entry(KEY)))).toMatchObject({ failure: 'rejected', status: 422 });
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it('counts a 2xx whose body cannot be read as delivered', async () => {
+    server.script.push({ kind: 'status', status: 200, raw: 'OK' });
+
+    await expect(client().deliver(entry(KEY))).resolves.toBeUndefined();
+  });
+});
+
 describe('the spool service over HTTP', () => {
   it('refreshes, creates, and names the spool behind a 409 of the app', async () => {
     const db = openDatabase(':memory:');

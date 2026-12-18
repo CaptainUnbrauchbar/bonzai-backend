@@ -260,6 +260,12 @@ export const en = {
       aborted: 'The bridge is stopping.',
     },
   },
+  history: {
+    off: 'The print history is not available on this bridge.',
+  },
+  outbox: {
+    off: 'The outbox to the app is not available on this bridge.',
+  },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {
     nfcUid: 'Must be a UID of 4, 7 or 10 bytes in hex.',

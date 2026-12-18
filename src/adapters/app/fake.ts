@@ -2,15 +2,22 @@
 // app access runs without the internet. It follows the app's rules as far as the bridge depends on them – filament
 // items only, the name built from material, variant and colour, the quantity from the empty and gross weight,
 // `attributes` replaced as a whole by an update, and 409 for an `nfc_uid` or `bambu_tray_uuid` another item has.
+//
+// Its generic receiver takes the outbox's deliveries (AP-27) on any path, as the app's intake for the bridge will:
+// an entry counts once per idempotency key, a repeat of the key is recognised and has no second effect. It can be
+// told to fail, time out, refuse or hang for the next deliveries.
 
 import { isoNow } from '../../lib/time.ts';
 import type { AppFailure } from '../../shared/spools.ts';
 import {
   AppRequestError,
+  type AppDelivery,
+  type AppDeliveryRequest,
   type AppInventory,
   type AppItem,
   type AppItemCreate,
   type AttributeValue,
+  type CallOptions,
 } from './client.ts';
 
 /** Unique per item in the app (AP-32); the fake refuses a second item with the same value, as the app does. */
@@ -71,9 +78,50 @@ export const FAKE_APP_SPOOLS: readonly SeedItem[] = [
   },
 ];
 
+/** How the fake answers one delivery. */
+export type FakeDeliveryOutcome =
+  /** Takes it: the default. */
+  | 'accept'
+  /** Takes it, but the answer is lost on the way back: the bridge sees a time-out. */
+  | 'accept_then_timeout'
+  /** The request never reaches the app's intake: a time-out. */
+  | 'timeout'
+  /** The connection fails. */
+  | 'network'
+  /** Takes nothing and answers only when the bridge gives up (aborts). */
+  | 'hang'
+  | 'server_error'
+  /** 429 */
+  | 'too_many_requests'
+  /** 408 */
+  | 'request_timeout'
+  | 'unauthorized'
+  | 'forbidden'
+  /** 400: a permanent refusal. */
+  | 'rejected'
+  | 'not_found';
+
+/** An entry the fake took, once per idempotency key. */
+export type FakeReceipt = {
+  id: string;
+  method: AppDeliveryRequest['method'];
+  path: string;
+  body: unknown;
+  /** How often the key arrived and was taken; every one after the first had no effect. */
+  receipts: number;
+};
+
 export type FakeAppControls = {
   /** Every call fails this way until cleared with `null`. */
   setFailure(failure: AppFailure | null): void;
+  /** The next deliveries are answered so, one each, in order; afterwards they are taken. */
+  queueDeliveryOutcomes(...outcomes: FakeDeliveryOutcome[]): void;
+  /** The entries taken, each once, in the order the fake took them. */
+  received(): FakeReceipt[];
+  /** Every delivery that arrived, repeats and refusals included: its key and how it was answered. */
+  deliveryAttempts(): { id: string; outcome: FakeDeliveryOutcome | AppFailure }[];
+  /** The most deliveries that were under way at the same time. */
+  maxConcurrentDeliveries(): number;
   /** The items as the fake holds them. */
   items(): AppItem[];
   /** Changes an item as a person in the app would (for tests of a refresh). */
@@ -101,14 +149,40 @@ const STATUS: Partial<Record<AppFailure, number>> = {
   server_error: 503,
 };
 
+/** The answers of the receiver that refuse a delivery: status and failure as the client would report them. */
+const REFUSALS: Partial<Record<FakeDeliveryOutcome, { failure: AppFailure; status: number }>> = {
+  server_error: { failure: 'server_error', status: 503 },
+  too_many_requests: { failure: 'rejected', status: 429 },
+  request_timeout: { failure: 'rejected', status: 408 },
+  unauthorized: { failure: 'unauthorized', status: 401 },
+  forbidden: { failure: 'forbidden', status: 403 },
+  rejected: { failure: 'rejected', status: 400 },
+  not_found: { failure: 'not_found', status: 404 },
+};
+
+/** Waits until the caller aborts, then fails as the client does. */
+function hangUntilAborted(signal: AbortSignal | undefined): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    const abort = () => reject(new AppRequestError('aborted'));
+    if (signal?.aborted) return abort();
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
 export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () => Date } = {}): {
   inventory: AppInventory;
+  delivery: AppDelivery;
   controls: FakeAppControls;
 } {
   const now = options.now ?? (() => new Date());
   const items = new Map<number, AppItem>();
   let nextId = 1;
   let failure: AppFailure | null = null;
+  const outcomes: FakeDeliveryOutcome[] = [];
+  const receipts = new Map<string, FakeReceipt>();
+  const attempts: { id: string; outcome: FakeDeliveryOutcome | AppFailure }[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
 
   // The app's read-only `filament_id` (AP-32): the spool's own, otherwise a default of its material.
   const clone = (item: AppItem): AppItem => {
@@ -225,10 +299,74 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
     },
   };
 
+  /** Takes an entry once per key; a repeat of the key only counts. */
+  function take(request: AppDeliveryRequest): void {
+    const known = receipts.get(request.idempotencyKey);
+    if (known) {
+      known.receipts += 1;
+      return;
+    }
+    receipts.set(request.idempotencyKey, {
+      id: request.idempotencyKey,
+      method: request.method,
+      path: request.path,
+      body: structuredClone(request.body),
+      receipts: 1,
+    });
+  }
+
+  const delivery: AppDelivery = {
+    async deliver(request: AppDeliveryRequest, callOptions: CallOptions = {}) {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        // An answer comes after a turn of the event loop, as over the network.
+        await Promise.resolve();
+        if (failure) {
+          attempts.push({ id: request.idempotencyKey, outcome: failure });
+          check();
+        }
+        const outcome = outcomes.shift() ?? 'accept';
+        attempts.push({ id: request.idempotencyKey, outcome });
+        const refusal = REFUSALS[outcome];
+        if (refusal) {
+          throw new AppRequestError(refusal.failure, refusal.status, {
+            code: refusal.failure,
+            message: `The fake app answers ${refusal.status}.`,
+          });
+        }
+        switch (outcome) {
+          case 'accept':
+            take(request);
+            return;
+          case 'accept_then_timeout':
+            take(request);
+            throw new AppRequestError('timeout');
+          case 'timeout':
+            throw new AppRequestError('timeout');
+          case 'network':
+            throw new AppRequestError('network');
+          case 'hang':
+            return await hangUntilAborted(callOptions.signal);
+          default:
+            throw new AppRequestError('invalid_response');
+        }
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+
   const controls: FakeAppControls = {
     setFailure(next) {
       failure = next;
     },
+    queueDeliveryOutcomes(...next) {
+      outcomes.push(...next);
+    },
+    received: () => [...receipts.values()].map((receipt) => ({ ...receipt })),
+    deliveryAttempts: () => attempts.map((attempt) => ({ ...attempt })),
+    maxConcurrentDeliveries: () => maxInFlight,
     items: () => [...items.values()].map(clone),
     edit(id, change) {
       const item = found(id);
@@ -240,5 +378,5 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
     },
   };
 
-  return { inventory, controls };
+  return { inventory, delivery, controls };
 }

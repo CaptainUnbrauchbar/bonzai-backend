@@ -244,7 +244,11 @@ with its one row. The service changes them in transactions: a step that fails ha
   queue for queued jobs only and each place once, a reason for every failed job, valid `plate_type` values, and
   one plate.
 - **The outcome of a print** ("came out well" / "failed") can be given with the confirmation of the plate. It is
-  kept with the job whose print was on the plate; a print that was started at the printer has no job.
+  kept with the job whose print was on the plate, and with the job's print record; a print that was started at the
+  printer has no job (its print record has no outcome).
+- **The print records** (AP-27, `docs/ARCHITECTURE.md`, "Print records") follow the jobs through the hook
+  `onJobSaved`, inside the transaction of each change: a record begins when the start command is sent and ends with
+  the job, for every way a job can end in the table of transitions above. The hook changes nothing in these rules.
 - **Places in the queue** count from 1 without gaps. A job that starts or is deleted lets the others move up.
 - **Files and thumbnails** live under `DATA_DIR/files/` and `DATA_DIR/thumbnails/` (`src/services/queue/files.ts`,
   `intake.ts`), addressed by relative paths that never leave the bridge. Deleting a job removes its file and

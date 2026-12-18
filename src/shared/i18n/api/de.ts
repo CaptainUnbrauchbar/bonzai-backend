@@ -275,6 +275,12 @@ export const de = {
       aborted: 'Die Bridge wird gerade beendet.',
     },
   },
+  history: {
+    off: 'Der Druckverlauf ist auf dieser Bridge nicht verfügbar.',
+  },
+  outbox: {
+    off: 'Der Ausgang zur App ist auf dieser Bridge nicht verfügbar.',
+  },
   validation: {
     nfcUid: 'Muss eine UID aus 4, 7 oder 10 Bytes in Hex sein.',
     openSpoolType: 'Muss aus 1 bis 20 Buchstaben, Ziffern, Leerzeichen, + oder - bestehen.',

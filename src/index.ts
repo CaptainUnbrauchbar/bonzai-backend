@@ -24,10 +24,12 @@ import { createPrinterSimulation } from './adapters/printer/simulation.ts';
 import { createGo2rtcConnector } from './adapters/camera/go2rtc.ts';
 import { createMockNfcHardware, type MockNfcControls } from './adapters/nfc/mock.ts';
 import { createPcscHardware } from './adapters/nfc/pcsc.ts';
-import { createAppClient, type AppInventory } from './adapters/app/client.ts';
+import { createAppClient, type AppDelivery, type AppInventory } from './adapters/app/client.ts';
 import { createFakeApp } from './adapters/app/fake.ts';
 import { createNfcService, type NfcService } from './services/nfc/service.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
+import { createPrintHistory } from './services/history/service.ts';
+import { createOutbox, signalReachable } from './services/outbox/service.ts';
 import {
   createPrinterControlService,
   createReadOnlyPrinterControl,
@@ -110,8 +112,10 @@ process.on('unhandledRejection', (err) => {
 if (config.defaultLanguage === 'de') z.config(de());
 
 const db = openDatabase(config.dataDir, log);
+// The print records (AP-27) follow the queue's changes inside its transactions, from its opening on: first.
+const history = createPrintHistory({ db, log });
 // Opening the queue is what the rules ask for at a start: the plate is unknown until a person confirms it.
-const queue = createQueueService({ db, log });
+const queue = createQueueService({ db, log, onJobSaved: history.jobSaved });
 log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
 // The printer state: with real hardware the MQTT connection feeds the state store (reading only); with mock hardware
 // the simulation, or the replay of a recording feeding the same store. The plate always comes from the queue.
@@ -240,26 +244,38 @@ const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
   : null;
 /**
- * The app access and the spool copy (to-do `bridge-app-access`): the app at `APP_URL` with `APP_API_TOKEN`; with
- * mock hardware and without them a fake app in memory; otherwise off, and the bridge runs as before.
+ * The app access (to-do `bridge-app-access`): the app at `APP_URL` with `APP_API_TOKEN`; with mock hardware and
+ * without them a fake app in memory; otherwise off, and the bridge runs as before.
  */
-function openSpools(): SpoolService {
-  let app: AppInventory | null = null;
-  let source: 'app' | 'fake' | null = null;
+function openAppAccess(): {
+  inventory: AppInventory | null;
+  delivery: AppDelivery | null;
+  source: 'app' | 'fake' | null;
+} {
   if (config.app) {
-    app = createAppClient(config.app);
-    source = 'app';
-  } else if (config.mockHardware) {
-    app = createFakeApp().inventory;
-    source = 'fake';
+    const client = createAppClient(config.app);
+    return { inventory: client, delivery: client, source: 'app' };
   }
-  if (config.appMissing) {
-    log.warn('App access is off: APP_URL and APP_API_TOKEN are both needed', { missing: config.appMissing });
+  if (config.mockHardware) {
+    const fake = createFakeApp();
+    return { inventory: fake.inventory, delivery: fake.delivery, source: 'fake' };
   }
+  return { inventory: null, delivery: null, source: null };
+}
+const appAccess = openAppAccess();
+if (config.appMissing) {
+  log.warn('App access is off: APP_URL and APP_API_TOKEN are both needed', { missing: config.appMissing });
+}
+// The outbox of events and usage bookings for the app (AP-27): delivers what waited from before a restart, and keeps
+// entries waiting while the app access is off.
+const outbox = createOutbox({ db, log, delivery: appAccess.delivery });
+outbox.start();
+/** The spool copy: every request of it that reaches the app also lets the waiting outbox entries go at once. */
+function openSpools(): SpoolService {
   const spools = createSpoolService({
     db,
-    app,
-    source,
+    app: appAccess.inventory ? signalReachable(appAccess.inventory, () => outbox.appReachable()) : null,
+    source: appAccess.source,
     missingVariable: config.appMissing,
     syncIntervalMinutes: config.appSyncMinutes,
     log,
@@ -280,6 +296,12 @@ const slots = createSlotService({
   readOnly: slotsReadOnly,
 });
 slots.start();
+// Running prints and prints from the printer's screen for the print records. The replay's prints are no printer's now.
+const stopHistory = history.watch({
+  queue,
+  reading: () => printerSource.current(),
+  foreignPrints: !slotsReadOnly,
+});
 // Changes of the snapshot, the NFC events and the changes of the slot assignment over a WebSocket (step 1.10).
 const live = createPrinterLive({ printer, log, nfc, slots });
 const jobFiles = createJobFileStore(config.dataDir);
@@ -325,6 +347,8 @@ const app = createApp(config, {
   nfcMock,
   spools,
   slots,
+  history,
+  outbox,
 });
 
 const websocket = { server: createWebSocketServer() };
@@ -349,6 +373,8 @@ const shutdown = createShutdown({
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
     // Before the HTTP server: a write request that waits for a tag holds its request open.
     ...(nfc ? [{ name: 'nfc reader', run: () => nfc.close() }] : []),
+    // The delivery under way is cut off; its entry goes again with the same key after the restart.
+    { name: 'outbox', run: () => outbox.stop() },
     // Before the HTTP server: a create or a link waiting for the app holds its request open.
     { name: 'app access', run: () => spools.close() },
     { name: 'http server', run: () => closeServer(server) },
@@ -357,6 +383,7 @@ const shutdown = createShutdown({
     { name: 'preflight re-check', run: () => preflightRechecker.close() },
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
+    { name: 'print records', run: () => stopHistory() },
     { name: 'database', run: () => db.close() },
   ],
 });
