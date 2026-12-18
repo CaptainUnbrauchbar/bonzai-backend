@@ -35,6 +35,8 @@ export const en = {
     invalidFormField: (field: string) => `The form field \`${field}\` must be a positive whole number.`,
     mappingChanged:
       'The filaments would now come from other slots than the last pre-flight check showed. Check the job and release it again.',
+    fileGone:
+      'The file of this job is no longer stored on the bridge, so it cannot be queued again. Upload the file again to print it.',
     /** Why something a person wanted to do with a job is refused. */
     refusals: {
       job_not_queued: 'This job is no longer waiting in the queue.',
@@ -113,6 +115,8 @@ export const en = {
     unknownSlot: (amsId: number, trayId: number) => `The printer reports no slot ${trayId} on AMS ${amsId}.`,
     printerUnknown:
       'The bridge has no recent report of the printer, so it does not know what is in the slots right now.',
+    awaitingSlots:
+      'The printer is connected, but since the connection was made it has not yet reported what is in the AMS and on the external holder. The bridge does nothing with the slots until it has. Try again in a moment.',
     bambuSpool:
       "This slot holds an original Bambu spool. The bridge never changes its values: the printer reads them from the spool's tag.",
     bambuMismatch:

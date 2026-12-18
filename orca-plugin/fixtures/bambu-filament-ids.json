@@ -1,0 +1,13 @@
+{
+  "note": "Test fixture in the shape of OrcaSlicer's resources/printers/bambu_filament_ids.json; the OrcaSlicer ids are invented.",
+  "filaments": {
+    "OFtest001": { "bambu_id": "GFG97", "vendor": "Generic", "type": "PCTG", "name": "Generic PCTG" },
+    "OFtest002": {
+      "bambu_id": "GFU98",
+      "vendor": "Generic",
+      "type": "TPU-AMS",
+      "name": "Generic TPU for AMS"
+    },
+    "OFtest003": { "bambu_id": "GFN97", "vendor": "Generic", "type": "PPA-CF", "name": "Generic PPA-CF" }
+  }
+}

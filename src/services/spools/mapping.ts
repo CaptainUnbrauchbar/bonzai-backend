@@ -83,11 +83,18 @@ export function trayUuidOf(value: AttributeValue | undefined): string | null {
   return TRAY_UUID_PATTERN.test(uuid) ? uuid : null;
 }
 
-/** A preset name of the app: one trimmed line, `null` for none. */
+/** The app's limit for a preset name, in characters (it also keeps it to one line). */
+export const PRESET_NAME_MAX = 120;
+
+/**
+ * A preset name of the app: trimmed, `null` for none. The app keeps it to one line of at most 120 characters; a
+ * name that breaks that (a broken app) is dropped, not cut, since a cut name would name another preset or none.
+ */
 function presetNameOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const name = value.trim();
-  return name === '' || /[\r\n]/.test(name) ? null : name;
+  const control = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+  return name === '' || [...name].length > PRESET_NAME_MAX || control.test(name) ? null : name;
 }
 
 function trayInfoIdxOf(value: unknown): string | null {

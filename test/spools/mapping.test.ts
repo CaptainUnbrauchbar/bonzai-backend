@@ -7,6 +7,7 @@ import {
   colorHexOf,
   copyRowOf,
   nfcUidOf,
+  PRESET_NAME_MAX,
   rangeOf,
   rangeText,
   rowsOf,
@@ -93,6 +94,29 @@ describe('copyRowOf', () => {
       null,
       null,
     ]);
+  });
+
+  it("drops a preset name that breaks the app's rule (one line, at most 120 characters) rather than cut it", () => {
+    const preset = (value: string) =>
+      copyRowOf(item(1, { material: 'PLA' }, { slicer_preset: value } as Partial<AppItem>), 'x')
+        ?.slicer_preset;
+    const longest = `${'Ä'.repeat(PRESET_NAME_MAX - 9)} @BBL P2S`; // characters, not UTF-16 units or bytes
+    expect(longest).toHaveLength(PRESET_NAME_MAX);
+    expect(preset(longest)).toBe(longest);
+    expect(preset(` ${longest} `)).toBe(longest); // the spaces around do not count
+    expect(preset(`${longest}x`)).toBeNull();
+    expect(preset('😀'.repeat(PRESET_NAME_MAX))).toBe('😀'.repeat(PRESET_NAME_MAX));
+    for (const broken of [
+      'a\rb',
+      'a\tb',
+      'a\u0000b',
+      'a\u0007b',
+      'a\u001bb',
+      'a\u007fb',
+      'a\u0085b',
+      'a\u2028b',
+    ])
+      expect(preset(broken)).toBeNull();
   });
 
   it('keeps an item whose preset is no string, as without one', () => {
