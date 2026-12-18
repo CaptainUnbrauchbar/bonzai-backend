@@ -80,7 +80,11 @@ when they need it. Read the section of the area you change; keep it current in t
   in `0002_queue_metadata.sql`, the release mapping in `0003_job_print_mapping.sql` and the whole release
   pre-flight result in `0004_job_preflight_result.sql`, read tolerantly like the stored lists) – one transaction per
   change. `checkPreflight`, `recheckQueued` and a release run the release pre-flight inside that transaction, over
-  the live snapshot (`docs/QUEUE.md`, "When the release pre-flight runs"); `preflight-recheck.ts` (stopped on
+  the live snapshot (`docs/QUEUE.md`, "When the release pre-flight runs"); a release given the job's
+  `preflight_fingerprint` compares it with that fresh result in the same transaction and is refused with 409
+  (`ReleaseChangedError`, the job in the answer as `job`) when the mapping differs, a mapped slot holds another
+  spool, a warning is new or the job had no result when it was shown (`docs/QUEUE.md`,
+  "A release applies to what the person saw"); `preflight-recheck.ts` (stopped on
   shutdown) watches the queue and printer state store and debounces (`RECHECK_DEBOUNCE_MS`, 500 ms) an automatic
   re-check of all `QUEUED` jobs on the first fresh report after start, when the printer returns to sight (reconnect
   or silent gap > `REPORT_STALE_MS`), or when `preflightInputFingerprint` changes (plate type, AMS and
@@ -696,6 +700,22 @@ when they need it. Read the section of the area you change; keep it current in t
      `queue.setPreflight`; a released job whose release pre-flight passes with another mapping goes back on hold
      with `hold_reason` `mapping_changed`, one whose release pre-flight is blocked with `preflight_blocked`),
      and blocks when they differ (a spool changed after the release).
+  8. **What a release applies to (to-do `release-seen-mapping`):** every job answer carries
+     `preflight_fingerprint` (`src/services/preflight/fingerprint.ts`): a digest of the stored result's
+     `print_mapping` (`printMappingKey`, the notion of `samePrintMapping`), a digest of what each mapped slot held
+     (`slotsKey`: per mapped filament its slot, `target_material`, `target_color_hex` as reported – an opaque
+     `#RRGGBB` taken as `#RRGGBBFF`, a real alpha kept – and `target_tray_uuid`, which `mapFilaments` adds to every
+     mapped entry and the stored result keeps in `filaments`) and one digest per distinct pre-flight warning (code,
+     filament, slot, `expected`, `actual`; not the grams; a warning a start writes onto the result does not count),
+     joined by `.`. The tag id comes from the slot details of the reports (`SlotDetail.tray_uuid`, through the slot
+     source: `PrinterService.spoolIds()` → `spoolIdsOfSlots` → `PreflightPrinterInfo.spool_ids`; the start's
+     pre-flight reads them the same way) and is an input of the automatic re-check; it is in neither the snapshot
+     (readable by the slicer's key) nor a job answer (`CheckedFilamentEntrySchema` inside, `FilamentMappingEntry`
+     in the API), only in the slots routes for admin and panel, and in no log line. `compareSeen` answers whether a
+     fresh result still stands for a value a person was shown: the same mapping, the same spools and no warning
+     outside the value (`current`), else `mapping_changed`, `spool_changed`, `result_changed` (the same mapping, the
+     value made from a result stored before the slots were kept – answered with a neutral text) or `new_warning`;
+     an unreadable value is not current.
 - Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
   (`project_file`, `pause`, `resume`, `ignore`, `stop`, `print_speed`, `ledctrl`, plus the fixed idle build-plate
   scan macro `DETECT_PLATE_GCODE` = `G28 A` → `G1 Z50 F1800` → `M400 P400` → `M972 S19 P1 T50000`, compact JSON

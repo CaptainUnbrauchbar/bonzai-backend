@@ -65,9 +65,28 @@ export const FilamentMappingEntrySchema = z
     target: FilamentTargetSchema.nullable(),
     /** Loaded candidates matching this filament's material (shown so a person can resolve ambiguity). */
     candidates: z.array(FilamentTargetSchema),
+    // What the pre-flight read in the mapped slot (only with a `target`): drawn beside the file's colour, and part of
+    // the job's `preflight_fingerprint`, so that another spool in a mapped slot is a change a person sees first.
+    target_material: z.string().nullable().optional().meta({
+      description: 'The material the mapped slot reported, as the printer names it. Only with a `target`.',
+    }),
+    target_color_hex: z.string().nullable().optional().meta({
+      description:
+        'The colour the mapped slot reported, `#RRGGBB` or `#RRGGBBAA` as given. Only with a `target`.',
+    }),
   })
   .meta({ id: 'FilamentMappingEntry' });
-export type FilamentMappingEntry = z.infer<typeof FilamentMappingEntrySchema>;
+
+/**
+ * A mapping entry as the bridge keeps it inside: also the spool's tag id in the mapped slot (`target_tray_uuid`,
+ * `null` without a tag), part of the job's `preflight_fingerprint`. Never in an answer – the slicer's key reads a
+ * job answer at its upload, and the id is for admin and panel only (the slots routes) – so the API's
+ * `FilamentMappingEntry` has no such field and the answer leaves it out (`serializePreflightResult`).
+ */
+export const CheckedFilamentEntrySchema = FilamentMappingEntrySchema.extend({
+  target_tray_uuid: z.string().nullable().optional(),
+});
+export type FilamentMappingEntry = z.infer<typeof CheckedFilamentEntrySchema>;
 
 export const PREFLIGHT_BLOCKER_CODES = [
   'printer_unreachable',
@@ -194,16 +213,17 @@ export const PreflightResultSchema = z
     status: z.enum(['passed', 'blocked']),
     blockers: z.array(PreflightBlockerSchema),
     warnings: z.array(PreflightWarningSchema),
-    filaments: z.array(FilamentMappingEntrySchema),
+    filaments: z.array(CheckedFilamentEntrySchema),
     print_mapping: PrintAmsMappingSchema.nullable(),
   })
   .meta({ id: 'PreflightResult' });
 export type PreflightResult = z.infer<typeof PreflightResultSchema>;
 
 /**
- * A job's last release pre-flight as the bridge stores it (`jobs.preflight_result_json`): the result without the
- * per-filament entries, with the time it ran. The parameters of each blocker and warning stay, so that the text
- * can be built in the language of every later request.
+ * A job's last release pre-flight as the bridge stores it (`jobs.preflight_result_json`): the result with the time
+ * it ran. The parameters of each blocker and warning stay, so that the text can be built in the language of every
+ * later request. The per-filament entries (`filaments`, with what each mapped slot held) are kept since to-do
+ * `release-seen-mapping`; a result stored before has none.
  */
 export const StoredPreflightResultSchema = z.object({
   phase: z.enum(PREFLIGHT_PHASES),
@@ -212,6 +232,7 @@ export const StoredPreflightResultSchema = z.object({
   blockers: z.array(PreflightBlockerSchema),
   warnings: z.array(PreflightWarningSchema),
   print_mapping: PrintAmsMappingSchema.nullable(),
+  filaments: z.array(CheckedFilamentEntrySchema).optional(),
 });
 export type StoredPreflightResult = z.infer<typeof StoredPreflightResultSchema>;
 
@@ -245,6 +266,15 @@ export const JobPreflightResultSchema = z
     print_mapping: PrintAmsMappingSchema.nullable().meta({
       description: 'The filament mapping the check produced, as `project_file` sends it; `null` when none',
     }),
+    filaments: z
+      .array(FilamentMappingEntrySchema)
+      .optional()
+      .meta({
+        description:
+          'Each used filament of the file: its colour, where it was mapped and what that slot held when the check ' +
+          'read it (`target_material`, `target_color_hex`), for "file colour → slot colour". ' +
+          'Absent for a result stored before the bridge kept it',
+      }),
   })
   .meta({ id: 'JobPreflightResult' });
 export type JobPreflightResult = z.infer<typeof JobPreflightResultSchema>;

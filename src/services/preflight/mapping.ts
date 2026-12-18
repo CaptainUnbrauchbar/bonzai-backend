@@ -45,7 +45,21 @@ export type FilamentMappingInput = {
   external_spool: ExternalSpool | null;
   overrides?: readonly ManualFilamentMapping[];
   spools?: readonly SpoolRemainingInfo[];
+  /** The spools' tag ids per slot, kept with each mapped entry (`target_tray_uuid`); none without. */
+  spool_ids?: SpoolIds;
 };
+
+/**
+ * The tag id (`tray_uuid`, upper case) of the spool in each slot that holds one with a Bambu tag, keyed by
+ * `spoolIdKey`. Read inside the bridge from the slot details of the printer's reports (`spoolIdsOfSlots`), never
+ * from the snapshot: the snapshot is readable by the slicer's key, the id only by admin and panel.
+ */
+export type SpoolIds = ReadonlyMap<string, string>;
+
+/** A slot's key in `SpoolIds`: `<unit>/<slot>` for an AMS slot, `external` for the external holder. */
+export function spoolIdKey(target: FilamentTarget): string {
+  return target.kind === 'external' ? 'external' : `${target.unit}/${target.slot}`;
+}
 
 export type FilamentMappingOutput = {
   blockers: PreflightBlocker[];
@@ -256,6 +270,7 @@ export function mapFilaments({
   external_spool,
   overrides = [],
   spools = [],
+  spool_ids: spoolIds = new Map(),
 }: FilamentMappingInput): FilamentMappingOutput {
   const blockers: UnscopedBlocker[] = [];
   const warnings: UnscopedWarning[] = [];
@@ -576,8 +591,28 @@ export function mapFilaments({
   return {
     blockers: blockers.map(scopeBlocker),
     warnings: warnings.map(scopeWarning),
-    entries,
+    // What the pre-flight read in each mapped slot: shown beside the file's colour, covered by the release's value.
+    entries: entries.map((entry) =>
+      entry.status === 'mapped' && entry.target !== null
+        ? { ...entry, ...readTarget(entry.target, ams, external_spool, spoolIds) }
+        : entry,
+    ),
     print_mapping: printMapping,
+  };
+}
+
+/** What a slot held when the pre-flight read it: material, colour and the spool's tag id, as the printer gave them. */
+function readTarget(
+  target: FilamentTarget,
+  ams: readonly AmsUnit[],
+  external: ExternalSpool | null,
+  spoolIds: SpoolIds,
+): Pick<FilamentMappingEntry, 'target_material' | 'target_color_hex' | 'target_tray_uuid'> {
+  const spool = target.kind === 'external' ? external : findAmsTray(ams, target.unit, target.slot);
+  return {
+    target_material: spool?.material ?? null,
+    target_color_hex: spool?.color_hex ?? null,
+    target_tray_uuid: spoolIds.get(spoolIdKey(target)) ?? null,
   };
 }
 
