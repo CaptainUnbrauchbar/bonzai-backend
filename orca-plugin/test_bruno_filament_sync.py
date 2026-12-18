@@ -161,9 +161,35 @@ class SnapshotTest(unittest.TestCase):
         spools = sync.spools_from_snapshot(snapshot)
         self.assertEqual([s["position"] for s in spools], ["A1", "A2", "A3"])
         self.assertEqual([s["filament_id"] for s in spools], ["GFA00", "GFG99", "GFA01"])
+        self.assertEqual(
+            [s["slicer_preset"] for s in spools], ["Bambu PLA Basic @BBL P2S", "eSUN PETG @BBL P2S", None]
+        )
         status = sync.build_print_status(snapshot, True, {}, 1)["print"]
         self.assertEqual(status["ams"]["tray_exist_bits"], "7")
         self.assertEqual(status["vir_slot"], [{"id": "255"}])
+
+    def test_the_name_from_the_real_bridge_wins(self):
+        # The mock bridge's answer with the fake app's spools assigned: A1 by its Bambu spool ID, A2 by hand.
+        spools = sync.spools_from_snapshot(load_json(BRIDGE_SNAPSHOT_FILE))
+        catalog = [
+            P("Generic PLA @BBL P2S", "GFL99", "PLA", system=True),
+            P("Bambu PLA Basic @BBL P2S", "GFA00", "PLA", system=True),
+            P("Generic PETG @BBL P2S", "GFG99", "PETG", system=True),
+            P("My PETG", "GFG99", "PETG", user=True),  # rule 2 would take this one for GFG99
+            P("eSUN PETG @BBL P2S", "GFG99", "PETG", user=True),
+        ]
+        picks = [sync.choose_preset(s, catalog)[:2] for s in spools]
+        self.assertEqual(
+            picks,
+            [
+                ("Bambu PLA Basic @BBL P2S", "slicer_preset"),
+                ("eSUN PETG @BBL P2S", "slicer_preset"),
+                ("Generic PLA @BBL P2S", "material"),  # A3: GFA01 in no preset, and no name
+            ],
+        )
+        # The same answer with A2 reporting another material: the name is refused.
+        spools[1]["material"] = "PLA"
+        self.assertEqual(sync.choose_preset(spools[1], catalog)[:2], ("My PETG", "filament_id"))
 
     def test_bad_snapshots(self):
         with self.assertRaises(sync.BridgeError) as caught:
@@ -369,16 +395,16 @@ class ConfigStringsTest(unittest.TestCase):
 
 class ChoosePresetTest(unittest.TestCase):
     def test_rule_1_preset_named_by_the_bridge(self):
-        name, rule, _ = sync.choose_preset(spool(slicer_preset="My PETG", filament_id="GFG97"), CATALOG)
+        name, rule, _ = sync.choose_preset(spool(slicer_preset="My PETG", material="PETG", filament_id="GFG97"), CATALOG)
         self.assertEqual((name, rule), ("My PETG", "slicer_preset"))
 
     def test_rule_1_without_the_printer_suffix_and_by_alias(self):
-        name, rule, _ = sync.choose_preset(spool(slicer_preset="generic pctg"), CATALOG)
+        name, rule, _ = sync.choose_preset(spool(slicer_preset="generic pctg", material="PCTG"), CATALOG)
         self.assertEqual((name, rule), ("Generic PCTG @BBL P2S", "slicer_preset"))
-        name, rule, _ = sync.choose_preset(spool(slicer_preset="Bambu PETG HF"), CATALOG)
+        name, rule, _ = sync.choose_preset(spool(slicer_preset="Bambu PETG HF", material="PETG"), CATALOG)
         self.assertEqual((name, rule), ("Bambu PETG HF @BBL P2S", "slicer_preset"))
         # The incompatible X1C preset is never chosen, the offered P2S one is.
-        name, _, _ = sync.choose_preset(spool(slicer_preset="Generic PLA"), CATALOG)
+        name, _, _ = sync.choose_preset(spool(slicer_preset="Generic PLA", material="PLA"), CATALOG)
         self.assertEqual(name, "Generic PLA @BBL P2S")
 
     def test_rule_1_exact_name_before_the_short_form(self):
@@ -394,6 +420,25 @@ class ChoosePresetTest(unittest.TestCase):
         self.assertIn("does not exist", reason)
         _, _, reason = sync.choose_preset(spool(slicer_preset="Generic PPA-CF", material="PEEK"), CATALOG)
         self.assertIn("hidden or not compatible", reason)
+
+    def test_rule_1_refuses_a_preset_for_another_material(self):
+        # A stale name in the bridge: the PETG preset on a slot that reports PLA falls through to the filament id.
+        name, rule, reason = sync.choose_preset(
+            spool(slicer_preset="My PETG", material="PLA", filament_id="GFL99"), CATALOG
+        )
+        self.assertEqual((name, rule), ("Generic PLA @BBL P2S", "filament_id"))
+        self.assertIn("preset 'My PETG' is for PETG, the slot reports PLA", reason)
+        # Unknown on either side does not fit: no material in the slot, or none in the preset.
+        name, rule, reason = sync.choose_preset(spool(slicer_preset="My PETG", filament_id="GFG97"), CATALOG)
+        self.assertEqual((name, rule), ("Generic PCTG @BBL P2S", "filament_id"))
+        self.assertIn("the slot reports none", reason)
+        odd = CATALOG + [P("Odd PETG", "GFG98", "", user=True)]
+        name, rule, reason = sync.choose_preset(spool(slicer_preset="Odd PETG", material="PETG"), odd)
+        self.assertEqual((name, rule), ("Generic PETG @BBL P2S", "material"))
+        self.assertIn("is for no material", reason)
+        # 'TPU-AMS' in the slot fits a TPU preset; case and spaces do not count.
+        name, rule, _ = sync.choose_preset(spool(slicer_preset="Generic TPU", material=" tpu-ams "), CATALOG)
+        self.assertEqual((name, rule), ("Generic TPU @BBL P2S", "slicer_preset"))
 
     def test_rule_2_filament_id_prefers_the_users_preset(self):
         name, rule, reason = sync.choose_preset(spool(filament_id="GFG03", material="PETG"), CATALOG)
@@ -596,9 +641,17 @@ class PlanUpgradeTest(unittest.TestCase):
         self.assertTrue(sync.plan_upgrade(self.spools, self.CATALOG, native, colours, ID_MAP)["aligned"])
 
     def test_slicer_preset_wins(self):
+        catalog = self.CATALOG + [P("Bambu TPU 95A HF @BBL P2S", "GFU01", "TPU", system=True)]
+        self.spools[1]["slicer_preset"] = "Bambu TPU 95A HF @BBL P2S"  # A3 holds TPU-AMS
+        plan = sync.plan_upgrade(self.spools, catalog, list(self.NATIVE), self.COLOURS, ID_MAP)
+        self.assertEqual(
+            (plan["rows"][1]["action"], plan["rows"][1]["rule"], plan["rows"][1]["wanted"]),
+            ("select", "slicer_preset", "Bambu TPU 95A HF @BBL P2S"),
+        )
+        # A name for another material is refused, and OrcaSlicer's own pick stays.
         self.spools[1]["slicer_preset"] = "Generic PCTG @BBL P2S"
-        plan = sync.plan_upgrade(self.spools, self.CATALOG, list(self.NATIVE), self.COLOURS, ID_MAP)
-        self.assertEqual((plan["rows"][1]["action"], plan["rows"][1]["rule"]), ("select", "slicer_preset"))
+        plan = sync.plan_upgrade(self.spools, catalog, list(self.NATIVE), self.COLOURS, ID_MAP)
+        self.assertEqual(plan["rows"][1]["action"], "leave")
 
     def test_waits_until_the_slots_line_up(self):
         plan = sync.plan_upgrade(self.spools, self.CATALOG, self.NATIVE[:3], self.COLOURS, ID_MAP)
@@ -1242,6 +1295,36 @@ class OrcaSideTest(unittest.TestCase):
         result = run_on_worker(self.cap.run_sync)
         self.assertEqual([r["result"] for r in result["rows"]], ["set", "error", "set"])
         self.assertIn("KeyError", result["rows"][1]["reason"])
+
+    def test_nothing_is_selected_once_the_plugin_is_unloaded(self):
+        # Unloaded while the snapshot was fetched: no selection follows the fetch.
+        self.cap.on_lifecycle_event(self.orca.LifecycleEvent.ObjectAdded, EVENT)
+
+        def fetch_then_unload(url, key, timeout=3):
+            self.cap.on_unload()
+            return self.snapshot
+
+        self.module.fetch_snapshot = fetch_then_unload
+        result = run_on_worker(self.cap.run_sync)
+        self.assertEqual(self.selected(), [])
+        self.assertIn("unloaded", result["message"])
+        self.assertFalse(self.cap._view.get("stale"))  # nothing was selected, so nothing waits to be read back
+
+        # Unloaded during the selection: no further slot.
+        self.cap._stop.clear()
+        self.module.fetch_snapshot = lambda url, key, timeout=3: self.snapshot
+        filament = self.orca.host.preset.filament
+        select = filament.begin_update
+
+        def select_then_unload(slot_number, preset_name=""):
+            answer = select(slot_number, preset_name)
+            self.cap.on_unload()
+            return answer
+
+        filament.begin_update = select_then_unload
+        result = run_on_worker(self.cap.run_sync)
+        self.assertEqual(self.selected(), [("begin_update", 1, "Generic PCTG @BBL P2S")])
+        self.assertIn("unloaded", result["message"])
 
     def test_run_before_the_view(self):
         with self.assertRaises(ValueError):
