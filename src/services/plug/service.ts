@@ -25,7 +25,8 @@ import {
   PLUG_POWER_WINDOW_MS,
   PLUG_STATE_STALE_MS,
   PLUG_SWITCH_WAIT_MS,
-  type PlugOffRefusal,
+  type PlugOffHold,
+  type PlugOffWarning,
   type PlugState,
   type PlugStatus,
   type PlugSwitchResult,
@@ -33,8 +34,8 @@ import {
 } from '../../shared/plug.ts';
 import type { PrinterReading } from '../../shared/printer.ts';
 import type { QueueService } from '../queue/service.ts';
-import { plugOffRefused, plugUnavailable } from './errors.ts';
-import { autoOffHolds, offRefusal, printerForSafety, type OffSafetyInput } from './safety.ts';
+import { plugAutoOffWarned, plugOffNeedsEmergency, plugUnavailable } from './errors.ts';
+import { autoOffHolds, offHold, offWarnings, printerForSafety, type OffSafetyInput } from './safety.ts';
 import type { PlugEnergyReading, PlugService } from './types.ts';
 
 /** A published switch whose state has not followed is forgotten after this long. */
@@ -228,8 +229,10 @@ export function createPlugService({
     };
   }
 
-  function currentRefusal(): PlugOffRefusal | null {
-    return offRefusal(safetyInput());
+  /** What an off would mean now: how it is held, and every hint. */
+  function offNow(): { hold: PlugOffHold; warnings: PlugOffWarning[] } {
+    const input = safetyInput();
+    return { hold: offHold(input), warnings: offWarnings(input) };
   }
 
   function pendingNow(): PlugState | null {
@@ -279,7 +282,7 @@ export function createPlugService({
 
   function status(): PlugStatus {
     const unavailable = unavailableReason();
-    const refusal = currentRefusal();
+    const off = offNow();
     const stateFresh = fresh(state, PLUG_STATE_STALE_MS);
     const dueAt =
       autoOffMinutes !== null && autoSince !== null
@@ -303,23 +306,38 @@ export function createPlugService({
       energy_stale: !fresh(energy, PLUG_ENERGY_STALE_MS),
       switch: {
         can_on: unavailable === null,
-        can_off: unavailable === null && refusal === null,
+        can_off: unavailable === null && state?.value.state !== 'off',
         unavailable,
-        off_refused: refusal,
+        off_hold: off.hold,
+        off_warnings: off.warnings,
         pending: pendingNow(),
       },
       auto_off: { enabled: autoOffMinutes !== null, minutes: autoOffMinutes, due_at: dueAt },
     };
   }
 
-  async function switchTo(target: PlugState, by: 'person' | 'auto'): Promise<PlugSwitchResult> {
+  async function switchTo(
+    target: PlugState,
+    by: 'person' | 'auto',
+    options: { emergency?: boolean } = {},
+  ): Promise<PlugSwitchResult> {
     const unavailable = unavailableReason();
     if (unavailable) throw plugUnavailable(unavailable);
+    let emergency = false;
     if (target === 'off') {
-      const refusal = currentRefusal();
-      if (refusal) {
-        log.info('A switch of the plug was refused', { state: target, by, reason: refusal });
-        throw plugOffRefused(refusal);
+      const { hold, warnings } = offNow();
+      if (by === 'auto' && warnings.length > 0) {
+        // The automatic off stays strict: it found something to warn about after all.
+        log.info('The automatic off of the plug was held back', { reason: warnings[0] });
+        throw plugAutoOffWarned(warnings);
+      }
+      if (by === 'person' && hold === 'emergency') {
+        if (options.emergency !== true) {
+          log.info('An off of the plug needs the emergency stop', { warnings });
+          throw plugOffNeedsEmergency(warnings);
+        }
+        emergency = true;
+        log.warn('The plug is switched off as an emergency stop', { warnings });
       }
     }
     const after = monotonicMs();
@@ -343,7 +361,7 @@ export function createPlugService({
     }
     pending = { state: target, mono: after };
     if (by === 'person' && target === 'on') autoSince = null;
-    log.info('The plug was switched', { state: target, by });
+    log.info('The plug was switched', { state: target, by, ...(emergency ? { emergency } : {}) });
     notify();
     const ok = await followed;
     return { requested: target, followed: ok && state?.value.state === target, plug: status() };
