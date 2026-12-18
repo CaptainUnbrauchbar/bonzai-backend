@@ -59,7 +59,8 @@ when they need it. Read the section of the area you change; keep it current in t
 - Start and stop: `src/index.ts` builds configuration, logger, database and server, in that order, and
   `createShutdown` (`src/lib/shutdown.ts`) stops them in reverse on SIGINT and SIGTERM, with a time limit. A new
   long-lived resource gets a step there (the live connections and the camera connections have one before the HTTP server, which an open
-  WebSocket would keep from closing, and so has the NFC reader, whose waiting write request holds its request open; the
+  WebSocket would keep from closing, and so have the NFC reader, whose waiting write request holds its request open,
+  and the app access, whose request to the app may hold a create or a link open; the
   printer connection one after it). An uncaught fault is logged and
   ends the process; systemd starts a fresh one.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
@@ -611,3 +612,76 @@ when they need it. Read the section of the area you change; keep it current in t
   - Tried against the fake nfc-pcsc and the mock only; on the reader still to try: the service against the real
     reader and tags, replugging and `systemctl restart pcscd` while it runs, the hardened unit's access to pcscd
     through polkit, and the native build in the playbook.
+- App access (to-do `bridge-app-access`): the bridge's own client of the app, for the spools. **Spools belong to the
+  app** (inventory items of type filament); the bridge keeps a read-only copy, `SpoolCopy` of the main repository's
+  data model, so that scanning, loading and printing work without the internet, and it creates and links spools in
+  the app for the panel's "new spool" and "link a spool" dialogs. The bridge always starts the connection: HTTPS
+  with an admin API token of the app as `Authorization: Bearer` (`../docs/ARCHITECTURE.md`, data ownership).
+  - **Configuration:** `APP_URL` (the app's origin, `https://`; `http://` only for `localhost`, `127.0.0.1` or
+    `[::1]`, for development against `npm run dev` of the app) and `APP_API_TOKEN` (an admin's token, `pq_` and 43
+    characters, created in the app under More > For scripts and AI agents; a malformed one stops the start like any
+    malformed variable). With either one empty the access is **off** and the bridge runs as before; with exactly one
+    set it warns once at the start (`missing`). `APP_SYNC_MINUTES` (1–1440, default 10): the refresh period. With
+    `MOCK_HARDWARE=true` and no `APP_URL`/`APP_API_TOKEN` a **fake app in memory** (`src/adapters/app/fake.ts`, three
+    spools: an original Bambu spool, one with a tag, one without) stands in, so the whole path runs in development
+    and tests without the internet; with both set, mock hardware talks to the real app (for example the app on this
+    machine). The token is never logged, never part of an error, never answered; the URL is not logged either.
+  - **Client** (`src/adapters/app/client.ts`, no Hono): `fetch` with a time limit per attempt (10 s, including the
+    body; at most 8 MiB read), redirects refused. Network errors, time-outs and 5xx answers are tried again twice
+    after 0.5 s and 1 s – a GET or a PATCH (the whole `attributes` object, so the same change twice does no harm)
+    after any of them, a **POST only when the connection was never made** (`ECONNREFUSED`, `ENOTFOUND`, …), because
+    the app may have created the item before its answer was lost. A 4xx answer is never tried again. Failures
+    (`AppFailure` in `src/shared/spools.ts`): `network`, `timeout`, `server_error`, `unauthorized` (401: the app
+    does not take the token), `forbidden` (403: the token's person is no admin), `not_found`, `conflict` (409),
+    `rejected` (another 4xx), `invalid_response`, `aborted` (the bridge stops). The app's error body
+    (`{ error: { code, message, details } }`) is kept with the failure; `Accept-Language` carries the language of
+    the person, so a refusal of the app's validation reaches them in their language. **Extension point:** the outbox
+    of usage bookings and events (AP-27, AP-34) adds its calls to this client through its `request(spec)`, with the
+    same limits and retries; its idempotency keys (B14) make a POST safe to repeat.
+  - **The copy** (`spool_copy`, migration `0006_spool_copy.sql`; SQL in `src/services/spools/copy.ts`, mapping in
+    `mapping.ts`): per filament item the app's ID, name, material, colour name and `#RRGGBB`, maker, diameter,
+    nozzle and bed temperature range (from the app's range texts "230–250"), filament left (`quantity`), nominal
+    weight (for the fill level), `nfc_uid`, `bambu_tray_uuid`, `tray_info_idx` (the app's attributes of AP-32),
+    the item's `updated_at` and the bridge's `synced_at`. A value the bridge cannot read is `null`, never guessed.
+    Tag UIDs (uppercase hex, 4/7/10 bytes) and AMS spool IDs (32 hex digits) are unique in the copy, as in the app;
+    should the app hold one twice (data from before AP-32), the most recently changed item keeps it and a warning is
+    logged. The copy changes only (1) by a **refresh**, which reads `GET /api/admin/inventory/items?type=filament`
+    and replaces all rows in one transaction – at the start, every `APP_SYNC_MINUTES`, and on demand; a refresh
+    under way is joined, never started twice – and (2) by the app's answer to a create or a link, written at once
+    (a row that still holds the same tag UID loses it). A create or link that ends while a refresh runs is kept if
+    it is newer than the refresh's list. **A failed refresh keeps the copy** and records its time and failure code in
+    `spool_sync` (never a text of the app, a URL or a token); the first failure of a row is a warning in the log, a
+    success afterwards an info line. Lookups and the search never ask the app.
+  - **Create** (`create`, the panel's "new spool"): the fields are checked with zod (`SpoolCreateSchema`: material
+    required; name, variant, maker, colour name and hex, diameter, nozzle and bed temperature from/to, nominal,
+    empty and gross weight, quantity; a tag UID and/or an AMS spool ID required; `tray_info_idx`) and mapped onto
+    the app's German attribute keys (`material`, `zusatz`, `hersteller`, `farbe_name`, `farbe_hex`,
+    `durchmesser_mm`, `temp_duese`, `temp_bett`, `nenngewicht_g`, `leergewicht_g`, `bruttogewicht_g`, `nfc_uid`,
+    `bambu_tray_uuid`, `tray_info_idx`) in category `Filament`. Without a name the app builds it; without a quantity
+    the empty and gross weight give it, otherwise the nominal weight (a new spool is full). A tag UID that another
+    spool of the copy has is refused (after one refresh, in case the copy is out of date); the app's own 409 is
+    answered the same way after a refresh, naming the spool that has it if the copy now knows it. Writing the tag
+    stays a request of its own (`POST /api/nfc/write`), so the panel asks for the tag again after the create.
+  - **Link** (`link`, the panel's "link an existing spool"): reads the item from the app, merges `nfc_uid`,
+    `bambu_tray_uuid` and/or `tray_info_idx` into **all** its attributes and sends them with `PATCH` – the app
+    replaces `attributes` as a whole, so nothing else is lost; a person changing the same item in the app in the
+    second between the read and the write would lose that change. A spool that already has another tag UID or AMS
+    spool ID is refused unless `replace` is `true`; one linked this way already is answered without a write.
+  - **API** (`src/routes/spools.ts`, `allow('admin', 'panel')`, not the slicer; schemas in `src/shared/spools.ts`):
+    `GET /api/app-access` – `{ configured, source: app|fake|null, missing_variable, reachable, refreshing,
+    last_attempt_at, last_success_at, spool_count, sync_interval_minutes, last_error: { code, message, at } | null }`
+    (the message in the language of the request); `POST /api/app-access/refresh` – the same after a refresh, or the
+    failure; `GET /api/spools?q=&limit=` – `{ spools, synced_at }`, every word of `q` in name, material, colour,
+    colour code or maker, by name (default 50, at most 200); `GET /api/spools/by-nfc-uid/{uid}` and
+    `GET /api/spools/by-tray-uuid/{uuid}` – a `Spool` or 404; `POST /api/spools` – 201 with the `Spool`;
+    `POST /api/spools/{id}/link` with `{ nfc_uid?, bambu_tray_uuid?, tray_info_idx?, replace? }` – 200 with the
+    `Spool`. Errors: with the access off 503 naming the two variables; the app unreachable, refusing the token or
+    failing 503 (`unavailable`), a time-out 504; the app's validation 400 with its fields as `app.<field>` in
+    `details`; 409 as `SpoolConflict`: the usual error plus `spool`, with the reason in `details[0].path` –
+    `spools.nfc_uid_taken`, `spools.tray_uuid_taken` (`spool` the one that has it, `null` if unknown),
+    `spools.already_linked` (`spool` the spool itself), `spools.conflict`. Texts in `en` and `de` (`spools` in the
+    catalogs).
+  - **Later:** the slot assignment (AP-33) looks spools up with `byNfcUid`/`byTrayUuid` of the service; the outbox
+    (AP-27, AP-34) lives beside the copy and uses the same client. Tried with the fake app and against a fake of the
+    app's HTTP API (`test/app/fake-app-server.ts`); not yet against the app itself, whose AP-32 fields are not
+    released.

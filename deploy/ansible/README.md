@@ -93,6 +93,48 @@ theme: the page cannot see OrcaSlicer's theme and otherwise follows Windows; `&l
 language). Read a token for the app or the slicer with
 `sudo grep ^ADMIN_TOKEN= /etc/bonzai-bridge/bridge.env`; never paste it into a repository, an issue or a chat.
 
+## Connect the bridge to the app
+
+The bridge keeps a copy of the app's filament spools and creates and links spools there (`docs/ARCHITECTURE.md`,
+"App access"). It needs two lines in `bridge.env`: `APP_URL`, the app's address, and `APP_API_TOKEN`, an API token
+of an admin of the app. Without them the bridge runs as before, without app access. The token is a secret: it must
+not appear on the screen, in the shell history, on a command line or in a repository, an issue or a chat.
+
+1. In the app, signed in as an admin: **More > For scripts and AI agents**, create a token named for example
+   `bridge`. The app shows it once; copy it to the clipboard and keep the page open until step 3 is done.
+2. Bring the bridge's new version onto the server and install it (sections above): the bundle, then
+   `ansible-playbook site.yml --tags bridge`. The new version has the helper `set-app-access.sh` beside this file.
+3. On the server:
+
+   ```sh
+   cd ~/bonzai-backend/deploy/ansible
+   sudo bash set-app-access.sh
+   ```
+
+   It asks for the app's address (`https://<app-domain>`, without a path) and then for the token, which it reads
+   without showing it (paste it and press Enter; nothing appears). It checks the form of both (`https://`, no path;
+   `pq_` and 43 characters) and changes nothing if one is wrong. It then replaces the two lines in
+   `/etc/bonzai-bridge/bridge.env` (adding them the first time; every other line stays, owner root, group
+   `bonzai`, mode 0640) and restarts `bonzai-bridge`. The token never stands on a command line: `read -s` takes it,
+   and bash's builtin `printf` writes it.
+4. Check:
+
+   ```sh
+   journalctl -u bonzai-bridge -n 30 --no-pager | grep -E 'Listening|spool|app'
+   ```
+
+   `"app_access":"app"` in the line `Listening` and a line `Spool copy refreshed from the app` with the number of
+   spools mean it works. `Refreshing the spool copy from the app failed` names the reason in `failure`:
+   `unauthorized` (the token is wrong or deleted: create a new one and repeat step 3), `forbidden` (the token's
+   person is no admin), `network` or `timeout` (the server does not reach the app), `not_found` or
+   `invalid_response` (`APP_URL` is not the app). With the kiosk set up, the same state comes without any token on
+   the screen from the panel's proxy, which adds the panel token itself: `curl -s http://127.0.0.1:8788/api/app-access`.
+5. Clear the clipboard (copy something else), and close the app's page with the token.
+
+A new token later (the old one deleted in the app): step 3 again. To switch the access off, delete both lines with
+`sudoedit /etc/bonzai-bridge/bridge.env` and `sudo systemctl restart bonzai-bridge`. `APP_SYNC_MINUTES` (default 10)
+sets how often the copy is refreshed; it is no secret and can be set with `sudoedit` as well.
+
 ## What the roles change
 
 ### base
@@ -152,7 +194,8 @@ Decision B11: the bridge is built on the server from the checkout the playbook r
   node-gyp fetches the headers of the running Node.js from nodejs.org on the first build, as `npm ci` fetches the
   packages.
 - `/var/lib/bonzai-bridge` (`bonzai`, 0750): the data folder with `bridge.sqlite`.
-- `/etc/bonzai-bridge/` (root:`bonzai`, 0750) with `bridge.env` (above).
+- `/etc/bonzai-bridge/` (root:`bonzai`, 0750) with `bridge.env` (above). The role never writes `APP_URL` or
+  `APP_API_TOKEN`; `set-app-access.sh` does, by hand on the server ("Connect the bridge to the app").
 - `/opt/bonzai-bridge/releases/<commit>/`: the version `bridge_version` (default `HEAD`, the commit of the checkout;
   a tag or commit works as well), exported with `git archive`, then `npm ci`, `npm run build` and
   `npm prune --omit=dev` as `bonzai-build` (TypeScript is a development dependency, so the build needs the full
