@@ -60,8 +60,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `createShutdown` (`src/lib/shutdown.ts`) stops them in reverse on SIGINT and SIGTERM, with a time limit. A new
   long-lived resource gets a step there (the live connections and the camera connections have one before the HTTP server, which an open
   WebSocket would keep from closing, and so have the NFC reader, whose waiting write request holds its request open,
-  and the app access, whose request to the app may hold a create or a link open; the
-  printer connection one after it). An uncaught fault is logged and
+  and the app access, whose request to the app may hold a create or a link open, and the outbox, whose delivery under
+  way is cut off and goes again after the restart; the printer connection one after it, and the print records'
+  subscription to the queue before the database). An uncaught fault is logged and
   ends the process; systemd starts a fresh one.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
   clock or database: the transitions of a job as one table, the rules of the plate, and `decide`, which says
@@ -720,14 +721,15 @@ when they need it. Read the section of the area you change; keep it current in t
     body; at most 8 MiB read), redirects refused. Network errors, time-outs and 5xx answers are tried again twice
     after 0.5 s and 1 s – a GET or a PATCH (the whole `attributes` object, so the same change twice does no harm)
     after any of them, a **POST only when the connection was never made** (`ECONNREFUSED`, `ENOTFOUND`, …), because
-    the app may have created the item before its answer was lost. A 4xx answer is never tried again. Failures
+    the app may have created the item before its answer was lost – unless it carries an idempotency key (the
+    outbox's deliveries, see "Outbox"). A 4xx answer is never tried again. Failures
     (`AppFailure` in `src/shared/spools.ts`): `network`, `timeout`, `server_error`, `unauthorized` (401: the app
     does not take the token), `forbidden` (403: the token's person is no admin), `not_found`, `conflict` (409),
     `rejected` (another 4xx), `invalid_response`, `aborted` (the bridge stops). The app's error body
     (`{ error: { code, message, details } }`) is kept with the failure; `Accept-Language` carries the language of
-    the person, so a refusal of the app's validation reaches them in their language. **Extension point:** the outbox
-    of usage bookings and events (AP-27, AP-34) adds its calls to this client through its `request(spec)`, with the
-    same limits and retries; its idempotency keys (B14) make a POST safe to repeat.
+    the person, so a refusal of the app's validation reaches them in their language. **The outbox** of usage
+    bookings and events (AP-27, AP-34; see "Outbox") delivers through this client's `deliver`, with the same limits
+    and retries; its idempotency keys (B14) make a POST safe to repeat.
   - **The copy** (`spool_copy`, migration `0006_spool_copy.sql`; SQL in `src/services/spools/copy.ts`, mapping in
     `mapping.ts`): per filament item the app's ID, name, material, colour name and `#RRGGBB`, maker, diameter,
     nozzle and bed temperature range (from the app's range texts "230–250"), filament left (`quantity`), nominal
@@ -780,7 +782,7 @@ when they need it. Read the section of the area you change; keep it current in t
     catalogs).
   - **Later:** the slot assignment (AP-33) reads spools of the copy with `find`/`findByTrayUuid` of the service
     (see "AMS slots and spool assignment"); the outbox
-    (AP-27, AP-34) lives beside the copy and uses the same client. Tried with the fake app and against a fake of the
+    (see "Outbox") uses the same client, and every request of the copy that succeeds lets its waiting entries go. Tried with the fake app and against a fake of the
     app's HTTP API (`test/app/fake-app-server.ts`), and on 2026-12-18 against the app itself (v1.7.1, AP-32): the
     token set on the server with `set-app-access.sh`, the first sync read the spools.
 - AMS slots and spool assignment (AP-33, step 1; built 2026-12-18, **not yet tried at the printer**): which spool of
@@ -924,3 +926,133 @@ when they need it. Read the section of the area you change; keep it current in t
     watcher, and a change of an assignment, a write, a feed check or a re-read answers 503.
   - **Next (step 2 of AP-33):** the 60 s window after an NFC scan with the automatic slot detection, and teaching
     tag UIDs; later the K profile selected again before a print.
+- Print records (AP-27, to-do `bridge-print-records-outbox`; built 2026-12-18): the print history of the scope's
+  `PrintRecord`, one record per print, in SQLite (`print_records`, migration `0008_print_records.sql`), so it survives
+  a restart of the bridge and the deletion of its job (no foreign key; job ids are never reused).
+  `src/services/history/` (no Hono): `service.ts` (when a record begins, follows and ends), `store.ts` (the SQL);
+  `src/routes/history.ts`, schemas in `src/shared/history.ts`.
+  - **Fields:** job, request, file name and plate; `sent_at` (the start command went out), `started_at` (the printer
+    showed the print, the job's `startedAt`), `finished_at`, the duration between the two; `result` (`completed`,
+    `failed` with the queue's `failure_reason`, `cancelled`; `null` while it runs); the `outcome` a person gave with
+    the plate confirmation (`good`, `bad`; addition 4) and when; `start_timed_out_at` (below); how far it got
+    (`progress_percent`, `layer_current`, `layer_total`: the highest values reported while it ran – a stop may report
+    lower ones before the end –, 100 % and the last layer for a completed print – so a cancelled print can be booked
+    proportionally, AP-34); the slicer's time and weight; per filament of the file its
+    grams and metres and **the slot and spool at the start** (the slot from the job's released mapping,
+    `ams_mapping2`, or the external holder 255/254 for a print without the AMS; the spool of `slot_assignment` there
+    and its name in the copy at that moment – AP-34 books the usage per spool from it); `energy_wh` and
+    `price_per_kwh`, empty until AP-44 fills them (choice B13: the price is kept with the record). At most one record
+    is open (a unique index), as there is one printer.
+  - **A queue job's record** follows the job through the queue's hook `onJobSaved` (`QueueDeps`, the one addition to
+    the queue: called inside the queue's transaction right after a job is written), so the record and the job change
+    together: it **begins when the start command is sent** (`UPLOADING` → `STARTING`; a record still open is ended as
+    `printer_lost_print` first), takes `started_at` at `PRINTING`/`PAUSED`, and **ends with the job, for every way a
+    job can end** (`docs/QUEUE.md`, transitions) – also a cancelled upload and a restart during one, which never
+    reached the printer: those get a record that is ended at once, without `sent_at` and without spools. A start that
+    fails before the send (back on hold) leaves no record; the start afterwards begins one. The outcome arrives the
+    same way, later than the end: `confirmPlate` writes it on the job, and the hook copies it with its time.
+  - **Through the queue's subscription** (`watch`, after each change, so also after each look at the printer): the
+    progress of a running job's print, written whenever progress or layer changes; and **a print started at the
+    printer's screen** gets a record too (`source: printer`, `job_id` null, the printer's name for the file and its
+    plate, no file data and no spools – the scope's "every print occupies the plate", and the history shows it): it
+    begins when the queue sees a print that no job started (the queue's own rule: printing or paused, no job or one
+    still uploading), follows its progress, and ends with the printer's state – `FINISH` completed, `FAILED` with
+    `print_error` 50348044 (stopped) cancelled, other `FAILED` failed (`print_failed`), `IDLE` or another named print
+    failed (`printer_lost_print`). It has no outcome: the plate confirmation asks only about a queue job
+    (`docs/QUEUE.md`). Not for the replay of a recording (`foreignPrints: false`), whose prints are no printer's now.
+  - **A start that timed out and printed after all** (`docs/QUEUE.md`: "a start that timed out may still have
+    begun"): the job ends `FAILED` (`start_timeout`) and its record with it, `failed`/`start_timeout`, with
+    `start_timed_out_at`. When the printer then shows the print named by the job's `task_id` (the record's
+    `print_ref`), that record goes on – reopened, so the file's filaments and the spools at the start stay with the
+    print that ran, never a second record from the screen – and ends with the printer's state like a print from the
+    screen: `result` and `failure_reason` say how **the print** really ended (`completed`, `failed`/`print_failed`,
+    `cancelled`, `failed`/`printer_lost_print`), `start_timed_out_at` keeps when the queue gave up on it, and the job
+    itself keeps `FAILED`/`start_timeout` (`GET /api/jobs/{id}`): the queue's rules stand, the history never writes a
+    job. A reader sees both in the record: a `start_timed_out_at` with a `result` other than `failed`/`start_timeout`
+    is a late start. A print with another `task_id`, or none, right after it gets a record of its own.
+  - **A restart in the middle of a print** changes nothing: the open record stays in the database, and the job's
+    first report afterwards ends it (a record no active job follows – a print from the screen, a late start – goes on
+    while the printer shows no other named print).
+  - **Never in the way of the queue:** every write runs in a savepoint of its own (`SAVEPOINT print_record`); one
+    that fails is undone and logged – once for a run of failures of its kind (the watch runs at every printer
+    report), again after a write succeeded – and the queue's change is kept. The queue guards its hook itself as
+    well (`docs/QUEUE.md`).
+  - **No backfill:** jobs that ended before migration 0008 have no record, and an outcome given for one of them
+    goes nowhere, without an error (it is still kept on the job). **Deploy the change while no job is active:** a job
+    that is starting or printing when the bridge restarts into this version has no record yet, so it ends with a
+    record made at its end – without `sent_at`, progress or spools.
+  - **API:** `GET /api/history?limit=&before=` (`allow('admin', 'panel')`, never the slicer) – `{ records,
+    next_before }`, newest first by record id, `limit` 1–200 (default 50), `before` the `next_before` of the page
+    before (`null` on the last page); each record as `PrintRecord` (above, snake_case, `duration_s`). 503 on a
+    bridge without print records (tests of other areas). The panel's own history view still lists ended jobs from
+    `GET /api/jobs`.
+- Outbox (AP-27, choice B14, to-do `bridge-print-records-outbox`; built 2026-12-18 against the fake app, **nothing
+  enqueued in production yet** – the events and progress snapshots come with to-do `bridge-events-progress-wiring`,
+  the usage bookings with AP-34): the scope's `Outbox`, events and usage bookings waiting for the app, each delivered
+  exactly once, also across an outage of the internet and a restart of the bridge. `src/services/outbox/` (no Hono):
+  `service.ts` (the worker), `store.ts` (the SQL, table `outbox`, migration `0009_outbox.sql`);
+  `src/routes/outbox.ts`, schemas in `src/shared/outbox.ts`.
+  - **Exactly once** is at least once from here and at most once in the app: every entry's id is a UUID made by the
+    bridge and goes as `Idempotency-Key`; an entry whose fate is open is sent again with the same key, and the app
+    ignores a key it has seen (its intake: to-do `app-bridge-inbox`). The client (`deliver` in
+    `src/adapters/app/client.ts`) therefore retries a request **with a key** after a time-out, a lost connection and a
+    5xx like a GET – the explicit exception to "a POST only when never sent", for these requests only – and counts a
+    2xx whose body it cannot read as delivered.
+  - **The gate** (contract 1 of the bridge → app channel, `../docs/BRIDGE_APP_CHANNEL.md`, section 3): nothing is
+    delivered until `GET /api/bridge/hello` answered `200` with the bridge's contract (`APP_CHANNEL_CONTRACT` in
+    `src/adapters/app/client.ts`, today 1) in `contracts`. An app from before the contract answers `404` on every
+    path; without the gate it would have every entry parked on its first try (a wrong release order, a rollback of the
+    app, another `APP_URL`). States: `unchecked` (after the start, until `hello` answered), `open`, `closed` with a
+    reason. **`hello` is asked only while an entry waits:** for the first one after the start and after a delivery met
+    `401`, `403` or `404`; a bridge with an empty outbox sends no request at all. A closed gate **delivers nothing and
+    parks nothing** – the entries wait – and asks again: every **hour** for `no_endpoints` (`404`), `contract`
+    (another contract number) and `invalid_answer` (a `200` it cannot read, another `4xx`); after **15 min** for
+    `unauthorized` (`401`) and `forbidden` (`403`); after the growing delay below for `unreachable` (no answer, a
+    time-out, `5xx`, `408`, `429`). Once the last waiting entry is delivered or expired, the asking stops; the next
+    entry asks at once if the time for the next ask has passed, otherwise at that time (`next_check_at` is `null`
+    while nothing waits). The hourly check is the whole signal for a changed app: the app is always released first, so
+    a newer bridge finds the channel with its first entry, and a rollback is found within the hour while entries wait,
+    or else by the next delivery's `404`. **A successful spool request never opens the gate** – it proves that the app
+    is there and takes the token for its spools, not that it has the channel; for `unreachable`, `unauthorized` and
+    `forbidden` it lets `hello` be asked at once, which decides. A `hello` whose `now` is more than 5 minutes off the
+    bridge's clock is logged as a warning. Its `limits` are not used yet: the outbox sends one item per call.
+  - **Enqueue:** `outbox.enqueue({ kind, path, method?, payload, ttlMs?, id? })` → the id. Synchronous, without a
+    transaction of its own: called inside the transaction of the change it reports, both are kept or neither; the
+    worker looks once that transaction is over. `path` must be under `/api/`; `id` (a UUID in lower case) only when
+    the caller also puts it into the payload. The payload is never logged and never shown.
+  - **The worker:** one delivery at a time, in the order of the entries (`seq`), so the entries of one print keep
+    their order. States: `checking` (`hello` under way, or an entry waits for the first one), `idle`, `delivering`,
+    `waiting` (the next entry's try lies ahead), `paused` (the gate is closed), `off` (no app access: entries are kept
+    and wait), `stopped`. A failure that may pass – a time-out, a lost connection, a 5xx, 408, 429 – keeps the entry
+    waiting 2 s, 4 s, 8 s … at most 5 min for failures in a row (the row starts again once the app answers or is
+    reached), and the entries behind it wait too. **A `404` never parks:** the entry waits its delay, the gate closes
+    and `hello` is asked at once (contract, section 7). The entry's own refusals – **`400`, `413`, `415`** and any
+    other `4xx` but `401`, `403`, `404`, `408` and `429` – **park** it with its error (`parked`, never sent again by
+    itself) and the next one goes; the contract's table names `400`, `413` and `415` and says the app answers no other
+    `4xx` for an event or a booking. **`401` or `403` close the gate** (the token is wrong, or may not call the
+    channel). An entry whose **time to live** runs out before it went out is marked `expired` and never sent, also
+    while the gate is closed. **When the app is reached again** – any request of the spool copy that succeeds
+    (`signalReachable` wraps the inventory in `src/index.ts`: the refresh every `APP_SYNC_MINUTES`, a create, a link)
+    – the waiting entries are due at once (through an open gate; see the gate for what it does there). The signal
+    never changes the request's answer: should the outbox fail there, that is logged and the app's answer passed on (a
+    create the app took must not look failed, or a person creates the spool twice). At the **stop** of the bridge the
+    delivery or `hello` under way is cut off (an entry stays waiting) and nothing is asked any more; after a restart
+    `hello` is asked if entries wait, and what waited goes on, the first entry after the wait it had. Delivered
+    entries are kept 7 days, parked and expired ones 30, then deleted.
+  - **API:** `GET /api/app-access` (admin, panel) carries the summary as `outbox`: `{ worker, pending, parked,
+    expired, oldest_pending_at, next_attempt_at, last_delivered_at, gate: { state, reason, message, status, since,
+    checked_at, next_check_at, app_version, contracts }, last_error: … | null }` (`null` without an outbox), so the
+    panel and the app see a closed gate, since when and why (the gate's `message` in English or German from the
+    catalog's `outbox.gate`). `GET /api/outbox?state=&limit=` (admin only) – `{ summary, entries }`, newest first:
+    id, kind, method, path, state, created, time to live, attempts, the next try, the last error with the app's
+    status (messages from the catalog's `spools.failures`).
+  - **Fake app:** `createFakeApp()` returns a `delivery` beside the inventory – a generic receiver for any path
+    that takes an entry once per key and counts repeats (`controls.received()`: id, method, path, body, `receipts`),
+    and can be told how to answer the next deliveries (`controls.queueDeliveryOutcomes(...)`: `accept`,
+    `accept_then_timeout`, `timeout`, `network`, `hang`, `server_error`, `too_many_requests`, `request_timeout`,
+    `unauthorized`, `forbidden`, `rejected`, `payload_too_large`, `unsupported_media_type`, `not_found`);
+    `deliveryAttempts()` and `maxConcurrentDeliveries()` for the tests. It answers `hello` by contract 1;
+    `controls.setHello('no_endpoints' | 'other_contract' | 'invalid' | 'ok')` plays an app without the channel (404
+    on `hello` and on every delivery), one of another contract, or an unreadable answer, and `helloCalls()` counts
+    the asks. `test/app/fake-app-server.ts` serves it over HTTP under `/api/bridge/`. With mock hardware and no
+    `APP_URL` the outbox delivers to it.
