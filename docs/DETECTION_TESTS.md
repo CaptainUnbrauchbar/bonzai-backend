@@ -114,6 +114,23 @@ start, as always.
 - **Not detected here either:** the P2S does not detect spaghetti in LAN-only mode (or not this kind). Then the
   self-hosted alternative below applies.
 
+## Test 4 – a pause and a stop at the screen (two minutes, harmless)
+
+For the notices (`src/services/channel/notices.ts`). A pause or stop through the bridge, the app or the slicer is a
+person's because the printer confirms the command over MQTT; one made at the printer's own screen confirms nothing.
+Today such a pause goes to the admins' phones 20 s later as `print_paused` with cause `unknown`, and a stop at the
+screen is told apart from a failure only by `0300-400C`, which replaced the code of before 6 and 16 s after `FAILED`
+in the recordings.
+
+During any print, with the recording running: pause at the screen, wait 30 s, resume; then stop at the screen.
+
+- **The report names the screen's pause in some field** (a `print_error`, an HMS entry, a stage of `stg_cur`, a
+  field that only a screen pause sets): the notices can tell it as a person's and send nothing – a follow-up to-do.
+- **Nothing tells it:** it stays a `print_paused` of unknown cause, and the owner switches that kind off in the app if
+  it bothers him.
+- **The stop:** note how long after `FAILED` the code `0300-400C` comes. More than 30 s would make a stop at the screen
+  a `print_failed`; then the bridge's wait (`FAIL_CODE_WAIT_MS`) goes up.
+
 ## Not tested, on purpose
 
 - **Foreign objects on the bed:** the levelling touches the bed with the nozzle, so an object the check misses could

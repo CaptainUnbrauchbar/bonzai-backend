@@ -125,6 +125,11 @@ export type PrintMemory = {
   since_mono?: number;
   /** `paused`: the HMS codes that explain the pause told; none of them is an `hms_error` while it lasts. */
   explained?: string[];
+  /**
+   * The printer's `print_error` at the last look while the print ran or paused (absent: none). At `FAILED` the code
+   * of before stays a while (6 and 16 s in the recordings): only another one is a sign of the failure's cause.
+   */
+  code?: number;
 };
 
 export type NoticeMemory = {
@@ -294,6 +299,7 @@ const waiting = (
   phase,
   since: look.at,
   since_mono: look.mono,
+  ...(memory.code !== undefined ? { code: memory.code } : {}),
 });
 const settled = (
   memory: PrintMemory,
@@ -304,7 +310,16 @@ const settled = (
   name: memory.name,
   phase,
   ...(explained && explained.length > 0 ? { explained } : {}),
+  ...(memory.code !== undefined ? { code: memory.code } : {}),
 });
+/** The memory with the code of a look while the print runs or pauses. */
+function withCode(memory: PrintMemory | null, look: NoticeLook): PrintMemory | null {
+  if (!memory) return memory;
+  const code = codeOf(look) ?? undefined;
+  if (memory.code === code) return memory;
+  const { code: _old, ...rest } = memory;
+  return code === undefined ? rest : { ...rest, code };
+}
 const waited = (memory: PrintMemory, look: NoticeLook): number =>
   look.mono - (memory.since_mono ?? look.mono);
 const sinceOf = (memory: PrintMemory, look: NoticeLook): string => memory.since ?? look.at;
@@ -348,11 +363,13 @@ function settleFinish(memory: PrintMemory, look: NoticeLook, force: boolean): Fo
 function settleFailure(memory: PrintMemory, look: NoticeLook, force: boolean): Found | null {
   const since = sinceOf(memory, look);
   const code = force ? null : codeOf(look);
+  // The code of before the failure (the told pause's, or the last look's) still stands at FAILED for a while: no sign.
+  const fresh = code !== null && code !== memory.code ? code : null;
   const stopped =
-    code === STOP_CODE || askedNear(look.stopAskedAt, since) || (!force && look.job?.status === 'CANCELLED');
+    fresh === STOP_CODE || askedNear(look.stopAskedAt, since) || (!force && look.job?.status === 'CANCELLED');
   // A person stopped it: nothing to tell.
   if (stopped) return { print: settled(memory, 'ended'), drafts: [] };
-  if (!force && (jobPending(memory, look) || (code === null && waited(memory, look) < FAIL_CODE_WAIT_MS)))
+  if (!force && (jobPending(memory, look) || (fresh === null && waited(memory, look) < FAIL_CODE_WAIT_MS)))
     return null;
   const { reason, printError } = force
     ? { reason: 'unknown' as const, printError: null }
@@ -398,8 +415,9 @@ export function detectPrint(memory: NoticeMemory['print'], look: NoticeLook): Fo
   if (current && isWaiting(current.phase)) {
     const same = current.key === key && look.state === WAITS_IN[current.phase];
     if (same) {
-      const found = SETTLE[current.phase](current, look, false);
-      return found ?? { print: current, drafts: [] };
+      const found = SETTLE[current.phase](current, look, false) ?? { print: current, drafts: [] };
+      // A pause keeps the code it shows; a finish or failure the one of before it.
+      return current.phase === 'pausing' ? { ...found, print: withCode(found.print, look) } : found;
     }
     // The print moved on before the wait ended: a pause without its code is dropped (it ended or the print did), a
     // finish goes as it is, a failure as one of unknown cause.
@@ -421,13 +439,20 @@ export function detectPrint(memory: NoticeMemory['print'], look: NoticeLook): Fo
     case 'printing':
       // Running: a new print, or the same one going on – after a resume the next pause is a new one.
       return result(
-        same && current?.phase === 'active' ? current : same && current ? settled(current, 'active') : fresh,
+        withCode(
+          same && current?.phase === 'active'
+            ? current
+            : same && current
+              ? settled(current, 'active')
+              : fresh,
+          look,
+        ),
       );
     case 'paused': {
-      if (same && current?.phase === 'paused') return result(current);
+      if (same && current?.phase === 'paused') return result(withCode(current, look));
       const pausing = waiting(same && current ? current : fresh, 'pausing', look);
       const found = settlePause(pausing, look, false);
-      return result(found?.print ?? pausing, found?.drafts);
+      return result(withCode(found?.print ?? pausing, look), found?.drafts);
     }
     case 'finished': {
       if (same && current?.phase === 'ended') return result(current);
@@ -559,6 +584,7 @@ const MemorySchema = {
       since: z.string().optional(),
       since_mono: z.number().optional(),
       explained: z.array(z.string()).optional(),
+      code: z.number().optional(),
     })
     .nullable(),
   hms: z.record(
@@ -786,6 +812,15 @@ export function createNoticeWatch({
   function look(): void {
     const seen = lookNow();
     if (!seen) return;
+    try {
+      lookAt(seen);
+    } finally {
+      // Also after a look that threw: a wait keeps its timer.
+      schedule(seen.mono);
+    }
+  }
+
+  function lookAt(seen: NoticeLook): void {
     // Only a finish or failure not told yet asks the queue for the print's job (not every report after it).
     const told = memory.print?.key === printKey(seen) && memory.print.phase === 'ended';
     if ((seen.state === 'finished' || seen.state === 'failed') && !told) {
@@ -796,7 +831,6 @@ export function createNoticeWatch({
     if (drafts.length > 0 || JSON.stringify(next) !== JSON.stringify(memory)) {
       if (write(next, drafts, seen)) memory = next;
     }
-    schedule(seen.mono);
   }
 
   /** A look at the end of the next wait, in case no report comes before it. */
@@ -837,8 +871,10 @@ export function createNoticeWatch({
 
 /**
  * The hints from the printer's state store: whether the AMS is in a filament change, and when the printer last
- * confirmed a `pause` or a `stop` command. Subscribe before the queue hears of the report that shows the pause: the store tells
- * its listeners before the wiring tells the queue. Returns the unsubscribe with them.
+ * confirmed a `pause` or a `stop` command. The printer answers a command in a message of its own, before the report
+ * that shows the pause or the failure; the store tells its listeners inside `handle`, and the wiring tells the queue
+ * (whose change wakes the watch) only after `handle` – so the confirmation is known at that look whenever this
+ * subscribed, as long as it was before the answer came. Returns the unsubscribe with them.
  */
 export function noticeHintsFrom(
   store: Pick<PrinterStateStore, 'state' | 'subscribe'>,

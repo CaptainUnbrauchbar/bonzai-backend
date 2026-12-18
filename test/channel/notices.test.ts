@@ -307,6 +307,42 @@ describe('the print detector', () => {
     expect(run([state('printing'), state('failed', { job: job('CANCELLED') })]).types).toEqual([]);
   });
 
+  it('a stop at the printer’s panel after a pause it made: the pause’s code still stands at FAILED – no sign, so nothing', () => {
+    const stopped = run([
+      state('printing'),
+      state('paused', { t: 1000, printError: RUNOUT }),
+      state('failed', { t: 60_000, printError: RUNOUT }),
+      state('failed', { t: 66_000, printError: STOP_CODE }),
+      state('failed', { t: 120_000, printError: STOP_CODE }),
+    ]);
+    expect(stopped.drafts.map((draft) => draft.type)).toEqual(['print_paused']);
+    // Without the stop's code: the failure goes when its wait ends, from the code that stood.
+    const failed = run([
+      state('printing'),
+      state('paused', { t: 1000, printError: RUNOUT }),
+      state('failed', { t: 60_000, printError: RUNOUT }),
+      state('failed', { t: 60_000 + FAIL_CODE_WAIT_MS - 1000, printError: RUNOUT }),
+      state('failed', { t: 60_000 + FAIL_CODE_WAIT_MS, printError: RUNOUT }),
+    ]);
+    expect(failed.drafts.map((draft) => [draft.type, draft.at])).toEqual([
+      ['print_paused', iso(T0 + 1000)],
+      ['print_failed', iso(T0 + 60_000)],
+    ]);
+    // The code of the last running look is no sign either; a new one is, at once.
+    expect(
+      run([
+        state('printing', { printError: 0x0500_8051 }),
+        state('failed', { t: 2000, printError: 0x0500_8051 }),
+      ]).types,
+    ).toEqual([]);
+    expect(
+      run([
+        state('printing', { printError: 0x0500_8051 }),
+        state('failed', { t: 2000, printError: 0x0300_8003 }),
+      ]).types,
+    ).toEqual(['print_failed']);
+  });
+
   it('a failure of a job’s print waits for the queue to end the job too', () => {
     const waiting = run([
       state('printing'),
@@ -964,6 +1000,23 @@ describe('the notice watch', () => {
         },
       }),
     ]);
+  });
+
+  it('a look that throws still keeps the timer of a wait', () => {
+    report('RUNNING');
+    report('PAUSE');
+    const before = sink.notices().length;
+    // The next look throws (the queue cannot be read): its wait still ends with a look.
+    const realJobs = queue.jobs.bind(queue);
+    let throwing = true;
+    vi.spyOn(queue, 'jobs').mockImplementation((...args) => {
+      if (throwing) throw new Error('database locked');
+      return realJobs(...args);
+    });
+    report('FAILED', 'ref');
+    throwing = false;
+    vi.advanceTimersByTime(PAUSE_CODE_WAIT_MS + FAIL_CODE_WAIT_MS + 10);
+    expect(sink.notices().length).toBeGreaterThan(before);
   });
 
   it('a failed job’s print: job_failed first, then print_failed naming the job with the code’s text; a stop nothing', () => {

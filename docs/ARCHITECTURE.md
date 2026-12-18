@@ -1900,7 +1900,11 @@ when they need it. Read the section of the area you change; keep it current in t
   - **A failure waits for the signs of a stop** (`FAIL_CODE_WAIT_MS`, 30 s): the stop's code `0300-400C`, a `stop`
     the printer confirmed at most 30 s before, or the queue's cancel of the job (`CANCELLED`) – then it sends nothing
     (a person did it). Another code sends `print_failed` at once (`filament_runout` for a runout, else `error`),
-    none at the end of the wait (`error` with an active HMS error, else `unknown`).
+    none at the end of the wait (`error` with an active HMS error, else `unknown`). Only a new code counts: at
+    `FAILED` the code of before (the told pause's, or the last look's while the print ran) stays a while – the print's
+    memory keeps it (`code`) – so a stop at the screen after a runout pause is no `print_failed filament_runout`. A
+    pause made at the printer's screen confirms no command and goes as `unknown` after its wait
+    (`docs/DETECTION_TESTS.md`, test 4).
   - **The job events first:** the finish or failure of a queue job's print is told only once the queue has ended the
     job (`JOB_END_WAIT_MS`, 60 s, for a queue that cannot: its look at the report failed), so that `job_completed` and
     `job_failed` are in the outbox before `print_finished` and `print_failed`; the queue tells its listeners also
