@@ -277,12 +277,17 @@ the main repository.
   After `kiosk_idle_dim_seconds` (`30` s) without touch, dims via `ddcutil` to `kiosk_brightness_dim` (`24`, ~30 %
   of `kiosk_brightness_active` `80`). After another `kiosk_idle_off_seconds` (`60` s, 90 s total):
   - While the printer is reachable (on): enters `standby` — dims to `kiosk_brightness_standby` (`10`, ~10 %) and
-    shows the optional standby image served by `proxy.mjs` at `/kiosk/standby` (from `/etc/bonzai-kiosk/standby.jpg`
-    when installed; set `-e kiosk_standby_image=/path/on/server` to copy one with the playbook).
+    shows the standby image served by `proxy.mjs` at `/kiosk/standby` (`/etc/bonzai-kiosk/standby.jpg`, installed
+    from the role's `files/standby.jpg`; `-e kiosk_standby_image=/path/on/server` installs another one).
   - While the printer is off/unreachable: turns off via `kiosk_off_mode: wlr-randr` (lowers brightness to 0,
     disables the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends
     VCP `0xD6` standby; alternatives `ddc-dpms` and `ddc-zero`).
-  Switching the printer off during `standby` or on during `off` transitions immediately. `proxy.mjs` pushes state
+  Switching the printer off during `standby` or on during `off` transitions immediately. After
+  `kiosk_idle_standby_max_seconds` (`3600`, 1 h; `0` = no limit) in `standby` the display turns off the same way
+  even while the printer is reachable (backlight, image retention); from there only a touch wakes it, a printer
+  that comes and goes keeps it off. The daemon also checks the output scale (`wlr-randr`) every 15 s and on every
+  wake and restores `kiosk_scale` when cage recreated the output at scale 1 after an HDMI hotplug (it logs each
+  correction; a disabled output is left alone). `proxy.mjs` pushes state
   updates over SSE (`/kiosk/events`) from `/run/bonzai-kiosk-idle/state.json` so `/panel` hides its DOM and pauses
   queue polling and CSS animations while sleeping. Any touch wakes immediately back to active brightness.
 - `/etc/chromium/policies/managed/bonzai-kiosk.json`: no translation offer (Chromium offered to translate the
@@ -292,7 +297,8 @@ the main repository.
   conflicts with `getty@tty1`, which the role disables; the default boot target is `graphical.target`.
 
 Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_url`, `kiosk_proxy_port` (8788),
-`kiosk_idle_dim_seconds` (30), `kiosk_idle_off_seconds` (60), `kiosk_brightness_active` (80),
+`kiosk_idle_dim_seconds` (30), `kiosk_idle_off_seconds` (60), `kiosk_idle_standby_max_seconds` (3600),
+`kiosk_brightness_active` (80),
 `kiosk_brightness_dim` (24), `kiosk_brightness_standby` (10), `kiosk_off_mode` (`wlr-randr`),
 `kiosk_standby_image`, `kiosk_idle_input_match` (`Waveshare`), `kiosk_user`,
 `kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives

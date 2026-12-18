@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createIdleController,
+  findScaleCorrection,
   findTouchEventDevices,
   parseDdcBus,
+  parseWlrRandrOutputs,
 } from '../deploy/ansible/roles/kiosk/files/display-idle-lib.mjs';
 
 const SAMPLE_PROC_INPUT = `
@@ -41,6 +43,20 @@ Display 2
    Monitor:             DEL:DELL U2723QE:
 `;
 
+const wlrOutput = (name: string, enabled: boolean, scale: string | null) =>
+  [
+    `${name} "Waveshare 8DP-CAPLCD (${name})"`,
+    '  Make: Waveshare',
+    '  Model: 8DP-CAPLCD',
+    '  Physical size: 0x0 mm',
+    `  Enabled: ${enabled ? 'yes' : 'no'}`,
+    '  Modes:',
+    '    1280x800 px, 60.000000 Hz (preferred, current)',
+    ...(scale === null ? [] : ['  Position: 0,0', '  Transform: normal', `  Scale: ${scale}`]),
+    '  Adaptive Sync: disabled',
+    '',
+  ].join('\n');
+
 describe('kiosk display-idle parsers', () => {
   it('finds the Waveshare touchscreen by name from /proc/bus/input/devices, ignoring keyboards and power keys', () => {
     expect(findTouchEventDevices(SAMPLE_PROC_INPUT, 'Waveshare')).toEqual(['/dev/input/event4']);
@@ -62,6 +78,54 @@ describe('kiosk display-idle parsers', () => {
     expect(parseDdcBus(SAMPLE_DDC_DETECT, 'DELL')).toBe(6);
     expect(parseDdcBus(SAMPLE_DDC_DETECT, 'Unknown')).toBe(4);
     expect(parseDdcBus('No displays found\n')).toBeNull();
+  });
+
+  it('parses the enabled state and scale of every output from wlr-randr', () => {
+    expect(parseWlrRandrOutputs(wlrOutput('HDMI-A-2', true, '1.500000'))).toEqual([
+      { name: 'HDMI-A-2', enabled: true, scale: 1.5 },
+    ]);
+    expect(parseWlrRandrOutputs(wlrOutput('HDMI-A-2', false, null))).toEqual([
+      { name: 'HDMI-A-2', enabled: false, scale: null },
+    ]);
+    expect(
+      parseWlrRandrOutputs(wlrOutput('eDP-1', false, '1.000000') + wlrOutput('HDMI-A-1', true, '1.000000')),
+    ).toEqual([
+      { name: 'eDP-1', enabled: false, scale: 1 },
+      { name: 'HDMI-A-1', enabled: true, scale: 1 },
+    ]);
+    expect(parseWlrRandrOutputs('')).toEqual([]);
+  });
+
+  it('asks for a scale correction only when the enabled kiosk output lost its scale', () => {
+    // After a hotplug cage recreates the output at scale 1.
+    expect(findScaleCorrection(wlrOutput('HDMI-A-2', true, '1.000000'), '1.5', 'HDMI-A-2')).toEqual({
+      name: 'HDMI-A-2',
+      current: 1,
+    });
+    expect(findScaleCorrection(wlrOutput('HDMI-A-2', true, '1.500000'), '1.5', 'HDMI-A-2')).toBeNull();
+    expect(findScaleCorrection(wlrOutput('HDMI-A-2', true, '1.000000'), '1.5')).toEqual({
+      name: 'HDMI-A-2',
+      current: 1,
+    });
+    // A disabled output (the daemon's own `off`) is never touched.
+    expect(findScaleCorrection(wlrOutput('HDMI-A-2', false, null), '1.5', 'HDMI-A-2')).toBeNull();
+    expect(findScaleCorrection(wlrOutput('HDMI-A-2', false, '1.000000'), '1.5', 'HDMI-A-2')).toBeNull();
+    expect(findScaleCorrection(wlrOutput('HDMI-A-2', false, '1.000000'), '1.5')).toBeNull();
+    // An invalid wanted scale or no output at all: nothing to do.
+    expect(findScaleCorrection(wlrOutput('HDMI-A-2', true, '1.000000'), 'abc', 'HDMI-A-2')).toBeNull();
+    expect(findScaleCorrection('', '1.5', 'HDMI-A-2')).toBeNull();
+  });
+
+  it('picks the named output among two, else the first enabled one (the connector name may change on replug)', () => {
+    const two = wlrOutput('eDP-1', false, '1.000000') + wlrOutput('HDMI-A-1', true, '1.000000');
+    expect(findScaleCorrection(two, '1.5', 'HDMI-A-1')).toEqual({ name: 'HDMI-A-1', current: 1 });
+    expect(findScaleCorrection(two, '1.5', 'eDP-1')).toBeNull();
+    // HDMI-A-2 came back as HDMI-A-1: the first enabled output is the kiosk output.
+    expect(findScaleCorrection(two, '1.5', 'HDMI-A-2')).toEqual({ name: 'HDMI-A-1', current: 1 });
+    expect(findScaleCorrection(two, 1.5, null)).toEqual({ name: 'HDMI-A-1', current: 1 });
+    const bothScaled = wlrOutput('HDMI-A-1', true, '1.500000') + wlrOutput('DP-1', true, '1.000000');
+    expect(findScaleCorrection(bothScaled, '1.5', 'HDMI-A-1')).toBeNull();
+    expect(findScaleCorrection(bothScaled, '1.5', 'DP-1')).toEqual({ name: 'DP-1', current: 1 });
   });
 });
 
@@ -272,6 +336,138 @@ describe('kiosk display-idle two-stage controller (30 s dim, +60 s off, touch wa
 
       await controller.stop();
       expect(notified.at(-1)).toBe('active');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('turns the standby image off after the standby limit; only a touch wakes, printer changes keep it off', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        standbyMaxSeconds: 3600,
+        initialPrinterReachable: true,
+        applyState: async (target: string, prev: string | null) => {
+          applied.push({ target, prev });
+        },
+      });
+
+      await controller.start();
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      vi.advanceTimersByTime(3_599_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      expect(controller.standbyExpired).toBe(false);
+
+      vi.advanceTimersByTime(1_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      expect(controller.standbyExpired).toBe(true);
+      expect(applied.at(-1)).toEqual({ target: 'off', prev: 'standby' });
+
+      // The printer flaps: the standby image does not come back, and nothing else is applied.
+      const count = applied.length;
+      controller.setPrinterReachable(false);
+      controller.setPrinterReachable(true);
+      controller.setPrinterReachable(false);
+      controller.setPrinterReachable(true);
+      vi.advanceTimersByTime(24 * 3_600_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      expect(applied).toHaveLength(count);
+
+      // A touch wakes to active as always and clears the limit.
+      controller.activity();
+      await controller.flush();
+      expect(controller.state).toBe('active');
+      expect(controller.standbyExpired).toBe(false);
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
+
+      // The next idle cycle reaches standby again, and printer changes switch as usual before the limit.
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      controller.setPrinterReachable(false);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      expect(controller.standbyExpired).toBe(false);
+      controller.setPrinterReachable(true);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restarts the standby limit on every entry into standby and clears it on a wake', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        standbyMaxSeconds: 3600,
+        initialPrinterReachable: true,
+        applyState: async () => {},
+      });
+
+      await controller.start();
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      // Touch after 50 min of standby, idle again: the limit counts from the new standby, not the old one.
+      vi.advanceTimersByTime(3_000_000);
+      controller.activity();
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      vi.advanceTimersByTime(3_000_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      // Printer off and on again re-enters standby: the limit starts over.
+      controller.setPrinterReachable(false);
+      controller.setPrinterReachable(true);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      vi.advanceTimersByTime(3_000_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      vi.advanceTimersByTime(600_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the standby image without a limit when standbyMaxSeconds is 0 (and by default)', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const options of [{ standbyMaxSeconds: 0 }, {}]) {
+        const controller = createIdleController({
+          dimSeconds: 30,
+          offSeconds: 60,
+          initialPrinterReachable: true,
+          applyState: async () => {},
+          ...options,
+        });
+        await controller.start();
+        vi.advanceTimersByTime(90_000 + 7 * 24 * 3_600_000);
+        await controller.flush();
+        expect(controller.state).toBe('standby');
+        await controller.stop();
+      }
     } finally {
       vi.useRealTimers();
     }

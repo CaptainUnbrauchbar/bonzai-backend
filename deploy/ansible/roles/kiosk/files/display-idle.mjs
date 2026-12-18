@@ -11,6 +11,12 @@
 //       * While the printer is unreachable (off): turns the display `off` using KIOSK_OFF_MODE (`wlr-randr` by
 //         default: brightness 0 -> `wlr-randr --off` -> VCP 0xD6 = 4).
 //     If the printer turns off during `standby` or turns on during `off`, the display switches immediately.
+//   - After KIOSK_IDLE_STANDBY_MAX_SECONDS (default 3600 s) in `standby`, turns the display `off` the same way even
+//     though the printer is reachable (saves the backlight, avoids image retention of the static lockscreen); from
+//     there only a touch wakes it, printer reachability changes keep it off.
+//   - Keeps the Wayland output scale at KIOSK_SCALE: checks `wlr-randr` every 15 s and on every wake to active and
+//     re-applies the scale when an enabled output lost it (cage recreates the output at scale 1 after an HDMI
+//     hotplug); never touches an output that is disabled.
 //   - Publishes its current state (`active` | `dimmed` | `standby` | `off`) to KIOSK_STATE_FILE (tmpfs) so the
 //     kiosk proxy can push SSE updates to /panel (standby lockscreen + low-power mode while sleeping).
 //   - Any touch input wakes the display straight back to KIOSK_BRIGHTNESS_ACTIVE.
@@ -18,19 +24,25 @@
 // Environment variables (set by bonzai-kiosk-idle.service):
 //   KIOSK_IDLE_DIM_SECONDS    seconds until dim (default 30; 0 disables dim stage)
 //   KIOSK_IDLE_OFF_SECONDS    additional seconds until standby/off (default 60; 0 disables stage 2)
+//   KIOSK_IDLE_STANDBY_MAX_SECONDS  seconds in standby before the display turns off (default 3600; 0 = no limit)
 //   KIOSK_BRIGHTNESS_ACTIVE   DDC/CI VCP 0x10 value when awake, 1..100 (default 80)
 //   KIOSK_BRIGHTNESS_DIM      DDC/CI VCP 0x10 value when dimmed, 0..100 (default 24)
 //   KIOSK_BRIGHTNESS_STANDBY  DDC/CI VCP 0x10 value in printer-on standby, 0..100 (default 10)
 //   KIOSK_OFF_MODE            wlr-randr | ddc-dpms | ddc-zero (default wlr-randr)
 //   KIOSK_IDLE_INPUT_MATCH    substring of the touchscreen name in /proc/bus/input/devices (default Waveshare)
-//   KIOSK_SCALE               Wayland output scale restored in wlr-randr mode (default 1.5)
+//   KIOSK_SCALE               Wayland output scale, restored on wake and after a hotplug (default 1.5)
 //   KIOSK_PROXY_URL           loopback proxy URL for printer reachability (default http://127.0.0.1:8788; off disables)
 //   KIOSK_STATE_FILE          tmpfs path for JSON state shared with proxy.mjs (default /run/bonzai-kiosk-idle/state.json)
 
 import { execFile, spawn } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { createIdleController, findTouchEventDevices, parseDdcBus } from './display-idle-lib.mjs';
+import {
+  createIdleController,
+  findScaleCorrection,
+  findTouchEventDevices,
+  parseDdcBus,
+} from './display-idle-lib.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -47,6 +59,7 @@ function intEnv(name, fallback, min, max) {
 
 const dimSeconds = intEnv('KIOSK_IDLE_DIM_SECONDS', 30, 0, 86400);
 const offSeconds = intEnv('KIOSK_IDLE_OFF_SECONDS', 60, 0, 86400);
+const standbyMaxSeconds = intEnv('KIOSK_IDLE_STANDBY_MAX_SECONDS', 3600, 0, 604800);
 const brightnessActive = intEnv('KIOSK_BRIGHTNESS_ACTIVE', 80, 1, 100);
 const brightnessDim = intEnv('KIOSK_BRIGHTNESS_DIM', 24, 0, 100);
 const brightnessStandby = intEnv('KIOSK_BRIGHTNESS_STANDBY', 10, 0, 100);
@@ -69,12 +82,15 @@ const ACTIVE_THROTTLE_MS = 100;
 const WS_SILENCE_MS = 65_000;
 const WS_WATCHDOG_MS = 20_000;
 const BRIDGE_OFFLINE_GRACE_MS = 15_000;
+const SCALE_CHECK_MS = 15_000;
 
 let cachedBus = null;
 let dpmsSupported = offMode === 'ddc-dpms';
 let dpmsFallbackLogged = false;
 let waylandOutput = null;
 let stateWriteErrorLogged = false;
+let scaleCheckRunning = false;
+let scaleErrorLogged = false;
 
 function writeStateFile(state) {
   if (!stateFile) return;
@@ -170,6 +186,33 @@ async function setWaylandPower(on) {
   }
 }
 
+// Re-applies KIOSK_SCALE when the enabled output lost it (after an HDMI hotplug cage recreates the output at scale
+// 1). Never touches a disabled output: in `off` (wlr-randr mode) the daemon disabled it on purpose.
+async function ensureOutputScale(reason) {
+  if (scaleCheckRunning) return;
+  scaleCheckRunning = true;
+  try {
+    const env = await waylandEnv();
+    const { stdout } = await execFileAsync('wlr-randr', [], { timeout: 4_000, env });
+    const fix = findScaleCorrection(stdout, kioskScale, waylandOutput);
+    scaleErrorLogged = false;
+    if (!fix) return;
+    await execFileAsync('wlr-randr', ['--output', fix.name, '--scale', kioskScale], { timeout: 4_000, env });
+    waylandOutput = fix.name;
+    console.log(
+      `kiosk-idle: output ${fix.name} had scale ${fix.current}, restored ${kioskScale} (${reason})`,
+    );
+  } catch (error) {
+    // At boot cage may not have its Wayland socket yet; log once until a check succeeds again.
+    if (!scaleErrorLogged) {
+      scaleErrorLogged = true;
+      console.error(`kiosk-idle: output scale check failed (${error.code ?? error.message ?? 'error'})`);
+    }
+  } finally {
+    scaleCheckRunning = false;
+  }
+}
+
 async function wakeToBrightness(brightness, previous) {
   let wokeFromOff = false;
   let brightnessRestored = false;
@@ -216,10 +259,15 @@ async function wakeToBrightness(brightness, previous) {
   }
 }
 
+function offReason() {
+  return controller.standbyExpired ? `, standby limit of ${standbyMaxSeconds}s reached` : '';
+}
+
 async function applyHardwareState(target, previous) {
   if (target === 'active') {
     await wakeToBrightness(brightnessActive, previous);
     console.log(`kiosk-idle: display active (brightness ${brightnessActive})`);
+    await ensureOutputScale('wake');
     return;
   }
 
@@ -250,7 +298,7 @@ async function applyHardwareState(target, previous) {
       } catch {
         // Display still enters standby on loss of HDMI signal.
       }
-      console.log('kiosk-idle: display off (wlr-randr)');
+      console.log(`kiosk-idle: display off (wlr-randr${offReason()})`);
       return;
     }
     // Lower backlight to 0 first so displays that silently ignore VCP 0xD6 still go dark (paired with /panel's
@@ -269,13 +317,14 @@ async function applyHardwareState(target, previous) {
         }
       }
     }
-    console.log(`kiosk-idle: display off (${offMode})`);
+    console.log(`kiosk-idle: display off (${offMode}${offReason()})`);
   }
 }
 
 const controller = createIdleController({
   dimSeconds,
   offSeconds,
+  standbyMaxSeconds,
   applyState: applyHardwareState,
   onStateChange: (state) => {
     writeStateFile(state);
@@ -476,9 +525,15 @@ const rescanTimer = setInterval(() => {
   if (openReaders.size === 0) scanInputDevices();
 }, RESCAN_MS);
 rescanTimer.unref();
+// Only while the display is settled in a state with the output on: never races a wake or an `off` in flight.
+const scaleTimer = setInterval(() => {
+  if (controller.state !== 'off' && controller.appliedState === controller.state)
+    void ensureOutputScale('check');
+}, SCALE_CHECK_MS);
+scaleTimer.unref();
 
 console.log(
-  `kiosk-idle: started (dim after ${dimSeconds}s to ${brightnessDim}, standby ${brightnessStandby} / off after +${offSeconds}s via ${offMode}, active ${brightnessActive})`,
+  `kiosk-idle: started (dim after ${dimSeconds}s to ${brightnessDim}, standby ${brightnessStandby} / off after +${offSeconds}s via ${offMode}, standby limit ${standbyMaxSeconds || 'none'}${standbyMaxSeconds ? 's' : ''}, scale ${kioskScale}, active ${brightnessActive})`,
 );
 await controller.start();
 
@@ -496,6 +551,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(rescanTimer);
+  clearInterval(scaleTimer);
   stopPrinterFeed();
   for (const reader of openReaders.values()) reader.kill('SIGTERM');
   openReaders.clear();
