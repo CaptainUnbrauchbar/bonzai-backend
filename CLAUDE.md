@@ -6,10 +6,10 @@ has the agent workflow (to-do list, worktrees in `../.work/`).
 
 > **Status (2026-12-18):** v0.3.3 runs on the server – printer state and control, the machine queue with plate
 > clearance and the automatic pre-flight re-check, the queue runner, the slicer upload, the touch panel and kiosk,
-> the NFC service, the access to the app and the spools in the AMS slots (AP-33 step 1); next a scanned spool into
-> its slot (AP-33 step 2). Versions: tags `v0.x.y` with GitHub releases (the minor number follows
-> the phase of `docs/DEVELOPMENT_PLAN.md`). Order and state: `docs/DEVELOPMENT_PLAN.md` (update its status table at
-> the end of every step).
+> the NFC service, the access to the app and the spools in the AMS slots (AP-33 step 1); built after it and not yet
+> released: a scanned spool into its slot (AP-33 step 2, the load window). Versions: tags `v0.x.y` with GitHub
+> releases (the minor number follows the phase of `docs/DEVELOPMENT_PLAN.md`). Order and state:
+> `docs/DEVELOPMENT_PLAN.md` (update its status table at the end of every step).
 
 **Details live in `docs/ARCHITECTURE.md`** (layers, config, routes and access, origins, database, logging, start and
 stop, queue and plate, errors, languages, hardware, deployment): read the section of the area you change and update

@@ -137,6 +137,37 @@ export const en = {
     timeoutReadStart: 'The AMS did not start reading the tag in time.',
     timeoutRead: 'The AMS did not finish reading the tag in time.',
     emptiedDuringRead: 'The spool was pulled out while the AMS read it.',
+    mockSlotOccupied: 'There is a spool in this slot of the simulated AMS. Take it out first.',
+  },
+  spoolLoad: {
+    off: 'Loading a scanned spool is not available on this bridge: it needs the NFC reader and the slot assignment.',
+    noWindow: 'No scanned spool is waiting for a slot right now. Scan the spool first.',
+    noTag: 'No tag lies on the NFC reader. Place the tag of the spool on it.',
+    slotAlreadySet: 'The slot of this spool is already set. Wait until the bridge is done with it.',
+    writingNow: 'The slot is being set up right now; that cannot be cancelled. It takes a moment.',
+    learnNeedsInsertion:
+      'This tag belongs to no spool yet. Push the spool into an AMS slot: the bridge learns the tag from what the AMS reads, so a slot cannot be chosen by hand for it.',
+    /** Why a load window failed, by the code the API names (`failure.code`). */
+    failures: {
+      not_read:
+        'The AMS did not read the spool: it reads no tag during a print or while filament is loaded. Nothing was written. Read the tag of the slot again once the printer is idle and unloaded.',
+      bambu_mismatch:
+        'The AMS read an original Bambu spool in this slot that is not the scanned spool. The bridge never writes such a slot; nothing was assigned.',
+      bambu_not_recognised:
+        'The AMS found no original Bambu spool in this slot, so the bridge cannot tell which spool it is. Nothing was assigned.',
+      read_timeout: 'The AMS did not finish reading the slot in time. Nothing was written.',
+      printer_unreachable:
+        'The bridge lost sight of the printer before the slot was set up. Nothing was written.',
+      control_busy:
+        'Another printer command stayed under way for too long. Nothing was written: assign the spool to the slot by hand.',
+      internal: 'The bridge failed while setting up the slot. Nothing more was done.',
+    },
+    teach: {
+      alreadyLinked: (name: string) =>
+        `The spool “${name}” already has another tag in the app, so this tag was not stored. An original Bambu spool has two tags; the app keeps one.`,
+      failed: (reason: string) =>
+        `The tag could not be stored in the app: ${reason} The spool is assigned all the same. To store the tag, scan the spool and push it in again later.`,
+    },
   },
   ftps: {
     invalidRemoteName: 'The remote file name must be a plain name in the root of the USB stick.',

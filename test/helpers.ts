@@ -109,6 +109,10 @@ export function testApp(
     spools?: AppDeps['spools'];
     /** The slot assignment; none unless given (its routes answer 503). */
     slots?: AppDeps['slots'];
+    /** The simulated AMS's controls; with the default control its own, with another control none unless given. */
+    slotMock?: AppDeps['slotMock'];
+    /** The load window; none unless given. */
+    spoolLoad?: AppDeps['spoolLoad'];
     /** `null`: NFC off. Default: the mock reader (with its routes). */
     nfc?: { nfc: NfcService; mock: MockNfcControls | null } | null;
   } = {},
@@ -123,14 +127,15 @@ export function testApp(
       return { state, since, type };
     });
   const live = extra.live ?? createPrinterLive({ printer: resolvedPrinter, log, nfc: nfc?.nfc ?? null });
-  const control =
-    extra.control ??
-    createSimulatedPrinterControl({
-      source: createPrinterSimulation({ now: () => new Date('2026-12-16T12:00:00Z') }),
-      plate: () => queue.plate(),
-      log,
-      now: () => '2026-12-16T12:00:00Z',
-    }).control;
+  const simulated = extra.control
+    ? null
+    : createSimulatedPrinterControl({
+        source: createPrinterSimulation({ now: () => new Date('2026-12-16T12:00:00Z') }),
+        plate: () => queue.plate(),
+        log,
+        now: () => '2026-12-16T12:00:00Z',
+      });
+  const control = extra.control ?? simulated?.control;
   // Lazy folder creation: tests that never upload create nothing on disk.
   const jobFiles = extra.jobFiles ?? createJobFileStore(join(tmpdir(), 'bonzai-test-unused'));
   return createApp(testConfig(overrides), {
@@ -147,6 +152,8 @@ export function testApp(
     nfcMock: nfc?.mock ?? null,
     spools: extra.spools,
     slots: extra.slots,
+    slotMock: extra.slotMock === undefined ? (simulated?.slotControls ?? null) : extra.slotMock,
+    spoolLoad: extra.spoolLoad,
   });
 }
 

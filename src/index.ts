@@ -14,7 +14,7 @@ import { createShutdown } from './lib/shutdown.ts';
 import { createWebSocketServer } from './lib/websocket.ts';
 import { isoNow } from './lib/time.ts';
 import type { PrinterConnection } from './adapters/printer/connection.ts';
-import { createSimulatedPrinterControl } from './adapters/printer/control-mock.ts';
+import { createSimulatedPrinterControl, type MockSlotControls } from './adapters/printer/control-mock.ts';
 import { createFtpsUploader, type PrinterFileUploader } from './adapters/printer/ftps.ts';
 import { createMockFtpsUploader } from './adapters/printer/ftps-mock.ts';
 import { createMqttPrinterConnection } from './adapters/printer/mqtt.ts';
@@ -43,6 +43,7 @@ import { createPreflightRechecker } from './services/queue/preflight-recheck.ts'
 import { createSpoolService, type SpoolService } from './services/spools/service.ts';
 import { createSlotService } from './services/slots/service.ts';
 import { pollingSlotSource, slotSourceFromStore, type SlotSource } from './services/slots/source.ts';
+import { controlHeldByLoadWindow, createSpoolLoadService } from './services/spool-load/service.ts';
 import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
 import {
@@ -140,6 +141,8 @@ function openPrinter(): {
   slotSource: SlotSource;
   /** The replay: its slots are no printer's now, so the slot assignment neither follows them nor changes. */
   slotsReadOnly: boolean;
+  /** The simulation: spools out of its AMS and into it. */
+  slotMock: MockSlotControls | null;
 } {
   const startedAt = isoNow();
   if (config.printer) {
@@ -165,6 +168,7 @@ function openPrinter(): {
       runnerPrinter: { uploader, look },
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: false,
+      slotMock: null,
     };
   }
   if (config.mockPrinter?.kind === 'replay') {
@@ -184,6 +188,7 @@ function openPrinter(): {
       runnerPrinter: null,
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: true,
+      slotMock: null,
     };
   }
   const simulated = createSimulatedPrinterControl({
@@ -205,6 +210,7 @@ function openPrinter(): {
     runnerPrinter: { uploader: createMockFtpsUploader(), look },
     slotSource: pollingSlotSource(simulated.slots),
     slotsReadOnly: false,
+    slotMock: simulated.slotControls,
   };
 }
 const {
@@ -216,6 +222,7 @@ const {
   runnerPrinter,
   slotSource,
   slotsReadOnly,
+  slotMock,
 } = openPrinter();
 const printer = createPrinterService({
   source: printerSource,
@@ -280,8 +287,16 @@ const slots = createSlotService({
   readOnly: slotsReadOnly,
 });
 slots.start();
-// Changes of the snapshot, the NFC events and the changes of the slot assignment over a WebSocket (step 1.10).
-const live = createPrinterLive({ printer, log, nfc, slots });
+// The load window after an NFC scan (AP-33, step 2): needs the reader, and slots that may change (not the replay).
+// Started after the slot assignment, which has to see every report first.
+const spoolLoad =
+  nfc && !slotsReadOnly
+    ? createSpoolLoadService({ nfc, source: slotSource, slots, spools, control: printerControl, log })
+    : null;
+spoolLoad?.start();
+// Changes of the snapshot, the NFC events, the changes of the slot assignment and the load window over a WebSocket
+// (step 1.10).
+const live = createPrinterLive({ printer, log, nfc, slots, spoolLoad });
 const jobFiles = createJobFileStore(config.dataDir);
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
 const preflightRechecker = createPreflightRechecker({
@@ -289,9 +304,11 @@ const preflightRechecker = createPreflightRechecker({
   printer,
   store: printerStore,
   log,
-  // A slot being read reports no filament for a while; a slot command of the control changes the trays: wait.
+  // A slot being read reports no filament for a while; a slot command of the control changes the trays, and so does
+  // a load window from its slot on: wait.
   inFlux: () =>
     printerControl.busy() ||
+    (spoolLoad?.inFlux() ?? false) ||
     (printerStore
       ?.state()
       .status?.slots.some(
@@ -299,11 +316,15 @@ const preflightRechecker = createPreflightRechecker({
       ) ??
       false),
 });
+// To the queue runner a load window that has its slot is a busy control: it takes no job and sends no start while
+// the AMS reads that slot or the bridge sets it up, and looks again as for a slot write. The rules of the start stay
+// the control's and the queue's.
+const runnerControl = spoolLoad ? controlHeldByLoadWindow(printerControl, spoolLoad) : printerControl;
 // The queue runner starts released jobs (AP-24). The replay is read-only: it starts nothing there.
 const runner = runnerPrinter
   ? createQueueRunner({
       queue,
-      control: printerControl,
+      control: runnerControl,
       uploader: runnerPrinter.uploader,
       files: jobFiles,
       printer: runnerPrinter.look,
@@ -325,6 +346,8 @@ const app = createApp(config, {
   nfcMock,
   spools,
   slots,
+  slotMock,
+  spoolLoad,
 });
 
 const websocket = { server: createWebSocketServer() };
@@ -352,6 +375,8 @@ const shutdown = createShutdown({
     // Before the HTTP server: a create or a link waiting for the app holds its request open.
     { name: 'app access', run: () => spools.close() },
     { name: 'http server', run: () => closeServer(server) },
+    // Waits a moment for a slot that is being set up, so that its assignment is kept before the database closes.
+    ...(spoolLoad ? [{ name: 'load window', run: () => spoolLoad.close() }] : []),
     { name: 'slot assignment', run: () => slots.stop() },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     { name: 'preflight re-check', run: () => preflightRechecker.close() },

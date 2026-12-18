@@ -145,6 +145,38 @@ export const de = {
     timeoutReadStart: 'Das AMS hat nicht rechtzeitig angefangen, den Tag zu lesen.',
     timeoutRead: 'Das AMS ist nicht rechtzeitig mit dem Lesen des Tags fertig geworden.',
     emptiedDuringRead: 'Die Spule wurde herausgezogen, während das AMS sie gelesen hat.',
+    mockSlotOccupied: 'In diesem Fach des simulierten AMS steckt eine Spule. Nimm sie zuerst heraus.',
+  },
+  spoolLoad: {
+    off: 'Das Laden einer gescannten Spule gibt es auf dieser Bridge nicht: Dafür braucht sie den NFC-Leser und die Zuordnung der Spulen zu den Fächern.',
+    noWindow: 'Gerade wartet keine gescannte Spule auf ein Fach. Scanne die Spule zuerst.',
+    noTag: 'Auf dem NFC-Leser liegt kein Tag. Leg den Tag der Spule darauf.',
+    slotAlreadySet: 'Das Fach dieser Spule steht schon fest. Warte, bis die Bridge damit fertig ist.',
+    writingNow:
+      'Das Fach wird gerade eingerichtet; das lässt sich nicht abbrechen. Es dauert nur einen Moment.',
+    learnNeedsInsertion:
+      'Dieser Tag gehört noch zu keiner Spule. Schieb die Spule in ein AMS-Fach: Die Bridge lernt den Tag aus dem, was das AMS liest, deshalb lässt sich dafür kein Fach von Hand wählen.',
+    failures: {
+      not_read:
+        'Das AMS hat die Spule nicht gelesen: Während eines Drucks oder solange Filament geladen ist, liest es keinen Tag. Es wurde nichts geschrieben. Lies den Tag des Fachs neu, sobald der Drucker nichts tut und entladen ist.',
+      bambu_mismatch:
+        'Das AMS hat in diesem Fach eine Original-Bambu-Spule gelesen, aber nicht die gescannte. Die Bridge beschreibt so ein Fach nie; es wurde nichts zugeordnet.',
+      bambu_not_recognised:
+        'Das AMS hat in diesem Fach keine Original-Bambu-Spule gefunden, deshalb weiß die Bridge nicht, welche Spule es ist. Es wurde nichts zugeordnet.',
+      read_timeout:
+        'Das AMS ist nicht rechtzeitig mit dem Lesen des Fachs fertig geworden. Es wurde nichts geschrieben.',
+      printer_unreachable:
+        'Die Bridge hat den Drucker aus dem Blick verloren, bevor das Fach eingerichtet war. Es wurde nichts geschrieben.',
+      control_busy:
+        'Ein anderer Druckerbefehl war zu lange unterwegs. Es wurde nichts geschrieben: Ordne die Spule dem Fach von Hand zu.',
+      internal: 'Die Bridge ist beim Einrichten des Fachs gescheitert. Es wurde nichts weiter getan.',
+    },
+    teach: {
+      alreadyLinked: (name: string) =>
+        `Die Spule „${name}“ hat in der App schon einen anderen Tag, deshalb wurde dieser nicht gespeichert. Eine Original-Bambu-Spule hat zwei Tags; die App merkt sich einen.`,
+      failed: (reason: string) =>
+        `Der Tag ließ sich nicht in der App speichern: ${reason} Die Spule ist trotzdem zugeordnet. Um den Tag zu speichern, scanne die Spule später noch einmal und schieb sie wieder ein.`,
+    },
   },
   ftps: {
     invalidRemoteName:

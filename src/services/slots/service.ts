@@ -9,6 +9,8 @@
 //   - Any other slot is written first (`writeSlot`: confirmed by a report) and assigned only once that succeeded;
 //     a K profile that could not be selected does not undo it.
 //   - Forgetting an assignment sends nothing to the printer.
+//   - The load window after an NFC scan (../spool-load/) assigns through `assign` too, with the source `scan`: the
+//     same rules, the same write.
 //   - The feed check and the re-read of an AMS slot go through the control service (`checkSlotFeed`, `rereadSlot`).
 //     A re-read is the way out for an unverified slot: the watcher sees its read states like those of a push, so the
 //     slot is verified, an original Bambu spool the copy knows is assigned by its spool ID, and any other slot keeps
@@ -47,8 +49,16 @@ export type SlotListener = (event: SlotEvent, list: SlotList) => void;
 export interface SlotService {
   /** Every slot the printer reports and the external holder, with its assignment and spool. */
   list(): SlotList;
-  /** Puts a spool of the copy into a slot (see the rules above). */
-  assign(slot: SlotParam, spoolId: number): Promise<SlotAssignResult>;
+  /**
+   * Puts a spool of the copy into a slot (see the rules above). `source` says how a written slot's assignment is
+   * kept: `manual` (the default) or `scan` (the load window after an NFC scan); a slot with an original Bambu spool
+   * is always kept as `bambu`.
+   */
+  assign(
+    slot: SlotParam,
+    spoolId: number,
+    options?: { source?: 'manual' | 'scan' },
+  ): Promise<SlotAssignResult>;
   /** Forgets the assignment of a slot; nothing is sent to the printer. */
   release(slot: SlotParam): Slot;
   /** The feed check of an AMS slot (`ams_select_slot`), with the slot afterwards. */
@@ -126,8 +136,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       assignment: row
         ? {
             spool_id: row.spool_id,
-            // `scan` is not used yet; such a row would read as a manual one.
-            source: row.source === 'bambu' ? 'bambu' : 'manual',
+            source: row.source,
             assigned_at: row.assigned_at,
             cali_idx: row.cali_idx,
           }
@@ -207,7 +216,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       ams_id: row.ams_id,
       tray_id: row.tray_id,
       spool_id: row.spool_id,
-      source: row.source === 'bambu' ? 'bambu' : 'manual',
+      source: row.source,
       reason: null,
     });
   }
@@ -264,7 +273,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   return {
     list,
 
-    async assign({ ams_id: amsId, tray_id: trayId }, spoolId) {
+    async assign({ ams_id: amsId, tray_id: trayId }, spoolId, { source: writtenAs = 'manual' } = {}) {
       requireWritable();
       validateSlotAddress({ amsId, trayId });
       const observation = source.current();
@@ -307,7 +316,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         ams_id: amsId,
         tray_id: trayId,
         spool_id: spool.id,
-        source: 'manual',
+        source: writtenAs,
         tray_uuid: null,
         assigned_at: isoNow(now()),
         cali_idx: written.k_profile.status === 'failed' ? null : written.k_profile.cali_idx,

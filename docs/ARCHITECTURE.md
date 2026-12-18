@@ -60,7 +60,8 @@ when they need it. Read the section of the area you change; keep it current in t
   `createShutdown` (`src/lib/shutdown.ts`) stops them in reverse on SIGINT and SIGTERM, with a time limit. A new
   long-lived resource gets a step there (the live connections and the camera connections have one before the HTTP server, which an open
   WebSocket would keep from closing, and so have the NFC reader, whose waiting write request holds its request open,
-  and the app access, whose request to the app may hold a create or a link open; the
+  and the app access, whose request to the app may hold a create or a link open; the load window after it, which
+  waits up to 3 s for a slot that is being set up, so that its assignment is kept before the database closes; the
   printer connection one after it). An uncaught fault is logged and
   ends the process; systemd starts a fresh one.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
@@ -182,7 +183,9 @@ when they need it. Read the section of the area you change; keep it current in t
   message; for the admin and the panel (not the slicer) `{"type":"nfc","event":…,"state":{…}}` with the NFC state
   right after the first snapshot and at every NFC event, unthrottled (see "NFC reader"); for the admin and the
   panel also `{"type":"slots","event":…,"slots":[…]}` with the spools in the slots right after that and at every
-  change of an assignment (see "AMS slots and spool assignment"). The feed
+  change of an assignment (see "AMS slots and spool assignment"), and `{"type":"spool_load","event":…,"state":{…}}`
+  with the load window after an NFC scan right after that and at every event of it (see "Load window after a
+  scan"). The feed
   (`src/services/printer/live.ts`, no Hono) reads the snapshot every 250 ms while a client is
   connected – the same path for MQTT, replay, simulation and the plate of the queue – and sends a client the new
   one when it differs from its last and that one is at least 1 s old: a first change goes out within 250 ms, a burst
@@ -659,9 +662,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `reader_disconnected` (the status became or stopped being `connected`), `tag_placed` (with `tag`, once per
     placing, after it was read; a tag taken off before that is announced neither way), `tag_removed` (with `uid`),
     `write_started` and `write_finished` (with `write`), each with `at`. Readers that do not know `nfc` ignore it:
-    the app's `printerLive.ts`, `/device` and `/panel` take only `snapshot` and `heartbeat`. A later "scan, then load
-    into a slot" (AP-33) listens for `tag_placed`; the app's "write the tag of this spool" calls `POST
-    /api/nfc/write` with the spool's values and, for a spool that already has a tag, its UID as `expected_uid`.
+    the app's `printerLive.ts`, `/device` and `/panel` take only `snapshot` and `heartbeat`. The load window (AP-33,
+    step 2, see "Load window after a scan") listens for `tag_placed`; the app's "write the tag of this spool" calls
+    `POST /api/nfc/write` with the spool's values and, for a spool that already has a tag, its UID as `expected_uid`.
   - **Mock** (`MOCK_HARDWARE=true`): two readers named like the real slots (the SAM one ignored), plugged in at the
     start, no tag. Admin-only routes, registered only with the mock: `POST /api/nfc/mock/tag` (`chip` `ntag213`/
     `ntag215`/`ntag216`/`mifare_classic_1k`, `uid`, `content` `blank`/`unformatted`/`other`/`damaged`, `openspool`,
@@ -833,7 +836,8 @@ when they need it. Read the section of the area you change; keep it current in t
     otherwise by the material family (the letters it starts with, so `PLA-CF` is PLA): PLA 190–230, PETG 220–260,
     ABS and ASA 240–270, TPU 200–250, PA and PC 260–290, any other 190–250 °C.
   - **Assignments** (`slot_assignment`, migration `0007_slot_assignment.sql`): one row per slot, a spool in one slot
-    at most, `source` `manual` or `bambu` (`scan` kept free for the next step), the Bambu spool ID of a `bambu` row,
+    at most, `source` `manual`, `bambu` or `scan` (written by the bridge like a `manual` one, but after an NFC scan:
+    the load window calls `assign` with it), the Bambu spool ID of a `bambu` row,
     `assigned_at`, and `cali_idx`, the K profile selected last (`null` for a Bambu spool or after a failed K step).
     No foreign key to the copy, which a refresh replaces whole; an assignment whose spool left the copy is listed
     with `spool: null`. It survives a restart.
@@ -893,6 +897,140 @@ when they need it. Read the section of the area you change; keep it current in t
     `MOCK_SLOT_TIMELINE`) take a while: the slot shows 27 with its hall bit or 5 with its read bit, the polled
     watcher sees the read, and meanwhile the mock is busy and refuses the other waiting commands as the real one
     does. It has no filament change, so of the real refusals it lacks only that one. The replay is read-only: no
-    watcher, and a change of an assignment, a write, a feed check or a re-read answers 503.
-  - **Next (step 2 of AP-33):** the 60 s window after an NFC scan with the automatic slot detection, and teaching
-    tag UIDs; later the K profile selected again before a print.
+    watcher, and a change of an assignment, a write, a feed check or a re-read answers 503. Spools go out of the
+    simulated AMS and into it through two admin-only routes, registered only with the simulation (see "Load window
+    after a scan", mock hardware).
+  - **Next:** the K profile selected again before a print (the printer can lose it).
+- Load window after a scan (AP-33, step 2; built 2026-12-18, **tried with mock hardware only, not yet at the printer
+  and the reader**): a spool scanned at the NFC reader goes into the slot it is pushed into. `src/services/spool-load/`
+  (no Hono): `rules.ts` – what a scan opens, which slot took the spool, when the AMS has read it and what happens
+  with a read slot, as pure functions without I/O or clock, tested also against the recording `slot-insert` – and
+  `service.ts` (the window, its timers, its wiring); `src/routes/spool-load.ts`, schemas in
+  `src/shared/spool-load.ts`. One window at a time, in memory. `src/index.ts` creates it only with the NFC reader
+  and a slot assignment that may change (not the replay), and starts it after the slot assignment, which has to see
+  every report first (released slots, `unverified`, a Bambu spool recognised).
+  - **What a scan opens** (`tag_placed` of the NFC service; `classifyScan`): a tag whose UID a spool of the copy has
+    (`findByNfcUid`, also without the app) opens a window of mode `load` for that spool, whatever the chip. An
+    unknown MIFARE Classic 1K with a 4-byte UID – the tag of an original Bambu spool (scope section 4 item 8) – opens
+    one of mode `learn`: the panel asks to push the spool into the AMS. An unknown NTAG opens none (`no_window`,
+    `unknown_tag`: the panel's later dialog creates or links a spool), nor does another chip (`unsupported`) or a
+    tag that could not be read (`unreadable`). Every placing the NFC service reports counts, also the tag that lies
+    on the reader when the bridge or the reader starts.
+  - **States:** `waiting` (60 s, `LOAD_WINDOW_MS`; fixed by the scope, no variable) → `reading` (a slot is set, the
+    AMS reads it; the 60 s no longer count, the read has 90 s, `LOAD_READ_TIMEOUT_MS`) → `writing` (the bridge sets
+    the slot up) → `assigned`, `unknown_spool` or `failed`; from `waiting` also `expired` (the spool counts as put
+    aside) and `cancelled` (`user`, or `replaced` by another scan); from `reading` and `writing` back to `waiting`
+    with a fresh 60 s when the spool is pulled out again (`slot_lost`).
+  - **Which slot** (`watchInsertion`): only one order exists, scan first and insert afterwards. A slot counts as
+    filled during the window only when a fresh report of this window – or the latest fresh one when it opened –
+    showed it empty (`present === false`) and a later one shows it present; never a slot that was full all along (a
+    re-read shows read states too), never on an unknown presence, never the external holder. The first such slot
+    is the slot; one filled later is not looked at. Several in the same report are `candidates`: the detection
+    stops, the 60 s start anew and a person chooses (a scanned Bambu spool needs no choice: the slot assignment
+    recognises it in its slot by its spool ID, which ends the window). Nothing is detected from reports that are not fresh; a slot
+    seen empty before an outage and filled after it counts. **Not detected:** a spool swapped faster than two
+    reports (about a second), which never shows the slot empty – the slot is chosen by hand then.
+  - **By hand** (`PUT /api/spool-load/slot`): any AMS slot that holds a spool, or the external holder, which goes
+    only this way. A slot that stands ready is set up at once, one that is being read (or a candidate) after its
+    read; an empty AMS slot is refused (409). A window of mode `learn` takes only one of its candidates.
+  - **Read** (`advanceRead`): the slot is read when it is at `state` 11 without its read bit and with its tag fields
+    reported (until then it may still turn out to hold a Bambu spool). After a read state was seen (1, 5, 17, 21 or
+    the read bit) that is at once; without one – during a print or with filament loaded the AMS reads no tag and
+    the slot is back within a second with the values of the spool before – only after it stayed ready for 3 s
+    (`LOAD_SETTLE_MS`; the read starts about 2.5 s after a push), so that a read that begins late is not cut short.
+  - **Set-up** (`decideLoad`, then the slot assignment's `assign`): a third-party spool's slot is written and its K
+    profile selected exactly as `PUT /api/slots/…` does (`ams_filament_setting`, `extrusion_cali_get`,
+    `extrusion_cali_sel`, each confirmed by a report), with the assignment kept as `scan` only once the write was
+    confirmed – also when the AMS did not read the slot (the values are then the scanned spool's; the slot stays
+    `unverified`, and a re-read later would find a Bambu tag after all). The external holder is written the same
+    way. **A slot with an original Bambu spool is never written:** after the scan of another spool the window fails
+    (`bambu_mismatch`). A busy control (a re-read of another slot, a plate scan, a start) is waited for, looking
+    again every second for up to 2 minutes (`LOAD_BUSY_WAIT_MS`, as the queue runner), then `control_busy`; a
+    refusal `commandInProgress` that came in between is waited for the same way. Every other refusal of the slot
+    assignment ends the window with `write_failed` and that refusal's own code and text (a spool without colour, a
+    filament change under way, 504). The spool of the window assigned to a slot by another way meanwhile
+    (`PUT /api/slots/…`, or the slot assignment recognising a Bambu spool) ends it as `assigned` too.
+  - **Original Bambu spools:** one known by its tag (`load`) is assigned only where the AMS read its spool ID
+    (`bambu`, nothing written; usually the slot assignment's watcher is first and the window follows its event),
+    `bambu_mismatch` for another spool ID, `bambu_not_recognised` where the AMS found no Bambu tag, `not_read` where
+    it did not read the slot. **Learning a tag** (`learn`): the AMS names the spool by its `tray_uuid`; if a spool of
+    the copy has it, the bridge assigns it and stores the scanned UID on it in the app through the existing link
+    (`spools.link` with `nfc_uid`, never `replace`). `teach.verified` says whether the AMS read the very tag that
+    was scanned (`tag_uid` of the slot begins with the scanned 4 bytes) or the spool's other one, which is learned
+    on the strength of the scan followed by the insertion. **The app keeps one tag UID per spool, a Bambu spool has
+    two:** the second one is not stored (`already_linked`), so scanning that side always asks for the insertion –
+    which still assigns the spool. A Bambu spool no spool of the copy knows ends the window as `unknown_spool`
+    with `tray_uuid` and `uid`, for the panel to create or link it with both (`POST /api/spools`,
+    `POST /api/spools/{id}/link`).
+  - **Without the app** (decided with this step): the spool is assigned all the same – by its spool ID, which needs
+    no internet – and the tag is not stored (`teach.status` `failed`, with the reason in English and German).
+    Nothing is queued: the tag stays unknown, the next scan of it asks for the insertion again and teaches then.
+    The outbox of AP-27/AP-34 could carry such a link later.
+  - **Other scans:** the same tag again while the window waits starts its 60 s anew (`extended`). Another tag ends
+    the window (`cancelled`, `replaced`) – whatever is pushed in next is no longer its spool – and opens its own if
+    it has one; an unreadable one changes nothing. While a slot is read or set up a scan changes nothing
+    (`no_window`, `busy`). `POST /api/spool-load` takes the tag on the reader as placed just now (after the panel
+    created or linked a spool for it, or to try again after an expiry).
+  - **Restart:** nothing of a window is in the database. After a restart there is none, and nothing was assigned
+    that the slot assignment had not confirmed; a spool already pushed in sits in its slot without an assignment
+    (scan again and choose the slot, or assign it in the slot's details). A tag still on the reader is reported as
+    placed again and opens a new window.
+  - **Queue runner and pre-flight re-check:** from the moment a window has its slot until it ends (`inFlux()`),
+    the automatic re-check waits (the trays change, `src/index.ts`) and the queue runner sees a busy control
+    (`controlHeldByLoadWindow`): it takes no job and sends no start while the AMS reads that slot or the bridge sets
+    it up, and looks again as for a slot write. A window that only waits for an insertion holds nothing up.
+    `machine.ts`, `decide` and the start's own checks are untouched.
+  - **API** (`allow('admin', 'panel')`, not the slicer): `GET /api/spool-load` – `{ enabled, window_seconds,
+    window }`, the open window or the last one: `id`, `mode`, `status`, `uid`, `spool`, `opened_at`, `expires_at` and
+    `expires_in_seconds` (while `waiting`), `slot`, `detection` (`automatic`, `manual`, `elsewhere`), `candidates`,
+    and with the end `source` (`scan`, `bambu`, `manual`), `k_profile`, `tray_uuid`, `teach` (`status` `linked` /
+    `already_linked` / `failed`, `verified`, `message`), `failure` (`code`, `error_code`, `message`),
+    `cancel_reason`, `finished_at`; `enabled` is `false` without the reader or the slot assignment.
+    `POST /api/spool-load` – `{ opened, reason, state }` (409 without a tag on the reader).
+    `DELETE /api/spool-load` – `{ cancelled, state }` (409 while `writing`: a slot half set up helps nobody).
+    `PUT /api/spool-load/slot` with `{ ams_id, tray_id }` – the state at once (`reading` or `writing`); 409 without
+    a waiting window, for an empty slot and for `learn`; 404 for a slot the report does not name; 503 without a
+    fresh report. Failure codes: `not_read`, `bambu_mismatch`, `bambu_not_recognised`, `read_timeout`,
+    `printer_unreachable`, `control_busy`, `write_failed` (with `error_code`), `internal`. **Texts of a window
+    (`failure.message`, `teach.message`) carry both languages** – `{ en, de }` from the catalog (`spoolLoad`) –
+    because the WebSocket has no language of a request; the errors of the routes follow `Accept-Language` as usual.
+  - **Events** on the live WebSocket, for the admin and the panel: `{"type":"spool_load","event":…,"state":{…}}` –
+    `state` as `GET /api/spool-load` answers it after the event; `event` `null` right after the connection opens
+    (after the slots), otherwise `{ kind, at, window_id, uid, reason }` with `kind` `opened`, `extended`,
+    `slot_detected` (`status` `reading`), `ambiguous`, `slot_lost`, `writing`, `assigned`, `unknown_spool`,
+    `expired`, `cancelled`, `failed`, or `no_window` (a tag opened none; `reason` `busy`, `unknown_tag`,
+    `unsupported`, `unreadable`; the state is unchanged). A reader counts the seconds down from
+    `expires_in_seconds` of the message.
+  - **For the panel's dialog** (to-do `panel-spool-dialogs`): `opened` shows the spool (or, with `learn`, "push the
+    spool into the AMS") and the countdown, a cancel button (`DELETE`), the slots to choose by hand (`PUT …/slot`;
+    the external holder among them, `candidates` first when there are some); `slot_detected` → "the AMS reads slot
+    …"; `writing` → "writing"; `assigned` → the slot, the K profile (`k_profile` as in the slot details) and, with
+    `learn`, whether the tag was stored (`teach`); `unknown_spool` → the dialog to create or link a spool with
+    `tray_uuid` and `uid`, prefilled from `GET /api/slots`; `expired`, `cancelled`; `failed` with `failure.message`
+    in its language; `no_window` with `unknown_tag` → the dialog "new spool or link one" with the tag of
+    `GET /api/nfc` (`POST /api/spools` or `…/link` with `nfc_uid`, `POST /api/nfc/write`, then
+    `POST /api/spool-load` for the window without lifting the tag). **Still missing for those dialogs:** the page
+    itself with its keyboard, and in `Slot.reported` the spool weight and the product name the AMS reports
+    (`tray_weight`, `tray_sub_brands`) to prefill a new Bambu spool.
+  - **Mock hardware** (`MOCK_HARDWARE=true`, simulation): the whole path runs without the printer and the reader.
+    `POST /api/nfc/mock/tag` scans an emulated tag (the fake app's PETG Black has `04A1B2C3D4E5F6`;
+    `{"chip":"mifare_classic_1k","uid":"A1B2C3D4"}` is an unknown Bambu tag);
+    `POST /api/slots/mock/{ams_id}/{tray_id}/insert` (admin; `{}` for a third-party spool, or `bambu`, `tray_uuid`,
+    `tag_uid`, `material`, `color_hex`, `filament_id`, `remain_percent`) pushes a spool into an empty slot of the
+    simulated AMS and `…/remove` takes one out (slot 3 is empty at the start). The control mock then shows what the
+    AMS showed in `slot-insert`: `state` 5 with the read bit and the values gone for 5 s
+    (`MOCK_SLOT_TIMELINE.insertReadMs`), then ready – a Bambu spool with its spool ID and `tag_uid`, a third-party
+    spool with the slot's old manual values; while the simulated printer prints or feeds, no read and the values of
+    before at once. The replay has no load window.
+  - **Untested at the hardware** (everything above ran against the mock and the recordings only): (1) the reports
+    of a push with an empty extruder go 10 → 1 → … → 11 as in `slot-insert`, so that the slot is detected at the
+    first report and written right after the read – scan a tagged third-party spool, push it into an empty slot,
+    watch `GET /api/spool-load` go `reading` → `writing` → `assigned` and the printer's screen show the spool's
+    material and colour; (2) the same during a print or with filament loaded: `assigned` about 3 s after the push,
+    the slot `unverified`; (3) `tag_uid` of a slot begins with the UID the reader reads for the tag facing the AMS
+    (seen with one spool on 2026-12-18): scan an unknown Bambu spool on each of its two sides and push it in –
+    `teach.verified` must be `true` for one side and `false` for the other; (4) whether the AMS reads a slot pushed
+    in while it reads another one; (5) two spools pushed in within the same second show in one report
+    (`candidates`) or in two (the first wins); (6) that a start of the queue held back by a window goes through
+    once the window has ended; (7) everything of step 1 that a window uses and that is itself untested:
+    `ams_filament_setting` from the bridge and `extrusion_cali_sel` for an AMS slot.

@@ -1,0 +1,684 @@
+// The load window (AP-33, step 2): a scanned spool goes into the slot it is pushed into. No Hono.
+//
+// One window at a time, in memory. A tag placed on the NFC reader opens it (./rules.ts says for which tags); it
+// waits `windowMs` (60 s) for the AMS to report filament pushed into a slot that this window saw empty, or for a slot
+// chosen by hand (the external holder only that way). With a slot set it waits until the AMS has read the slot,
+// then sets it up through the slot assignment: a third-party spool's slot is written (`ams_filament_setting`, K
+// profile, both read back) and assigned with the source `scan`; an original Bambu spool is never written, only
+// assigned by the spool ID the AMS read – and a tag scanned for it that the copy did not know is stored on the
+// spool in the app (`learn`).
+//
+//   waiting ──insertion / slot chosen──▶ reading ──read, ready──▶ writing ──▶ assigned | unknown_spool | failed
+//      │  ▲                                 │                        │
+//      │  └────────── spool pulled out again (slot_lost) ◀───────────┘
+//      └─▶ expired (no insertion in time) · cancelled (by a person, or another tag was scanned)
+//
+// Rules besides those of ./rules.ts:
+//   - The same tag scanned again while the window waits starts its time anew. Another tag ends it (`cancelled`,
+//     `replaced`) and opens its own window if it has one. While a slot is being read or written, a scan changes
+//     nothing (`no_window`, `busy`): what was pushed in is finished first.
+//   - The first slot filled after the scan is the slot; a second one filled later is not looked at. Several filled in
+//     the same report are `candidates`: the detection stops, the time starts anew, a person chooses.
+//   - Detection needs fresh reports. While the printer is out of sight nothing is detected; a slot seen empty before
+//     and filled when the reports come back counts.
+//   - The spool of the window assigned to a slot by another way meanwhile (`PUT /api/slots/…`, or the slot
+//     assignment recognising an original Bambu spool by its spool ID) ends the window as `assigned`.
+//   - The set-up waits for a busy printer control (a re-read of another slot, a plate scan) up to `busyWaitMs`. While
+//     it runs the window cannot be cancelled: a slot half set up helps nobody.
+//   - Learning a tag needs the app. Without it the spool is assigned all the same (by its spool ID, which needs no
+//     internet), the tag is not stored and nothing is queued: the next scan followed by an insertion tries again.
+//   - Nothing of a window is kept in the database: after a restart of the bridge there is none, and nothing was
+//     assigned that the slot assignment had not confirmed. A tag still on the reader is reported as placed again.
+//   - `rescan` takes the tag that lies on the reader as placed just now: for the panel once it has created or linked
+//     a spool for a tag that opened no window, and to try again after a window expired.
+
+import { nodeTimers, type Timers } from '../../adapters/printer/connection.ts';
+import { AppError, conflict, notFound, unavailable } from '../../lib/errors.ts';
+import type { Logger } from '../../lib/log.ts';
+import { isoNow } from '../../lib/time.ts';
+import { API_MESSAGES, type Msg } from '../../shared/i18n/api/index.ts';
+import type { NfcEvent, NfcState, NfcTag } from '../../shared/nfc.ts';
+import type { SlotEvent, SlotList } from '../../shared/slots.ts';
+import type {
+  LocalisedText,
+  SpoolLoadEvent,
+  SpoolLoadEventKind,
+  SpoolLoadFailureCode,
+  SpoolLoadNoWindowReason,
+  SpoolLoadScanResult,
+  SpoolLoadSlot,
+  SpoolLoadState,
+  SpoolLoadTeach,
+  SpoolLoadWindow,
+} from '../../shared/spool-load.ts';
+import { validateSlotAddress } from '../printer/commands.ts';
+import { findSlot, type PrinterControlService } from '../printer/control.ts';
+import { EXTERNAL_AMS_ID } from '../printer/model.ts';
+import type { SlotService } from '../slots/service.ts';
+import type { SlotObservation, SlotSource } from '../slots/source.ts';
+import { SpoolConflictError, type SpoolService } from '../spools/service.ts';
+import {
+  advanceRead,
+  classifyScan,
+  decideLoad,
+  LOAD_BUSY_POLL_MS,
+  LOAD_BUSY_WAIT_MS,
+  LOAD_READ_TIMEOUT_MS,
+  LOAD_SETTLE_MS,
+  LOAD_WINDOW_MS,
+  NEW_READ_WATCH,
+  readyAsItStands,
+  slotKey,
+  watchInsertion,
+  type ReadWatch,
+} from './rules.ts';
+
+export type SpoolLoadListener = (event: SpoolLoadEvent | null, state: SpoolLoadState) => void;
+
+export interface SpoolLoadService {
+  state(): SpoolLoadState;
+  /** Every event with the state after it; returns the function that unsubscribes. */
+  subscribe(listener: SpoolLoadListener): () => void;
+  /**
+   * Takes the tag that lies on the reader as placed just now: opens its window, or starts the time of its waiting
+   * window anew. Refuses (409) without a tag on the reader.
+   */
+  rescan(): SpoolLoadScanResult;
+  /** Cancels the open window. Refuses (409) while its slot is being set up. */
+  cancel(): { cancelled: boolean; state: SpoolLoadState };
+  /** A slot chosen by hand for the waiting window; the external holder only goes this way. */
+  chooseSlot(slot: SpoolLoadSlot): SpoolLoadState;
+  /**
+   * A slot of a window is being read or set up: the trays change for a moment. The automatic pre-flight re-check and
+   * the queue runner wait for it.
+   */
+  inFlux(): boolean;
+  /** Resolves once no slot is being set up. */
+  idle(): Promise<void>;
+  /** Starts listening to the NFC reader, the printer's reports and the slot assignment. */
+  start(): void;
+  /** Stops listening and drops an open window without a word. */
+  stop(): void;
+  /** `stop`, then waits a moment for a slot that is being set up, so that its assignment is still kept. */
+  close(): Promise<void>;
+}
+
+/** What the window needs of the NFC service. */
+export type SpoolLoadNfcSource = {
+  state(): Pick<NfcState, 'tag'>;
+  subscribe(listener: (event: NfcEvent | null) => void): () => void;
+};
+
+/** How long the stop waits for a slot that is being set up (a write is confirmed within about a second). */
+const CLOSE_WAIT_MS = 3000;
+
+export type SpoolLoadServiceOptions = {
+  nfc: SpoolLoadNfcSource;
+  /** The slots of the printer's reports; subscribe after the slot assignment, which must see a report first. */
+  source: SlotSource;
+  slots: Pick<SlotService, 'list' | 'assign' | 'subscribe'>;
+  spools: Pick<SpoolService, 'find' | 'findByNfcUid' | 'findByTrayUuid' | 'link'>;
+  control: Pick<PrinterControlService, 'busy'>;
+  log: Logger;
+  timers?: Timers;
+  now?: () => Date;
+  windowMs?: number;
+  readTimeoutMs?: number;
+  settleMs?: number;
+  busyWaitMs?: number;
+  busyPollMs?: number;
+};
+
+/**
+ * The printer control as the queue runner sees it: busy also while a load window has its slot (the AMS reads it, the
+ * bridge sets it up). So the runner takes no job and sends no start meanwhile, and looks again as it does for a slot
+ * write. The rules of the start stay the control's and the queue's.
+ */
+export function controlHeldByLoadWindow(
+  control: PrinterControlService,
+  spoolLoad: Pick<SpoolLoadService, 'inFlux'>,
+): PrinterControlService {
+  return { ...control, busy: () => control.busy() || spoolLoad.inFlux() };
+}
+
+/** The state on a bridge without the load window (NFC off, no slot assignment, the replay of a recording). */
+export function offSpoolLoadState(): SpoolLoadState {
+  return { enabled: false, window_seconds: LOAD_WINDOW_MS / 1000, window: null };
+}
+
+const both = (text: Msg): LocalisedText => ({ en: text(API_MESSAGES.en), de: text(API_MESSAGES.de) });
+
+/** A window as the service keeps it: what the API answers, and what only the service needs. */
+type Window = {
+  view: Omit<SpoolLoadWindow, 'expires_at' | 'expires_in_seconds'>;
+  /** When a waiting window expires (epoch ms); `null` otherwise. */
+  deadlineMs: number | null;
+  /** The expiry while waiting, the read time limit while reading. */
+  timer: unknown;
+  /** AMS slots a fresh report of this window showed empty. */
+  seenEmpty: Set<string>;
+  watch: ReadWatch;
+};
+
+const OPEN = new Set<SpoolLoadWindow['status']>(['waiting', 'reading', 'writing']);
+
+export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolLoadService {
+  const { nfc, source, slots, spools, control, log } = options;
+  const timers = options.timers ?? nodeTimers;
+  const now = options.now ?? (() => new Date());
+  const nowMs = () => now().getTime();
+  const windowMs = options.windowMs ?? LOAD_WINDOW_MS;
+  const readTimeoutMs = options.readTimeoutMs ?? LOAD_READ_TIMEOUT_MS;
+  const settleMs = options.settleMs ?? LOAD_SETTLE_MS;
+  const busyWaitMs = options.busyWaitMs ?? LOAD_BUSY_WAIT_MS;
+  const busyPollMs = options.busyPollMs ?? LOAD_BUSY_POLL_MS;
+
+  const listeners = new Set<SpoolLoadListener>();
+  /** The open window, or the last one. */
+  let current: Window | null = null;
+  let count = 0;
+  /** The set-up of a slot under way. */
+  let running: Promise<void> | null = null;
+  let stopped = false;
+  let unsubscribe: (() => void)[] = [];
+  /** Ends the wait for a busy control early (the stop). */
+  let wake: (() => void) | null = null;
+  /** The last report could not be handled: the next failure is not logged again. */
+  let failing = false;
+
+  const isOpen = (w: Window | null): w is Window => w !== null && OPEN.has(w.view.status);
+
+  function viewOf(w: Window): SpoolLoadWindow {
+    const waiting = w.view.status === 'waiting' && w.deadlineMs !== null;
+    return {
+      ...structuredClone(w.view),
+      expires_at: waiting ? isoNow(new Date(w.deadlineMs as number)) : null,
+      expires_in_seconds: waiting
+        ? Math.max(0, Math.ceil(((w.deadlineMs as number) - nowMs()) / 1000))
+        : null,
+    };
+  }
+
+  function state(): SpoolLoadState {
+    return {
+      enabled: true,
+      window_seconds: Math.round(windowMs / 1000),
+      window: current ? viewOf(current) : null,
+    };
+  }
+
+  function publish(event: SpoolLoadEvent): void {
+    if (listeners.size === 0) return;
+    const after = state();
+    for (const listener of [...listeners]) {
+      try {
+        listener(event, after);
+      } catch (err) {
+        log.error('A listener of the load window failed', { err });
+      }
+    }
+  }
+
+  function emit(kind: SpoolLoadEventKind, w: Window): void {
+    publish({ kind, at: isoNow(now()), window_id: w.view.id, uid: w.view.uid, reason: null });
+  }
+
+  function clearTimer(w: Window): void {
+    if (w.timer !== null) timers.clearTimeout(w.timer);
+    w.timer = null;
+  }
+
+  /** The window waits (again): its time starts now. */
+  function armExpiry(w: Window): void {
+    clearTimer(w);
+    w.deadlineMs = nowMs() + windowMs;
+    w.timer = timers.setTimeout(() => {
+      w.timer = null;
+      if (current === w && w.view.status === 'waiting') finish(w, 'expired');
+    }, windowMs);
+  }
+
+  /** The window has a slot and waits for the AMS: the 60 s no longer count, the read has its own limit. */
+  function armReadTimeout(w: Window): void {
+    clearTimer(w);
+    w.deadlineMs = null;
+    w.timer = timers.setTimeout(() => {
+      w.timer = null;
+      if (current !== w || w.view.status !== 'reading') return;
+      fail(w, source.current()?.fresh ? 'read_timeout' : 'printer_unreachable');
+    }, readTimeoutMs);
+  }
+
+  function finish(
+    w: Window,
+    status: 'assigned' | 'unknown_spool' | 'expired' | 'cancelled' | 'failed',
+    patch: Partial<Window['view']> = {},
+  ): void {
+    clearTimer(w);
+    w.deadlineMs = null;
+    Object.assign(w.view, patch, { status, finished_at: isoNow(now()) });
+    log.info('Load window ended', {
+      id: w.view.id,
+      mode: w.view.mode,
+      status,
+      ams_id: w.view.slot?.ams_id ?? null,
+      tray_id: w.view.slot?.tray_id ?? null,
+      spool_id: w.view.spool?.id ?? null,
+      failure: w.view.failure?.code ?? null,
+      teach: w.view.teach?.status ?? null,
+    });
+    emit(status, w);
+  }
+
+  function fail(w: Window, code: Exclude<SpoolLoadFailureCode, 'write_failed'>): void {
+    finish(w, 'failed', {
+      failure: { code, error_code: null, message: both((m) => m.spoolLoad.failures[code]) },
+    });
+  }
+
+  /** The slot assignment refused or failed: its own code and text are the reason. */
+  function failWrite(w: Window, error: unknown): void {
+    if (!(error instanceof AppError)) {
+      log.error('Setting up the slot of a load window failed', { err: error });
+      return fail(w, 'internal');
+    }
+    finish(w, 'failed', {
+      failure: { code: 'write_failed', error_code: error.code, message: both(error.text) },
+    });
+  }
+
+  function open(mode: 'load' | 'learn', uid: string, spool: SpoolLoadWindow['spool']): void {
+    count += 1;
+    const w: Window = {
+      view: {
+        id: count,
+        mode,
+        status: 'waiting',
+        uid,
+        spool,
+        opened_at: isoNow(now()),
+        slot: null,
+        detection: null,
+        candidates: [],
+        source: null,
+        k_profile: null,
+        tray_uuid: null,
+        teach: null,
+        failure: null,
+        cancel_reason: null,
+        finished_at: null,
+      },
+      deadlineMs: null,
+      timer: null,
+      seenEmpty: new Set(),
+      watch: NEW_READ_WATCH,
+    };
+    // What the latest fresh report shows empty is where this window starts from.
+    const observation = source.current();
+    if (observation?.fresh) w.seenEmpty = watchInsertion(w.seenEmpty, observation.slots).seenEmpty;
+    current = w;
+    armExpiry(w);
+    log.info('Load window opened', { id: w.view.id, mode, spool_id: spool?.id ?? null });
+    emit('opened', w);
+  }
+
+  function noWindow(uid: string | null, reason: SpoolLoadNoWindowReason): void {
+    log.debug('A tag opened no load window', { reason });
+    publish({ kind: 'no_window', at: isoNow(now()), window_id: null, uid, reason });
+  }
+
+  /** A tag was placed on the reader and read. Answers why no window is open for it now; `null`: one is. */
+  function scanned(tag: NfcTag): SpoolLoadNoWindowReason | null {
+    const scan = classifyScan(tag, (uid) => spools.findByNfcUid(uid));
+    const w = current;
+    if (isOpen(w) && w.view.status !== 'waiting') {
+      // What was pushed in is finished first; the same tag again is no news.
+      if (scan.uid === w.view.uid) return null;
+      noWindow(scan.uid, 'busy');
+      return 'busy';
+    }
+    if (isOpen(w)) {
+      // A tag that could not be read says nothing about which tag it is: the window waits on.
+      if (scan.opens === null && scan.reason === 'unreadable') {
+        noWindow(scan.uid, 'unreadable');
+        return 'unreadable';
+      }
+      if (scan.opens !== null && scan.uid === w.view.uid) {
+        armExpiry(w);
+        emit('extended', w);
+        return null;
+      }
+      // Another tag: whatever is pushed in next is no longer this window's spool.
+      finish(w, 'cancelled', { cancel_reason: 'replaced' });
+    }
+    if (scan.opens === 'load') open('load', scan.uid, scan.spool);
+    else if (scan.opens === 'learn') open('learn', scan.uid, null);
+    else {
+      noWindow(scan.uid, scan.reason);
+      return scan.reason;
+    }
+    return null;
+  }
+
+  /** The window has its slot: wait for the AMS to read it. */
+  function bind(w: Window, slot: SpoolLoadSlot, detection: 'automatic' | 'manual'): void {
+    Object.assign(w.view, { slot, detection, candidates: [], status: 'reading' });
+    w.watch = NEW_READ_WATCH;
+    armReadTimeout(w);
+    log.info('Load window has its slot', {
+      id: w.view.id,
+      ams_id: slot.ams_id,
+      tray_id: slot.tray_id,
+      detection,
+    });
+    emit('slot_detected', w);
+  }
+
+  /** The spool was pulled out again: the window waits anew. */
+  function unbind(w: Window, observation: SlotObservation): void {
+    Object.assign(w.view, { slot: null, detection: null, status: 'waiting' });
+    w.watch = NEW_READ_WATCH;
+    w.seenEmpty = watchInsertion(w.seenEmpty, observation.slots).seenEmpty;
+    armExpiry(w);
+    emit('slot_lost', w);
+  }
+
+  const addressOf = (slot: SpoolLoadSlot) => ({ amsId: slot.ams_id, trayId: slot.tray_id });
+
+  /** One fresh report while the window waits for the AMS to read its slot. */
+  function watchRead(w: Window, observation: SlotObservation): void {
+    const slot = w.view.slot;
+    if (!slot) return;
+    const step = advanceRead(w.watch, findSlot(observation.slots, addressOf(slot)), nowMs(), settleMs);
+    w.watch = step.watch;
+    if (step.outcome === 'gone') unbind(w, observation);
+    else if (step.outcome === 'ready') beginSetUp(w);
+  }
+
+  /** One fresh report while the window waits for an insertion. */
+  function watchSlots(w: Window, observation: SlotObservation): void {
+    const { seenEmpty, inserted } = watchInsertion(w.seenEmpty, observation.slots);
+    w.seenEmpty = seenEmpty;
+    if (w.view.candidates.length > 0) {
+      // A person chooses: candidates pulled out again leave the list, further insertions join it.
+      const still = w.view.candidates.filter(
+        (candidate) => findSlot(observation.slots, addressOf(candidate))?.present !== false,
+      );
+      if (still.length === w.view.candidates.length && inserted.length === 0) return;
+      w.view.candidates = [...still, ...inserted];
+      emit(w.view.candidates.length > 0 ? 'ambiguous' : 'slot_lost', w);
+      return;
+    }
+    const [first, ...others] = inserted;
+    if (!first) return;
+    if (others.length > 0) {
+      w.view.candidates = inserted;
+      armExpiry(w);
+      log.info('Load window: several slots were filled at once', { id: w.view.id, slots: inserted.length });
+      return emit('ambiguous', w);
+    }
+    bind(w, first, 'automatic');
+    watchRead(w, observation);
+  }
+
+  function observe(observation: SlotObservation): void {
+    if (!observation.fresh || stopped) return;
+    const w = current;
+    if (!isOpen(w)) return;
+    try {
+      if (w.view.status === 'waiting') watchSlots(w, observation);
+      else if (w.view.status === 'reading') watchRead(w, observation);
+      failing = false;
+    } catch (err) {
+      if (!failing) log.error('The load window could not take a printer report', { err });
+      failing = true;
+    }
+  }
+
+  function sleep(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = timers.setTimeout(() => {
+        wake = null;
+        resolve();
+      }, ms);
+      wake = () => {
+        wake = null;
+        timers.clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+
+  /** Stores the scanned tag on the spool in the app. Never throws: the spool is assigned either way. */
+  async function teach(spoolId: number, uid: string, verified: boolean): Promise<SpoolLoadTeach> {
+    try {
+      await spools.link(spoolId, { nfc_uid: uid, replace: false });
+      log.info('Learned the tag of an original Bambu spool', { spool_id: spoolId, verified });
+      return { status: 'linked', verified, message: null };
+    } catch (error) {
+      if (error instanceof SpoolConflictError && error.reason === 'already_linked') {
+        const name = error.spool?.name ?? spools.find(spoolId)?.name ?? `#${spoolId}`;
+        return {
+          status: 'already_linked',
+          verified,
+          message: both((m) => m.spoolLoad.teach.alreadyLinked(name)),
+        };
+      }
+      if (!(error instanceof AppError)) log.error('Storing a scanned tag in the app failed', { err: error });
+      const reason: Msg = error instanceof AppError ? error.text : (m) => m.errors.internal;
+      log.warn('The scanned tag could not be stored in the app', {
+        spool_id: spoolId,
+        code: error instanceof AppError ? error.code : 'internal',
+      });
+      return { status: 'failed', verified, message: both((m) => m.spoolLoad.teach.failed(reason(m))) };
+    }
+  }
+
+  /** Sets up the slot of the window, once the AMS has read it. */
+  async function setUp(w: Window): Promise<void> {
+    const slot = w.view.slot;
+    if (!slot) return fail(w, 'internal');
+    const address = addressOf(slot);
+    const until = nowMs() + busyWaitMs;
+    for (;;) {
+      // Another command sequence (a re-read of another slot, a plate scan, a start) goes first.
+      while (control.busy()) {
+        if (nowMs() >= until) return fail(w, 'control_busy');
+        await sleep(busyPollMs);
+        if (stopped) return;
+      }
+      const observation = source.current();
+      if (!observation?.fresh) return fail(w, 'printer_unreachable');
+      const detail = findSlot(observation.slots, address);
+      if (!detail) return fail(w, 'printer_unreachable');
+      // The slot changed while the control was busy: pulled out, or being read again.
+      if (detail.ams_id !== EXTERNAL_AMS_ID && detail.present === false) return unbind(w, observation);
+      if (!readyAsItStands(detail)) {
+        w.view.status = 'reading';
+        w.watch = NEW_READ_WATCH;
+        armReadTimeout(w);
+        emit('slot_detected', w);
+        return watchRead(w, observation);
+      }
+
+      const listed = slots.list().slots.find((s) => s.ams_id === slot.ams_id && s.tray_id === slot.tray_id);
+      const decision = decideLoad({
+        mode: w.view.mode,
+        uid: w.view.uid,
+        spool: w.view.spool,
+        slot: detail,
+        unverified: listed?.unverified ?? false,
+        spoolOfSlot:
+          detail.bambu === true && detail.tray_uuid !== null ? spools.findByTrayUuid(detail.tray_uuid) : null,
+      });
+
+      if (decision.action === 'fail') return fail(w, decision.code);
+      if (decision.action === 'unknown_spool') {
+        return finish(w, 'unknown_spool', { tray_uuid: decision.trayUuid });
+      }
+      try {
+        if (decision.action === 'write') {
+          const result = await slots.assign(slot, decision.spoolId, { source: 'scan' });
+          if (stopped) return;
+          return finish(w, 'assigned', {
+            source: result.slot.assignment?.source ?? 'scan',
+            k_profile: result.k_profile,
+            spool: result.slot.spool ?? w.view.spool,
+          });
+        }
+        // An original Bambu spool: nothing is written. The slot assignment may have recognised it already.
+        if (listed?.assignment?.spool_id !== decision.spoolId) await slots.assign(slot, decision.spoolId);
+        if (stopped) return;
+        const taught =
+          decision.teachUid === null
+            ? null
+            : await teach(decision.spoolId, decision.teachUid, decision.verified);
+        if (stopped) return;
+        return finish(w, 'assigned', {
+          source: 'bambu',
+          tray_uuid: decision.trayUuid,
+          teach: taught,
+          spool: spools.find(decision.spoolId) ?? w.view.spool,
+        });
+      } catch (error) {
+        if (stopped) return;
+        // Another command took the control in the same moment: wait for it like for any busy control.
+        if (error instanceof AppError && error.status === 409 && control.busy() && nowMs() < until) continue;
+        return failWrite(w, error);
+      }
+    }
+  }
+
+  function beginSetUp(w: Window): void {
+    clearTimer(w);
+    w.deadlineMs = null;
+    w.view.status = 'writing';
+    emit('writing', w);
+    const work = setUp(w)
+      .catch((err: unknown) => {
+        log.error('Setting up the slot of a load window failed', { err });
+        if (current === w && w.view.status === 'writing' && !stopped) fail(w, 'internal');
+      })
+      .finally(() => {
+        if (running === work) running = null;
+      });
+    running = work;
+  }
+
+  /** The spool of the window was assigned a slot by another way: the window is done. */
+  function onSlotEvent(event: SlotEvent, list: SlotList): void {
+    const w = current;
+    if (stopped || !isOpen(w) || event.kind !== 'assigned') return;
+    // While this window sets its slot up, the assignment is its own.
+    if (w.view.status === 'writing' || w.view.spool === null || event.spool_id !== w.view.spool.id) return;
+    const slot = { ams_id: event.ams_id, tray_id: event.tray_id };
+    const is = (other: SpoolLoadSlot | null) =>
+      other?.ams_id === slot.ams_id && other.tray_id === slot.tray_id;
+    const listed = list.slots.find(is);
+    // A slot this window saw empty (and not yet filled, or filled among others) took the spool by an insertion.
+    const inserted = w.seenEmpty.has(slotKey(slot.ams_id, slot.tray_id)) || w.view.candidates.some(is);
+    finish(w, 'assigned', {
+      slot,
+      detection: is(w.view.slot) ? w.view.detection : inserted ? 'automatic' : 'elsewhere',
+      candidates: [],
+      source: event.source,
+      tray_uuid: event.source === 'bambu' ? (listed?.reported?.tray_uuid ?? null) : null,
+    });
+  }
+
+  function stop(): void {
+    stopped = true;
+    for (const off of unsubscribe) off();
+    unsubscribe = [];
+    if (current) clearTimer(current);
+    wake?.();
+    listeners.clear();
+  }
+
+  return {
+    state,
+
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    rescan() {
+      const tag = nfc.state().tag;
+      if (!tag) throw conflict((m) => m.spoolLoad.noTag);
+      const reason = scanned(tag);
+      return { opened: reason === null, reason, state: state() };
+    },
+
+    cancel() {
+      const w = current;
+      if (!isOpen(w)) return { cancelled: false, state: state() };
+      if (w.view.status === 'writing') throw conflict((m) => m.spoolLoad.writingNow);
+      finish(w, 'cancelled', { cancel_reason: 'user' });
+      return { cancelled: true, state: state() };
+    },
+
+    chooseSlot(slot) {
+      const address = addressOf(slot);
+      validateSlotAddress(address);
+      const w = current;
+      if (!isOpen(w)) throw conflict((m) => m.spoolLoad.noWindow);
+      if (w.view.status !== 'waiting') throw conflict((m) => m.spoolLoad.slotAlreadySet);
+      const candidate = w.view.candidates.some((c) => c.ams_id === slot.ams_id && c.tray_id === slot.tray_id);
+      // An unknown tag is learned only from what the AMS reads after an insertion, never from a choice.
+      if (w.view.mode === 'learn' && !candidate) throw conflict((m) => m.spoolLoad.learnNeedsInsertion);
+      const observation = source.current();
+      if (!observation?.fresh) throw unavailable((m) => m.slots.printerUnknown);
+      const detail = findSlot(observation.slots, address);
+      if (!detail) throw notFound((m) => m.slots.unknownSlot(slot.ams_id, slot.tray_id));
+      if (detail.ams_id !== EXTERNAL_AMS_ID && detail.present !== true) {
+        throw conflict((m) => m.slots.slotEmpty);
+      }
+      bind(w, slot, 'manual');
+      // A slot that was filled a moment ago is read first; one that stands ready is set up at once.
+      if (!candidate && readyAsItStands(detail)) beginSetUp(w);
+      else watchRead(w, observation);
+      return state();
+    },
+
+    inFlux: () => isOpen(current) && current.view.status !== 'waiting',
+
+    async idle() {
+      while (running) await running;
+    },
+
+    start() {
+      if (unsubscribe.length > 0 || stopped) return;
+      unsubscribe = [
+        nfc.subscribe((event) => {
+          if (stopped || event?.kind !== 'tag_placed') return;
+          try {
+            scanned(event.tag);
+          } catch (err) {
+            log.error('The load window could not take a scan', { err });
+          }
+        }),
+        source.subscribe(observe),
+        slots.subscribe(onSlotEvent),
+      ];
+    },
+
+    stop,
+
+    async close() {
+      stop();
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        (async () => {
+          while (running) await running;
+        })(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, CLOSE_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+    },
+  };
+}
