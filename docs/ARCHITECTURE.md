@@ -690,5 +690,5 @@ when they need it. Read the section of the area you change; keep it current in t
     catalogs).
   - **Later:** the slot assignment (AP-33) looks spools up with `byNfcUid`/`byTrayUuid` of the service; the outbox
     (AP-27, AP-34) lives beside the copy and uses the same client. Tried with the fake app and against a fake of the
-    app's HTTP API (`test/app/fake-app-server.ts`); not yet against the app itself, whose AP-32 fields are not
-    released.
+    app's HTTP API (`test/app/fake-app-server.ts`); not yet against the app itself (AP-32 is released in app
+    v1.7.0).
