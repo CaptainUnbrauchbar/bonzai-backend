@@ -36,6 +36,7 @@ import type { Database } from '../../db/database.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
 import { findSlot, type PrinterControlService } from '../printer/control.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
+import type { SlicerPresetLookup } from '../printer/snapshot.ts';
 import type { SpoolService } from '../spools/service.ts';
 import { bambuSpoolIdOf, releaseReason, verificationOf } from './rules.ts';
 import { slotSettingOfSpool } from './setting.ts';
@@ -60,6 +61,14 @@ export interface SlotService {
   stop(): void;
   /** Every change of an assignment, with the list afterwards. */
   subscribe(listener: SlotListener): () => void;
+  /**
+   * The OrcaSlicer preset names of the spools in the slots now, for the printer snapshot: per slot the
+   * `slicer_preset` of the assigned spool's copy. `null` for a slot without an assignment, an AMS slot the latest
+   * report does not show occupied (the external holder: one known empty), a spool without a name, whenever the slot values are not fresh (an old name could
+   * belong to a spool that left meanwhile), and always in the replay (its slots are no printer's now). Only the
+   * name leaves the copy.
+   */
+  slicerPresets(): SlicerPresetLookup;
 }
 
 export type SlotServiceOptions = {
@@ -343,6 +352,24 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         if (latest) observe(latest);
       }
       return { started_at: read.started_at, finished_at: read.finished_at, slot: currentView(amsId, trayId) };
+    },
+
+    slicerPresets() {
+      const none: SlicerPresetLookup = () => null;
+      if (options.readOnly) return none;
+      const observation = source.current();
+      if (!observation?.fresh) return none;
+      const names = new Map<string, string>();
+      for (const row of store.all()) {
+        const slot = findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id });
+        // An AMS slot must be reported occupied. The external holder has no sensor (present only while it feeds,
+        // else unknown) and its assignment is never released by a report: only a holder known empty has no name.
+        const empty = isExternal(row.ams_id, row.tray_id) ? slot?.present === false : slot?.present !== true;
+        if (empty) continue;
+        const name = spools.find(row.spool_id)?.slicer_preset;
+        if (name) names.set(key(row.ams_id, row.tray_id), name);
+      }
+      return (amsId, trayId) => names.get(key(amsId, trayId)) ?? null;
     },
 
     start() {

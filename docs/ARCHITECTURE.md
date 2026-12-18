@@ -132,7 +132,15 @@ when they need it. Read the section of the area you change; keep it current in t
   door. It is an abstraction over the MQTT reports, not a copy: our names and units, and `null` for every value the
   bridge does not know – never a guess. `schema_version` (`PRINTER_SNAPSHOT_VERSION`) is raised with every change an
   existing reader could misread; a new field does not raise it and is added as optional (step 1.7 added
-  `filament_id` per filament position, `firmware.modules` and `usb_stick_space`).
+  `filament_id` per filament position, `firmware.modules` and `usb_stick_space`). **`slicer_preset`** per AMS tray
+  and on `external_spool`, next to `filament_id` (AP-37, for the OrcaSlicer plug-in, which selects that preset): the
+  copy's `slicer_preset` of the spool the slot assignment holds for that position (`slicerPresets` of
+  `src/services/slots/service.ts`, added by `snapshot.ts`). `null` for an empty position, one without an
+  assignment, a spool whose type names no preset, and whenever the slot values are not fresh (an old name could
+  belong to a spool that left meanwhile) – so a released assignment or an emptied slot never keeps a name; always
+  `null` in the replay. An AMS slot must be reported occupied; the external holder has no sensor (`present` only
+  while it feeds), so only a holder known empty has no name. Only the name leaves the spool copy; the slicer key,
+  which reads the snapshot, sees nothing else of it.
 - The state model (step 1.7), pure functions in `src/services/printer/`, tested against the recordings in
   `test/fixtures/printer/`: `report.ts` tells a status report (`print.command` `push_status`) from the answer to a
   command – answers carry fields with the names of a report and are never merged – and merges partial reports
@@ -836,8 +844,13 @@ when they need it. Read the section of the area you change; keep it current in t
     weight (for the fill level), `nfc_uid`, `bambu_tray_uuid`, `tray_info_idx` (the app's attributes of AP-32:
     uppercase hex of 4/7/10 bytes; 32 hex digits, never all zeros – the AMS reports zeros for a spool without a Bambu
     tag; 2 to 16 letters and digits), `filament_id` (the filament ID to use: the app's read-only `filament_id`,
-    which falls back to the default of the material, or `tray_info_idx` from an app without it), the item's
-    `updated_at` and the bridge's `synced_at`. A value the bridge cannot read is `null`, never guessed.
+    which falls back to the default of the material, or `tray_info_idx` from an app without it), `slicer_preset`
+    (migration 0011: the app's read-only name of the OrcaSlicer filament preset of the item's category, one trimmed
+    line; `null` when the category names none or the app does not send it – v1.9.0 and older; a value that is no
+    string counts as none rather than dropping the item; it changes with the category, not the item, so the item's
+    `updated_at` stays and the next refresh takes it), the item's `updated_at` and the bridge's `synced_at`. A
+    value the bridge cannot read is `null`, never guessed. `GET /api/spools` and the slots' `spool` carry
+    `slicer_preset` too.
     Tag UIDs and AMS spool IDs are unique in the copy, as in the app;
     should the app hold one twice (data from before AP-32), the most recently changed item keeps it and a warning is
     logged. The copy changes only (1) by a **refresh**, which reads `GET /api/admin/inventory/items?type=filament`

@@ -3,8 +3,9 @@
 // The app keeps a filament spool's details in `attributes` with German keys (`docs/API.md` of the app):
 // `material`, `zusatz` (variant), `hersteller` (maker), `farbe_name`, `farbe_hex`, `durchmesser_mm`, `temp_duese`
 // and `temp_bett` (ranges as the text "230–250" or "240"), `nenngewicht_g`, `leergewicht_g`, `bruttogewicht_g`; and
-// since AP-32 `nfc_uid`, `bambu_tray_uuid` and `tray_info_idx`. A value the bridge cannot read becomes `null` in the
-// copy; it is never guessed.
+// since AP-32 `nfc_uid`, `bambu_tray_uuid` and `tray_info_idx`. Beside `attributes` the item carries the derived
+// `filament_id` and `slicer_preset` (the OrcaSlicer preset of its category). A value the bridge cannot read becomes
+// `null` in the copy; it is never guessed.
 
 import type { AppItem, AppItemCreate, AttributeValue } from '../../adapters/app/client.ts';
 import {
@@ -82,6 +83,13 @@ export function trayUuidOf(value: AttributeValue | undefined): string | null {
   return TRAY_UUID_PATTERN.test(uuid) ? uuid : null;
 }
 
+/** A preset name of the app: one trimmed line, `null` for none. */
+function presetNameOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const name = value.trim();
+  return name === '' || /[\r\n]/.test(name) ? null : name;
+}
+
 function trayInfoIdxOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const idx = value.trim();
@@ -113,6 +121,8 @@ export function copyRowOf(item: AppItem, syncedAt: string): CopyRow | null {
     tray_info_idx: trayInfoIdxOf(a.tray_info_idx),
     // Read-only in the app since AP-32: the spool's own filament ID or the default of its material.
     filament_id: trayInfoIdxOf(item.filament_id) ?? trayInfoIdxOf(a.tray_info_idx),
+    // Derived in the app from the item's category (inventory-orca-preset-name); absent from an older app.
+    slicer_preset: presetNameOf(item.slicer_preset),
     updated_at: item.updated_at,
     synced_at: syncedAt,
   };
