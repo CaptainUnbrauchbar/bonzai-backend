@@ -112,20 +112,23 @@ export const en = {
   /** Extended control (AP-42): temperatures, fans, airduct, moves, homing, a G-code line, loading a slot. */
   extended: {
     stateUnknown: 'The bridge does not know what the printer is doing right now.',
+    stateNotReported:
+      'The printer has not reported its state since the connection was made again. Try again in a moment.',
     heatingDuringPrint:
       'A print is active and sets the temperatures itself. Temperatures are set here only while the printer is not printing.',
-    airductDuringPrint: 'A print is active. The airduct mode changes only while the printer is not printing.',
-    moveDuringPrint: 'A print is active. The axes move and home only while the printer is not printing.',
+    airductDuringPrint:
+      'A print is active. The air duct mode changes only while the printer is not printing.',
     gcodeDuringPrint: 'A print is active. A G-code line goes to the printer only while it is not printing.',
     filamentDuringPrint:
       'A print is active. A slot is loaded or unloaded only while the printer is not printing.',
     queueActive: 'A job of the queue is being started or printed. Wait until it has ended.',
-    plateNotClearForMove:
-      'Confirm that the build plate is clear first: moving or homing could drive the nozzle into what is on it.',
+    plateNotClearForHeat:
+      'Take everything off the build plate and confirm it clear first: a part on a heated bed deforms, and a hot nozzle oozes onto it. Switching a heater off (0) is always possible.',
     plateNotClearForGcode:
       'Confirm that the build plate is clear first: a G-code line can move the nozzle and the bed.',
-    noAirduct: 'The printer reports no airduct.',
-    airductModeUnavailable: 'The printer does not offer this airduct mode.',
+    noAirduct: 'The printer reports no air duct, or no mode for it.',
+    airductModeUnavailable: 'The printer does not offer this air duct mode.',
+    amsBusy: 'The AMS is reading or moving a slot right now. Wait until it is done.',
     extruderLoaded: 'Filament is loaded in the printer. Unload it first.',
     extruderUnknown: 'The bridge does not know whether filament is loaded in the printer.',
     nothingLoaded: 'No filament from the AMS is loaded in the printer.',
@@ -136,21 +139,28 @@ export const en = {
       `The nozzle target must be a whole number of degrees from 0 (off) to ${max} °C.`,
     invalidBedTarget: (max: number) =>
       `The bed target must be a whole number of degrees from 0 (off) to ${max} °C.`,
-    invalidFan: 'The fan must be the part cooling fan or the auxiliary fan.',
-    invalidFanPercent: 'The fan speed must be a whole percentage from 0 to 100.',
-    invalidAirductMode: 'The airduct mode must be cooling or heating.',
-    invalidAxis: 'The axis must be X, Y or Z.',
-    invalidMove: (max: number) =>
-      `A move must be a step of 0.1 to ${max} mm in either direction, with at most one decimal.`,
+    invalidFan: 'The fan must be the part cooling fan.',
+    invalidFanPercent: (step: number) =>
+      `The fan speed must be 0 to 100 % in steps of ${step} %, as the printer's screen sets it.`,
+    invalidAirductMode: 'The air duct mode must be cooling or heating.',
     invalidGcodeLine: (max: number) =>
       `The G-code must be exactly one line of 1 to ${max} printable ASCII characters, without line breaks.`,
+    gcodeNotConfirmed: 'A G-code line is sent only once the person confirmed it (confirm: true).',
     slotWithoutTemperatures: 'The slot has no nozzle temperatures. Set its filament first.',
     slotTooHot: (max: number) =>
       `The filament in this slot needs a hotter nozzle than the printer's ${max} °C.`,
-    timeoutTemperature: 'The printer did not confirm the new target temperature in time.',
-    timeoutFan: 'The printer did not report the fan at the new speed in time.',
-    timeoutAirduct: 'The printer did not confirm the new airduct mode in time.',
-    timeoutFilamentChange: 'The printer did not start the filament change in time.',
+    timeoutTemperature: (target: number, reported: number | null, offAfterMinutes: number | null) =>
+      `The command to set ${target} °C went to the printer, but within 10 s no report showed that target; ` +
+      (reported === null ? 'the printer reports no target. ' : `the printer reports ${reported} °C now. `) +
+      'Look at the printer: the command may still take effect.' +
+      (offAfterMinutes === null
+        ? ''
+        : ` The bridge switches the heater off after ${offAfterMinutes} minutes all the same.`),
+    timeoutHeatOff: 'The printer did not confirm the heater switched off in time.',
+    timeoutFan: 'The command went to the printer, but no report showed the fan at the new speed in time.',
+    timeoutAirduct: 'The command went to the printer, but no report showed the new air duct mode in time.',
+    timeoutFilamentChange:
+      'The command went to the printer, but no report showed the filament change to or from this slot in time. Look at the printer.',
   },
   slots: {
     off: 'The slot assignment is not available on this bridge.',
@@ -387,6 +397,7 @@ export const en = {
     spoolTemperatures: 'The lowest temperature must not be above the highest.',
     gcodeLine: 'Must be one line of printable ASCII characters, without line breaks.',
     gcodeConfirm: 'Must be true: ask the person before a G-code line is sent.',
+    fanSteps: 'Must be a multiple of 10: the printer sets its fans in steps of 10 %.',
   },
 };
 

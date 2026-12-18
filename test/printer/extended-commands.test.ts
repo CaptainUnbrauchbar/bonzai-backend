@@ -4,9 +4,7 @@ import {
   buildAirductCommand,
   buildFanCommand,
   buildGcodeLineCommand,
-  buildHomeCommand,
   buildLoadFilamentCommand,
-  buildMoveCommand,
   buildTemperatureCommand,
   buildUnloadFilamentCommand,
   encodePrinterCommand,
@@ -102,15 +100,14 @@ describe('temperatures', () => {
   });
 });
 
-describe('fans', () => {
+describe('the part cooling fan', () => {
   it.each([
-    ['part', 0, 'M106 P1 S0\n'],
-    ['part', 50, 'M106 P1 S128\n'],
-    ['part', 100, 'M106 P1 S255\n'],
-    ['aux', 30, 'M106 P2 S77\n'],
-    ['aux', 100, 'M106 P2 S255\n'],
-  ] as const)('%s %i %% → %j', (fan, percent, param) => {
-    expect(paramOf(buildFanCommand(SEQ, fan, percent))).toBe(param);
+    [0, 'M106 P1 S0\n'],
+    [10, 'M106 P1 S26\n'],
+    [50, 'M106 P1 S128\n'],
+    [100, 'M106 P1 S255\n'],
+  ] as const)('%i %% → %j', (percent, param) => {
+    expect(paramOf(buildFanCommand(SEQ, 'part', percent))).toBe(param);
   });
 
   it('maps percent to 0–255, rounding up', () => {
@@ -118,14 +115,16 @@ describe('fans', () => {
   });
 
   it.each([
-    ['a percentage above 100', 'part', 101],
-    ['a negative one', 'aux', -5],
-    ['a fraction', 'part', 12.5],
-  ] as const)('refuses %s', (_name, fan, percent) => {
-    expect(refusal(() => buildFanCommand(SEQ, fan, percent))).toContain('whole percentage');
+    ['a percentage above 100', 110],
+    ['a negative one', -10],
+    ['a fraction', 12.5],
+    ['one between the screen steps', 55],
+  ] as const)('refuses %s', (_name, percent) => {
+    expect(refusal(() => buildFanCommand(SEQ, 'part', percent))).toContain('steps of 10 %');
   });
 
-  it('builds no chamber fan: the P2S has none of its own', () => {
+  it('builds no other fan: the P2S reports no auxiliary fan, and its chamber fan index is unknown', () => {
+    expect(refusal(() => buildFanCommand(SEQ, 'aux' as never, 50))).toContain('part cooling fan');
     expect(refusal(() => buildFanCommand(SEQ, 'chamber' as never, 50))).toContain('part cooling fan');
   });
 });
@@ -142,38 +141,6 @@ describe('airduct', () => {
 
   it('refuses another mode (the laser mode of other printers)', () => {
     expect(refusal(() => buildAirductCommand(SEQ, 'laser' as never))).toContain('cooling or heating');
-  });
-});
-
-describe('moves and homing', () => {
-  it('moves one axis relatively inside soft limits and restores the positioning mode', () => {
-    expect(paramOf(buildMoveCommand(SEQ, 'x', 10))).toBe(
-      'M211 S\nM211 X1 Y1 Z1\nM1002 push_ref_mode\nG91\nG1 X10.0 F3000\nM1002 pop_ref_mode\nM211 R\n',
-    );
-    expect(paramOf(buildMoveCommand(SEQ, 'y', -0.1))).toContain('G1 Y-0.1 F3000\n');
-    expect(paramOf(buildMoveCommand(SEQ, 'z', 2.5))).toContain('G1 Z2.5 F600\n');
-    expect(paramOf(buildMoveCommand(SEQ, 'z', -10))).toContain('G1 Z-10.0 F600\n');
-  });
-
-  it.each([
-    ['zero', 0],
-    ['more than 10 mm', 10.1],
-    ['more than 10 mm back', -11],
-    ['two decimals', 1.25],
-    ['not a number', Number.NaN],
-    ['infinity', Number.POSITIVE_INFINITY],
-  ])('refuses a step of %s', (_name, distance) => {
-    expect(refusal(() => buildMoveCommand(SEQ, 'x', distance))).toContain('0.1 to 10 mm');
-  });
-
-  it('refuses an axis it does not know', () => {
-    expect(refusal(() => buildMoveCommand(SEQ, 'e' as never, 1))).toContain('X, Y or Z');
-  });
-
-  it('homes with G28', () => {
-    expect(buildHomeCommand(SEQ).payload).toEqual({
-      print: { sequence_id: SEQ, command: 'gcode_line', param: 'G28\n' },
-    });
   });
 });
 

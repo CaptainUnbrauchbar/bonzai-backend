@@ -2,26 +2,28 @@
 // shows it and from what the bridge itself is doing. Pure functions, no I/O, no clock: the real control service and
 // the mock decide with the same ones. A refusal is an `AppError` with a text from the catalog (409 for a state,
 // 400 for bad input, 404 for a slot the printer does not report). Every command also needs a connected printer with
-// a fresh report (`reportIsFresh`), checked by the control service before these rules.
+// a fresh report (`reportIsFresh`) and, since this connection was made, reports that carried what the rule reads
+// (the state, the filament change, the slots, the air duct), checked by the control service before these rules.
 //
 //   Command       Allowed while                                Why
 //   temperature   not printing; no filament change; no other   A print sets its own temperatures, and the next line
-//                 command waits; no queue job under way         of its G-code would undo ours. The scope says nothing
-//                                                               about heating during a print: refused (an open
-//                                                               decision). A filament change heats the nozzle itself
+//                 command waits; no queue job under way; above  of its G-code would undo ours. The scope says nothing
+//                 0 only over a plate confirmed clear           about heating during a print: refused (an open
+//                                                               decision). A filament change heats the nozzle
+//                                                               itself. A part on a heated bed deforms, and a hot
+//                                                               nozzle oozes onto it; switching off is always fine
 //   fan           any known state, a print included             Moves, heats and feeds nothing; the printer's own
 //                                                               screen sets fans during a print too
 //   airduct       not printing; the printer reports an airduct Refused during a print (the safer option; an open
 //                 and offers the mode                           decision): the print's G-code chooses the mode
-//   move, home    not printing; no filament change; no other   They move the nozzle and the bed: never during a
-//                 command waits; no queue job under way; the   print, and only over a plate a person confirmed clear,
-//                 plate confirmed clear                         like the plate scan (it homes too)
-//   gcode_line    as move: the line can do anything a move can The admin's line is not read: the safest rules hold
+//   gcode_line    not printing; no filament change; no other   The admin's line is not read: it may move, heat or
+//                 command waits; no queue job under way; the   feed. Beyond these rules it is the admin's own: no
+//                 plate confirmed clear                         bound of the bridge reaches into the line
 //   load          not printing; no filament change; no other   It heats and feeds. Into an empty extruder only (the
 //                 command waits; no queue job under way; the   change of a loaded slot is two steps, unload and
-//                 extruder empty; an AMS slot present, ready,  load, as the screen did in `filament-change`); the
-//                 with nozzle temperatures                     temperature comes from the slot. The external spool
-//                                                               is loaded by hand at the printer
+//                 AMS reads and moves no slot; the extruder    load, as the screen did in `filament-change`); the
+//                 empty; an AMS slot present, ready, with      temperature comes from the slot. The external spool
+//                 nozzle temperatures                           is loaded by hand at the printer
 //   unload        as load, and an AMS slot is loaded           The external spool's filament is pulled out by hand
 //
 // "Not printing" is `idle`, `finished` or `failed`; `unknown` is refused for every command. The queue job "under way"
@@ -29,12 +31,12 @@
 // as for the slot commands – the runner takes no job while `busy()`, and these commands refuse while a job is active.
 
 import { conflict, notFound } from '../../lib/errors.ts';
-import { NOZZLE_MAX_C, type AirductMode, type Fan } from '../../shared/control.ts';
+import { NOZZLE_MAX_C, type AirductMode } from '../../shared/control.ts';
 import type { PrinterStateName } from '../../shared/printer.ts';
 import type { Msg } from '../../shared/i18n/api/index.ts';
 import type { PlateState } from '../queue/machine.ts';
 import { AIRDUCT_MODE_ID, validateAmsSlotAddress, type SlotAddress } from './commands.ts';
-import { TRAY_READY, type Feed, type SlotDetail } from './model.ts';
+import { TRAY_READ_STATES, TRAY_READY, type Feed, type SlotDetail } from './model.ts';
 import { isObject, type Json, type JsonObject } from './report.ts';
 
 /** What the rules know at the moment of a command. */
@@ -54,7 +56,10 @@ export type ControlContext = {
   airduct: ReportedAirduct | null;
 };
 
-const PRINT_ACTIVE: ReadonlySet<PrinterStateName> = new Set(['preparing', 'printing', 'paused']);
+/** The states in which a print is under way: it sets the heaters, the fans and the feed itself. */
+export const PRINT_ACTIVE: ReadonlySet<PrinterStateName> = new Set(['preparing', 'printing', 'paused']);
+/** Tray `state` while the AMS rotates or moves a spool (HARDWARE.md); a loaded slot shows it all along. */
+const TRAY_MOVING = 27;
 
 function requireNotPrinting(ctx: ControlContext, duringPrint: Msg): void {
   if (ctx.state === 'unknown') throw conflict((m) => m.extended.stateUnknown);
@@ -68,9 +73,11 @@ function requireQuietPrinter(ctx: ControlContext): void {
   if (ctx.queueActive) throw conflict((m) => m.extended.queueActive);
 }
 
-export function requireTemperatureAllowed(ctx: ControlContext): void {
+/** A heater's target: above 0 only over a plate confirmed clear; 0 (off) whenever no print runs. */
+export function requireTemperatureAllowed(ctx: ControlContext, target: number): void {
   requireNotPrinting(ctx, (m) => m.extended.heatingDuringPrint);
   requireQuietPrinter(ctx);
+  if (target > 0 && ctx.plate !== 'clear') throw conflict((m) => m.extended.plateNotClearForHeat);
 }
 
 export function requireFanAllowed(ctx: ControlContext): void {
@@ -79,17 +86,10 @@ export function requireFanAllowed(ctx: ControlContext): void {
 
 export function requireAirductAllowed(ctx: ControlContext, mode: AirductMode): void {
   requireNotPrinting(ctx, (m) => m.extended.airductDuringPrint);
-  if (ctx.airduct === null) throw conflict((m) => m.extended.noAirduct);
+  if (ctx.airduct === null || ctx.airduct.current === null) throw conflict((m) => m.extended.noAirduct);
   if (ctx.airduct.modes !== null && !ctx.airduct.modes.includes(AIRDUCT_MODE_ID[mode])) {
     throw conflict((m) => m.extended.airductModeUnavailable);
   }
-}
-
-/** Moving an axis and homing. */
-export function requireMoveAllowed(ctx: ControlContext): void {
-  requireNotPrinting(ctx, (m) => m.extended.moveDuringPrint);
-  requireQuietPrinter(ctx);
-  if (ctx.plate !== 'clear') throw conflict((m) => m.extended.plateNotClearForMove);
 }
 
 export function requireGcodeAllowed(ctx: ControlContext): void {
@@ -119,6 +119,17 @@ function slotAt(slots: readonly SlotDetail[], { amsId, trayId }: SlotAddress): S
   return slots.find((slot) => slot.ams_id === amsId && slot.tray_id === trayId);
 }
 
+/** The AMS reads a slot's tag or moves a spool that is not loaded: no filament change on top of that. */
+function requireAmsStill(ctx: ControlContext): void {
+  const inFlux = ctx.slots.some(
+    (slot) =>
+      slot.reading === true ||
+      (slot.state !== null && TRAY_READ_STATES.has(slot.state)) ||
+      (slot.state === TRAY_MOVING && !slot.in_use),
+  );
+  if (inFlux) throw conflict((m) => m.extended.amsBusy);
+}
+
 /** Loading an AMS slot: the slot and the temperature of the change, or why not. */
 export function requireLoadAllowed(
   ctx: ControlContext,
@@ -127,6 +138,7 @@ export function requireLoadAllowed(
   validateAmsSlotAddress(address);
   requireNotPrinting(ctx, (m) => m.extended.filamentDuringPrint);
   requireQuietPrinter(ctx);
+  requireAmsStill(ctx);
   if (ctx.feed === null) throw conflict((m) => m.extended.extruderUnknown);
   if (ctx.feed.kind !== 'none') throw conflict((m) => m.extended.extruderLoaded);
   const slot = slotAt(ctx.slots, address);
@@ -140,6 +152,7 @@ export function requireLoadAllowed(
 export function requireUnloadAllowed(ctx: ControlContext): { from: SlotAddress; temperature: number } {
   requireNotPrinting(ctx, (m) => m.extended.filamentDuringPrint);
   requireQuietPrinter(ctx);
+  requireAmsStill(ctx);
   if (ctx.feed === null) throw conflict((m) => m.extended.extruderUnknown);
   if (ctx.feed.kind === 'none') throw conflict((m) => m.extended.nothingLoaded);
   if (ctx.feed.kind === 'external') throw conflict((m) => m.extended.externalLoaded);
@@ -149,32 +162,68 @@ export function requireUnloadAllowed(ctx: ControlContext): { from: SlotAddress; 
   return { from, temperature: filamentChangeTemperature(slot) };
 }
 
-// --- Read from the raw report: the snapshot has no fans and no airduct yet (to-do `snapshot-completion`) ---
-
-/** The report field of each fan's speed, in steps of 0 to 15 (OpenBambuAPI: part cooling, auxiliary). */
-export const FAN_REPORT_FIELD: Record<Fan, string> = { part: 'cooling_fan_speed', aux: 'big_fan1_speed' };
+// --- Read from the raw report: what the snapshot does not decode (the fan's target, the air duct's modes, the slot a
+// filament change goes to) ---
 
 function whole(value: Json | undefined): number | null {
   const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
   return typeof n === 'number' && Number.isInteger(n) ? n : null;
 }
 
-/** A fan's speed step (0–15) in the merged report; `null` when the field is missing or no step. */
-export function reportedFanStep(report: JsonObject, fan: Fan): number | null {
-  const step = whole(report[FAN_REPORT_FIELD[fan]]);
-  return step !== null && step >= 0 && step <= 15 ? step : null;
+/** The parts entry of the part cooling fan in `device.airduct.parts` (model.ts: id 16). */
+const PART_COOLING_ENTRY = 16;
+
+/**
+ * The part cooling fan as the raw report shows it: the printer's target and measured speed in percent (the parts
+ * entry's `tar_state` and `state`, in the screen's steps of 10), and the older step of 0 to 15
+ * (`cooling_fan_speed`), measured as well.
+ */
+export type ReportedFan = { target: number | null; percent: number | null; step: number | null };
+
+export function reportedPartFan(report: JsonObject): ReportedFan {
+  const device = report.device;
+  const airduct = isObject(device) ? device.airduct : undefined;
+  const parts = isObject(airduct) && Array.isArray(airduct.parts) ? airduct.parts.filter(isObject) : [];
+  const entry = parts.find((part) => whole(part.id) === PART_COOLING_ENTRY);
+  const percent = (value: Json | undefined) => {
+    const n = whole(value);
+    return n !== null && n >= 0 && n <= 100 ? n : null;
+  };
+  const step = whole(report.cooling_fan_speed);
+  return {
+    target: entry ? percent(entry.tar_state) : null,
+    percent: entry ? percent(entry.state) : null,
+    step: step !== null && step >= 0 && step <= 15 ? step : null,
+  };
+}
+
+/** The step of 0 to 15 an `M106` value maps to (`S` of 0 to 255 in 17s). */
+export function fanStepOf(pwm: number): number {
+  return Math.round((pwm * 15) / 255);
 }
 
 /**
- * Whether a reported step shows a fan at a speed: within one step of it. The report follows the fan as it speeds up
- * or slows down (`print-ams`: 15 down to 1 in about 8 s), not the value it was set to.
+ * Whether a report shows the fan taking a request of `percent` sent as `pwm`, and if so the speed it measured then
+ * (percent). It confirms by the printer's target for the fan (`tar_state`) at exactly the request; without a target
+ * by the measured speed at exactly it; without the parts entry by the step of 0 to 15 the request maps to. `null`: not
+ * shown – a speed passed on a ramp or a step one off proves nothing (the measured step lags and wobbles).
  */
-export function fanStepMatches(step: number, percent: number): boolean {
-  return Math.abs(step - (percent * 15) / 100) <= 1;
+export function partFanShows(reported: ReportedFan, percent: number, pwm: number): number | null {
+  const measured =
+    reported.percent ?? (reported.step === null ? null : Math.round((reported.step * 100) / 15));
+  if (reported.target !== null) return reported.target === percent ? (measured ?? percent) : null;
+  if (reported.percent !== null) return reported.percent === percent ? percent : null;
+  if (reported.step !== null) return reported.step === fanStepOf(pwm) ? measured : null;
+  return null;
 }
 
-/** A step of 0–15 as a percentage. */
-export const stepPercent = (step: number): number => Math.round((step / 15) * 100);
+/** The slot a filament change runs from and to (`ams.tray_now`, `ams.tray_tar`: global tray ids, 255 none). */
+export function reportedChange(report: JsonObject): { trayNow: number | null; trayTar: number | null } {
+  const ams = report.ams;
+  return isObject(ams)
+    ? { trayNow: whole(ams.tray_now), trayTar: whole(ams.tray_tar) }
+    : { trayNow: null, trayTar: null };
+}
 
 /** The airduct of the report: the current mode id and the mode ids it offers (`null` when not listed). */
 export type ReportedAirduct = { current: number | null; modes: number[] | null };

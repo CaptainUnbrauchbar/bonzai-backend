@@ -71,26 +71,39 @@ export type StartPrintResult = {
 };
 
 // Extended control (AP-42). The limits are the P2S's own: hot end up to 300 °C, heatbed up to 110 °C (Bambu Lab's
-// P2S specification); a move is a small relative step per call.
+// P2S specification).
 
 /** Highest nozzle target the bridge sends (P2S: hot end up to 300 °C). */
 export const NOZZLE_MAX_C = 300;
 /** Highest bed target the bridge sends (P2S: heatbed up to 110 °C). */
 export const BED_MAX_C = 110;
-/** The largest step of one move, in millimetres, in either direction. */
-export const MOVE_MAX_MM = 10;
 /** The longest free G-code line, in characters. */
 export const GCODE_LINE_MAX = 120;
+/**
+ * How long a target the bridge set stays: then the bridge sets the heater back to 0, unless a print began meanwhile
+ * or someone else changed the target. A heater left on by mistake heats an empty printer for at most this long.
+ */
+export const HEAT_HOLD_MS = 30 * 60_000;
+/** The largest request body of these routes: their JSON is a few dozen bytes. */
+export const CONTROL_MAX_BODY_BYTES = 1024;
 
 export const HEATERS = ['nozzle', 'bed'] as const;
 export type Heater = (typeof HEATERS)[number];
-/** The fans the bridge sets: the part cooling fan and the auxiliary fan of the P2S's airduct. */
-export const FANS = ['part', 'aux'] as const;
+/**
+ * The fans the bridge sets: the part cooling fan. The P2S reports no auxiliary fan (`aux_part_fan` false), and which
+ * `M106` index drives its chamber fan no recording shows yet.
+ */
+export const FANS = ['part'] as const;
 export type Fan = (typeof FANS)[number];
+/** The fan's speed in the steps of the printer's own screen. */
+export const FAN_STEP_PERCENT = 10;
+/**
+ * The air duct modes by ha-bambulab's names for the mode ids 0 and 1. **Unconfirmed on the P2S:** the recordings
+ * show only mode 1, and nobody has compared the names with the printer's screen yet (the snapshot sends the mode as
+ * `unknown` with its code for that reason).
+ */
 export const AIRDUCT_MODES = ['cooling', 'heating'] as const;
 export type AirductMode = (typeof AIRDUCT_MODES)[number];
-export const AXES = ['x', 'y', 'z'] as const;
-export type Axis = (typeof AXES)[number];
 
 export const SetTemperatureBodySchema = z
   .object({
@@ -110,15 +123,17 @@ export type SetTemperatureBody = z.infer<typeof SetTemperatureBodySchema>;
 
 export const SetFanBodySchema = z
   .object({
-    fan: z
-      .enum(FANS)
-      .meta({ description: '`part`: the part cooling fan; `aux`: the auxiliary fan of the airduct' }),
+    fan: z.enum(FANS).meta({ description: '`part`: the part cooling fan at the toolhead' }),
     percent: z
       .number()
       .int()
       .min(0)
       .max(100)
-      .meta({ description: 'Speed in whole percent; 0 switches it off', example: 50 }),
+      .multipleOf(FAN_STEP_PERCENT, { error: 'fanSteps' })
+      .meta({
+        description: `Speed in steps of ${FAN_STEP_PERCENT} %, as the printer's screen sets it; 0 switches it off`,
+        example: 50,
+      }),
   })
   .meta({ id: 'SetFanRequest' });
 export type SetFanBody = z.infer<typeof SetFanBodySchema>;
@@ -127,28 +142,12 @@ export const SetAirductBodySchema = z
   .object({
     mode: z.enum(AIRDUCT_MODES).meta({
       description:
-        '`cooling`: the airduct takes cool air in; `heating`: it keeps the warm air in the chamber',
+        "Mode id 0 (`cooling`) or 1 (`heating`), by ha-bambulab's names. **The names are not confirmed on the P2S** " +
+        "yet: compare with the printer's screen",
     }),
   })
   .meta({ id: 'SetAirductRequest' });
 export type SetAirductBody = z.infer<typeof SetAirductBodySchema>;
-
-export const MoveAxisBodySchema = z
-  .object({
-    axis: z.enum(AXES).meta({ description: 'The axis to move' }),
-    distance_mm: z
-      .number()
-      .min(-MOVE_MAX_MM)
-      .max(MOVE_MAX_MM)
-      .meta({
-        description:
-          `Relative step in millimetres, 0.1 to ${MOVE_MAX_MM} in either direction, at most one decimal. On the ` +
-          'P2S a positive Z step lowers the bed',
-        example: 10,
-      }),
-  })
-  .meta({ id: 'MoveAxisRequest' });
-export type MoveAxisBody = z.infer<typeof MoveAxisBodySchema>;
 
 export const GcodeLineBodySchema = z
   .object({
@@ -182,8 +181,23 @@ export type LoadFilamentBody = z.infer<typeof LoadFilamentBodySchema>;
 export const TemperatureControlResultSchema = z
   .object({
     heater: z.enum(HEATERS),
-    target: z.number().int().meta({ description: 'The target the status report confirmed, in °C' }),
-    confirmed_at: timestamp().meta({ description: 'When the printer reported the new target' }),
+    target: z.number().int().meta({ description: 'The target that was asked for, in °C' }),
+    reported_target: z
+      .number()
+      .int()
+      .meta({
+        description:
+          'The target the printer reported after the command, in °C. It may differ from `target` when the printer ' +
+          'sets another value itself: then that one holds',
+      }),
+    confirmed_at: timestamp().meta({ description: 'When the printer reported it' }),
+    off_at: timestamp()
+      .nullable()
+      .meta({
+        description:
+          'When the bridge sets the heater back to 0 (30 minutes after the command), unless a print began or someone ' +
+          'else changed the target meanwhile; `null` for 0',
+      }),
   })
   .meta({ id: 'TemperatureControlResult' });
 export type TemperatureControlResult = z.infer<typeof TemperatureControlResultSchema>;
@@ -192,25 +206,35 @@ export const FanControlResultSchema = z
   .object({
     fan: z.enum(FANS),
     percent: z.number().int().meta({ description: 'The speed that was asked for' }),
-    reported_percent: z.number().int().meta({
-      description:
-        'The speed the status report showed, from the printer’s steps of 0 to 15: within one step of the asked one',
-    }),
-    confirmed_at: timestamp().meta({ description: 'When the printer reported the fan at that speed' }),
+    reported_percent: z
+      .number()
+      .int()
+      .meta({
+        description:
+          'The speed the printer measured in the report that confirmed: the fan reaches its new speed within a few ' +
+          'seconds, so right after the command this may still be on the way',
+      }),
+    confirmed_at: timestamp().meta({ description: 'When the printer reported the new target for the fan' }),
   })
   .meta({ id: 'FanControlResult' });
 export type FanControlResult = z.infer<typeof FanControlResultSchema>;
 
 export const AirductControlResultSchema = z
   .object({
-    mode: z.enum(AIRDUCT_MODES).meta({ description: 'The mode the status report confirmed' }),
+    mode: z
+      .enum(AIRDUCT_MODES)
+      .meta({ description: 'The mode the status report confirmed (names unconfirmed)' }),
+    mode_id: z
+      .number()
+      .int()
+      .meta({ description: 'Its id as the printer reports it (`device.airduct.modeCur`)' }),
     confirmed_at: timestamp().meta({ description: 'When the printer reported the new mode' }),
   })
   .meta({ id: 'AirductControlResult' });
 export type AirductControlResult = z.infer<typeof AirductControlResultSchema>;
 
 /** Commands whose effect no status report shows: the bridge only says that it sent them. */
-export const SENT_COMMANDS = ['gcode_line', 'move', 'home'] as const;
+export const SENT_COMMANDS = ['gcode_line'] as const;
 export type SentCommand = (typeof SENT_COMMANDS)[number];
 
 export const CommandSentResultSchema = z
@@ -233,8 +257,8 @@ export const FilamentChangeResultSchema = z
   .object({
     status: z.literal('started').meta({
       description:
-        'The printer reported the filament change running. It takes one to three minutes; follow `in_use` of the ' +
-        'trays in `GET /api/printer`',
+        'The change has **begun, not finished**: a report showed the printer changing to or from this slot. It ' +
+        'takes one to three minutes; follow `in_use` of the trays in `GET /api/printer`',
     }),
     action: z.enum(['load', 'unload']),
     ams_id: z.number().int().meta({ description: 'The AMS unit of the slot loaded, or unloaded' }),
@@ -256,8 +280,6 @@ export type ControlActionName =
   | 'temperature'
   | 'fan'
   | 'airduct'
-  | 'move'
-  | 'home'
   | 'gcode_line'
   | 'load'
   | 'unload';

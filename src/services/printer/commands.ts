@@ -36,37 +36,38 @@
 //
 // Extended control (AP-42). NONE OF IT IS TRIED AT THE PRINTER YET: docs/PRINTER_TESTS.md lists what the owner's
 // session has to confirm. Sources – documented fields are facts we use; no code of an AGPL/GPL project is copied, and
-// of ha-bambulab only the commands and fields (THIRD_PARTY_NOTICES.md says which, at which commit):
-//   - `gcode_line`: `{ print: { sequence_id, command: "gcode_line", param } }`, "can use \n for multiple lines"
-//     (OpenBambuAPI `mqtt.md`, GFDL-1.3). Every line ends with "\n", as every line the P2S itself sent in the
-//     recordings does; the plate scan sent it from the bridge with success (2026-12-18).
+// of ha-bambulab only commands and fields (THIRD_PARTY_NOTICES.md says which, at which commit):
+//   - `gcode_line`: `{ print: { sequence_id, command: "gcode_line", param } }` (OpenBambuAPI `mqtt.md`, GFDL-1.3,
+//     which also says that one param may hold several lines). The bridge sends exactly one line and ends it with
+//     "\n", as every line the P2S itself sent in the recordings ends; the plate scan went out from the bridge this
+//     way with success (2026-12-18).
 //   - Temperatures: `M104 S<t>` (nozzle) and `M140 S<t>` (bed) in one `gcode_line` (ha-bambulab, MIT,
 //     `pybambu/utils.py` `set_temperature_to_gcode`). The P2S's limits: hot end 300 °C, heatbed 110 °C.
-//   - Fans: `M106 P1 S<0–255>` part cooling, `M106 P2 S<0–255>` auxiliary; percent → `ceil(255 × p / 100)`
-//     (ha-bambulab, MIT, `fan_percentage_to_gcode`). `M106 P3` (chamber) is not built: the P2S has no chamber fan of
-//     its own (an optional add-on), and its reports mirror `big_fan1_speed` into `big_fan2_speed` (all 5512 reports).
-//   - Moves: ha-bambulab's (MIT) `MOVE_AXIS_GCODE` – `M211 S`, `M211 X1 Y1 Z1` (soft limits on), `M1002
-//     push_ref_mode`, `G91`, `G1 <axis><d> F<speed>`, `M1002 pop_ref_mode`, `M211 R` – with our own speeds and a
-//     step of at most 10 mm. Homing: `G28` (ha-bambulab `HOME_GCODE`).
-//   - Airduct: `{ print: { sequence_id, command: "set_airduct", modeId, submode: -1 } }`, mode ids 0 cooling and 1
-//     heating (ha-bambulab, MIT, `AIRDUCT_SET_MODE_TEMPLATE`, `AIRDUCT_MODES`). The P2S reports
-//     `device.airduct.modeCur` and a `modeList` with the ids 0 and 1 (every recording: `modeCur` 1).
+//   - The part cooling fan: `M106 P1 S<0–255>`, the percentage in the screen's steps of 10 as `ceil(255 × p / 100)`
+//     (ha-bambulab, MIT, `fan_percentage_to_gcode`). No other fan: the P2S reports no auxiliary fan (`aux_part_fan`
+//     false), and no recording shows which index drives its chamber fan (the parts entry id 32 of
+//     `device.airduct`; `big_fan1_speed` and `big_fan2_speed` report it twice).
+//   - Air duct: `{ print: { sequence_id, command: "set_airduct", modeId, submode: -1 } }`, mode ids 0 and 1 named
+//     cooling and heating by ha-bambulab (MIT, `AIRDUCT_SET_MODE_TEMPLATE`, `AIRDUCT_MODES`). The names are not
+//     confirmed on the P2S: its reports list the ids 0 and 1 in `device.airduct.modeList`, and every recording shows
+//     `modeCur` 1.
 //   - `ams_change_filament`: `target`, `curr_temp`, `tar_temp` (OpenBambuAPI) and `ams_id`, `slot_id` (ha-bambulab,
 //     MIT, `SWITCH_AMS_TEMPLATE`), with the values the P2S's own screen used in the recording `filament-change` (its
 //     echoes at 23:26:29 and 23:28:53): unload `ams_id` of the loaded slot, `slot_id` 255, `target` 255; load
 //     `ams_id`, `slot_id`, `target` = the global tray (unit × 4 + slot) and `tar_temp` = the middle of the slot's
 //     nozzle range (245 for 230–260; 250 for 230–270 in `print-external`). The screen's load was answered `fail` and
 //     went on: a FAIL answer to it proves nothing (control service).
+//   - No axis moves and no homing: the P2S announces both as commands of their own in its capability field (`fun`,
+//     bits 32 and 38), which no recording shows yet (to-do `extended-control-moves-after-recording`).
 
 import { randomInt } from 'node:crypto';
 import { validationError } from '../../lib/errors.ts';
 import {
   BED_MAX_C,
+  FAN_STEP_PERCENT,
   GCODE_LINE_MAX,
-  MOVE_MAX_MM,
   NOZZLE_MAX_C,
   type AirductMode,
-  type Axis,
   type Fan,
   type Heater,
   type TriState,
@@ -552,18 +553,18 @@ export function buildTemperatureCommand(sequenceId: string, heater: Heater, targ
 }
 
 /** The `M106` fan index of each fan the bridge sets. */
-export const FAN_INDEX: Record<Fan, 1 | 2> = { part: 1, aux: 2 };
+export const FAN_INDEX: Record<Fan, 1> = { part: 1 };
 
 /** A percentage as the `S` value of `M106`, 0–255. */
 export function fanPwm(percent: number): number {
   return Math.ceil((255 * percent) / 100);
 }
 
-/** `M106 P<n> S<0–255>`: the fan's speed; 0 switches it off. */
+/** `M106 P<n> S<0–255>`: the fan's speed in the screen's steps of 10 %; 0 switches it off. */
 export function buildFanCommand(sequenceId: string, fan: Fan, percent: number): PrinterCommand {
   if (!Object.hasOwn(FAN_INDEX, fan)) throw validationError((m) => m.extended.invalidFan);
-  if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
-    throw validationError((m) => m.extended.invalidFanPercent);
+  if (!Number.isInteger(percent) || percent < 0 || percent > 100 || percent % FAN_STEP_PERCENT !== 0) {
+    throw validationError((m) => m.extended.invalidFanPercent(FAN_STEP_PERCENT));
   }
   return gcodeCommand(sequenceId, `M106 P${FAN_INDEX[fan]} S${fanPwm(percent)}\n`);
 }
@@ -571,7 +572,7 @@ export function buildFanCommand(sequenceId: string, fan: Fan, percent: number): 
 /** The `modeId` of each airduct mode, as the P2S lists them in `device.airduct.modeList`. */
 export const AIRDUCT_MODE_ID: Record<AirductMode, 0 | 1> = { cooling: 0, heating: 1 };
 
-/** `set_airduct`: switches the airduct of the P2S between cooling and heating. */
+/** `set_airduct`: switches the air duct of the P2S to mode 0 or 1 (names unconfirmed, see the header). */
 export function buildAirductCommand(sequenceId: string, mode: AirductMode): PrinterCommand {
   if (!Object.hasOwn(AIRDUCT_MODE_ID, mode)) throw validationError((m) => m.extended.invalidAirductMode);
   const modeId = AIRDUCT_MODE_ID[mode];
@@ -581,43 +582,6 @@ export function buildAirductCommand(sequenceId: string, mode: AirductMode): Prin
     sequenceId,
     payload: { print: { sequence_id: sequenceId, command: 'set_airduct', modeId, submode: -1 } },
   };
-}
-
-/** Feed rate of a move, in mm/min: X and Y as the slicer's own jog, Z slowly. */
-export const MOVE_FEED_MM_MIN: Record<Axis, number> = { x: 3000, y: 3000, z: 600 };
-
-/** Refuses a step that is 0, larger than `MOVE_MAX_MM` or finer than 0.1 mm. */
-export function validateMoveDistance(distanceMm: number): void {
-  const tenths = distanceMm * 10;
-  if (
-    !Number.isFinite(distanceMm) ||
-    Math.abs(tenths - Math.round(tenths)) > 1e-9 ||
-    Math.round(tenths) === 0 ||
-    Math.abs(distanceMm) > MOVE_MAX_MM
-  ) {
-    throw validationError((m) => m.extended.invalidMove(MOVE_MAX_MM));
-  }
-}
-
-/**
- * A relative move of one axis, within the printer's soft limits, leaving the printer's absolute or relative mode as
- * it was (the command sequence ha-bambulab sends for a jog; THIRD_PARTY_NOTICES.md).
- */
-export function buildMoveCommand(sequenceId: string, axis: Axis, distanceMm: number): PrinterCommand {
-  if (!Object.hasOwn(MOVE_FEED_MM_MIN, axis)) throw validationError((m) => m.extended.invalidAxis);
-  validateMoveDistance(distanceMm);
-  const step = (Math.round(distanceMm * 10) / 10).toFixed(1);
-  return gcodeCommand(
-    sequenceId,
-    'M211 S\nM211 X1 Y1 Z1\nM1002 push_ref_mode\nG91\n' +
-      `G1 ${axis.toUpperCase()}${step} F${MOVE_FEED_MM_MIN[axis]}\n` +
-      'M1002 pop_ref_mode\nM211 R\n',
-  );
-}
-
-/** `G28`: homes all axes. */
-export function buildHomeCommand(sequenceId: string): PrinterCommand {
-  return gcodeCommand(sequenceId, 'G28\n');
 }
 
 /** A nozzle temperature for a filament change (`filamentChangeTemperature` in ./control-rules.ts chooses it). */

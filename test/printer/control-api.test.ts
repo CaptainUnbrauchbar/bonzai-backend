@@ -16,8 +16,6 @@ const ROUTES: [string, unknown][] = [
   ['/api/printer/temperature', { heater: 'nozzle', target: 200 }],
   ['/api/printer/fan', { fan: 'part', percent: 50 }],
   ['/api/printer/airduct', { mode: 'cooling' }],
-  ['/api/printer/move', { axis: 'x', distance_mm: 1 }],
-  ['/api/printer/home', undefined],
   ['/api/printer/gcode', { line: 'M400', confirm: true }],
   ['/api/printer/load', { ams_id: 0, tray_id: 1 }],
   ['/api/printer/unload', undefined],
@@ -37,6 +35,11 @@ function mockApp() {
     log: silentLogger,
     now: () => new Date(START + elapsed).toISOString(),
     nowMs: () => START + elapsed,
+    // An answer takes the printer's time on the simulated clock; no late confirmations here.
+    sleep: async (ms) => {
+      elapsed += ms;
+    },
+    controlLateEvery: 0,
   });
   const printer = createPrinterService({
     source: simulated.source,
@@ -98,42 +101,42 @@ describe('extended control routes against the simulated printer', () => {
     expect(await temperature.json()).toEqual({
       heater: 'bed',
       target: 60,
-      confirmed_at: '2026-12-16T12:00:01.000Z',
+      reported_target: 60,
+      confirmed_at: '2026-12-16T12:00:02.000Z',
+      off_at: '2026-12-16T12:30:02.000Z',
     });
     const snapshot = (await (await app.request('/api/printer', { headers: as() })).json()) as {
       temperatures: { bed: { target: number } };
     };
     expect(snapshot.temperatures.bed.target).toBe(60);
 
-    expect(await (await post(app, '/api/printer/fan', { fan: 'aux', percent: 100 })).json()).toMatchObject({
-      fan: 'aux',
-      reported_percent: 100,
+    expect(await (await post(app, '/api/printer/fan', { fan: 'part', percent: 100 })).json()).toMatchObject({
+      fan: 'part',
+      percent: 100,
     });
-    expect(await (await post(app, '/api/printer/airduct', { mode: 'heating' })).json()).toMatchObject({
-      mode: 'heating',
+    expect(await (await post(app, '/api/printer/airduct', { mode: 'cooling' })).json()).toMatchObject({
+      mode: 'cooling',
+      mode_id: 0,
     });
 
-    for (const [path, body] of [
-      ['/api/printer/move', { axis: 'z', distance_mm: 5 }],
-      ['/api/printer/home', undefined],
-      ['/api/printer/gcode', { line: 'M400', confirm: true }],
-    ] as const) {
-      const res = await post(app, path, body);
-      expect(res.status, path).toBe(202);
-      expect(await res.json()).toMatchObject({ status: 'sent', printer_reply: 'success' });
-    }
+    const gcode = await post(app, '/api/printer/gcode', { line: 'M400', confirm: true });
+    expect(gcode.status).toBe(202);
+    expect(await gcode.json()).toMatchObject({ status: 'sent', printer_reply: 'success' });
 
     const load = await post(app, '/api/printer/load', { ams_id: 0, tray_id: 1 });
-    expect(load.status).toBe(200);
-    expect(await load.json()).toEqual({
-      status: 'started',
-      action: 'load',
-      ams_id: 0,
-      tray_id: 1,
-      started_at: '2026-12-16T12:00:01.000Z',
-    });
+    expect(load.status).toBe(202);
+    expect(await load.json()).toMatchObject({ status: 'started', action: 'load', ams_id: 0, tray_id: 1 });
     // The change runs: the next one waits.
     expect((await post(app, '/api/printer/unload')).status).toBe(409);
+  });
+
+  it('read no body larger than 1 KiB (413)', async () => {
+    const { app } = mockApp();
+    for (const [path] of ROUTES) {
+      const res = await post(app, path, { line: 'M'.repeat(2000), confirm: true });
+      expect(res.status, path).toBe(413);
+      expect((await errorOf(res)).code).toBe('payload_too_large');
+    }
   });
 
   it.each([
@@ -141,12 +144,11 @@ describe('extended control routes against the simulated printer', () => {
     ['a bed above 110 °C', '/api/printer/temperature', { heater: 'bed', target: 111 }],
     ['the chamber', '/api/printer/temperature', { heater: 'chamber', target: 40 }],
     ['a fraction of a degree', '/api/printer/temperature', { heater: 'nozzle', target: 200.5 }],
-    ['a fan above 100 %', '/api/printer/fan', { fan: 'part', percent: 101 }],
+    ['a fan above 100 %', '/api/printer/fan', { fan: 'part', percent: 110 }],
+    ['a fan between the screen’s steps', '/api/printer/fan', { fan: 'part', percent: 55 }],
     ['the chamber fan', '/api/printer/fan', { fan: 'chamber', percent: 50 }],
+    ['the auxiliary fan', '/api/printer/fan', { fan: 'aux', percent: 50 }],
     ['the laser mode', '/api/printer/airduct', { mode: 'laser' }],
-    ['a move of 0 mm', '/api/printer/move', { axis: 'x', distance_mm: 0 }],
-    ['a move of 11 mm', '/api/printer/move', { axis: 'y', distance_mm: 11 }],
-    ['the extruder axis', '/api/printer/move', { axis: 'e', distance_mm: 1 }],
     ['two G-code lines', '/api/printer/gcode', { line: 'G28\nG1 Z5', confirm: true }],
     ['a G-code line without confirm', '/api/printer/gcode', { line: 'M400' }],
     ['a G-code line with confirm false', '/api/printer/gcode', { line: 'M400', confirm: false }],
@@ -165,11 +167,14 @@ describe('extended control routes against the simulated printer', () => {
   it('refuse by the printer’s state and the plate, in the language of the request', async () => {
     const { app, queue, at } = mockApp();
 
-    // The plate is `unknown` after a start of the bridge: no move, no homing, no G-code line.
-    const move = await post(app, '/api/printer/move', { axis: 'x', distance_mm: 1 }, 'admin', 'de');
-    expect(move.status).toBe(409);
-    expect((await errorOf(move)).message).toContain('Druckplatte leer ist');
-    expect((await post(app, '/api/printer/gcode', { line: 'M400', confirm: true })).status).toBe(409);
+    // The plate is `unknown` after a start of the bridge: no heat, no G-code line; switching off goes.
+    const heat = await post(app, '/api/printer/temperature', { heater: 'bed', target: 60 }, 'admin', 'de');
+    expect(heat.status).toBe(409);
+    expect((await errorOf(heat)).message).toContain('Räum zuerst die Druckplatte ab');
+    const gcode = await post(app, '/api/printer/gcode', { line: 'M400', confirm: true }, 'admin', 'de');
+    expect(gcode.status).toBe(409);
+    expect((await errorOf(gcode)).message).toContain('Druckplatte leer ist');
+    expect((await post(app, '/api/printer/temperature', { heater: 'bed', target: 0 })).status).toBe(200);
     queue.confirmPlate();
 
     // During the simulated print: nothing that moves, heats or feeds; a fan still.
@@ -191,7 +196,7 @@ describe('extended control routes against the simulated printer', () => {
 
     for (const path of [
       '/api/printer/load',
-      '/api/printer/home',
+      '/api/printer/unload',
       '/api/printer/gcode',
       '/api/printer/temperature',
     ]) {
@@ -235,7 +240,15 @@ describe('extended control routes against the real control service', () => {
     store.handle({
       type: 'message',
       at: '2026-12-18T12:00:01.000Z',
-      payload: { print: { command: 'push_status', gcode_state: 'IDLE', nozzle_target_temper: 0 } },
+      payload: {
+        print: {
+          command: 'push_status',
+          gcode_state: 'IDLE',
+          ams_status: 0,
+          nozzle_temper: 25,
+          nozzle_target_temper: 0,
+        },
+      },
     });
     const printer = createPrinterService({
       source: store,
@@ -276,16 +289,26 @@ describe('extended control routes against the real control service', () => {
 
   it('answer 504 in German when the printer does not confirm the target in time', async () => {
     const r = realApp();
-    const response = post(r.app, '/api/printer/temperature', { heater: 'nozzle', target: 0 }, 'admin', 'de');
+    const response = post(
+      r.app,
+      '/api/printer/temperature',
+      { heater: 'nozzle', target: 200 },
+      'admin',
+      'de',
+    );
     await settle();
     expect(r.published).toHaveLength(1);
     r.fireAll();
     const res = await response;
     expect(res.status).toBe(504);
+    // Never a text that suggests nothing happened: the command went out, and the printer reports what it reports.
     expect(await res.json()).toEqual({
       error: {
         code: 'timeout',
-        message: 'Der Drucker hat die neue Zieltemperatur nicht rechtzeitig bestätigt.',
+        message:
+          'Der Befehl für 200 °C ging an den Drucker, aber binnen 10 s hat kein Bericht dieses Ziel gezeigt; der ' +
+          'Drucker meldet jetzt 0 °C. Schau am Drucker nach: Der Befehl kann noch wirken. Die Bridge schaltet die ' +
+          'Heizung so oder so nach 30 Minuten ab.',
       },
     });
   });
@@ -308,11 +331,11 @@ describe('extended control routes against the real control service', () => {
     r.answer({ result: 'FAIL', reason: 'ERROR STATE' });
     expect((await refused).status).toBe(409);
 
-    const silent = post(r.app, '/api/printer/home');
+    const silent = post(r.app, '/api/printer/gcode', { line: 'M400', confirm: true });
     await settle();
     r.fireAll();
     const none = await silent;
     expect(none.status).toBe(202);
-    expect(await none.json()).toMatchObject({ status: 'sent', command: 'home', printer_reply: 'none' });
+    expect(await none.json()).toMatchObject({ status: 'sent', command: 'gcode_line', printer_reply: 'none' });
   });
 });

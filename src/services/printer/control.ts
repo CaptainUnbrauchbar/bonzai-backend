@@ -32,7 +32,7 @@
 //     merged report keeps those of before an outage. So they are refused (`unavailable`, 503) until the status
 //     reports of the current connection have carried the slot values themselves (`slotPartsMissing`, ./state.ts):
 //     a first report that is partial proves nothing about the slots.
-//   - The extended control (AP-42: temperatures, fans, airduct, moves and homing, a G-code line, loading and
+//   - The extended control (AP-42: temperatures, the part cooling fan, the air duct, a G-code line, loading and
 //     unloading a slot) is ./extended-control.ts with the rules of ./control-rules.ts; it shares the reachability
 //     check and the lock (`busy()`) of this service, and loading and unloading the slot-values check above.
 
@@ -316,7 +316,7 @@ export interface PrinterControlService extends ExtendedPrinterControl {
   /**
    * Whether a command sequence is under way (a command waiting for its confirmation, a plate scan, a slot write, a
    * feed check, a re-read, a filament change the bridge sent until it is over): then `startPrint`, `detectPlate`,
-   * `writeSlot`, `checkSlotFeed`, `rereadSlot` and the extended commands that move, heat or feed refuse with
+   * `writeSlot`, `checkSlotFeed`, `rereadSlot` and the extended commands that heat or feed refuse with
    * `commandInProgress`. Read-only; the queue runner waits on it before a start.
    */
   busy(): boolean;
@@ -351,7 +351,7 @@ export type PrinterControlOptions = {
   slotReadStartTimeoutMs?: number;
   slotReadTimeoutMs?: number;
   /**
-   * Whether the queue has an active job (uploading, starting, printing): the extended commands that move, heat or
+   * Whether the queue has an active job (uploading, starting, printing): the extended commands that heat or
    * feed refuse then. Without it they always refuse – the safe side for a control that does not know the queue.
    */
   queueActive?: () => boolean;
@@ -497,6 +497,7 @@ export function createPrinterControlService({
     log,
     timers,
     now,
+    nowMs,
     nextSequenceId,
     requireReachable,
     requireSlotValues,

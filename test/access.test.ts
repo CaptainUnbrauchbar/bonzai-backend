@@ -458,8 +458,6 @@ describe('extended printer control routes (AP-42)', () => {
       '/api/printer/temperature',
       '/api/printer/fan',
       '/api/printer/airduct',
-      '/api/printer/move',
-      '/api/printer/home',
       '/api/printer/gcode',
       '/api/printer/load',
       '/api/printer/unload',

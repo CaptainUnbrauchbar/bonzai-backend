@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../../src/lib/errors.ts';
 import {
-  fanStepMatches,
+  fanStepOf,
   filamentChangeTemperature,
+  partFanShows,
   reportedAirduct,
-  reportedFanStep,
+  reportedChange,
+  reportedPartFan,
   requireAirductAllowed,
   requireFanAllowed,
   requireGcodeAllowed,
   requireLoadAllowed,
-  requireMoveAllowed,
   requireTemperatureAllowed,
   requireUnloadAllowed,
-  stepPercent,
   type ControlContext,
 } from '../../src/services/printer/control-rules.ts';
 import type { SlotDetail } from '../../src/services/printer/model.ts';
@@ -80,7 +80,7 @@ const plateUnknown = ctx({ plate: 'unknown' });
 
 type Row = [string, ControlContext, string | null];
 
-/** The rows every command that moves, heats or feeds shares; `printText` names its refusal during a print. */
+/** The rows every command that heats or feeds shares; `printText` names its refusal during a print. */
 const quietRows = (printText: string): Row[] => [
   ['idle', idle, ALLOWED],
   ['finished', ctx({ state: 'finished' }), ALLOWED],
@@ -97,12 +97,33 @@ const quietRows = (printText: string): Row[] => [
 describe('temperature', () => {
   it.each<Row>([
     ...quietRows('sets the temperatures itself'),
-    // Heating needs no clear plate: a part on the bed may stay warm.
-    ['the plate occupied', plateOccupied, ALLOWED],
-  ])('%s', (_name, context, expected) => {
-    const result = outcome(() => requireTemperatureAllowed(context));
+    // A part on a heated bed deforms, and a hot nozzle oozes onto it: heat only over a plate confirmed clear.
+    ['the plate occupied', plateOccupied, 'confirm it clear first'],
+    ['the plate unknown (after a restart)', plateUnknown, 'confirm it clear first'],
+  ])('%s, a target above 0', (_name, context, expected) => {
+    const result = outcome(() => requireTemperatureAllowed(context, 60));
     if (expected === null) expect(result).toBeNull();
     else expect(result).toMatchObject({ status: 409, text: expect.stringContaining(expected) as unknown });
+  });
+
+  it.each<Row>([
+    ...quietRows('sets the temperatures itself'),
+    // Switching off is always fine outside a print, whatever is on the plate.
+    ['the plate occupied', plateOccupied, ALLOWED],
+    ['the plate unknown', plateUnknown, ALLOWED],
+  ])('%s, switching off', (_name, context, expected) => {
+    const result = outcome(() => requireTemperatureAllowed(context, 0));
+    if (expected === null) expect(result).toBeNull();
+    else expect(result).toMatchObject({ status: 409, text: expect.stringContaining(expected) as unknown });
+  });
+
+  it('says what to do when the plate is not clear', () => {
+    expect(outcome(() => requireTemperatureAllowed(plateOccupied, 200))?.text).toBe(
+      API_MESSAGES.en.extended.plateNotClearForHeat,
+    );
+    expect(API_MESSAGES.en.extended.plateNotClearForHeat).toContain(
+      'Switching a heater off (0) is always possible',
+    );
   });
 });
 
@@ -127,26 +148,14 @@ describe('airduct', () => {
     ['idle, cooling', idle, 'cooling', ALLOWED],
     ['idle, heating (already on)', idle, 'heating', ALLOWED],
     ['finished', ctx({ state: 'finished' }), 'cooling', ALLOWED],
-    ['printing', printing, 'cooling', 'airduct mode changes only'],
-    ['paused', paused, 'cooling', 'airduct mode changes only'],
+    ['printing', printing, 'cooling', 'air duct mode changes only'],
+    ['paused', paused, 'cooling', 'air duct mode changes only'],
     ['the state unknown', unknown, 'cooling', 'does not know what the printer is doing'],
-    ['no airduct in the report', ctx({ airduct: null }), 'cooling', 'reports no airduct'],
+    ['no airduct in the report', ctx({ airduct: null }), 'cooling', 'reports no air duct'],
     ['a mode not offered', ctx({ airduct: { current: 1, modes: [1] } }), 'cooling', 'does not offer'],
     ['no mode list: not refused for it', ctx({ airduct: { current: 1, modes: null } }), 'cooling', ALLOWED],
   ])('%s', (_name, context, mode, expected) => {
     const result = outcome(() => requireAirductAllowed(context, mode));
-    if (expected === null) expect(result).toBeNull();
-    else expect(result).toMatchObject({ status: 409, text: expect.stringContaining(expected) as unknown });
-  });
-});
-
-describe('move and home', () => {
-  it.each<Row>([
-    ...quietRows('axes move and home only'),
-    ['the plate occupied', plateOccupied, 'build plate is clear'],
-    ['the plate unknown (after a restart)', plateUnknown, 'build plate is clear'],
-  ])('%s', (_name, context, expected) => {
-    const result = outcome(() => requireMoveAllowed(context));
     if (expected === null) expect(result).toBeNull();
     else expect(result).toMatchObject({ status: 409, text: expect.stringContaining(expected) as unknown });
   });
@@ -203,9 +212,24 @@ describe('load', () => {
       { status: 409, text: 'no spool' },
     ],
     [
-      'a slot being read',
+      'the slot being read',
       ctx({ slots: [slot({ state: 5, reading: true })] }),
-      { status: 409, text: 'still reading' },
+      { status: 409, text: 'reading or moving a slot' },
+    ],
+    [
+      'another slot being read',
+      ctx({ slots: [slot(), slot({ tray_id: 2, state: 21, reading: true })] }),
+      { status: 409, text: 'reading or moving a slot' },
+    ],
+    [
+      'another slot just pushed in (read state, no read bit yet)',
+      ctx({ slots: [slot(), slot({ tray_id: 2, state: 1, reading: false })] }),
+      { status: 409, text: 'reading or moving a slot' },
+    ],
+    [
+      'another slot rotating to estimate its fill level',
+      ctx({ slots: [slot(), slot({ tray_id: 2, state: 27 })] }),
+      { status: 409, text: 'reading or moving a slot' },
     ],
     [
       'a slot without temperatures',
@@ -253,6 +277,18 @@ describe('unload', () => {
     ['another command waiting', loadedCtx({ busy: true }), 'Another printer command'],
     ['a queue job under way', loadedCtx({ queueActive: true }), 'job of the queue'],
     ['nothing loaded', idle, 'No filament from the AMS'],
+    [
+      'another slot being read',
+      loadedCtx({
+        slots: [slot({ in_use: true, state: 27 }), slot({ tray_id: 2, state: 5, reading: true })],
+      }),
+      'reading or moving a slot',
+    ],
+    [
+      'another slot rotating',
+      loadedCtx({ slots: [slot({ in_use: true, state: 27 }), slot({ tray_id: 2, state: 27 })] }),
+      'reading or moving a slot',
+    ],
     ['the external spool loaded', loadedCtx({ feed: { kind: 'external' } }), 'pulled out by hand'],
     ['the feed unknown', loadedCtx({ feed: null }), 'does not know whether filament is loaded'],
     [
@@ -296,41 +332,79 @@ describe('the change temperature: the middle of the slot range, as the P2S scree
   });
 });
 
-describe('what the raw report shows of fans and the airduct', () => {
-  it('reads the fan steps the P2S reports as strings, and nothing else', () => {
-    expect(reportedFanStep({ cooling_fan_speed: '15', big_fan1_speed: '7' }, 'part')).toBe(15);
-    expect(reportedFanStep({ cooling_fan_speed: '15', big_fan1_speed: '7' }, 'aux')).toBe(7);
-    expect(reportedFanStep({ cooling_fan_speed: 3 }, 'part')).toBe(3);
-    expect(reportedFanStep({}, 'part')).toBeNull();
-    expect(reportedFanStep({ cooling_fan_speed: '16' }, 'part')).toBeNull();
-    expect(reportedFanStep({ cooling_fan_speed: 'x' }, 'part')).toBeNull();
+describe('what the raw report shows of the part cooling fan, the air duct and a filament change', () => {
+  const parts = (state: number, tar_state: number) => ({
+    device: {
+      airduct: {
+        parts: [
+          { func: 0, id: 16, state, tar_state },
+          { func: 8, id: 32, state: 0, tar_state: 0 },
+        ],
+      },
+    },
+  });
+
+  it('reads the fan’s target and speed from the parts entry id 16, and the older step', () => {
+    expect(reportedPartFan({ ...parts(40, 100), cooling_fan_speed: '8' })).toEqual({
+      target: 100,
+      percent: 40,
+      step: 8,
+    });
+    expect(reportedPartFan({ cooling_fan_speed: '15' })).toEqual({ target: null, percent: null, step: 15 });
+    expect(reportedPartFan({ cooling_fan_speed: '16' })).toEqual({ target: null, percent: null, step: null });
+    expect(reportedPartFan({})).toEqual({ target: null, percent: null, step: null });
   });
 
   it.each([
-    [7, 50, true],
-    [8, 50, true],
-    [6, 50, false],
-    [15, 100, true],
-    [14, 100, true],
-    [13, 100, false],
-    [0, 0, true],
-    [1, 0, true],
-    [2, 0, false],
-  ])('step %i shows %i %%: %s', (step, percent, matches) => {
-    expect(fanStepMatches(step, percent)).toBe(matches);
+    // [what, reported, percent, the speed answered or null]
+    ['the target at the request, the fan on its way', { target: 50, percent: 20, step: 3 }, 50, 20],
+    ['the target at the request, the fan there', { target: 50, percent: 50, step: 8 }, 50, 50],
+    [
+      'the target elsewhere: a speed passed on a ramp proves nothing',
+      { target: 100, percent: 50, step: 8 },
+      50,
+      null,
+    ],
+    ['the target one step off', { target: 60, percent: 60, step: 9 }, 50, null],
+    ['no target, the speed at the request', { target: null, percent: 50, step: null }, 50, 50],
+    ['no target, the speed elsewhere', { target: null, percent: 40, step: null }, 50, null],
+    ['only the step: the one the request maps to', { target: null, percent: null, step: 8 }, 50, 53],
+    ['only the step: one off (it lags and wobbles)', { target: null, percent: null, step: 7 }, 50, null],
+    ['only the step: off at step 1 is not off', { target: null, percent: null, step: 1 }, 0, null],
+    ['only the step: off', { target: null, percent: null, step: 0 }, 0, 0],
+    ['nothing', { target: null, percent: null, step: null }, 50, null],
+  ] as const)('%s', (_name, reported, percent, expected) => {
+    const pwm = Math.ceil((255 * percent) / 100);
+    expect(partFanShows(reported, percent, pwm)).toBe(expected);
   });
 
-  it('turns steps into percent', () => {
-    expect([0, 7, 8, 15].map(stepPercent)).toEqual([0, 47, 53, 100]);
+  it('maps an M106 value to the step of 0 to 15', () => {
+    expect([0, 26, 128, 230, 255].map(fanStepOf)).toEqual([0, 2, 8, 14, 15]);
   });
 
-  it('reads the airduct of the recorded P2S: in heating (1), offering cooling (0) and heating', () => {
+  it('reads the recorded fan: the print sets 100 %, the report a second later shows the fan at 40 % on the way', () => {
+    const steps = replay('print-ams');
+    expect(reportedPartFan(stepAt(steps, '22:31:23').state.report)).toEqual({
+      target: 100,
+      percent: 40,
+      step: 8,
+    });
+    expect(partFanShows(reportedPartFan(stepAt(steps, '22:31:23').state.report), 100, 255)).toBe(40);
+  });
+
+  it('reads the airduct of the recorded P2S: mode 1, listing 0 and 1', () => {
     const steps = replay('print-ams');
     const report = stepAt(steps, '22:30:00').state.report;
     expect(reportedAirduct(report)).toEqual({ current: 1, modes: [0, 1] });
-    // The aux fan runs at 7 of 15 for a while after the start of the print.
-    expect(reportedFanStep(report, 'aux')).toBe(7);
     expect(reportedAirduct({})).toBeNull();
     expect(reportedAirduct({ device: { airduct: { modeCur: 0 } } })).toEqual({ current: 0, modes: null });
+  });
+
+  it('reads where a recorded filament change runs from and to', () => {
+    const steps = replay('filament-change');
+    // The screen's unload of slot 0, then its load of slot 3.
+    expect(reportedChange(stepAt(steps, '23:26:31').state.report)).toEqual({ trayNow: 0, trayTar: 255 });
+    expect(reportedChange(stepAt(steps, '23:28:56').state.report)).toMatchObject({ trayTar: 3 });
+    expect(reportedChange({})).toEqual({ trayNow: null, trayTar: null });
   });
 });

@@ -15,8 +15,9 @@
 // re-read of an AMS slot take a short while (`MOCK_SLOT_TIMELINE`): the slot shows `state` 27 with its hall bit, or
 // `state` 5 with its read bit, so that the slot assignment's watcher sees the read; meanwhile the mock is busy.
 //
-// Extended control (AP-42): ./control-mock-extended.ts – heaters that follow their targets, fans, the airduct mode,
-// moves and a G-code line answered `sent`, and a filament change that walks through the recorded AMS states.
+// Extended control (AP-42): ./control-mock-extended.ts – heaters that follow their targets and fall back to 0 after
+// the bridge's limit, the part cooling fan, the air duct mode, a G-code line answered `sent`, and a filament change
+// that walks through the recorded AMS states and nozzle targets.
 
 import { conflict, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -198,12 +199,14 @@ export type SimulatedControlOptions = {
   /** Waits; the tests pass their own. */
   sleep?: (ms: number) => Promise<void>;
   /**
-   * Whether the queue has an active job: the extended commands that move, heat or feed refuse then. Without it they
+   * Whether the queue has an active job: the extended commands that heat or feed refuse then. Without it they
    * always refuse, as the real control does.
    */
   queueActive?: () => boolean;
   /** How long the mock's filament change takes. */
   filamentTimeline?: { loadMs: number; unloadMs: number };
+  /** Every how many confirmed extended commands one comes too late (504); 0 never. */
+  controlLateEvery?: number;
 };
 
 const realSleep = (ms: number) =>
@@ -235,6 +238,7 @@ export function createSimulatedPrinterControl({
   sleep = realSleep,
   queueActive = () => true,
   filamentTimeline,
+  controlLateEvery,
 }: SimulatedControlOptions): {
   source: PrinterStateSource;
   control: PrinterControlService;
@@ -242,8 +246,8 @@ export function createSimulatedPrinterControl({
   printRefOf: (reading: PrinterReading) => string | null;
   /** The slot details of the reading now, for the slot assignment; `null` while nothing is known. */
   slots: () => SlotObservation | null;
-  /** The extended control's own state: the AMS status of a change, the fans, the airduct mode. */
-  extended: Pick<SimulatedExtendedControl, 'amsStatus' | 'fans' | 'airduct'>;
+  /** The extended control's own state: the AMS status of a change, the air duct's mode id. */
+  extended: Pick<SimulatedExtendedControl, 'amsStatus' | 'airduct'>;
 } {
   /** For the simulation's own print, which the mock does not run: what a command made of it. */
   let stateOverride: PrinterStateName | null = null;
@@ -332,7 +336,9 @@ export function createSimulatedPrinterControl({
     log,
     now,
     nowMs,
+    sleep,
     timeline: filamentTimeline,
+    lateEvery: controlLateEvery,
   });
   // The extended control's effect last: heaters, and the feed during and after a filament change.
   const wrappedSource: PrinterStateSource = {
