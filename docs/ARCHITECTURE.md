@@ -333,7 +333,8 @@ when they need it. Read the section of the area you change; keep it current in t
   the touchscreen's `/dev/input/event*` devices (matched by name, never `by-id`) and printer reachability over the
   kiosk proxy's live WebSocket. It dims via `ddcutil` (`i2c` udev rule, unprivileged) to ~30 % (`24` of `80`) after
   30 s idle; after another 60 s, while the printer is reachable it enters `standby` (~10 % brightness `10`, showing
-  the optional lockscreen image served by `proxy.mjs` at `/kiosk/standby` from `/etc/bonzai-kiosk/standby.jpg`),
+  the lockscreen image served by `proxy.mjs` at `/kiosk/standby` from `/etc/bonzai-kiosk/standby.jpg`, installed
+  from the role's `files/standby.jpg`),
   and while the printer is off/unreachable it turns the screen off (`wlr-randr` by default: brightness 0, disables
   the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends VCP
   `0xD6 = 4`). After `kiosk_idle_standby_max_seconds` (3600 s, `0` = no limit; env

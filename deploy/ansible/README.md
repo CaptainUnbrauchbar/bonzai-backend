@@ -277,8 +277,8 @@ the main repository.
   After `kiosk_idle_dim_seconds` (`30` s) without touch, dims via `ddcutil` to `kiosk_brightness_dim` (`24`, ~30 %
   of `kiosk_brightness_active` `80`). After another `kiosk_idle_off_seconds` (`60` s, 90 s total):
   - While the printer is reachable (on): enters `standby` — dims to `kiosk_brightness_standby` (`10`, ~10 %) and
-    shows the optional standby image served by `proxy.mjs` at `/kiosk/standby` (from `/etc/bonzai-kiosk/standby.jpg`
-    when installed; set `-e kiosk_standby_image=/path/on/server` to copy one with the playbook).
+    shows the standby image served by `proxy.mjs` at `/kiosk/standby` (`/etc/bonzai-kiosk/standby.jpg`, installed
+    from the role's `files/standby.jpg`; `-e kiosk_standby_image=/path/on/server` installs another one).
   - While the printer is off/unreachable: turns off via `kiosk_off_mode: wlr-randr` (lowers brightness to 0,
     disables the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends
     VCP `0xD6` standby; alternatives `ddc-dpms` and `ddc-zero`).
