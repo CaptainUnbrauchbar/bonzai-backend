@@ -25,3 +25,4 @@ applies the ones a database has not seen yet at every start, in order, each in o
 | `0010_outbox_app_error.sql` | The app's own error code and message of an outbox entry's last failed try (`outbox.app_error_code`, `app_error_message`), shown before a parked entry is sent again |
 | `0011_spool_copy_slicer_preset.sql` | The OrcaSlicer filament preset name of each spool in the copy (`spool_copy.slicer_preset`, from the app's item), passed on per AMS slot in the snapshot |
 | `0012_notice_memory.sql` | What the notice detectors remember across a restart (`notice_memory`, AP-40): the print last seen and how far it was reported, the HMS errors reported |
+| `0013_print_record_usage.sql` | What a print took per filament and spool (`print_records.usage_json`, AP-34): the bookings with the share they were scaled with, whether they were sent, the app's answers |

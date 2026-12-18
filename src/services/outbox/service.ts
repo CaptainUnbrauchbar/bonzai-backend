@@ -73,6 +73,8 @@ export type OutboxEntryInput = {
 export type OutboxStatus = {
   worker: OutboxWorkerState;
   pending: number;
+  /** Of the pending entries, those of a kind held back (`held`): they wait and are not sent. */
+  held: number;
   parked: number;
   expired: number;
   oldestPendingAt: string | null;
@@ -175,6 +177,17 @@ export type OutboxOptions = {
    * it is asked again. Default 1 h.
    */
   helloRecheckMs?: number;
+  /**
+   * Told after an entry was delivered, with the app's answer (`null` for a 2xx without a body the bridge can read):
+   * the usage bookings read the result per booking. It never changes the entry's fate; one that throws is logged.
+   */
+  onDelivered?: (entry: { id: string; kind: string; path: string }, answer: unknown) => void;
+  /**
+   * Kinds of entries held back: they stay waiting – neither sent nor parked nor dropped – and the others go past
+   * them; they go once a start no longer holds them. The bookings while `APP_SEND_BOOKINGS` is off: the switch is the
+   * brake against a double deduction, also for the bookings that waited from before.
+   */
+  held?: readonly string[];
 };
 
 /** Delivered entries are kept this long, parked and expired ones this long, for a look afterwards. */
@@ -271,6 +284,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
   const retryMaxMs = options.retryMaxMs ?? 300_000;
   const pauseRetryMs = options.pauseRetryMs ?? 900_000;
   const helloRecheckMs = options.helloRecheckMs ?? 3_600_000;
+  const held = options.held ?? [];
   const store = createOutboxStore(db);
   const abort = new AbortController();
 
@@ -446,7 +460,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
       if (expired > 0) log.info('Outbox entries expired before they could be delivered', { expired });
       // Nothing waits and nobody asked for the gate: no `hello` and no timer; the gate stays as it is, and the next
       // entry wakes the worker.
-      const head = store.head();
+      const head = store.head(held);
       const asked = gateAsked && !gateOpen();
       gateAsked = false;
       if (!head && !asked) return;
@@ -475,9 +489,10 @@ export function createOutbox(options: OutboxOptions): Outbox {
   async function deliverOne(entry: OutboxRow): Promise<void> {
     let outcome: Outcome;
     let appError: OutboxAppError | null = null;
+    let answer: unknown = null;
     delivering = true;
     try {
-      await (delivery as AppDelivery).deliver(
+      answer = await (delivery as AppDelivery).deliver(
         {
           method: entry.method,
           path: entry.path,
@@ -505,6 +520,11 @@ export function createOutbox(options: OutboxOptions): Outbox {
         if (failingWith) log.info('The outbox reaches the app again', { ...fields, after: failingWith });
         failingWith = null;
         log.debug('Outbox entry delivered', { ...fields, attempts: entry.attempts + 1 });
+        try {
+          options.onDelivered?.({ id: entry.id, kind: entry.kind, path: entry.path }, answer);
+        } catch (error) {
+          log.error('The answer to a delivered outbox entry could not be taken', { ...fields, err: error });
+        }
         return;
       case 'park':
         streak = 0;
@@ -632,24 +652,28 @@ export function createOutbox(options: OutboxOptions): Outbox {
 
     status() {
       const counts = store.counts();
-      const head = store.head();
+      const head = store.head(held);
+      const heldBack = store.heldCount(held);
+      // What waits to be sent: the held entries do not.
+      const waiting = counts.pending - heldBack;
       const worker: OutboxWorkerState = !delivery
         ? 'off'
         : stopped
           ? 'stopped'
-          : checking || (gate.state === 'unchecked' && counts.pending > 0)
+          : checking || (gate.state === 'unchecked' && waiting > 0)
             ? 'checking'
             : delivering
               ? 'delivering'
               : gate.state === 'closed'
                 ? 'paused'
-                : counts.pending > 0
+                : waiting > 0
                   ? 'waiting'
                   : 'idle';
       const iso = (ms: number | null) => (ms === null ? null : isoNow(new Date(ms)));
       return {
         worker,
         pending: counts.pending,
+        held: heldBack,
         parked: counts.parked,
         expired: counts.expired,
         oldestPendingAt: store.oldestPendingAt(),
@@ -662,7 +686,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
           since: isoNow(new Date(gate.since)),
           checkedAt: iso(gate.checkedAt),
           // Asked only while entries wait.
-          nextCheckAt: gate.state === 'open' || counts.pending === 0 ? null : iso(gate.nextCheckAt),
+          nextCheckAt: gate.state === 'open' || waiting === 0 ? null : iso(gate.nextCheckAt),
           appVersion: gate.appVersion,
           contracts: gate.contracts,
         },

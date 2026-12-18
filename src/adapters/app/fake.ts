@@ -8,8 +8,9 @@
 // an entry counts once per idempotency key, a repeat of the key is recognised and has no second effect. It can be
 // told to fail, time out, refuse or hang for the next deliveries. It answers `GET /api/bridge/hello` by contract 1,
 // and can play an app without the channel (404 on `hello` and on every delivery) or one of another contract.
-// With `checkChannel` it refuses a job event that does not fit contract 1 with 400, as the app does, and it keeps the
-// progress snapshots of the requests (`PUT /api/bridge/requests/{id}/progress`), the latest per request.
+// With `checkChannel` it refuses a job event or a booking that does not fit contract 1 with 400, as the app does, and it
+// keeps the progress snapshots of the requests (`PUT /api/bridge/requests/{id}/progress`), the latest per request.
+// Bookings it answers like the app (`answerOf`): taken off its spools, `unassigned` or `spool_missing`.
 
 import { isoNow } from '../../lib/time.ts';
 import type { AppFailure } from '../../shared/spools.ts';
@@ -27,6 +28,8 @@ import {
   type CallOptions,
 } from './client.ts';
 import {
+  BOOKINGS_PATH,
+  BookingsBodySchema,
   EVENTS_PATH,
   EventsBodySchema,
   ProgressBodySchema,
@@ -229,7 +232,7 @@ export function createFakeApp(
   options: {
     items?: readonly SeedItem[];
     now?: () => Date;
-    /** Refuses a body of `POST /api/bridge/events` that does not fit contract 1 (400), as the app does. */
+    /** Refuses a body of `POST /api/bridge/events` or `…/bookings` that does not fit contract 1 (400), as the app does. */
     checkChannel?: boolean;
   } = {},
 ): {
@@ -390,6 +393,39 @@ export function createFakeApp(
     },
   };
 
+  /** The answers to calls of bookings, per key: a repeat gets the first one again, with `duplicate`. */
+  const bookingAnswers = new Map<string, { results: Record<string, unknown>[] }>();
+
+  /**
+   * Books like the app (contract 1, section 5): per booking, a spool that is there loses the grams (never below 0)
+   * and the answer says what is left; no spool is `unassigned`, a spool it does not have `spool_missing`. Other
+   * paths get no answer.
+   */
+  function answerOf(request: AppDeliveryRequest): unknown {
+    if (request.path !== BOOKINGS_PATH) return null;
+    const known = bookingAnswers.get(request.idempotencyKey);
+    if (known) return { results: known.results.map((result) => ({ ...result, duplicate: true })) };
+    const parsed = BookingsBodySchema.safeParse(request.body);
+    if (!parsed.success) return null;
+    const results = parsed.data.bookings.map((booking) => {
+      if (booking.spool_id === null) return { id: booking.id, result: 'unassigned', duplicate: false };
+      const item = items.get(booking.spool_id);
+      if (!item || item.item_type !== 'filament')
+        return { id: booking.id, result: 'spool_missing', duplicate: false };
+      item.quantity = Math.max(0, Math.round((item.quantity - booking.grams) * 100) / 100);
+      return {
+        id: booking.id,
+        result: 'booked',
+        duplicate: false,
+        spool: { id: item.id, remaining_g: item.quantity },
+        cost_eur: null,
+      };
+    });
+    const answer = { results };
+    bookingAnswers.set(request.idempotencyKey, answer);
+    return answer;
+  }
+
   /** Takes an entry once per key; a repeat of the key only counts. */
   function take(request: AppDeliveryRequest): void {
     const known = receipts.get(request.idempotencyKey);
@@ -445,13 +481,19 @@ export function createFakeApp(
           attempts.push({ id: request.idempotencyKey, outcome: 'not_found' });
           throw noEndpoint();
         }
-        if (options.checkChannel && request.path === EVENTS_PATH) {
-          const checked = EventsBodySchema.safeParse(request.body);
+        const schema =
+          request.path === EVENTS_PATH
+            ? EventsBodySchema
+            : request.path === BOOKINGS_PATH
+              ? BookingsBodySchema
+              : null;
+        if (options.checkChannel && schema) {
+          const checked = schema.safeParse(request.body);
           if (!checked.success) {
             attempts.push({ id: request.idempotencyKey, outcome: 'rejected' });
             throw new AppRequestError('rejected', 400, {
               code: 'validation_error',
-              message: 'The event does not fit contract 1.',
+              message: 'The body does not fit contract 1.',
               details: checked.error.issues.map((issue) => ({
                 path: issue.path.map(String).join('.'),
                 message: issue.message,
@@ -471,9 +513,10 @@ export function createFakeApp(
         switch (outcome) {
           case 'accept':
             take(request);
-            return;
+            return answerOf(request);
           case 'accept_then_timeout':
             take(request);
+            answerOf(request);
             throw new AppRequestError('timeout');
           case 'timeout':
             throw new AppRequestError('timeout');

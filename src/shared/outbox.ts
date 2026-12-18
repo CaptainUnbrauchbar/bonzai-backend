@@ -105,6 +105,15 @@ export const OutboxSummarySchema = z
         'next try), `delivering`, `paused` (the gate is closed, see `gate`), `stopped`',
     }),
     pending: z.number().int().min(0).meta({ description: 'Entries waiting for their delivery' }),
+    held: z
+      .number()
+      .int()
+      .min(0)
+      .meta({
+        description:
+          'Of the waiting entries, those held back and not sent: the usage bookings while `APP_SEND_BOOKINGS` is off. ' +
+          'They go once the switch is on again',
+      }),
     parked: z
       .number()
       .int()

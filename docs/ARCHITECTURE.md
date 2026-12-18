@@ -1018,7 +1018,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `[::1]`, for development against `npm run dev` of the app) and `APP_API_TOKEN` (an admin's token, `pq_` and 43
     characters, created in the app under More > For scripts and AI agents; a malformed one stops the start like any
     malformed variable). With either one empty the access is **off** and the bridge runs as before; with exactly one
-    set it warns once at the start (`missing`). `APP_SYNC_MINUTES` (1–1440, default 10): the refresh period. With
+    set it warns once at the start (`missing`). `APP_SYNC_MINUTES` (1–1440, default 10): the refresh period.
+    `APP_SEND_BOOKINGS` (`true`/`false`, default `false`): whether the usage of a print goes to the app as bookings
+    ("Usage bookings" below; the Ansible role's variable for it would be `bridge_app_send_bookings`). With
     `MOCK_HARDWARE=true` and no `APP_URL`/`APP_API_TOKEN` a **fake app in memory** (`src/adapters/app/fake.ts`, three
     spools: an original Bambu spool, one with a tag, one without) stands in, so the whole path runs in development
     and tests without the internet; with both set, mock hardware talks to the real app (for example the app on this
@@ -1058,7 +1060,9 @@ when they need it. Read the section of the area you change; keep it current in t
     transaction – at the start, every `APP_SYNC_MINUTES`, and on demand; a refresh
     under way is joined, never started twice – and (2) by the app's answer to a create or a link, written at once
     (a row that still holds the same tag UID loses it). A create or link that ends while a refresh runs is kept if
-    it is newer than the refresh's list. **A failed refresh keeps the copy** and records its time and failure code in
+    it is newer than the refresh's list, and so is what a booking's answer left in a spool while a refresh runs
+    (`beginRefresh` marks the start; `setQuantity` notes the spool, and `replaceAll` keeps its row from the list's
+    older value until the next refresh). **A failed refresh keeps the copy** and records its time and failure code in
     `spool_sync` (never a text of the app, a URL or a token); the first failure of a row is a warning in the log, a
     success afterwards an info line. Lookups and the search never ask the app.
   - **Create** (`create`, the panel's "new spool"): the fields are checked with zod (`SpoolCreateSchema`: material
@@ -1681,14 +1685,21 @@ when they need it. Read the section of the area you change; keep it current in t
     goes nowhere, without an error (it is still kept on the job). **Deploy the change while no job is active:** a job
     that is starting or printing when the bridge restarts into this version has no record yet, so it ends with a
     record made at its end – without `sent_at`, progress or spools.
+  - **When a record ends** – with its job (`end`), by the printer's state (`endByPrinter`) or unseen (`endLost`) –
+    the hook `onRecordEnded` (`PrintHistoryDeps`) hears of it with the record as it ended, inside the same savepoint:
+    the usage bookings ("Usage bookings" below) compute what the print took then, in the transaction of the end. A
+    record that ends before its start command went out is not told. The record keeps the result as **`usage`**
+    (migration `0013_print_record_usage.sql`, `usage_json`): `null` while it runs, for a print that never printed
+    and for a print from the screen.
   - **API:** `GET /api/history?limit=&before=` (`allow('admin', 'panel')`, never the slicer) – `{ records,
     next_before }`, newest first by record id, `limit` 1–200 (default 50), `before` the `next_before` of the page
-    before (`null` on the last page); each record as `PrintRecord` (above, snake_case, `duration_s`). 503 on a
+    before (`null` on the last page); each record as `PrintRecord` (above, snake_case, `duration_s`, `usage`). 503 on a
     bridge without print records (tests of other areas). The panel's own history view still lists ended jobs from
     `GET /api/jobs`.
 - Outbox (AP-27, choice B14, to-do `bridge-print-records-outbox`; built 2026-12-18 against the fake app; the job
   events go through it since to-do `bridge-events-progress-wiring` – see "Job events and progress" below –, the
-  usage bookings will with AP-34): the scope's `Outbox`, events and usage bookings waiting for the app, each delivered
+  usage bookings since to-do `usage-bookings-ap34` while `APP_SEND_BOOKINGS` is on): the scope's `Outbox`, events and
+  usage bookings waiting for the app, each delivered
   exactly once, also across an outage of the internet and a restart of the bridge. `src/services/outbox/` (no Hono):
   `service.ts` (the worker), `store.ts` (the SQL, table `outbox`, migrations `0009_outbox.sql` and
   `0010_outbox_app_error.sql`);
@@ -1792,7 +1803,8 @@ when they need it. Read the section of the area you change; keep it current in t
   an outbox entry), so that the app corrects an event's `occurred_at` for the difference between the two clocks
   before it compares it with a person's last change.
   - **Job events** go through the outbox, written by the queue's hooks inside the transaction of the change they
-    report (`src/index.ts` composes `onJobSaved` from the print records' hook and then the events', and sets the new
+    report (`src/index.ts` composes `onJobSaved` from the events' hook and then the print records' – so that a
+    job's end event goes into the outbox ahead of the bookings its record's end writes –, and sets the new
     `onJobDeleted`, which the queue calls in `remove` after the delete, guarded like `onJobSaved`): an event exists if
     and only if its change was saved; its id (a UUID) is made once and is the item's `id` and the entry's
     `Idempotency-Key`; `occurred_at` is the time of the change (`startedAt`, `finishedAt`, the outcome's
@@ -1915,3 +1927,52 @@ when they need it. Read the section of the area you change; keep it current in t
     on a print, names that print's job. For a job with a request the outbox keeps the order of `job_completed` before
     the `print_finished` of the same job: the app tells the request's owner from the job event and the admins from
     the notice, and an admin who owns the request hears it once (the app's rule).
+- Usage bookings (AP-34, to-do `usage-bookings-ap34`; built 2026-12-18 against the fake app): what a print took of
+  each filament, for the spool assigned to its slot at the start, by section 5 of the contract.
+  `src/services/channel/bookings.ts` (no Hono): `planUsage` (pure: a print record → what is booked), `bookingOf` (the
+  contract's item), and the service the history's `onRecordEnded` and the outbox's `onDelivered` call.
+  - **When and how:** once per print, when its record ends, inside the savepoint of the end – within the queue's
+    transaction for a job's end, within the history's own for an end by the printer's state – so a booking exists if
+    and only if the end was saved, and a restart neither loses nor doubles one (a record whose `usage` is kept is done
+    with). From the record's file grams per filament with the slot and spool at the start:
+
+    | The print | Booked |
+    | --- | --- |
+    | completed (also one called "failed" at the plate: the filament was used) | the file's grams per filament, `share` 1 |
+    | failed or cancelled after it printed | grams × the printed share, rounded to 0.01 g |
+    | ended unseen (`printer_lost_print`) | the same, as `failed` |
+    | a start that timed out and printed after all | by how the print really ended (its record goes on and ends then) |
+    | a job that never printed (no `started_at`) | nothing |
+    | from the printer's screen (no job, no file data) | nothing: `usage` stays `null`; a person deducts it by hand in the app |
+    | a filament without grams, or 0 g after the share | no booking for it |
+    | a slot without a spool | a booking with `spool_id: null`, the filament's material and colour, so the usage is not lost silently |
+
+  - **The printed share** is the record's `progress_percent` (the printer's `mc_percent`, the highest seen) – the same
+    share the job events send as `printed_share`. It follows the slicer's time estimate, not the filament: the start
+    sequence counts as time, and layers differ in what they take. The file's grams (`used_g` of the plate in
+    `slice_info.config`) include the purge line, the flushes and the prime tower as the slicer counts them, so
+    nothing is added for the start: an early cancel is booked a few grams off either way, a completed print as the file
+    says. Grams over the contract's 10 kg are capped there.
+  - **Sent** – one outbox entry per booking (`kind: booking`, `POST /api/bridge/bookings`, the body
+    `{ "bookings": [ <one> ] }`, the contract's checklist; the app books each in a transaction of its own), its id
+    made once and both the item's `id` and the `Idempotency-Key` – only with **`APP_SEND_BOOKINGS=true`** and app
+    access. **Off by default** until the owner decides how the app's deduction by hand and the bookings exclude each
+    other (contract 5.1, to-do `manual-deduction-vs-bridge-booking`): off, the usage is computed and kept on the
+    record all the same (`usage.sent: false`, booking ids `null`), so the history shows it, and **it is never sent
+    later**, also when the switch goes on: a person deducted those prints by hand. **The switch is the brake for the
+    bookings that wait as well:** while it is off the outbox holds back its pending `booking` entries (its `held`
+    option) – they stay pending, are neither sent nor parked nor dropped, the other entries go past them, and the
+    summary counts them as `held` (`GET /api/app-access`, `GET /api/outbox`); once the switch is on again they go,
+    with their keys. Held, not dropped: a dropped booking is a deduction lost for good, while a held one can still go
+    once the owner has decided.
+  - **The answer** (the outbox's new `onDelivered`, which hands over the app's body of a 2xx; the client's `deliver`
+    resolves with it): per booking its `result` and `remaining_g` are kept on the record; `booked` sets the spool's
+    copy to what the app says is left at once (`spool_copy.quantity_g`, also for the pre-flight's low-filament
+    warning) – not for a repeat (`duplicate`), whose answer is the first one's; `unassigned` and `spool_missing` stay
+    a note on the record (and a log line). An answer never sends anything again. A usage that cannot be written (the
+    savepoint fails) is lost for good, as the record has ended: each one is an error line with its record and job,
+    for a deduction by hand.
+  - **Fake app:** with `checkChannel` it refuses a bookings body that does not fit `src/shared/channel.ts` with 400,
+    and answers bookings like the app: a spool it has loses the grams (never below 0) and the answer says what is
+    left, no spool is `unassigned`, an unknown one `spool_missing`, a repeat gets the first answer with `duplicate`.
+    The contract's example is `test/fixtures/channel/bookings.json`.

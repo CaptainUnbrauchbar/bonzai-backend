@@ -1,23 +1,25 @@
 // The bridge → app channel (contract 1, `docs/BRIDGE_APP_CHANNEL.md` of the main repository): the bodies the
-// bridge sends to `/api/bridge/*` for job events and progress snapshots. Pure zod, no Hono. The bridge builds its
+// bridge sends to `/api/bridge/*` for job events, usage bookings and progress snapshots. Pure zod, no Hono. The bridge builds its
 // bodies by these types, the fake app checks what it takes against them (`createFakeApp({ checkChannel: true })`),
 // and the tests check the contract's examples in `test/fixtures/channel/` with them.
 //
 // Written from the contract, in the stricter reading wherever the app's own schemas are looser (they take any UUID
 // version, fractions of a second, unknown fields, and leave `cost_eur`, `eur_per_kwh`, `print_seconds` and `energy`
 // optional): the bridge sends nothing that only one of the two would take, and always sends the optional fields of
-// an end event and of a notice, `null` when unknown. Bookings (AP-34) are not built yet.
+// an end event, of a notice and of a booking, `null` when unknown.
 
 import { z } from 'zod';
 import { PRINT_OUTCOMES } from '../services/queue/store.ts';
 
 export const EVENTS_PATH = '/api/bridge/events';
+export const BOOKINGS_PATH = '/api/bridge/bookings';
 /** The path of a request's progress snapshot. */
 export const progressPath = (requestId: number) => `/api/bridge/requests/${requestId}/progress`;
 
 /** The limits of contract 1 (section 2); `hello` names the app's own, the same today. */
 export const CHANNEL_LIMITS = {
   eventsPerCall: 5,
+  bookingsPerCall: 10,
   /** One snapshot per request every this many seconds at most; one more at once when `state` changes. */
   progressIntervalSeconds: 30,
   /** A snapshot that is not an end state goes stale in the app this long after it arrived. */
@@ -252,3 +254,71 @@ export const ProgressAnswerSchema = z.looseObject({
   reason: z.string().optional(),
 });
 export type ProgressAnswer = z.infer<typeof ProgressAnswerSchema>;
+
+export const BOOKING_CAUSES = ['completed', 'failed', 'cancelled'] as const;
+export type BookingCause = (typeof BOOKING_CAUSES)[number];
+
+/** The most a booking may take (contract, section 5). */
+export const MAX_BOOKING_GRAMS = 10_000;
+
+/** Which filament of the file a booking is for; shown in the app where there is no spool. */
+export const BookingFilamentSchema = z.strictObject({
+  index: z.number().int().min(1),
+  material: z.string().min(1).max(50).nullable(),
+  color_hex: z
+    .string()
+    .regex(/^#[0-9A-F]{6}$/)
+    .nullable(),
+});
+
+/** The slot the filament came from (the external spool is 255 / 254). */
+export const BookingSlotSchema = z.strictObject({
+  ams_id: z.number().int().min(0).max(255),
+  tray_id: z.number().int().min(0).max(254),
+});
+
+/**
+ * One booking: what a print took of one filament, for the spool assigned to its slot at the start (`null`: none
+ * was). The bridge always sends the optional fields, `null` when unknown.
+ */
+export const BookingSchema = z.strictObject({
+  id: channelId(),
+  job_id: positive(),
+  request_id: positive().nullable(),
+  spool_id: positive().nullable(),
+  grams: z.number().positive().max(MAX_BOOKING_GRAMS),
+  occurred_at: timestamp(),
+  cause: z.enum(BOOKING_CAUSES),
+  share: share().nullable(),
+  filament: BookingFilamentSchema.nullable(),
+  slot: BookingSlotSchema.nullable(),
+});
+export type Booking = z.infer<typeof BookingSchema>;
+
+/** The body of `POST /api/bridge/bookings`: the outbox sends one booking per call. */
+export const BookingsBodySchema = z.strictObject({
+  bookings: z.array(BookingSchema).min(1).max(CHANNEL_LIMITS.bookingsPerCall),
+});
+export type BookingsBody = z.infer<typeof BookingsBodySchema>;
+
+export const BOOKING_RESULTS = ['booked', 'unassigned', 'spool_missing'] as const;
+export type BookingResult = (typeof BOOKING_RESULTS)[number];
+
+/**
+ * The app's answer to a call of bookings, as far as the bridge reads it: per booking its result and, for `booked`,
+ * what is left on the spool. Other fields are kept but not looked at; a result the bridge does not know is skipped.
+ */
+export const BookingsAnswerSchema = z.looseObject({
+  results: z.array(
+    z.looseObject({
+      id: z.string(),
+      result: z.string(),
+      duplicate: z.boolean().optional(),
+      spool: z
+        .looseObject({ id: z.number().int().positive(), remaining_g: z.number().min(0) })
+        .nullable()
+        .optional(),
+    }),
+  ),
+});
+export type BookingsAnswer = z.infer<typeof BookingsAnswerSchema>;
