@@ -144,14 +144,22 @@ describe('openDatabase', () => {
     expect(db.transaction(() => 3)).toBe(3);
   });
 
-  it('undoes a transaction left open outside it, instead of refusing every transaction after it', () => {
-    // A savepoint outside a transaction opens one; one that is never released would block every BEGIN.
-    db.exec('SAVEPOINT stray');
-    db.run('INSERT INTO jobs (name) VALUES (?)', 'stray');
+  it('refuses a transaction inside a savepoint opened outside it, and the savepoint keeps its work', () => {
+    // As the print records do from the printer watch: a savepoint outside any transaction opens one.
+    db.exec('SAVEPOINT outer');
+    db.run('INSERT INTO jobs (name) VALUES (?)', 'outer');
+    expect(db.inTransaction()).toBe(true);
 
-    db.transaction(() => db.run('INSERT INTO jobs (name) VALUES (?)', 'next'));
+    expect(() => db.transaction(() => db.run('INSERT INTO jobs (name) VALUES (?)', 'inner'))).toThrow(
+      'A transaction is already open on this connection',
+    );
+    // Nothing undone, nothing added: the outer work goes on and its own RELEASE commits it.
+    expect(db.inTransaction()).toBe(true);
+    db.exec('RELEASE outer');
 
-    expect(db.all('SELECT name FROM jobs')).toEqual([{ name: 'next' }]);
+    expect(db.inTransaction()).toBe(false);
+    expect(db.all('SELECT name FROM jobs')).toEqual([{ name: 'outer' }]);
+    expect(db.transaction(() => 4)).toBe(4);
   });
 });
 
