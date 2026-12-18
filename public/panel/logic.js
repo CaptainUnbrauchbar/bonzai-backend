@@ -39,7 +39,7 @@ export const PLATE_TYPES = [
 const ACTIVE_JOB_STATUSES = new Set(['UPLOADING', 'STARTING', 'PRINTING', 'PAUSED']);
 
 /**
- * Short texts matching docs/DESIGN.md ("Konsole" in the OrcaSlicer look) and printing-queue-app: calm, factual,
+ * Short texts matching docs/DESIGN.md ("Konsole" in the OrcaSlicer look) and bruno-workshop: calm, factual,
  * sentence case labels, lowercase `[state]` words, units with a space, no greetings or exclamation marks.
  */
 export const TEXTS = {

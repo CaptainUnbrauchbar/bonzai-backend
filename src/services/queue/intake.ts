@@ -17,7 +17,7 @@ export type QueueSavedInput = {
   saved: SavedUpload;
   /** Optional 1-based plate index; required when the file contains more than one sliced plate. */
   plate?: number;
-  /** Optional request id in `printing-queue-app`. */
+  /** Optional request id in `bruno-workshop`. */
   requestId?: number | null;
 };
 

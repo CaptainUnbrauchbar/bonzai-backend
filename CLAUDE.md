@@ -1,7 +1,7 @@
-# Bonzai Backend (printer bridge)
+# bruno-bridge (printer bridge)
 
-Bridge between the web app (`../printing-queue-app`) and a Bambu Lab P2S with AMS 2 Pro, on one fanless x86-64 home
-server at the printer (NFC reader, Bluetooth, touch display). Submodule of `bye-bye-bambu` (`../`): its `CLAUDE.md`
+Bridge between the web app (`../workshop`) and a Bambu Lab P2S with AMS 2 Pro, on one fanless x86-64 home
+server at the printer (NFC reader, Bluetooth, touch display). Submodule of `bruno` (`../`): its `CLAUDE.md`
 has the agent workflow (to-do list, worktrees in `../.work/`).
 
 > **Status (2026-12-18):** v0.3.1 runs on the server – printer state and control, the machine queue with plate
@@ -14,7 +14,7 @@ has the agent workflow (to-do list, worktrees in `../.work/`).
 stop, queue and plate, errors, languages, hardware, deployment): read the section of the area you change and update
 it with the change. Queue and plate: `docs/QUEUE.md`. Project docs in `../docs/` (scope section 4 = binding hardware
 and protocol constraints, decisions, architecture, open-source building blocks); work packages: the issues of
-`bye-bye-bambu`.
+`bruno`.
 
 ## Rules
 

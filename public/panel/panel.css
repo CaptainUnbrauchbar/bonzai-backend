@@ -1,5 +1,5 @@
 /* Touch panel (/panel) in "Konsole" with the OrcaSlicer look (docs/DESIGN.md variant A, always dark) – matching
-   printing-queue-app v1.5+/v1.6: Orca's neutral greys (#242428 / #2D2D31) and teal accent (#00675B / #4DB6AC),
+   bruno-workshop v1.5+/v1.6: Orca's neutral greys (#242428 / #2D2D31) and teal accent (#00675B / #4DB6AC),
    Inter for the interface and JetBrains Mono for figures, codes and [state] tags, radii 4 / 6 / 8 / 12 px.
    Sized for the Waveshare 8DP-CAPLCD 8-inch display (1280x800 at a page zoom of kiosk_scale 1.5 -> 853x533 CSS px), focused on
    AMS management (left) and the bridge's print queue & plate clearance gate (right). No inline styles: only custom
@@ -28,7 +28,7 @@
 }
 
 :root {
-  /* Exact dark OrcaSlicer tokens from printing-queue-app/src/client/index.css & docs/DESIGN.md */
+  /* Exact dark OrcaSlicer tokens from bruno-workshop/src/client/index.css & docs/DESIGN.md */
   --ground: #242428;
   --surface: #2d2d31;
   --raised: #36363b;

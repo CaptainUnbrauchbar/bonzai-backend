@@ -1,4 +1,4 @@
-# Bonzai Backend (printer bridge)
+# bruno-bridge (printer bridge)
 
 Local bridge between the web app and a Bambu Lab P2S with AMS. It runs in the home network on a small fanless
 x86-64 server that stands at the printer, with the NFC reader, Bluetooth and a touch display attached. It talks
@@ -9,15 +9,15 @@ API – without Bambu Cloud and without the Bambu phone app.
 > clearance, the queue runner, the upload from OrcaSlicer, the touch panel and its kiosk, the NFC service and the
 > access to the app's spools; no print has gone through the queue yet. Versions: tags `v0.x.y` with GitHub releases,
 > the minor number following the phase. The CI workflow is switched off while the repo is private. The features are planned as work packages in
-> the main project [bye-bye-bambu](https://github.com/CaptainUnbrauchbar/bye-bye-bambu). The
-> [project scope](https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md), the
+> the main project [bruno](https://github.com/CaptainUnbrauchbar/bruno). The
+> [project scope](https://github.com/CaptainUnbrauchbar/bruno/blob/main/docs/PROJECT_SCOPE.md), the
 > decisions and the target architecture are in its `docs/` folder. The order of work for this repository is in
 > [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md).
 
 ## Where it fits
 
-This repository is the backend of **bye-bye-bambu** and is included there as a Git submodule. The user interface
-is a separate app: [printing-queue-app](https://github.com/CaptainUnbrauchbar/printing-queue-app) – print requests,
+This repository is the backend of **bruno** and is included there as a Git submodule. The user interface
+is a separate app: [bruno-workshop](https://github.com/CaptainUnbrauchbar/bruno-workshop) – print requests,
 the inventory with the filament spools (which was a separate app, `inventory-app`, until it was merged in) and
 the printer view with the bridge's queue.
 

@@ -1,7 +1,7 @@
 # Phase 0 spikes
 
 Throw-away scripts that check the protocol assumptions of the
-[scope, section 4](https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md) on the
+[scope, section 4](https://github.com/CaptainUnbrauchbar/bruno/blob/main/docs/PROJECT_SCOPE.md) on the
 real hardware ([development plan](../docs/DEVELOPMENT_PLAN.md), phase 0, steps 0.2–0.4), OrcaSlicer's command
 line for phase 5 (step 0.7), and an OrcaSlicer plug-in that lets the filament list follow the AMS (step 0.8).
 They are never imported by `src/`, are not part of the build and have their own `package.json`, so the bridge's

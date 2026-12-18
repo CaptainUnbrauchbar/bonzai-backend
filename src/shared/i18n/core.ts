@@ -1,4 +1,4 @@
-// The bridge's own i18n core, the same as in printing-queue-app: no library, two languages. Everything the bridge
+// The bridge's own i18n core, the same as in bruno-workshop: no library, two languages. Everything the bridge
 // produces for people (API errors, later HMS texts and the touch panel) exists in every language listed here.
 
 export const LANGUAGES = ['en', 'de'] as const;

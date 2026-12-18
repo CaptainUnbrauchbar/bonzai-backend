@@ -304,4 +304,4 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 - A restart of the bridge during an upload ends the job `FAILED` (`bridge_restarted`) rather than putting it back
   on hold; a person queues it again.
 
-[scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md
+[scope]: https://github.com/CaptainUnbrauchbar/bruno/blob/main/docs/PROJECT_SCOPE.md
