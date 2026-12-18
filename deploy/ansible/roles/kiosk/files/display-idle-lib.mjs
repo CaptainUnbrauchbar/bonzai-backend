@@ -8,6 +8,11 @@
 //     back.
 //   - Single-flight desired-state applicator so concurrent DDC/CI calls never overlap on the I2C bus and a touch
 //     during a dim transition wins immediately.
+//   - What it tells /panel (`onStateChange`, through the state file and the proxy's SSE): a step down at once, so the
+//     page covers itself before the display goes dark; a step up (a wake out of `standby` or `off`, and `off` ->
+//     `standby`) only once the attempt to switch the display has ended. Until then the page stays behind its standby
+//     shield or black, so a touch on a display that is still dark only wakes it and never reaches a control – above
+//     all after a wake event, which no touch of the person announced.
 //   - Wake events (`createWakeEventDetector`): a print that finishes, fails or pauses, a tag placed on the NFC reader
 //     and a new job in the queue wake the display like a touch. Transitions only, never levels: the detector
 //     compares each message with the last one it knew, so a state that stays wakes nothing, and the first state it
@@ -149,6 +154,12 @@ export function findScaleCorrection(stdout, wantedScale, preferredOutput = null)
 }
 
 /**
+ * How much of /panel a power state shows: nothing (`off`, black), the standby shield (`standby`), the page
+ * (`dimmed`, `active`). The controller tells the page of a state that shows more only once the display shows it.
+ */
+const SIGHT = Object.freeze({ off: 0, standby: 1, dimmed: 2, active: 2 });
+
+/**
  * Two-stage printer-aware display idle controller (`active` -> `dimmed` -> `standby` | `off`) with single-flight
  * serialized hardware transitions so overlapping I2C/DDC commands never race and a touch during any transition
  * always wins.
@@ -176,6 +187,19 @@ export function createIdleController({
   // Set when `off` was reached because standby lasted standbyMaxSeconds: printer changes then keep the display off.
   let standbyExpired = false;
   let drainPromise = Promise.resolve();
+  // The state last told to the page (`onStateChange`); `null` before the start.
+  let announced = null;
+
+  const announce = (state) => {
+    if (announced === state) return;
+    announced = state;
+    onStateChange(state);
+  };
+  // Tells the page of a new desired state: one that shows less (`SIGHT`) at once, so the page covers itself before
+  // the display goes dark; one that shows more only once the display has been switched to it (`pump`).
+  const tell = (next) => {
+    if (announced === null || SIGHT[next] <= SIGHT[announced]) announce(next);
+  };
 
   const deepIdleState = () => (printerReachable ? 'standby' : 'off');
 
@@ -228,6 +252,10 @@ export function createIdleController({
             onError(error, target);
             stalled = true;
           }
+          // A state that shows more is told once the attempt to switch the display to it has ended, also when it
+          // failed: a broken bus must not keep the page black on a display that may be lit (the next touch tries
+          // again). A state no longer desired is not told.
+          if (desired === target) announce(target);
         }
       } finally {
         running = false;
@@ -238,10 +266,9 @@ export function createIdleController({
 
   const transitionTo = (next) => {
     if (stopped) return;
-    const changed = desired !== next;
     desired = next;
     stalled = false;
-    if (changed) onStateChange(desired);
+    tell(desired);
     scheduleNext();
     void pump();
   };
@@ -256,7 +283,9 @@ export function createIdleController({
       // Wake, or retry a wake (or dim) that failed: a touch on a dark screen must always reach the display.
       desired = 'active';
       stalled = false;
-      if (changed) onStateChange(desired);
+      // From `dimmed` the page is in sight already: told at once. Out of `standby` or `off` the display may still be
+      // dark: told once it has been switched on (`pump`), so the page stays covered meanwhile.
+      tell('active');
       scheduleNext();
       void pump();
     } else {
@@ -285,7 +314,8 @@ export function createIdleController({
       applied = null;
       stalled = false;
       standbyExpired = false;
-      onStateChange(desired);
+      announced = null;
+      announce(desired);
       scheduleNext();
       return pump();
     },
@@ -327,10 +357,10 @@ export function createIdleController({
       stopped = true;
       clearPendingTimer();
       standbyExpired = false;
-      const changed = desired !== 'active';
       desired = 'active';
       stalled = false;
-      if (changed) onStateChange(desired);
+      // At the exit the page hears at once, as before: the helper restores the display and quits.
+      announce(desired);
       await pump();
     },
   };

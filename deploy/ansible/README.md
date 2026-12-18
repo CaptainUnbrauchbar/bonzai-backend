@@ -354,7 +354,15 @@ the main repository.
   proves the printer reachable; an NFC tag means someone stands at the panel, so it wakes the display even while
   the printer is off (then dimmed and `off` again, no standby image); the queue is not asked while the printer is
   off, and a job that came meanwhile wakes the display at the first check after the printer is back. Each wake logs
-  one line (`wake on <event> (display was <state>)`).
+  one line (`wake on <event> (display was <state>)`). **What `/panel` hears:** a step down (`dimmed`, `standby`,
+  `off`) at once, so the page covers itself before the display goes dark; a wake out of `standby` or `off` (by an
+  event or a touch), and `off` → `standby`, only once the daemon's call to switch the display has ended (also when
+  it failed, so a broken I²C bus never keeps the page black). Until then the page stays black or behind its standby
+  shield: a touch on a display that is still dark – at the moment an event wakes it, or a second touch while it
+  lights up – only wakes it, and a touch that coincides with the page appearing falls into its 0.32 s window of
+  swallowed taps. **At night** nothing is different: each event wakes the display fully, it dims after 30 s, shows
+  the standby image after another 60 s while the printer is reachable and is off again after the standby limit; a
+  state that stays never wakes it again. Quiet hours are not built.
 - `/etc/chromium/policies/managed/bruno-kiosk.json`: no translation offer (Chromium offered to translate the
   German page), no password manager, no address autofill.
 - `/etc/pam.d/bruno-kiosk` and `bruno-kiosk.service`, enabled and started: a login session of `kiosk` on tty1

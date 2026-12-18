@@ -24,7 +24,9 @@
 //     re-applies the scale when an enabled output lost it (cage recreates the output at scale 1 after an HDMI
 //     hotplug); never touches an output that is disabled.
 //   - Publishes its current state (`active` | `dimmed` | `standby` | `off`) to KIOSK_STATE_FILE (tmpfs) so the
-//     kiosk proxy can push SSE updates to /panel (standby lockscreen + low-power mode while sleeping).
+//     kiosk proxy can push SSE updates to /panel (standby lockscreen + low-power mode while sleeping): a step down at
+//     once, a wake out of `standby` or `off` only once the display has been switched on (`createIdleController`), so
+//     the page never lies open on a display that is still dark.
 //   - Any touch input (or a wake event) wakes the display straight back to KIOSK_BRIGHTNESS_ACTIVE.
 //
 // Environment variables (set by bruno-kiosk-idle.service):
