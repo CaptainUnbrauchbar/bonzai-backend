@@ -247,12 +247,14 @@ export const de = {
         `Filament ${filamentId} braucht ${expected}, aber im gewählten Slot liegt ${actual}.`,
       filament_target_empty: (filamentId: string) =>
         `Im gewählten Slot für Filament ${filamentId} ist keine Spule geladen.`,
+      ams_reading: (filamentId: string) =>
+        `Das AMS liest gerade noch eine Spule ein, Filament ${filamentId} lässt sich noch nicht zuordnen. Versuche es gleich noch einmal.`,
       external_spool_multi_filament:
         'Die externe Spule kann nur für Drucke mit einem einzelnen Filament genutzt werden.',
     },
     warnings: {
       color_mismatch: (filamentId: string, expected: string, actual: string) =>
-        `Filament ${filamentId} verlangt ${expected}, im gewählten Slot liegt aber ${actual}.`,
+        `Filament ${filamentId} verlangt ${expected}, im gewählten Slot liegt aber ${actual}, eine deutlich andere Farbe.`,
       color_unknown: (filamentId: string, expected: string) =>
         `Filament ${filamentId} verlangt ${expected}, die Farbe im gewählten Slot ist aber unbekannt.`,
       low_filament: (required: string, remaining: string) =>
