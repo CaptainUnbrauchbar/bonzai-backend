@@ -578,11 +578,15 @@ describe('confirming the plate on a hold', () => {
     expect(holdProgress(0, 750, 1_500)).toBe(0.5);
   });
 
-  it('starts only at the open gate, never from a touch that wakes the display, and stops with the gate', () => {
+  it('starts only at the open gate, never from a touch that wakes a covered or black display, and stops with the gate', () => {
     const open = { mode: 'plate_clearance', stopped: false, busy: false, powerState: 'active' };
     expect(plateHoldBlock(open)).toBeNull();
     expect(plateHoldBlock({ ...open, powerState: null })).toBeNull();
-    for (const powerState of ['dimmed', 'standby', 'off']) {
+    // The display dims 30 s after the last touch: the press that follows taking the part off holds (and wakes it).
+    expect(plateHoldBlock({ ...open, powerState: 'dimmed' }, 'start')).toBeNull();
+    expect(plateHoldBlock({ ...open, powerState: 'dimmed' }, 'keep')).toBeNull();
+    // Covered by the standby image or black: the touch only wakes it.
+    for (const powerState of ['standby', 'off']) {
       expect(plateHoldBlock({ ...open, powerState }, 'start'), powerState).toBe('waking');
       // Once it runs, the display it woke does not stop it.
       expect(plateHoldBlock({ ...open, powerState }, 'keep'), powerState).toBeNull();

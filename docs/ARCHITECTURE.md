@@ -354,7 +354,9 @@ when they need it. Read the section of the area you change; keep it current in t
   runs back when the finger lets go early or leaves the button, and the one `POST /api/plate/confirm` goes out
   when the hold completes (`holdProgress`, `PLATE_HOLD_MS`). **Plate is clear** records the outcome `good` after a
   completed print and none after a failed or cancelled one, **Print failed** records `bad`
-  (`plateConfirmOutcome`). A touch on the dimmed or sleeping display only wakes it and starts no hold, and a hold
+  (`plateConfirmOutcome`). A press on the dimmed display holds (and wakes it: the display dims 30 s after the last
+  touch, so the hold after taking the part off usually starts there); a touch on the standby image or the black
+  screen only wakes it and starts no hold, also while the finger stays down as the page appears, and a hold
   stops when the gate closes – the printer out of sight, a job active – or a confirmation is under way
   (`plateHoldBlock`); live updates change the buttons' texts in place, so a hold survives them. Then the
   scrollable list of all queued jobs with thumbnails,
@@ -416,7 +418,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `kiosk_output_scale` to an enabled output that lost it (cage recreates the output after an HDMI hotplug); a disabled
   output is never touched. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
-  active brightness. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  active brightness (a finger still down as the page appears clicks nothing). When that stream breaks, the panel
+  treats the display as awake and runs its own idle timer until the stream is back; a touch on its standby image
+  counts as awake at once, so a helper that stopped in `standby` never keeps the plate gate from confirming. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
   and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
   grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
   `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends

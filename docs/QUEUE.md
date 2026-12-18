@@ -317,6 +317,7 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   confirmation while it cannot see the printer.
 - **At the touch panel a hold of 2 s confirms** (the owner, 2026-12-18). The panel stands at the printer, so the
   person who holds the button sees the plate; it has no second step, while the app keeps its confirmation sheet.
+  A press on the dimmed display holds; a touch on the standby image or the black screen only wakes the display.
   The rules here do not change: it is the same `POST /api/plate/confirm`, refused in the same cases.
 
 ## Settled at the hardware and still open

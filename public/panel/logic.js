@@ -1323,14 +1323,18 @@ export function holdProgress(startMs, nowMs, holdMs = PLATE_HOLD_MS) {
   return Math.max(0, Math.min(1, (nowMs - startMs) / holdMs));
 }
 
-/** Power states of the kiosk display in which a touch only wakes it. */
-const WAKING_POWER_STATES = new Set(['dimmed', 'standby', 'off']);
+/**
+ * Display states in which the page is covered (the standby image) or the screen is black: a touch there only wakes
+ * the display. A dimmed page stays readable, so a press on a visible button of the gate holds as usual.
+ */
+const WAKING_POWER_STATES = new Set(['standby', 'off']);
 
 /**
  * Why a hold on a button of the plate gate may not start (`phase` `start`) or must stop (`keep`), or `null` when it
- * may: `stopped` (no panel token), `busy` (a confirmation is under way), `waking` (the touch wakes the dimmed or
- * sleeping display: only at the start), `gate_closed` (the gate is not shown: the printer is out of sight, a job is
- * active or printing, or the plate is clear already – the cases in which the bridge refuses the confirmation).
+ * may: `stopped` (no panel token), `busy` (a confirmation is under way), `waking` (the display is in standby or
+ * off, so the touch only wakes it: only at the start; a press on the dimmed display holds and wakes it as well),
+ * `gate_closed` (the gate is not shown: the printer is out of sight, a job is active or printing, or the plate is
+ * clear already – the cases in which the bridge refuses the confirmation).
  * `ctx`: `{ mode, stopped, busy, powerState }` (`mode` of `derivePanelMode`, `powerState` of the kiosk display).
  */
 export function plateHoldBlock(ctx, phase = 'start') {
