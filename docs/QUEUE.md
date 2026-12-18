@@ -189,7 +189,8 @@ A print that ends leaves the plate `occupied`. Nothing else in this table leads 
 
 **The confirmation is refused** while the printer prints or is paused, while a job is active, and while the bridge
 cannot see the printer (no connection, or no status report for 10 s) or does not understand its state. In each
-case the statement could be overtaken by what happens next. A confirmation of a plate that is already `clear` changes nothing.
+case the statement could be overtaken by what happens next. A confirmation of a plate that is already `clear`
+changes nothing.
 
 **Which plate lies on the bed** – `textured_plate`, `cool_plate`, `eng_plate`, `hot_plate`,
 `textured_cool_plate`, `supertack_plate` (fixed with AP-20, B16) – is a second fact about the plate and not part
@@ -396,9 +397,11 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   the confirmation is refused, the active job waits). AP-01. How the P2S reports a print started at its screen
   (see above). The 30 seconds (`MAX_UNSEEN_MS`) a printer may be out of sight (an assumption about how short a
   print can be). The time limit of a start is 20 s (AP-24; the P2S showed `RUNNING` within seconds in spike B).
-  How often an idle P2S reports over hours (the recordings show at most 2.3 s between two reports over about
-  1.5 h): should it fall silent for more than 10 s while idle, the queue counts it as out of sight meanwhile, and a
-  `clear` plate becomes `unknown` after more than 30 s without proof.
+  How often an idle P2S reports over a whole night: the recordings show at most 2.3 s between two reports over
+  about 1.5 h, and at the server on 2026-12-18 (one sample a second over a whole print and over 41 minutes of idle
+  after it) the last report was at most 1.1 s old, never more than 2 s. Should it fall silent for more than 10 s
+  while idle, the queue counts it as out of sight meanwhile, and a `clear` plate becomes `unknown` after more than
+  30 s without proof.
 
 ## Not built yet
 

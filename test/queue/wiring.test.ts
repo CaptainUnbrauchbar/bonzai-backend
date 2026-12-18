@@ -11,6 +11,7 @@ import { createQueueService, type QueueService } from '../../src/services/queue/
 import {
   observationFromPrinterEvent,
   observationFromReading,
+  type PrinterWiring,
   watchSourceForQueue,
   wirePrinterStoreToQueue,
 } from '../../src/services/queue/wiring.ts';
@@ -20,7 +21,14 @@ import { readRecording, recordingFile } from '../printer/recordings.ts';
 let db: Database;
 let queue: QueueService;
 /** The wirings of a test, whose watch for silence ends with it. */
-let wirings: { stop(): void }[] = [];
+let wirings: PrinterWiring[] = [];
+
+/** `wirePrinterStoreToQueue`, with the wiring stopped after the test: every test stops what it starts. */
+function wire(...args: Parameters<typeof wirePrinterStoreToQueue>): PrinterWiring {
+  const wiring = wirePrinterStoreToQueue(...args);
+  wirings.push(wiring);
+  return wiring;
+}
 
 beforeEach(() => {
   db = openDatabase(':memory:');
@@ -46,8 +54,7 @@ describe('wiring real P2S recordings into the queue', () => {
     const lines = readRecording(recordingFile('print-ams'));
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     let clock = 0;
-    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
-    wirings.push(handle);
+    const handle = wire(store, queue, { log: silentLogger, monotonicMs: () => clock });
 
     const job1 = readyJob('a');
     readyJob('b');
@@ -91,8 +98,7 @@ describe('wiring real P2S recordings into the queue', () => {
     const lines = readRecording(recordingFile('pause-resume-stop'));
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     let clock = 0;
-    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
-    wirings.push(handle);
+    const handle = wire(store, queue, { log: silentLogger, monotonicMs: () => clock });
 
     const job = readyJob('stop-test');
     handle({ type: 'connected', at: lines[0]?.t ?? '' });
@@ -135,8 +141,7 @@ describe('wiring real P2S recordings into the queue', () => {
     const lines = readRecording(recordingFile('print-ams'));
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     let clock = 0;
-    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
-    wirings.push(handle);
+    const handle = wire(store, queue, { log: silentLogger, monotonicMs: () => clock });
 
     handle({ type: 'connected', at: lines[0]?.t ?? '' });
     const firstMs = Date.parse(lines[0]?.t ?? '0');
@@ -162,8 +167,7 @@ describe('connection drops and non-status events', () => {
   it('ignores connected events until the first status report, preserving a clear plate on brief reconnects', () => {
     const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
     let clock = 1000;
-    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
-    wirings.push(handle);
+    const handle = wire(store, queue, { log: silentLogger, monotonicMs: () => clock });
 
     const idleReport = { print: { command: 'push_status', gcode_state: 'IDLE' } };
     const versionReply = {
@@ -213,8 +217,7 @@ function fullReport(gcodeState: string, taskId?: string, name = 'bracket') {
 function wiredPrinter(q: QueueService = queue) {
   const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
   const clock = { ms: 1_000 };
-  const handle = wirePrinterStoreToQueue(store, q, { log: silentLogger, monotonicMs: () => clock.ms });
-  wirings.push(handle);
+  const handle = wire(store, q, { log: silentLogger, monotonicMs: () => clock.ms });
   const at = '2026-12-17T10:00:00Z';
   return {
     store,
@@ -509,8 +512,7 @@ describe('an error of the queue', () => {
         observed.push(observation);
       },
     } as QueueService;
-    const handle = wirePrinterStoreToQueue(store, broken, { log, monotonicMs: () => 1_000 });
-    wirings.push(handle);
+    const handle = wire(store, broken, { log, monotonicMs: () => 1_000 });
     const report: PrinterEvent = {
       type: 'message',
       at: '2026-12-17T10:00:01Z',
@@ -661,7 +663,7 @@ describe('automatic build plate type sync from printer detections', () => {
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     const firstMs = Date.parse(lines[0]?.t ?? '0');
     let clock = 0;
-    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
+    const handle = wire(store, queue, { log: silentLogger, monotonicMs: () => clock });
     handle({ type: 'connected', at: lines[0]?.t ?? '' });
 
     const plateIdsInStage11 = new Set<string | null>();
