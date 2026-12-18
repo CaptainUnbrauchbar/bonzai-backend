@@ -2,7 +2,8 @@
 // Enforces the same rules as the real `PrinterControlService` – reachability, valid state transitions, and for the
 // start the same gate (`prepareStart`: the pre-flight of phase `start` and the released mapping) – and reflects
 // confirmed changes in the simulated snapshot so the app and touch panel can exercise control actions without
-// hardware. The simulation has no reports, so there is no report age to check, and no filament change.
+// hardware. The simulation has no reports, so there is no report age to check, and no filament change but the one
+// the mock's own load or unload runs.
 //
 // A print it starts runs a short timeline of its own (preparing, printing, finished) under the `task_id` it was
 // sent with, as the P2S does: `printRefOf` names it to the queue's watcher by that `task_id`, so that the queue
@@ -13,6 +14,10 @@
 // and the chosen K profile (from a small fixed list of profiles) in every reading afterwards. The feed check and the
 // re-read of an AMS slot take a short while (`MOCK_SLOT_TIMELINE`): the slot shows `state` 27 with its hall bit, or
 // `state` 5 with its read bit, so that the slot assignment's watcher sees the read; meanwhile the mock is busy.
+//
+// Extended control (AP-42): ./control-mock-extended.ts – heaters that follow their targets and fall back to 0 after
+// the bridge's limit, the part cooling fan, the air duct mode, a G-code line answered `sent`, and a filament change
+// that walks through the recorded AMS states and nozzle targets.
 //
 // Spools in and out (AP-33, step 2; `slotControls`): a spool can be taken out of a simulated AMS slot and one pushed
 // in – a third-party spool, which the AMS cannot read, or an original Bambu spool with its spool ID and tag UID. The
@@ -53,6 +58,7 @@ import {
 import type { SlotObservation } from '../../services/slots/source.ts';
 import type { PrinterStateSource } from '../../services/printer/source.ts';
 import { simulatedPrintRef } from '../../services/queue/wiring.ts';
+import { createSimulatedExtendedControl, type SimulatedExtendedControl } from './control-mock-extended.ts';
 
 const ACTIVE_STATES = new Set<PrinterStateName>(['preparing', 'printing', 'paused']);
 
@@ -303,6 +309,15 @@ export type SimulatedControlOptions = {
   slotTimeline?: { checkMs: number; rereadMs: number; insertReadMs?: number };
   /** Waits; the tests pass their own. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Whether the queue has an active job: the extended commands that heat or feed refuse then. Without it they
+   * always refuse, as the real control does.
+   */
+  queueActive?: () => boolean;
+  /** How long the mock's filament change takes. */
+  filamentTimeline?: { loadMs: number; unloadMs: number };
+  /** Every how many confirmed extended commands one comes too late (504); 0 never. */
+  controlLateEvery?: number;
 };
 
 const realSleep = (ms: number) =>
@@ -332,6 +347,9 @@ export function createSimulatedPrinterControl({
   timeline = MOCK_PRINT_TIMELINE,
   slotTimeline = MOCK_SLOT_TIMELINE,
   sleep = realSleep,
+  queueActive = () => true,
+  filamentTimeline,
+  controlLateEvery,
 }: SimulatedControlOptions): {
   source: PrinterStateSource;
   control: PrinterControlService;
@@ -339,6 +357,8 @@ export function createSimulatedPrinterControl({
   printRefOf: (reading: PrinterReading) => string | null;
   /** The slot details of the reading now, for the slot assignment; `null` while nothing is known. */
   slots: () => SlotObservation | null;
+  /** The extended control's own state: the AMS status of a change, the air duct's mode id. */
+  extended: Pick<SimulatedExtendedControl, 'amsStatus' | 'airduct'>;
   /** Spools out of the simulated AMS and into it. */
   slotControls: MockSlotControls;
 } {
@@ -368,7 +388,7 @@ export function createSimulatedPrinterControl({
     return ms < timeline.prepareMs + timeline.printMs ? 'printing' : 'finished';
   };
 
-  const wrappedSource: PrinterStateSource = {
+  const baseSource: PrinterStateSource = {
     kind: source.kind,
     current(): PrinterReading {
       const raw = source.current();
@@ -434,6 +454,25 @@ export function createSimulatedPrinterControl({
     },
   };
 
+  const extended = createSimulatedExtendedControl({
+    reading: () => wrappedSource.current(),
+    slots: (reading) => detailsOf(reading),
+    plate,
+    queueActive,
+    otherBusy: () => amsWork !== null,
+    log,
+    now,
+    nowMs,
+    sleep,
+    timeline: filamentTimeline,
+    lateEvery: controlLateEvery,
+  });
+  // The extended control's effect last: heaters, and the feed during and after a filament change.
+  const wrappedSource: PrinterStateSource = {
+    kind: source.kind,
+    current: () => extended.overlay(baseSource.current()),
+  };
+
   const printRefOf = (reading: PrinterReading): string | null =>
     print !== null && reading.job?.started_at === print.startedAt && reading.job.name === print.name
       ? print.taskId
@@ -453,14 +492,14 @@ export function createSimulatedPrinterControl({
       reading.external_spool?.in_use === true
     );
 
-  /** The mock's only command that waits is a feed check or a re-read; meanwhile the others refuse, as for real. */
+  /** The mock's commands that wait: a feed check, a re-read, a filament change; meanwhile the others refuse. */
   function requireIdle(): void {
-    if (amsWork !== null) throw conflict((m) => m.control.commandInProgress);
+    if (amsWork !== null || extended.busy()) throw conflict((m) => m.control.commandInProgress);
   }
 
   const feederPrinter = (reading: PrinterReading): FeederPrinter => ({
     state: reading.state,
-    filamentChanging: false,
+    filamentChanging: extended.filamentChanging(),
     extruderEmpty: extruderEmpty(reading),
     slots: detailsOf(reading),
   });
@@ -574,7 +613,7 @@ export function createSimulatedPrinterControl({
       const command = prepareStart(input, 'mock', {
         reading,
         plate: plate(),
-        filamentChanging: false,
+        filamentChanging: extended.filamentChanging(),
         spoolIds: spoolIdsOfSlots(slotsOfReading(reading)),
       });
       // The simulated printer keeps the K profiles the mock selected: none to select again, nothing to warn of.
@@ -599,8 +638,7 @@ export function createSimulatedPrinterControl({
       validateSlotAddress(address);
       const reading = requireReachable();
       requireIdle();
-      // The real service also refuses during a filament change, which the simulation does not have (as for the
-      // start, `filamentChanging: false`). Every other refusal is the real one's.
+      // During the mock's filament change `requireIdle` has refused already, as the real service's lock does.
       const slot = requireWritableSlot(detailsOf(reading), address);
       // The same checks of the values as for the real printer.
       buildAmsFilamentSettingCommand('mock', address, setting);
@@ -656,8 +694,10 @@ export function createSimulatedPrinterControl({
       return { started_at: startedAt, finished_at: now(), slot };
     },
 
-    // Only a feed check or a re-read takes a while; every other simulated command is confirmed at once.
-    busy: () => amsWork !== null,
+    ...extended.control,
+
+    // A feed check, a re-read and a filament change take a while; every other simulated command is confirmed at once.
+    busy: () => amsWork !== null || extended.busy(),
   };
 
   const slots = (): SlotObservation | null => {
@@ -706,5 +746,5 @@ export function createSimulatedPrinterControl({
     },
   };
 
-  return { source: wrappedSource, control, printRefOf, slots, slotControls };
+  return { source: wrappedSource, control, printRefOf, slots, slotControls, extended };
 }

@@ -123,6 +123,70 @@ export const en = {
     timeoutLight: 'The printer did not confirm switching the chamber light in time.',
     timeoutDetectPlate: 'The printer did not finish build plate detection in time.',
   },
+  /** Extended control (AP-42): temperatures, fans, airduct, moves, homing, a G-code line, loading a slot. */
+  extended: {
+    stateUnknown: 'The bridge does not know what the printer is doing right now.',
+    stateNotReported:
+      'The printer has not reported its state since the connection was made again. Try again in a moment.',
+    heatingDuringPrint:
+      'A print is active and sets the temperatures itself. Temperatures are set here only while the printer is not printing.',
+    airductDuringPrint:
+      'A print is active. The air duct mode changes only while the printer is not printing.',
+    gcodeDuringPrint: 'A print is active. A G-code line goes to the printer only while it is not printing.',
+    filamentDuringPrint:
+      'A print is active. A slot is loaded or unloaded only while the printer is not printing.',
+    queueActive: 'A job of the queue is being started or printed. Wait until it has ended.',
+    plateNotClearForHeat:
+      'Take everything off the build plate and confirm it clear first: a part on a heated bed deforms, and a hot nozzle oozes onto it. Switching a heater off (0) is always possible.',
+    plateNotClearForGcode:
+      'Confirm that the build plate is clear first: a G-code line can move the nozzle and the bed.',
+    noAirduct: 'The printer reports no air duct, or no mode for it.',
+    airductModeUnavailable: 'The printer does not offer this air duct mode.',
+    amsBusy: 'The AMS is reading or moving a slot right now. Wait until it is done.',
+    extruderLoaded: 'Filament is loaded in the printer. Unload it first.',
+    extruderUnknown: 'The bridge does not know whether filament is loaded in the printer.',
+    nothingLoaded: 'No filament from the AMS is loaded in the printer.',
+    externalLoaded:
+      'The external spool is loaded. Unload it at the printer: its filament has to be pulled out by hand.',
+    invalidHeater: 'The heater must be the nozzle or the bed.',
+    invalidNozzleTarget: (max: number) =>
+      `The nozzle target must be a whole number of degrees from 0 (off) to ${max} °C.`,
+    invalidBedTarget: (max: number) =>
+      `The bed target must be a whole number of degrees from 0 (off) to ${max} °C.`,
+    invalidFan: 'The fan must be the part cooling fan.',
+    invalidFanPercent: (step: number) =>
+      `The fan speed must be 0 to 100 % in steps of ${step} %, as the printer's screen sets it.`,
+    invalidAirductMode: 'The air duct mode must be cooling or heating.',
+    invalidGcodeLine: (max: number) =>
+      `The G-code must be exactly one line of 1 to ${max} printable ASCII characters, without line breaks.`,
+    gcodeMove: (code: string) =>
+      `${code} is refused: the free line never moves, homes or probes an axis (every G-code is refused).`,
+    gcodeHeater: (code: string) =>
+      `${code} is refused: set a temperature through POST /api/printer/temperature, which switches the heater off after 30 minutes.`,
+    gcodeNotAllowed: (code: string, allowed: string) =>
+      `${code} is not on the allowlist of the free line, which allows only commands that neither move nor heat: ${allowed}.`,
+    gcodeParams: (code: string, params: string) =>
+      params === ''
+        ? `${code} takes no parameters.`
+        : `${code} takes only ${params} (whole numbers in these ranges, an axis letter without a value), each at most once.`,
+    gcodeOnlyComment: 'The line holds only a comment: there is nothing to send.',
+    gcodeNotConfirmed: 'A G-code line is sent only once the person confirmed it (confirm: true).',
+    slotWithoutTemperatures: 'The slot has no nozzle temperatures. Set its filament first.',
+    slotTooHot: (max: number) =>
+      `The filament in this slot needs a hotter nozzle than the printer's ${max} °C.`,
+    timeoutTemperature: (target: number, reported: number | null, offAfterMinutes: number | null) =>
+      `The command to set ${target} °C went to the printer, but within 10 s no report showed that target; ` +
+      (reported === null ? 'the printer reports no target. ' : `the printer reports ${reported} °C now. `) +
+      'Look at the printer: the command may still take effect.' +
+      (offAfterMinutes === null
+        ? ''
+        : ` The bridge switches the heater off after ${offAfterMinutes} minutes all the same.`),
+    timeoutHeatOff: 'The printer did not confirm the heater switched off in time.',
+    timeoutFan: 'The command went to the printer, but no report showed the fan at the new speed in time.',
+    timeoutAirduct: 'The command went to the printer, but no report showed the new air duct mode in time.',
+    timeoutFilamentChange:
+      'The command went to the printer, but no report showed the filament change to or from this slot in time. Look at the printer.',
+  },
   slots: {
     off: 'The slot assignment is not available on this bridge.',
     readOnly: 'The slots of a replayed recording cannot be changed.',
@@ -408,6 +472,9 @@ export const en = {
     spoolColor: 'Must be a colour as RRGGBB or #RRGGBB in hex.',
     spoolIdentifier: 'Give the tag UID (nfc_uid) or the Bambu spool ID (bambu_tray_uuid).',
     spoolTemperatures: 'The lowest temperature must not be above the highest.',
+    gcodeLine: 'Must be one line of printable ASCII characters, without line breaks.',
+    gcodeConfirm: 'Must be true: ask the person before a G-code line is sent.',
+    fanSteps: 'Must be a multiple of 10: the printer sets its fans in steps of 10 %.',
   },
 };
 

@@ -884,6 +884,23 @@ describe('the start checks the K profiles of its slots', () => {
     expect(h.notes).toEqual([]);
   });
 
+  it('waits for a command of the extended control in flight too, so that project_file goes alone', async () => {
+    const h = harness([assigned(0, 0, 3)], { budgetMs: 0 });
+    // The fan's values come with `device.airduct`: a report of this connection carries them.
+    h.report(ready({}, { device: { airduct: { modeCur: 1 } } }));
+    const start = h.control.startPrint(START, h.hook);
+    // The fan needs no quiet printer: it goes out while the start looks at its slots.
+    const fan = h.control.setFan('part', 50);
+    await flush();
+    expect(h.commands().filter(Boolean)).toEqual(['gcode_line']);
+    h.report(ready({}, { cooling_fan_speed: '8' }));
+    await fan;
+    await flush();
+    expect(h.commands().filter(Boolean)).toEqual(['gcode_line', 'project_file']);
+    h.confirmStart();
+    await start;
+  });
+
   it('leaves a slot it can no longer reach within the budget, with a warning', async () => {
     const h = harness([assigned(0, 0, 3), assigned(0, 2, 4, 'GFG99')]);
     const start = h.control.startPrint(START_TWO, h.hook);

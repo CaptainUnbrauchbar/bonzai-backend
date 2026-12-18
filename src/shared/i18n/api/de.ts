@@ -130,6 +130,73 @@ export const de = {
     timeoutLight: 'Der Drucker hat das Umschalten der Kammerbeleuchtung nicht rechtzeitig bestätigt.',
     timeoutDetectPlate: 'Die Plattenerkennung am Drucker wurde nicht rechtzeitig abgeschlossen.',
   },
+  extended: {
+    stateUnknown: 'Die Bridge weiß gerade nicht, was der Drucker tut.',
+    stateNotReported:
+      'Der Drucker hat seit der neuen Verbindung seinen Zustand noch nicht gemeldet. Versuch es gleich noch einmal.',
+    heatingDuringPrint:
+      'Gerade läuft ein Druck, der die Temperaturen selbst vorgibt. Hier stellst du sie nur ein, wenn der Drucker nicht druckt.',
+    airductDuringPrint:
+      'Gerade läuft ein Druck. Der Luftkanal-Modus lässt sich nur umschalten, wenn der Drucker nicht druckt.',
+    gcodeDuringPrint:
+      'Gerade läuft ein Druck. Eine G-Code-Zeile geht nur an den Drucker, wenn er nicht druckt.',
+    filamentDuringPrint:
+      'Gerade läuft ein Druck. Ein Fach wird nur geladen oder entladen, wenn der Drucker nicht druckt.',
+    queueActive:
+      'Ein Auftrag der Warteschlange wird gerade gestartet oder gedruckt. Warte, bis er beendet ist.',
+    plateNotClearForHeat:
+      'Räum zuerst die Druckplatte ab und bestätige, dass sie leer ist: Ein Teil auf dem heißen Bett verzieht sich, und eine heiße Düse tropft darauf. Ausschalten (0) geht immer.',
+    plateNotClearForGcode:
+      'Bestätige zuerst, dass die Druckplatte leer ist: Eine G-Code-Zeile kann Düse und Bett verfahren.',
+    noAirduct: 'Der Drucker meldet keinen Luftkanal oder keinen Modus dafür.',
+    airductModeUnavailable: 'Diesen Luftkanal-Modus bietet der Drucker nicht an.',
+    amsBusy: 'Das AMS liest oder bewegt gerade ein Fach. Warte, bis es fertig ist.',
+    extruderLoaded: 'Im Drucker ist Filament geladen. Entlade es zuerst.',
+    extruderUnknown: 'Die Bridge weiß nicht, ob im Drucker Filament geladen ist.',
+    nothingLoaded: 'Im Drucker ist kein Filament aus dem AMS geladen.',
+    externalLoaded:
+      'Die externe Spule ist geladen. Entlade sie am Drucker: Ihr Filament muss von Hand herausgezogen werden.',
+    invalidHeater: 'Die Heizung muss die Düse oder das Bett sein.',
+    invalidNozzleTarget: (max: number) =>
+      `Die Zieltemperatur der Düse muss eine ganze Gradzahl von 0 (aus) bis ${max} °C sein.`,
+    invalidBedTarget: (max: number) =>
+      `Die Zieltemperatur des Betts muss eine ganze Gradzahl von 0 (aus) bis ${max} °C sein.`,
+    invalidFan: 'Der Lüfter muss der Bauteillüfter sein.',
+    invalidFanPercent: (step: number) =>
+      `Die Lüftergeschwindigkeit muss 0 bis 100 % in Schritten von ${step} % sein, wie am Display des Druckers.`,
+    invalidAirductMode: 'Der Luftkanal-Modus muss Kühlen oder Heizen sein.',
+    invalidGcodeLine: (max: number) =>
+      `Der G-Code muss genau eine Zeile aus 1 bis ${max} druckbaren ASCII-Zeichen sein, ohne Zeilenumbruch.`,
+    gcodeMove: (code: string) =>
+      `${code} ist nicht erlaubt: Die freie Zeile verfährt, referenziert und tastet keine Achse ab (jeder G-Code wird abgelehnt).`,
+    gcodeHeater: (code: string) =>
+      `${code} ist nicht erlaubt: Stell Temperaturen über POST /api/printer/temperature ein, das die Heizung nach 30 Minuten wieder abschaltet.`,
+    gcodeNotAllowed: (code: string, allowed: string) =>
+      `${code} steht nicht auf der Liste der freien Zeile, die nur Befehle erlaubt, die weder verfahren noch heizen: ${allowed}.`,
+    gcodeParams: (code: string, params: string) =>
+      params === ''
+        ? `${code} nimmt keine Parameter.`
+        : `${code} nimmt nur ${params} (ganze Zahlen in diesen Bereichen, ein Achsbuchstabe ohne Wert), jeden höchstens einmal.`,
+    gcodeOnlyComment: 'Die Zeile enthält nur einen Kommentar: Es gibt nichts zu senden.',
+    gcodeNotConfirmed: 'Eine G-Code-Zeile geht erst raus, wenn die Person sie bestätigt hat (confirm: true).',
+    slotWithoutTemperatures: 'Das Fach hat keine Düsentemperaturen. Trag zuerst sein Filament ein.',
+    slotTooHot: (max: number) =>
+      `Das Filament in diesem Fach braucht eine heißere Düse als die ${max} °C des Druckers.`,
+    timeoutTemperature: (target: number, reported: number | null, offAfterMinutes: number | null) =>
+      `Der Befehl für ${target} °C ging an den Drucker, aber binnen 10 s hat kein Bericht dieses Ziel gezeigt; ` +
+      (reported === null ? 'der Drucker meldet kein Ziel. ' : `der Drucker meldet jetzt ${reported} °C. `) +
+      'Schau am Drucker nach: Der Befehl kann noch wirken.' +
+      (offAfterMinutes === null
+        ? ''
+        : ` Die Bridge schaltet die Heizung so oder so nach ${offAfterMinutes} Minuten ab.`),
+    timeoutHeatOff: 'Der Drucker hat das Ausschalten der Heizung nicht rechtzeitig bestätigt.',
+    timeoutFan:
+      'Der Befehl ging an den Drucker, aber kein Bericht hat den Lüfter rechtzeitig mit der neuen Geschwindigkeit gezeigt.',
+    timeoutAirduct:
+      'Der Befehl ging an den Drucker, aber kein Bericht hat den neuen Luftkanal-Modus rechtzeitig gezeigt.',
+    timeoutFilamentChange:
+      'Der Befehl ging an den Drucker, aber kein Bericht hat den Wechsel zu oder von diesem Fach rechtzeitig gezeigt. Schau am Drucker nach.',
+  },
   slots: {
     off: 'Die Zuordnung der Spulen zu den Fächern gibt es auf dieser Bridge nicht.',
     readOnly: 'Die Fächer einer abgespielten Aufzeichnung lassen sich nicht ändern.',
@@ -412,5 +479,8 @@ export const de = {
     spoolColor: 'Muss eine Farbe als RRGGBB oder #RRGGBB in Hex sein.',
     spoolIdentifier: 'Gib die UID des Tags (nfc_uid) oder die Bambu-Spulen-ID (bambu_tray_uuid) an.',
     spoolTemperatures: 'Die niedrigste Temperatur darf nicht über der höchsten liegen.',
+    gcodeLine: 'Muss eine Zeile aus druckbaren ASCII-Zeichen sein, ohne Zeilenumbruch.',
+    gcodeConfirm: 'Muss true sein: Frag die Person, bevor eine G-Code-Zeile gesendet wird.',
+    fanSteps: 'Muss ein Vielfaches von 10 sein: Der Drucker stellt seine Lüfter in Schritten von 10 %.',
   },
 } satisfies ApiMessages;

@@ -20,6 +20,7 @@ import { outboxRoutes } from './routes/outbox.ts';
 import { panelRoutes } from './routes/panel.ts';
 import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
+import { printerControlRoutes } from './routes/printer-control.ts';
 import { slicerRoutes } from './routes/slicer.ts';
 import { slotRoutes } from './routes/slots.ts';
 import { spoolLoadRoutes } from './routes/spool-load.ts';
@@ -58,7 +59,7 @@ export type AppDeps = {
   printer: PrinterService;
   /** The live feed of the printer snapshot behind the WebSocket; `src/index.ts` closes it at the stop. */
   live: PrinterLive;
-  /** Printer commands (pause, resume, stop, speed, light, start); read-only unless given. */
+  /** Printer commands (pause, resume, stop, speed, light, start, the extended control); read-only unless given. */
   control?: PrinterControlService;
   /** The machine queue and plate state (AP-22). */
   queue: QueueService;
@@ -138,6 +139,7 @@ export function createApp(
       defaultLanguage: config.defaultLanguage,
     }),
   );
+  app.route('/', printerControlRoutes({ control }));
   app.route('/', plateRoutes({ queue, control }));
   app.route(
     '/',
