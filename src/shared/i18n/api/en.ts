@@ -97,6 +97,7 @@ export const en = {
       'The nozzle temperatures must be whole degrees from 0 to 500, the lowest not above the highest.',
     invalidCaliIdx: 'The K profile must be a whole number of -1 or higher.',
     invalidNozzle: 'The nozzle diameter must be a number above 0 and up to 2 mm.',
+    notAnAmsSlot: 'Only an AMS slot can do that: the external spool holder has no feeder and no tag reader.',
     timeoutStart: 'The printer did not confirm starting the print in time.',
     timeoutPause: 'The printer did not confirm pausing the print in time.',
     timeoutResume: 'The printer did not confirm resuming the print in time.',
@@ -127,6 +128,13 @@ export const en = {
     spoolWithoutColor: (name: string) => `The spool “${name}” has no colour. Set it in the app first.`,
     timeoutWrite: 'The printer did not confirm the new values of the slot in time.',
     timeoutKProfile: 'The printer did not answer about the K profile in time.',
+    printing: 'A print is running. The AMS checks or reads a slot only while the printer is not printing.',
+    extruderLoaded:
+      'Filament is loaded in the printer. The AMS reads a tag only while nothing is loaded: unload it first.',
+    timeoutCheck: 'The AMS did not confirm the feed check in time.',
+    timeoutReadStart: 'The AMS did not start reading the tag in time.',
+    timeoutRead: 'The AMS did not finish reading the tag in time.',
+    emptiedDuringRead: 'The spool was pulled out while the AMS read it.',
   },
   ftps: {
     invalidRemoteName: 'The remote file name must be a plain name in the root of the USB stick.',

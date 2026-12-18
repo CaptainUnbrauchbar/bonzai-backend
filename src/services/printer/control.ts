@@ -21,6 +21,13 @@
 //     another command waits, and for an AMS slot only once the AMS reports it present and ready (`state` 11). The
 //     K profile is the printer's own one for the filament ID and the nozzle (`kprofile.ts`); a K step that fails
 //     leaves the written filament values as they are and says so in the result.
+//   - `checkSlotFeed` (`ams_select_slot`) and `rereadSlot` (`ams_get_rfid`) act on an AMS slot only, never the
+//     external holder, and only outside a print and a filament change, while no other command waits, and for a slot
+//     that is present, ready (`state` 11, not being read) and not loaded. The re-read also needs an empty extruder
+//     (feed `none`): the AMS reads no tag while a spool is loaded (HARDWARE.md). Both count as busy while they run.
+//     The feed check is confirmed by a report showing the feeder move (the slot's hall bit or `state` 27) and done
+//     when the slot is ready again; the re-read by a report showing the slot being read (a read state or its
+//     `tray_reading_bits` bit), done when the slot is ready again with its tag fields reported.
 
 import { nodeTimers, type PrinterCommandTransport, type Timers } from '../../adapters/printer/connection.ts';
 import { AppError, conflict, gatewayTimeout, notFound, unavailable } from '../../lib/errors.ts';
@@ -36,6 +43,7 @@ import type {
 import type { PlateType } from '../../shared/plate.ts';
 import type { ManualFilamentMapping, PreflightResult, PrintAmsMapping } from '../../shared/preflight.ts';
 import type { PrinterReading, SpeedLevel } from '../../shared/printer.ts';
+import type { PrinterStateName } from '../../shared/printer.ts';
 import type { KProfileResult } from '../../shared/slots.ts';
 import {
   formatPreflightBlocker,
@@ -48,6 +56,8 @@ import type { PlateState } from '../queue/machine.ts';
 import type { JobRecord } from '../queue/store.ts';
 import {
   buildAmsFilamentSettingCommand,
+  buildAmsGetRfidCommand,
+  buildAmsSelectSlotCommand,
   buildDetectPlateCommand,
   buildExtrusionCaliGetCommand,
   buildExtrusionCaliSelCommand,
@@ -55,6 +65,7 @@ import {
   buildPrintControlCommand,
   buildPrintSpeedCommand,
   buildProjectFileCommand,
+  validateAmsSlotAddress,
   validateSlotAddress,
   type PrinterCommand,
   type ProjectFileParams,
@@ -62,7 +73,13 @@ import {
   type SlotSetting,
 } from './commands.ts';
 import { chooseKProfile, parseKProfiles } from './kprofile.ts';
-import { EXTERNAL_AMS_ID, TRAY_READY, type PrinterStatus, type SlotDetail } from './model.ts';
+import {
+  EXTERNAL_AMS_ID,
+  TRAY_READ_STATES,
+  TRAY_READY,
+  type PrinterStatus,
+  type SlotDetail,
+} from './model.ts';
 import type { CommandReply, JsonObject } from './report.ts';
 import { readingOf, type PrinterState, type PrinterStateListener, type PrinterStateUpdate } from './state.ts';
 
@@ -80,6 +97,14 @@ export const DEFAULT_SLOT_WRITE_TIMEOUT_MS = 10_000;
 export const DEFAULT_K_PROFILE_REPLY_TIMEOUT_MS = 5_000;
 /** `extrusion_cali_sel` until a report shows the slot's new `cali_idx`. */
 export const DEFAULT_K_PROFILE_SELECT_TIMEOUT_MS = 10_000;
+/** `ams_select_slot` until the slot is ready again after the feeder moved (HARDWARE.md: about 3.6 s in all). */
+export const DEFAULT_SLOT_CHECK_TIMEOUT_MS = 10_000;
+/** `ams_get_rfid` until a report shows the AMS reading the slot (recording `slot-insert`: the next report, ~1 s). */
+export const DEFAULT_SLOT_READ_START_TIMEOUT_MS = 10_000;
+/** From the start of a re-read until the slot is read and ready (HARDWARE.md: ~21 s third-party, ~37 s Bambu). */
+export const DEFAULT_SLOT_READ_TIMEOUT_MS = 60_000;
+/** Tray `state` while the AMS rotates or moves a spool: briefly during a feed check (HARDWARE.md). */
+const TRAY_MOVING = 27;
 
 /** What `writeSlot` writes, and where. */
 export type WriteSlotInput = SlotAddress & { setting: SlotSetting };
@@ -115,6 +140,46 @@ export function requireWritableSlot(slots: readonly SlotDetail[], address: SlotA
   }
   return slot;
 }
+
+/** When the feed check of a slot was confirmed and done. */
+export type SlotFeedCheck = { moved_at: string; finished_at: string };
+
+/** When the re-read of a slot began and ended, and the slot as the AMS read it. */
+export type SlotReread = { started_at: string; finished_at: string; slot: SlotDetail };
+
+/** What the feed check and the re-read need to know of the printer. */
+export type FeederPrinter = {
+  state: PrinterStateName;
+  filamentChanging: boolean;
+  /** Nothing is loaded in the extruder; `null` when not known. */
+  extruderEmpty: boolean | null;
+  slots: readonly SlotDetail[];
+};
+
+/**
+ * The AMS slot `checkSlotFeed` (`check`) or `rereadSlot` (`reread`) may act on, from the latest report; throws why
+ * not otherwise. Shared by the real service and the simulation.
+ */
+export function requireFeederSlot(
+  printer: FeederPrinter,
+  address: SlotAddress,
+  action: 'check' | 'reread',
+): SlotDetail {
+  validateAmsSlotAddress(address);
+  if (ACTIVE_STATES.has(printer.state)) throw conflict((m) => m.slots.printing);
+  if (printer.filamentChanging) throw conflict((m) => m.control.filamentChanging);
+  const slot = findSlot(printer.slots, address);
+  if (!slot) throw notFound((m) => m.slots.unknownSlot(address.amsId, address.trayId));
+  if (slot.present !== true) throw conflict((m) => m.slots.slotEmpty);
+  if (slot.in_use) throw conflict((m) => m.slots.slotInUse);
+  if (action === 'reread' && printer.extruderEmpty !== true) throw conflict((m) => m.slots.extruderLoaded);
+  if (slot.state !== TRAY_READY || slot.reading === true) throw conflict((m) => m.slots.slotNotReady);
+  return slot;
+}
+
+/** The AMS reads the slot's tag: a read state or its bit in `tray_reading_bits`. */
+export const slotIsReading = (slot: SlotDetail): boolean =>
+  slot.reading === true || (slot.state !== null && TRAY_READ_STATES.has(slot.state));
 
 /** An answer to `extrusion_cali_get` that lists no profile (`filaments: []`). */
 const isEmptyProfileList = (body: JsonObject): boolean =>
@@ -217,9 +282,22 @@ export interface PrinterControlService {
    */
   writeSlot(input: WriteSlotInput): Promise<SlotWriteResult>;
   /**
-   * Whether a command sequence is under way (a command waiting for its confirmation, a plate scan, a slot write):
-   * then `startPrint`, `detectPlate` and `writeSlot` refuse with `commandInProgress`. Read-only; the queue runner
-   * waits on it before a start.
+   * The feed check of an AMS slot (`ams_select_slot`): the feeder moves the filament a little. Confirmed by a report
+   * showing it move (the slot's hall bit or `state` 27), done when the slot is ready again. Refused for the external
+   * holder (400), during a print or a filament change, while another command waits, and for a slot that is empty,
+   * loaded or not ready (409); 404 for a slot the report does not name.
+   */
+  checkSlotFeed(address: SlotAddress): Promise<SlotFeedCheck>;
+  /**
+   * Reads an AMS slot's spool again (`ams_get_rfid`), as pushing it in does. Confirmed by a report showing the slot
+   * being read, done when it is ready again with its tag fields. The same refusals as the feed check, and refused
+   * unless the extruder is empty.
+   */
+  rereadSlot(address: SlotAddress): Promise<SlotReread>;
+  /**
+   * Whether a command sequence is under way (a command waiting for its confirmation, a plate scan, a slot write, a
+   * feed check, a re-read): then `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed` and `rereadSlot` refuse
+   * with `commandInProgress`. Read-only; the queue runner waits on it before a start.
    */
   busy(): boolean;
 }
@@ -249,9 +327,12 @@ export type PrinterControlOptions = {
   slotWriteTimeoutMs?: number;
   kProfileReplyTimeoutMs?: number;
   kProfileSelectTimeoutMs?: number;
+  slotCheckTimeoutMs?: number;
+  slotReadStartTimeoutMs?: number;
+  slotReadTimeoutMs?: number;
 };
 
-const ACTIVE_STATES = new Set(['preparing', 'printing', 'paused']);
+const ACTIVE_STATES: ReadonlySet<PrinterStateName> = new Set(['preparing', 'printing', 'paused']);
 
 /**
  * Whether the printer may take a command by its connection: reachable, and a status report since the connection was
@@ -353,6 +434,9 @@ export function createPrinterControlService({
   slotWriteTimeoutMs = DEFAULT_SLOT_WRITE_TIMEOUT_MS,
   kProfileReplyTimeoutMs = DEFAULT_K_PROFILE_REPLY_TIMEOUT_MS,
   kProfileSelectTimeoutMs = DEFAULT_K_PROFILE_SELECT_TIMEOUT_MS,
+  slotCheckTimeoutMs = DEFAULT_SLOT_CHECK_TIMEOUT_MS,
+  slotReadStartTimeoutMs = DEFAULT_SLOT_READ_START_TIMEOUT_MS,
+  slotReadTimeoutMs = DEFAULT_SLOT_READ_TIMEOUT_MS,
 }: PrinterControlOptions): PrinterControlService {
   let sequence = 20_000;
   const nextSequenceId = () => {
@@ -365,8 +449,18 @@ export function createPrinterControlService({
   let detectingPlate = false;
   /** True while a slot is written and its K profile selected (up to three commands). */
   let writingSlot = false;
+  /** True while the AMS checks a slot's feed or reads a slot again (the re-read waits beyond its command). */
+  let amsSlotBusy = false;
   /** Another command sequence is under way: a start, a plate scan or a slot write would race against it. */
-  const busy = () => inFlight > 0 || detectingPlate || writingSlot;
+  const busy = () => inFlight > 0 || detectingPlate || writingSlot || amsSlotBusy;
+
+  /** The printer as the feed check and the re-read see it. */
+  const feederPrinter = (status: PrinterStatus): FeederPrinter => ({
+    state: status.state,
+    filamentChanging: status.filament_changing,
+    extruderEmpty: status.feed === null ? null : status.feed.kind === 'none',
+    slots: status.slots,
+  });
 
   /** The printer, if it may take a command now: connected, and a report since the connect within the limit. */
   function requireReachable(): PrinterState {
@@ -515,6 +609,48 @@ export function createPrinterControlService({
           });
           finish({ ok: false, error: unavailable((m) => m.control.connectionLost) });
         });
+    });
+  }
+
+  /**
+   * Waits, sending nothing, until a later status report matches: the second half of a command that runs long (the
+   * re-read). Fails on a lost connection and after `timeoutMs`.
+   */
+  function awaitReport<T>(
+    label: string,
+    timeoutMs: number,
+    timeoutError: () => AppError,
+    matchStatus: (status: PrinterStatus, confirmedAt: string) => T | null,
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      let timer: unknown = null;
+      inFlight += 1;
+      const finish = (outcome: { ok: true; value: T } | { ok: false; error: AppError }) => {
+        if (settled) return;
+        settled = true;
+        inFlight -= 1;
+        if (timer !== null) timers.clearTimeout(timer);
+        unsubscribe();
+        if (outcome.ok) resolve(outcome.value);
+        else reject(outcome.error);
+      };
+      const unsubscribe = store.subscribe((update) => {
+        if (settled) return;
+        if (update.event.type === 'disconnected') {
+          log.warn('Printer disconnected while waiting for a command to finish', { command: label });
+          finish({ ok: false, error: unavailable((m) => m.control.connectionLost) });
+          return;
+        }
+        if (!update.isStatusReport || !update.state.status) return;
+        const confirmedAt = update.event.type === 'message' ? update.event.at : now();
+        const matched = matchStatus(update.state.status, confirmedAt);
+        if (matched !== null) finish({ ok: true, value: matched });
+      });
+      timer = timers.setTimeout(() => {
+        log.warn('Printer did not finish command in time', { command: label, timeout_ms: timeoutMs });
+        finish({ ok: false, error: timeoutError() });
+      }, timeoutMs);
     });
   }
 
@@ -788,6 +924,82 @@ export function createPrinterControlService({
       }
     },
 
+    async checkSlotFeed(address) {
+      validateAmsSlotAddress(address);
+      const current = requireReachable();
+      if (busy()) throw conflict((m) => m.control.commandInProgress);
+      // requireReachable guarantees a status.
+      requireFeederSlot(feederPrinter(current.status as PrinterStatus), address, 'check');
+      const cmd = buildAmsSelectSlotCommand(nextSequenceId(), address);
+
+      amsSlotBusy = true;
+      try {
+        let movedAt: string | null = null;
+        const finishedAt = await sendAndConfirm(
+          cmd,
+          slotCheckTimeoutMs,
+          () => gatewayTimeout((m) => m.slots.timeoutCheck),
+          (status, at) => {
+            const slot = findSlot(status.slots, address);
+            if (!slot) return null;
+            if (movedAt === null) {
+              if (slot.hall_out === true || slot.state === TRAY_MOVING) movedAt = at;
+              return null;
+            }
+            return slot.state === TRAY_READY && slot.hall_out !== true ? at : null;
+          },
+        );
+        log.info('Checked the feed of a slot', { ams_id: address.amsId, tray_id: address.trayId });
+        return { moved_at: movedAt ?? finishedAt, finished_at: finishedAt };
+      } finally {
+        amsSlotBusy = false;
+      }
+    },
+
+    async rereadSlot(address) {
+      validateAmsSlotAddress(address);
+      const current = requireReachable();
+      if (busy()) throw conflict((m) => m.control.commandInProgress);
+      requireFeederSlot(feederPrinter(current.status as PrinterStatus), address, 'reread');
+      const cmd = buildAmsGetRfidCommand(nextSequenceId(), address);
+
+      amsSlotBusy = true;
+      try {
+        const startedAt = await sendAndConfirm(
+          cmd,
+          slotReadStartTimeoutMs,
+          () => gatewayTimeout((m) => m.slots.timeoutReadStart),
+          (status, at) => {
+            const slot = findSlot(status.slots, address);
+            return slot && slotIsReading(slot) ? at : null;
+          },
+        );
+        const done = await awaitReport(
+          cmd.command,
+          slotReadTimeoutMs,
+          () => gatewayTimeout((m) => m.slots.timeoutRead),
+          (status, at) => {
+            const slot = findSlot(status.slots, address);
+            if (!slot) return null;
+            if (slot.present === false) return { at, slot, emptied: true };
+            // Ready with its tag fields reported (a Bambu spool's fill level is estimated by then, spike B).
+            return slot.state === TRAY_READY && slot.reading !== true && slot.bambu !== null
+              ? { at, slot, emptied: false }
+              : null;
+          },
+        );
+        if (done.emptied) throw conflict((m) => m.slots.emptiedDuringRead);
+        log.info('Read a slot again', {
+          ams_id: address.amsId,
+          tray_id: address.trayId,
+          bambu: done.slot.bambu,
+        });
+        return { started_at: startedAt, finished_at: done.at, slot: done.slot };
+      } finally {
+        amsSlotBusy = false;
+      }
+    },
+
     busy,
   };
 }
@@ -808,6 +1020,8 @@ export function createReadOnlyPrinterControl(log: Logger): PrinterControlService
     detectPlate: () => refuse('detect_plate'),
     startPrint: () => refuse('start'),
     writeSlot: () => refuse('write_slot'),
+    checkSlotFeed: () => refuse('check_slot_feed'),
+    rereadSlot: () => refuse('reread_slot'),
     busy: () => false,
   };
 }

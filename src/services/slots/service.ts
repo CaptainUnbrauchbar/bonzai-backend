@@ -9,6 +9,12 @@
 //   - Any other slot is written first (`writeSlot`: confirmed by a report) and assigned only once that succeeded;
 //     a K profile that could not be selected does not undo it.
 //   - Forgetting an assignment sends nothing to the printer.
+//   - The feed check and the re-read of an AMS slot go through the control service (`checkSlotFeed`, `rereadSlot`).
+//     A re-read is the way out for an unverified slot: the watcher sees its read states like those of a push, so the
+//     slot is verified, an original Bambu spool the copy knows is assigned by its spool ID, and any other slot keeps
+//     its assignment (released only by the rules below). A confirmed re-read verifies the slot even if a report of
+//     it was missed (the simulation is polled), and the watcher looks at the latest report once more before the
+//     answer, so that the answer shows the assignment.
 //   - The watcher acts on fresh reports only (`rules.ts`), and keeps in memory which slots the AMS has not read
 //     since they were seen empty (`unverified`).
 //   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
@@ -20,12 +26,14 @@ import type {
   Slot,
   SlotAssignResult,
   SlotEvent,
+  SlotFeedCheckResult,
   SlotList,
   SlotParam,
   SlotReleaseReason,
+  SlotRereadResult,
 } from '../../shared/slots.ts';
 import type { Database } from '../../db/database.ts';
-import { validateSlotAddress } from '../printer/commands.ts';
+import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
 import { findSlot, type PrinterControlService } from '../printer/control.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
 import type { SpoolService } from '../spools/service.ts';
@@ -43,6 +51,10 @@ export interface SlotService {
   assign(slot: SlotParam, spoolId: number): Promise<SlotAssignResult>;
   /** Forgets the assignment of a slot; nothing is sent to the printer. */
   release(slot: SlotParam): Slot;
+  /** The feed check of an AMS slot (`ams_select_slot`), with the slot afterwards. */
+  checkFeed(slot: SlotParam): Promise<SlotFeedCheckResult>;
+  /** Reads an AMS slot's spool again (`ams_get_rfid`), with the slot afterwards (see the rules above). */
+  reread(slot: SlotParam): Promise<SlotRereadResult>;
   /** Starts the watcher on the printer's reports. */
   start(): void;
   stop(): void;
@@ -87,6 +99,9 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     row: AssignmentRow | null,
   ): Slot {
     const uuid = slot?.bambu === true ? slot.tray_uuid : null;
+    // A Bambu spool's fill level as the AMS estimates it; -1 while it estimates, meaningless for any other spool.
+    const remain =
+      slot?.bambu === true && slot.remain !== null && slot.remain >= 0 ? Math.min(100, slot.remain) : null;
     const notRead = unverified.has(key(amsId, trayId));
     return {
       ams_id: amsId,
@@ -105,6 +120,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
             cali_idx: slot.cali_idx,
             bambu: slot.bambu,
             tray_uuid: slot.tray_uuid,
+            remain_percent: remain,
           }
         : null,
       assignment: row
@@ -307,6 +323,23 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         findSlot(source.current()?.slots ?? [], { amsId, trayId }) !== undefined;
       if (!known) throw notFound((m) => m.slots.unknownSlot(amsId, trayId));
       return currentView(amsId, trayId);
+    },
+
+    async checkFeed({ ams_id: amsId, tray_id: trayId }) {
+      validateAmsSlotAddress({ amsId, trayId });
+      const checked = await control.checkSlotFeed({ amsId, trayId });
+      return { ...checked, slot: currentView(amsId, trayId) };
+    },
+
+    async reread({ ams_id: amsId, tray_id: trayId }) {
+      validateAmsSlotAddress({ amsId, trayId });
+      const read = await control.rereadSlot({ amsId, trayId });
+      if (!options.readOnly) {
+        unverified.delete(key(amsId, trayId));
+        const latest = source.current();
+        if (latest) observe(latest);
+      }
+      return { started_at: read.started_at, finished_at: read.finished_at, slot: currentView(amsId, trayId) };
     },
 
     start() {

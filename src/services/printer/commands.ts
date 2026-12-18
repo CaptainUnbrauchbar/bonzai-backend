@@ -28,6 +28,11 @@
 //     `slot_id` 0, `cali_idx` -1) seen from Bambu Studio in the recording `print-external` (00:07:02, the echo,
 //     success). NOT SENT BY THE BRIDGE YET: an AMS slot and a profile other than -1 are to confirm in a hardware
 //     test, together with whether the report then shows the slot's new `cali_idx`.
+//   - `ams_select_slot` (feed check) and `ams_get_rfid` (tag re-read): `{ print: { sequence_id, command, ams_id,
+//     slot_id } }`, confirmed on the P2S with an AMS 2 Pro on 2026-12-18 (`../docs/HARDWARE.md`); also seen sent by
+//     the printer's own screen in the recording `slot-insert` (the echoes at 23:38:04 and 23:43:18). Only for an AMS
+//     slot: the external holder has no feeder and no tag reader. An AMS HT (`ams_id` 128–135, `slot_id` 0) passes
+//     the address check but is not tried (no AMS HT here).
 
 import { randomInt } from 'node:crypto';
 import { validationError } from '../../lib/errors.ts';
@@ -416,4 +421,42 @@ export function buildExtrusionCaliSelCommand(sequenceId: string, params: CaliSel
       },
     },
   };
+}
+
+/** Refuses an address that is not an AMS slot (the external holder has no feeder and no tag reader). */
+export function validateAmsSlotAddress(address: SlotAddress): void {
+  validateSlotAddress(address);
+  if (isExternal(address)) throw validationError((m) => m.control.notAnAmsSlot);
+}
+
+function amsSlotCommand(
+  sequenceId: string,
+  command: 'ams_select_slot' | 'ams_get_rfid',
+  address: SlotAddress,
+): PrinterCommand {
+  validateAmsSlotAddress(address);
+  return {
+    namespace: 'print',
+    command,
+    sequenceId,
+    payload: {
+      print: { sequence_id: sequenceId, command, ams_id: address.amsId, slot_id: address.trayId },
+    },
+  };
+}
+
+/**
+ * `ams_select_slot`: the feed check of a loaded AMS slot – the feeder moves the filament a little (about 3.6 s;
+ * the slot's hall bit and `state` 27 for a moment). On an empty slot the printer answers success and nothing moves.
+ */
+export function buildAmsSelectSlotCommand(sequenceId: string, address: SlotAddress): PrinterCommand {
+  return amsSlotCommand(sequenceId, 'ams_select_slot', address);
+}
+
+/**
+ * `ams_get_rfid`: reads the slot's spool again, the same cycle as pushing it in (about 21 s for a third-party spool,
+ * 37 s for a Bambu spool, whose fill level is estimated again). Only while no filament is loaded in the extruder.
+ */
+export function buildAmsGetRfidCommand(sequenceId: string, address: SlotAddress): PrinterCommand {
+  return amsSlotCommand(sequenceId, 'ams_get_rfid', address);
 }

@@ -1,5 +1,6 @@
 // The slot assignment over the fake app's spools, a slot source fed by hand and a fake control service: assigning
-// (third-party and Bambu slots), moving, releasing, the watcher's rules, and a restart.
+// (third-party and Bambu slots), moving, releasing, the watcher's rules, the feed check and the re-read, and a
+// restart.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -59,6 +60,10 @@ function fakeSource(initial: SlotObservation | null) {
       current = { slots, fresh };
       for (const listener of [...listeners]) listener(current);
     },
+    /** A report the watcher misses (the simulation is polled once a second). */
+    replace(slots: SlotDetail[]) {
+      current = { slots, fresh: true };
+    },
   };
 }
 
@@ -74,6 +79,14 @@ function fakeControl(answer: (input: WriteSlotInput) => Promise<SlotWriteResult>
   };
   return { control, calls };
 }
+
+/** A re-read the fake control answers after letting `during` report what the AMS shows meanwhile. */
+const reread =
+  (during: () => void, slotAfter: () => SlotDetail): PrinterControlService['rereadSlot'] =>
+  async () => {
+    during();
+    return { started_at: '2026-12-18T12:00:03Z', finished_at: '2026-12-18T12:00:25Z', slot: slotAfter() };
+  };
 
 const written: SlotWriteResult = {
   confirmed_at: '2026-12-18T12:00:01Z',
@@ -120,7 +133,7 @@ async function setup(
   });
   const events: SlotEvent[] = [];
   service.subscribe((event) => events.push(event));
-  return { db, service, feed, calls, events, fake, spools };
+  return { db, service, feed, calls, events, fake, spools, control };
 }
 
 async function rejection(promise: Promise<unknown> | (() => unknown)): Promise<AppError> {
@@ -165,6 +178,7 @@ describe('the list', () => {
         cali_idx: -1,
         bambu: false,
         tray_uuid: null,
+        remain_percent: null,
       },
       assignment: null,
       spool: null,
@@ -487,6 +501,123 @@ describe('the watcher', () => {
       ['Assigned a spool to a slot', PETG, 'manual'],
       ['Released the spool of a slot', PETG, 'released'],
     ]);
+  });
+});
+
+describe('the feed check and the re-read', () => {
+  it('keeps a third-party slot’s assignment through a re-read: 5 → 27 → 11', async () => {
+    const { service, feed, events, control } = await setup();
+    service.start();
+    await service.assign(at(0, 0), PETG);
+    events.length = 0;
+    const others = SLOTS.slice(1);
+    control.rereadSlot = reread(
+      () => {
+        feed.report([slot(0, 0, { state: 5, reading: true, tray_type: null, bambu: null }), ...others]);
+        feed.report([slot(0, 0, { state: 27 }), ...others]);
+        feed.report([slot(0, 0), ...others]);
+      },
+      () => slot(0, 0),
+    );
+
+    const result = await service.reread(at(0, 0));
+    expect(result).toMatchObject({
+      started_at: '2026-12-18T12:00:03Z',
+      finished_at: '2026-12-18T12:00:25Z',
+      slot: { ams_id: 0, tray_id: 0, unverified: false, assignment: { spool_id: PETG, source: 'manual' } },
+    });
+    expect(events).toEqual([]);
+  });
+
+  it('keeps a Bambu spool’s assignment through a re-read, its tag fields zeros for a moment', async () => {
+    const { service, feed, events, control } = await setup();
+    service.start();
+    expect(service.list().slots[1]?.assignment).toMatchObject({ spool_id: WHITE, source: 'bambu' });
+    events.length = 0;
+    const white = SLOTS[1] as SlotDetail;
+    const rest = (one: SlotDetail) => [SLOTS[0] as SlotDetail, one, ...SLOTS.slice(2)];
+    control.rereadSlot = reread(
+      () => {
+        feed.report(rest({ ...white, state: 5, reading: true, bambu: null, tray_uuid: null, tag_uid: null }));
+        feed.report(rest({ ...white, state: 27, remain: -1 }));
+        feed.report(rest({ ...white, remain: 69 }));
+      },
+      () => ({ ...white, remain: 69 }),
+    );
+
+    const result = await service.reread(at(0, 1));
+    expect(result.slot).toMatchObject({
+      unverified: false,
+      assignment: { spool_id: WHITE },
+      reported: { bambu: true, tray_uuid: WHITE_UUID, remain_percent: 69 },
+    });
+    expect(events).toEqual([]);
+  });
+
+  it('verifies an unverified slot and assigns the Bambu spool the copy knows', async () => {
+    const { service, feed, events, control } = await setup({ slots: [slot(0, 1), slot(255, 254)] });
+    service.start();
+    const stale = { bambu: true, tray_uuid: WHITE_UUID, tag_uid: '1122334455667788' };
+    const report = (state: number, change: Partial<SlotDetail> = {}) =>
+      feed.report([slot(0, 1, { state, ...change }), slot(255, 254)]);
+    // Filled again during a print, without a read: unverified.
+    report(10, { present: false, tray_type: null, bambu: null });
+    report(27, stale);
+    report(11, stale);
+    expect(service.list().slots[0]).toMatchObject({ unverified: true, assignment: null });
+
+    control.rereadSlot = reread(
+      () => {
+        report(1, { tray_type: null, bambu: null });
+        report(21, { reading: true, tray_type: null, bambu: null });
+        report(27, stale);
+        report(11, stale);
+      },
+      () => slot(0, 1, stale),
+    );
+    const result = await service.reread(at(0, 1));
+
+    expect(result.slot).toMatchObject({
+      unverified: false,
+      assignment: { spool_id: WHITE, source: 'bambu' },
+    });
+    expect(events.map((e) => [e.kind, e.spool_id, e.source])).toEqual([['assigned', WHITE, 'bambu']]);
+  });
+
+  it('counts a confirmed re-read as read even when the watcher missed its reports', async () => {
+    const { service, feed, control } = await setup({ slots: [slot(0, 1), slot(255, 254)] });
+    service.start();
+    const stale = { bambu: true, tray_uuid: WHITE_UUID };
+    feed.report([slot(0, 1, { state: 10, present: false, tray_type: null, bambu: null }), slot(255, 254)]);
+    feed.report([slot(0, 1, stale), slot(255, 254)]);
+    control.rereadSlot = reread(
+      () => feed.replace([slot(0, 1, stale), slot(255, 254)]),
+      () => slot(0, 1, stale),
+    );
+
+    expect((await service.reread(at(0, 1))).slot).toMatchObject({
+      unverified: false,
+      assignment: { spool_id: WHITE },
+    });
+  });
+
+  it('passes the feed check through and answers with the slot; refuses the external holder first', async () => {
+    const { service, control } = await setup();
+    const checked: unknown[] = [];
+    control.checkSlotFeed = async (address) => {
+      checked.push(address);
+      return { moved_at: '2026-12-18T12:00:03Z', finished_at: '2026-12-18T12:00:05Z' };
+    };
+
+    expect(await service.checkFeed(at(0, 0))).toMatchObject({
+      moved_at: '2026-12-18T12:00:03Z',
+      slot: { ams_id: 0, tray_id: 0, present: true },
+    });
+    expect(checked).toEqual([{ amsId: 0, trayId: 0 }]);
+    expect((await rejection(service.checkFeed(at(255, 254)))).status).toBe(400);
+    expect((await rejection(service.reread(at(255, 254)))).status).toBe(400);
+    // The read-only control (the fake's default) refuses the re-read itself.
+    expect((await rejection(service.reread(at(0, 0)))).status).toBe(503);
   });
 });
 

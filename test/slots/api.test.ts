@@ -24,7 +24,13 @@ import {
 } from '../../src/shared/live.ts';
 import type { Role } from '../../src/shared/roles.ts';
 import type { ErrorResponse } from '../../src/shared/schemas.ts';
-import { SlotAssignResultSchema, SlotListSchema, SlotSchema } from '../../src/shared/slots.ts';
+import {
+  SlotAssignResultSchema,
+  SlotFeedCheckResultSchema,
+  SlotListSchema,
+  SlotRereadResultSchema,
+  SlotSchema,
+} from '../../src/shared/slots.ts';
 import { APP_ORIGIN, as, testApp } from '../helpers.ts';
 
 const WHITE = 1; // the fake app's original Bambu spool, in simulated slot 0
@@ -49,6 +55,7 @@ async function setup() {
     plate: () => ({ state: 'unknown', type: null }),
     log: silentLogger,
     now: () => '2026-12-16T12:00:00Z',
+    slotTimeline: { checkMs: 0, rereadMs: 0 },
   });
   const slots = createSlotService({
     db,
@@ -145,6 +152,39 @@ describe('the slot routes', () => {
     ] as const) {
       expect((await app.request(path, init)).status, path).toBe(403);
     }
+  });
+
+  it('check the feed of a slot and read its tag again on the simulated printer', async () => {
+    const { slots, spools, simulated } = await setup();
+    const app = testApp({}, silentLogger, undefined, { control: simulated.control, spools, slots });
+    const post = (path: string, role: Role = 'panel', headers: Record<string, string> = {}) =>
+      app.request(path, { method: 'POST', headers: as(role, headers) });
+
+    const checked = await post('/api/slots/0/1/check');
+    expect(checked.status).toBe(200);
+    expect(SlotFeedCheckResultSchema.parse(await checked.json())).toMatchObject({
+      slot: { ams_id: 0, tray_id: 1, state: 11 },
+    });
+
+    const read = await post('/api/slots/0/0/reread', 'admin');
+    expect(read.status).toBe(200);
+    expect(SlotRereadResultSchema.parse(await read.json())).toMatchObject({
+      slot: {
+        ams_id: 0,
+        tray_id: 0,
+        unverified: false,
+        reported: { bambu: true },
+        assignment: { spool_id: WHITE, source: 'bambu' },
+      },
+    });
+
+    const external = await post('/api/slots/255/254/reread', 'panel', { 'Accept-Language': 'de' });
+    expect(external.status).toBe(400);
+    expect(((await external.json()) as ErrorResponse).error.message).toContain('AMS-Fach');
+    expect((await post('/api/slots/0/3/check')).status).toBe(409);
+    expect((await post('/api/slots/1/0/reread')).status).toBe(404);
+    expect((await post('/api/slots/0/1/check', 'slicer')).status).toBe(403);
+    expect((await post('/api/slots/0/1/reread', 'slicer')).status).toBe(403);
   });
 
   it('answer 503 on a bridge without the slot assignment', async () => {

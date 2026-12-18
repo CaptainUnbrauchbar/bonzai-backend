@@ -417,6 +417,8 @@ describe('slot routes', () => {
     expect(doc.paths['/api/slots']?.get?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/slots/{ams_id}/{tray_id}']?.put?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/slots/{ams_id}/{tray_id}']?.delete?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/slots/{ams_id}/{tray_id}/check']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/slots/{ams_id}/{tray_id}/reread']?.post?.['x-roles']).toEqual(['admin', 'panel']);
   });
 });
 

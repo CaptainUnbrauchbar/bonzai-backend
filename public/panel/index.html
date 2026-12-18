@@ -306,6 +306,15 @@
           <p class="modal-alert" id="ms-note" hidden></p>
           <dl class="detail-grid" id="ms-facts"></dl>
           <p class="muted modal-hint slot-reason" id="ms-reason" hidden></p>
+          <!-- What the AMS can do with the slot: the feed check and reading the tag again (AMS slots only) -->
+          <div class="modal-actions" id="ms-feeder" hidden>
+            <button class="btn btn-secondary modal-btn" id="btn-slot-check" type="button" data-t="checkFeed">
+              Check feed
+            </button>
+            <button class="btn btn-secondary modal-btn" id="btn-slot-reread" type="button" data-t="rereadTag">
+              Re-read tag
+            </button>
+          </div>
           <div class="modal-actions">
             <button class="btn btn-danger-line modal-btn" id="btn-slot-release" type="button" hidden>
               Remove assignment

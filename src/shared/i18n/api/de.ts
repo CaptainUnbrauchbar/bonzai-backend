@@ -102,6 +102,8 @@ export const de = {
       'Die Düsentemperaturen müssen ganze Grad von 0 bis 500 sein, die niedrigste nicht über der höchsten.',
     invalidCaliIdx: 'Das K-Profil muss eine ganze Zahl ab -1 sein.',
     invalidNozzle: 'Der Düsendurchmesser muss eine Zahl über 0 und bis 2 mm sein.',
+    notAnAmsSlot:
+      'Das geht nur mit einem AMS-Fach: Der externe Spulenhalter hat weder Vorschub noch Tag-Leser.',
     timeoutStart: 'Der Drucker hat den Druckstart nicht rechtzeitig bestätigt.',
     timeoutPause: 'Der Drucker hat das Pausieren nicht rechtzeitig bestätigt.',
     timeoutResume: 'Der Drucker hat das Fortsetzen nicht rechtzeitig bestätigt.',
@@ -134,6 +136,13 @@ export const de = {
       `Die Spule „${name}“ hat keine Farbe. Trag sie zuerst in der App ein.`,
     timeoutWrite: 'Der Drucker hat die neuen Werte des Fachs nicht rechtzeitig bestätigt.',
     timeoutKProfile: 'Der Drucker hat zum K-Profil nicht rechtzeitig geantwortet.',
+    printing: 'Gerade läuft ein Druck. Das AMS prüft oder liest ein Fach nur, wenn der Drucker nicht druckt.',
+    extruderLoaded:
+      'Im Drucker ist Filament geladen. Das AMS liest einen Tag nur, wenn nichts geladen ist: Entlade es zuerst.',
+    timeoutCheck: 'Das AMS hat die Vorschubprüfung nicht rechtzeitig bestätigt.',
+    timeoutReadStart: 'Das AMS hat nicht rechtzeitig angefangen, den Tag zu lesen.',
+    timeoutRead: 'Das AMS ist nicht rechtzeitig mit dem Lesen des Tags fertig geworden.',
+    emptiedDuringRead: 'Die Spule wurde herausgezogen, während das AMS sie gelesen hat.',
   },
   ftps: {
     invalidRemoteName:

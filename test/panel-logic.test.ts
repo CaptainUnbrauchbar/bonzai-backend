@@ -11,10 +11,12 @@ import {
   expectedEnd,
   EXTERNAL_AMS_ID,
   EXTERNAL_TRAY_ID,
+  extruderLoaded,
   filterCandidates,
   findSlot,
   formatClock,
   formatDuration,
+  formatElapsed,
   formatGrams,
   formatMappingTarget,
   formatPercent,
@@ -38,9 +40,11 @@ import {
   plateTypeName,
   PRINT_ERROR_PLATE_MARKER_MISSING,
   PRINT_ERROR_PLATE_MISMATCH,
+  printActive,
   printerDisplayName,
   reconnectDelay,
   releaseReasonText,
+  rereadOutcome,
   selectActiveJob,
   selectLastJob,
   selectNextJob,
@@ -49,7 +53,9 @@ import {
   slotActions,
   slotCode,
   slotDisplayLines,
+  slotFeederActions,
   slotLabel,
+  slotReasonText,
   slotSpoolView,
   SNAPSHOT_VERSION,
   spoolCandidates,
@@ -691,6 +697,80 @@ describe('the spools in the slots (AP-33)', () => {
         primary: 'assign',
         enabled: true,
       });
+    });
+  });
+
+  describe('offer the feed check and the re-read as the bridge allows them', () => {
+    const idle = { ...ready, printing: false, extruderLoaded: false };
+
+    it('reads the print and the loaded extruder from the snapshot', () => {
+      expect(printActive({ state: 'paused' })).toBe(true);
+      expect(printActive({ state: 'failed' })).toBe(false);
+      expect(printActive(null)).toBe(false);
+      expect(extruderLoaded({ ams: [{ trays: [{ in_use: false }, { in_use: true }] }] })).toBe(true);
+      expect(
+        extruderLoaded({ ams: [{ trays: [{ in_use: false }] }], external_spool: { in_use: true } }),
+      ).toBe(true);
+      expect(extruderLoaded({ ams: [], external_spool: null })).toBe(false);
+      expect(extruderLoaded(undefined)).toBe(false);
+    });
+
+    it('offers both for a ready AMS slot, never for the external holder', () => {
+      expect(slotFeederActions(slot(), idle)).toEqual({
+        offered: true,
+        check: { enabled: true, reason: null },
+        reread: { enabled: true, reason: null },
+      });
+      const external = slot({ ams_id: 255, tray_id: 254, external: true, present: null, state: null });
+      expect(slotFeederActions(external, idle).offered).toBe(false);
+      expect(slotFeederActions(null, idle).offered).toBe(false);
+    });
+
+    it.each([
+      ['without the slot assignment', {}, { slotsAvailable: false }, 'slots_off', 'slots_off'],
+      ['without the printer', {}, { reachable: false }, 'printer_offline', 'printer_offline'],
+      ['a slot the printer does not report', { reported: null }, {}, 'not_reported', 'not_reported'],
+      ['during a print', {}, { printing: true }, 'printing', 'printing'],
+      ['an empty slot', { present: false, state: 10 }, {}, 'empty', 'empty'],
+      ['the loaded slot', { in_use: true, state: 27 }, { extruderLoaded: true }, 'in_use', 'in_use'],
+      ['another slot while one is loaded', {}, { extruderLoaded: true }, null, 'extruder_loaded'],
+      ['a slot the AMS still reads', { state: 5 }, {}, 'reading', 'reading'],
+    ] as const)('refuses %s', (_name, change, ctx, check, reread) => {
+      const actions = slotFeederActions(slot(change as Partial<PanelSlot>), { ...idle, ...ctx });
+      expect([actions.check.reason, actions.reread.reason]).toEqual([check, reread]);
+      expect([actions.check.enabled, actions.reread.enabled]).toEqual([check === null, reread === null]);
+    });
+
+    it('shows one reason: the main action’s first, then the re-read’s, then the feed check’s', () => {
+      const loaded = { ...idle, extruderLoaded: true };
+      const feeder = slotFeederActions(slot(), loaded);
+      expect(slotReasonText(slotActions(slot(), loaded), feeder, t)).toBe(
+        'Filament loaded. Unload it to re-read the tag.',
+      );
+      const offline = { ...idle, reachable: false };
+      expect(slotReasonText(slotActions(slot(), offline), slotFeederActions(slot(), offline), t)).toBe(
+        'Printer unreachable.',
+      );
+      expect(slotReasonText(slotActions(slot(), idle), slotFeederActions(slot(), idle), t)).toBeNull();
+      const printing = { ...idle, printing: true };
+      expect(slotReasonText(slotActions(slot(), printing), slotFeederActions(slot(), printing), t)).toBe(
+        'Not while printing.',
+      );
+    });
+
+    it('counts the elapsed time and words the outcome of a re-read', () => {
+      expect(formatElapsed(1_000, 15_900)).toBe('14 s');
+      expect(formatElapsed(0, 65_000)).toBe('1:05 min');
+      expect(formatElapsed(5_000, 1_000)).toBe('0 s');
+      const bambu = { tray_type: 'petg', bambu: true, tray_uuid: 'AB'.repeat(16), remain_percent: 69 };
+      expect(rereadOutcome(slot({ reported: bambu }), t, 'en')).toBe('Bambu spool · PETG · 69 % left.');
+      expect(rereadOutcome(slot({ reported: { ...bambu, remain_percent: null } }), t, 'en')).toBe(
+        'Bambu spool · PETG.',
+      );
+      expect(rereadOutcome(slot(), t, 'en')).toBe('Third-party spool: no tag. Its settings are kept.');
+      expect(rereadOutcome(null, t, 'en')).toBe('AMS has read the slot.');
+      const hint = TEXTS.de.progressRereadHint as (elapsed: string) => string;
+      expect(hint('3 s')).toBe('Das AMS liest die Spule · 3 s · meist 20 bis 40 s.');
     });
   });
 

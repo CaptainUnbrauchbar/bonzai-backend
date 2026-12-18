@@ -122,7 +122,11 @@ when they need it. Read the section of the area you change; keep it current in t
   (objects key by key, arrays whole, so a pulled tray loses its spool); `model.ts` decodes the merged report into
   typed values and its header names the report field behind each one (Bambu spool by a non-zero `tag_uid` or
   `tray_uuid`; feed position by `device.extruder.info[0].snow`, because with the external spool loaded the P2S
-  reports `tray_now` "0"; door by bit 0x00800000 of `stat`, confirmed at the printer on 2026-12-17; build plate
+  reports `tray_now` "0" – but no AMS feed while the AMS reads a slot of that unit (a bit of `tray_reading_bits`,
+  or the named tray at 1, 5, 17 or 21, outside a print): then snow and `tray_now` point to the slot for moments
+  without a feed (HARDWARE.md, recording `slot-insert`), and the feed is `none`; state 27 alone does not count, as
+  a loaded slot sits at 27 with its hall bit, so the fill-level estimation after a Bambu read still reads as a feed
+  for about 20 s (the model keeps no history); door by bit 0x00800000 of `stat`, confirmed at the printer on 2026-12-17; build plate
   marker by `device.plate.cur_id`, confirmed on 2026-12-17/18). Additive snapshot fields `print_error` (positive
   Bambu error/warning code, e.g. `83918929` = `0500-8051` mismatch, `83918946` = `0500-8062` unread marker),
   `detected_plate_id` and `detected_plate_type` surface on `PrinterSnapshot` without raising `schema_version`;
@@ -360,7 +364,15 @@ when they need it. Read the section of the area you change; keep it current in t
   read as released). The slot details add the assignment (source and time), the grams, the K profile last selected
   (its name when this panel assigned it, otherwise `printer default` or the profile index; the list has no names)
   and what the AMS reports, and offer **Assign spool**, **Link spool** for an unknown Bambu spool and **Remove
-  assignment** behind a confirm step (filled danger button; `DELETE`). The actions mirror the bridge's rules in
+  assignment** behind a confirm step (filled danger button; `DELETE`). For an AMS slot (not the external holder) a
+  row of two secondary buttons above adds **Check feed** (`POST …/check`, `[checking]` with a hint, then the
+  outcome) and **Re-read tag** (`POST …/reread`, `[reading]` with the elapsed seconds counting up beside "usually
+  20 to 40 s", then the outcome: a Bambu spool with its material and fill level, or a third-party spool that keeps
+  its settings – `rereadOutcome`); they mirror `requireFeederSlot` in `slotFeederActions` (disabled while printing,
+  for an empty, loaded or still-read slot, without the printer, and the re-read while any filament is loaded –
+  `printActive`, `extruderLoaded` of the snapshot), and the details show one reason line (`slotReasonText`: the
+  main action's first, then the re-read's, then the feed check's). The alert of an unverified slot suggests
+  **Re-read tag**. The actions mirror the bridge's rules in
   `slotActions` (disabled with a reason: printer unreachable, app access off per `GET /api/app-access`, refreshed
   every 60 s and when the details open, slot assignment unavailable, slot feeding, empty, still being read, not
   reported; a known Bambu spool offers nothing, releasing is always allowed); the bridge still decides and its
@@ -519,7 +531,8 @@ when they need it. Read the section of the area you change; keep it current in t
     printer: the queue keeps the plate occupied and the job follows the reports (`docs/QUEUE.md`). Its only
     caller is the queue runner (`src/services/queue/runner.ts`: release → FTPS upload → start; `docs/QUEUE.md`,
     "The queue runner"), which also sends the stop after a cancel. The read-only `busy()` tells whether a command
-    sequence is under way (the refusal `commandInProgress` of `startPrint`, `detectPlate` and `writeSlot`): the
+    sequence is under way – also a feed check or a re-read of a slot, see "AMS slots and spool assignment" (the
+    refusal `commandInProgress` of `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed` and `rereadSlot`): the
     runner takes no job while it is true and, with the file on the stick, waits for it (up to 2 minutes) instead
     of putting the job on hold. `QUEUE_AUTOSTART=false` keeps it from starting
     anything.
@@ -738,7 +751,7 @@ when they need it. Read the section of the area you change; keep it current in t
   profile. `src/services/slots/` (no Hono): `service.ts` (the rules and the watcher), `store.ts` (the SQL),
   `rules.ts` (the watcher's rules, pure), `setting.ts` (spool → slot values, pure), `source.ts` (where the slots
   come from); `src/routes/slots.ts`, schemas in `src/shared/slots.ts`; on the printer side `commands.ts`,
-  `kprofile.ts`, `writeSlot` in `control.ts` and the slot details in `model.ts`.
+  `kprofile.ts`, `writeSlot`, `checkSlotFeed` and `rereadSlot` in `control.ts` and the slot details in `model.ts`.
   - **Address:** `ams_id` + `tray_id` – an AMS slot (`ams_id` 0–3 with `tray_id` 0–3; an AMS HT 128–135 with
     `tray_id` 0, Bambu Studio's numbering, no AMS HT here) or the external holder (`ams_id` 255, `tray_id` 254).
     Never one AMS assumed: the slots are what the report names.
@@ -746,7 +759,10 @@ when they need it. Read the section of the area you change; keep it current in t
     holder (`vir_slot` id 255, else `vt_tray`) the raw tray `state` (10 empty, 1/17 inserted, 5/21 reading, 27 read
     or rotating, 11 ready; spike B), the presence as in the snapshot, `tray_type`, `tray_info_idx`, `tray_color`
     (`RRGGBBAA` as reported), the nozzle temperatures (strings in `vir_slot`), `tray_uuid` and `tag_uid` (`null`
-    when absent or all zeros), `cali_idx`, `remain`, Bambu spool or not, in use. Tested against the recordings.
+    when absent or all zeros), `cali_idx`, `remain`, Bambu spool or not, in use (no feed while the AMS reads the
+    slot, see the state model), `reading` (its bit of `tray_reading_bits`) and `hall_out` (its bit of
+    `tray_hall_out_bits`: filament at the slot's outlet, the whole time it is loaded and for a moment during a feed
+    check; both by unit × 4 + slot, `null` for an AMS HT and the external holder). Tested against the recordings.
   - **Writing a slot** (`writeSlot`): only to a printer that may take commands (reachable, a fresh report).
     Refused (409) while another command waits for its confirmation (and a start or a plate scan is refused while a
     slot is written), during a filament change, for the slot that feeds the extruder, for an AMS slot that is not
@@ -759,6 +775,28 @@ when they need it. Read the section of the area you change; keep it current in t
     `print-external` (the printer's echo at 00:07:02, success, `vir_slot` changed) – and counts it as done only
     when a later report shows material, filament ID, colour (by RGB, any case) and both temperatures in the slot
     (10 s, then 504). A `FAIL` answer or a lost connection fails fast, as for every command.
+  - **Feed check and re-read** (to-do `ams-slot-check-and-reread`; built 2026-12-18, **not yet tried through the
+    bridge** – the two commands are confirmed on the P2S with an AMS 2 Pro from the screen and over MQTT,
+    `../docs/HARDWARE.md`): `checkSlotFeed` sends `ams_select_slot`, `rereadSlot` sends `ams_get_rfid`, both
+    `{ sequence_id, command, ams_id, slot_id }` and only for an AMS slot (400 for the external holder, which has no
+    feeder and no reader; an AMS HT passes the address check, untried). Both need a printer that may take
+    commands, and refuse (409, `requireFeederSlot`, shared with the mock) while another command waits, during a
+    print (preparing, printing, paused) or a filament change, and for a slot that is empty, loaded (`in_use`) or
+    not ready (`state` 11, no read bit); 404 for a slot the report does not name. The re-read also refuses unless
+    the extruder is empty (feed `none`; a loaded AMS slot, the loaded external spool or an unknown feed refuse):
+    the AMS reads no tag then. Both count as busy while they run, so a start, a plate scan and a slot write wait
+    or refuse. A `FAIL` answer or a lost connection fails fast. **Feed check:** confirmed by a later report that
+    shows the slot's hall bit or `state` 27, done when it is back at 11 without the hall bit, within 10 s
+    (`DEFAULT_SLOT_CHECK_TIMEOUT_MS`; about 3.6 s at the printer), otherwise 504. The loaded slot is refused: it
+    sits at 27 with its hall bit already, so a check of it could not be confirmed. **Re-read:** started when a
+    later report shows the slot being read (1, 5, 17, 21 or its read bit; 10 s,
+    `DEFAULT_SLOT_READ_START_TIMEOUT_MS`), done when the slot is back at 11 without the read bit and with its tag
+    fields reported (60 s, `DEFAULT_SLOT_READ_TIMEOUT_MS`; about 21 s for a third-party spool, 37 s for a Bambu
+    spool, whose fill level is estimated again at 27 before 11); 409 when the spool is pulled out meanwhile. The
+    answer carries the slot as read. Tested with synthetic reports and against the re-read the printer's screen
+    started in `slot-insert` (`ams_get_rfid` at 23:43:18: 1 at 23:43:19, ready at 23:43:39). That recording also
+    holds four `ams_select_slot` from the screen (23:38–23:43) with no hall bit or `state` change in the reports –
+    unlike the test of 2026-12-18; the hardware test will tell whether the confirmation holds.
   - **K profile** (decided by the owner on 2026-12-18; no K-profile field in the app): `extrusion_cali_get`
     (`filament_id: ""`, the nozzle as `"0.4"`) and its answer, which `parseCommandReply` hands out whole
     (`CommandReply.body`; `parseKProfiles` reads `filaments`: `cali_idx`, `filament_id`, `name`, `k_value`,
@@ -808,7 +846,12 @@ when they need it. Read the section of the area you change; keep it current in t
       still shows it or the slot is unverified. **Unverified:** during a print or with another slot loaded the AMS
       reads no tag (spike B), and a slot filled again then comes back with the values of the spool before, without a
       read state (`print-external` 00:15:04–00:15:14: 10 → 3 → 27 → 11). So a slot seen empty counts as unverified
-      – in memory, per slot – until a report shows a read state (1, 5, 17, 21) for it; a slot not seen empty since
+      – in memory, per slot – until a report shows a read state (1, 5, 17, 21) or its read bit; **the way out is a
+      re-read** (`POST …/reread`): the watcher sees its read states like those of a push, so the slot is verified,
+      a known Bambu spool is assigned by its spool ID and any other slot keeps its assignment (the release rules
+      wait for state 11, so tag fields that are zeros for a moment during the read release nothing); a confirmed
+      re-read also verifies the slot when the watcher missed a report (the simulation is polled), and the watcher
+      looks at the latest report once more before the answer. A slot not seen empty since
       the bridge started counts as read, and the external holder, which has no reader, never as unverified. An
       unverified slot is neither assigned by itself nor offered as an unknown Bambu spool, and the API marks it.
       Every assignment and release is logged with the address, the spool's ID and the source or reason. Writing a
@@ -820,9 +863,13 @@ when they need it. Read the section of the area you change; keep it current in t
     `bambu`, `tray_uuid`), `assignment`, `spool` (from the copy), `unverified` (the AMS has not read the spool since
     it was pushed in: the values may be the spool's before) and `unknown_bambu_spool` (a Bambu spool no spool of the
     copy knows, in a slot that is not unverified: the panel offers to create or link it); a slot the report does not
-    name is listed while it has an assignment. `PUT /api/slots/{ams_id}/{tray_id}` with `{ spool_id }` –
-    `{ slot, k_profile }`.
-    `DELETE /api/slots/{ams_id}/{tray_id}` – the slot afterwards. The live WebSocket sends `slots` messages to the
+    name is listed while it has an assignment; `reported.remain_percent` is a Bambu spool's fill level as the AMS
+    estimates it (`null` for any other spool and while it estimates). `PUT /api/slots/{ams_id}/{tray_id}` with
+    `{ spool_id }` – `{ slot, k_profile }`.
+    `DELETE /api/slots/{ams_id}/{tray_id}` – the slot afterwards. `POST /api/slots/{ams_id}/{tray_id}/check` –
+    `{ moved_at, finished_at, slot }`; `POST /api/slots/{ams_id}/{tray_id}/reread` – `{ started_at, finished_at,
+    slot }` (under `/api/slots`, not `/api/printer`: they act on one slot, answer with its `Slot` view and its
+    assignment, and need the same token kinds as the slot routes). The live WebSocket sends `slots` messages to the
     admin and the panel (`{ type, event, slots }`: the list right after the first snapshot, then at every change
     with the event `assigned` or `released` and its reason: `released`, `removed`, `bambu_spool`, `tray_changed`,
     `moved`, `replaced`). Texts in `en` and `de` (`slots`, and `control` for the
@@ -830,8 +877,10 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Mock hardware:** the control mock derives the slot details from the simulation (slot 0 holds the fake app's
     PLA Basic White by its spool ID, slot 2 a Bambu spool the fake app does not know), keeps what it writes and
     chooses the K profile from a fixed list (`GFG00` "Bambu PETG Basic" `cali_idx` 0, as recorded; `GFG99` "Generic
-    PETG" `cali_idx` 1), so the whole path runs with `MOCK_HARDWARE=true`. It has no command that waits and no
-    filament change, so of the real refusals it lacks only those two. The replay is read-only: no watcher, and a
-    change of an assignment or a write answers 503.
+    PETG" `cali_idx` 1), so the whole path runs with `MOCK_HARDWARE=true`. Its feed check (2 s) and re-read (5 s,
+    `MOCK_SLOT_TIMELINE`) take a while: the slot shows 27 with its hall bit or 5 with its read bit, the polled
+    watcher sees the read, and meanwhile the mock is busy and refuses the other waiting commands as the real one
+    does. It has no filament change, so of the real refusals it lacks only that one. The replay is read-only: no
+    watcher, and a change of an assignment, a write, a feed check or a re-read answers 503.
   - **Next (step 2 of AP-33):** the 60 s window after an NFC scan with the automatic slot detection, and teaching
     tag UIDs; later the K profile selected again before a print.

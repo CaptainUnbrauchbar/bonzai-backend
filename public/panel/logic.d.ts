@@ -139,6 +139,7 @@ export type PanelSlot = {
     bambu?: boolean | null;
     tray_uuid?: string | null;
     cali_idx?: number | null;
+    remain_percent?: number | null;
     [key: string]: unknown;
   } | null;
   assignment?: {
@@ -152,7 +153,18 @@ export type PanelSlot = {
 };
 export type SlotContext = { slotsAvailable: boolean; reachable: boolean; appConfigured: boolean | null };
 export type SlotBlockReason =
-  'printer_offline' | 'in_use' | 'empty' | 'reading' | 'not_reported' | 'app_off' | 'slots_off';
+  | 'printer_offline'
+  | 'in_use'
+  | 'empty'
+  | 'reading'
+  | 'not_reported'
+  | 'app_off'
+  | 'slots_off'
+  | 'printing'
+  | 'extruder_loaded';
+export type FeederContext = SlotContext & { printing: boolean; extruderLoaded: boolean };
+export type FeederAction = { enabled: boolean; reason: SlotBlockReason | null };
+export type SlotFeederActions = { offered: boolean; check: FeederAction; reread: FeederAction };
 export type SlotActions = {
   primary: 'assign' | 'link' | null;
   enabled: boolean;
@@ -187,6 +199,20 @@ export function spoolMissing(
   spool: Partial<PanelSpool> | null | undefined,
 ): ('material' | 'filament_id' | 'color')[];
 export function slotActions(slot: PanelSlot | null | undefined, ctx: SlotContext): SlotActions;
+export function printActive(snapshot: unknown): boolean;
+export function extruderLoaded(snapshot: unknown): boolean;
+export function slotFeederActions(slot: PanelSlot | null | undefined, ctx: FeederContext): SlotFeederActions;
+export function slotReasonText(
+  actions: SlotActions | null | undefined,
+  feeder: SlotFeederActions | null | undefined,
+  t: Record<string, unknown>,
+): string | null;
+export function formatElapsed(startMs: number, nowMs: number): string;
+export function rereadOutcome(
+  slot: PanelSlot | null | undefined,
+  t: Record<string, unknown>,
+  lang: string,
+): string;
 export function spoolCandidates(
   spools: readonly PanelSpool[] | null | undefined,
   slot: PanelSlot | null | undefined,

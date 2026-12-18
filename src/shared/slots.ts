@@ -92,6 +92,18 @@ export const SlotReportedSchema = z
       .string()
       .nullable()
       .meta({ description: 'The spool ID of an original Bambu spool; `null` for any other' }),
+    remain_percent: z
+      .number()
+      .int()
+      .min(0)
+      .max(100)
+      .nullable()
+      .meta({
+        description:
+          'What is left on an original Bambu spool as the AMS estimates it (0–100); `null` for any other spool and ' +
+          'while the AMS still estimates it',
+        example: 73,
+      }),
   })
   .meta({ id: 'SlotReported' });
 
@@ -140,7 +152,8 @@ export const SlotSchema = z
       description:
         'The AMS has not read the spool since it was pushed in (the slot was seen empty and has shown no read state ' +
         'since): during a print or with another slot loaded the AMS reads no tag, so the values may be those of ' +
-        'the spool before. A slot not seen empty since the bridge started counts as read',
+        'the spool before. A slot not seen empty since the bridge started counts as read. The way out: re-read ' +
+        'the tag (`POST /api/slots/{ams_id}/{tray_id}/reread`)',
     }),
     unknown_bambu_spool: z.boolean().meta({
       description:
@@ -190,3 +203,26 @@ export const SlotEventSchema = z
   })
   .meta({ id: 'SlotEvent' });
 export type SlotEvent = z.infer<typeof SlotEventSchema>;
+
+export const SlotFeedCheckResultSchema = z
+  .object({
+    moved_at: timestamp().meta({ description: 'When a report showed the feeder move the filament' }),
+    finished_at: timestamp().meta({ description: 'When a report showed the slot ready again' }),
+    slot: SlotSchema,
+  })
+  .meta({ id: 'SlotFeedCheckResult' });
+export type SlotFeedCheckResult = z.infer<typeof SlotFeedCheckResultSchema>;
+
+export const SlotRereadResultSchema = z
+  .object({
+    started_at: timestamp().meta({ description: 'When a report showed the AMS reading the slot' }),
+    finished_at: timestamp().meta({ description: 'When a report showed the slot read and ready again' }),
+    slot: SlotSchema.meta({
+      description:
+        'The slot afterwards: `reported` with what the AMS read (`bambu`, `tray_uuid`, `tray_type`, ' +
+        '`remain_percent`), `unverified` false, and the assignment – an original Bambu spool the copy knows is ' +
+        'assigned by its spool ID, any other slot keeps its assignment',
+    }),
+  })
+  .meta({ id: 'SlotRereadResult' });
+export type SlotRereadResult = z.infer<typeof SlotRereadResultSchema>;

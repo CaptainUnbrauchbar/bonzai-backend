@@ -29,11 +29,13 @@ import {
   describePrintWarning,
   expectedEnd,
   EXTERNAL_AMS_ID,
+  extruderLoaded,
   EXTERNAL_TRAY_ID,
   filterCandidates,
   findSlot,
   formatClock,
   formatDuration,
+  formatElapsed,
   formatGrams,
   formatPercent,
   formatSeconds,
@@ -49,9 +51,11 @@ import {
   pickLanguage,
   PLATE_TYPES,
   plateTypeName,
+  printActive,
   printerDisplayName,
   reconnectDelay,
   releaseReasonText,
+  rereadOutcome,
   selectActiveJob,
   selectLastJob,
   selectQueuedJobs,
@@ -59,7 +63,9 @@ import {
   slotActions,
   slotDisplayLines,
   slotCode,
+  slotFeederActions,
   slotLabel,
+  slotReasonText,
   slotSpoolView,
   SPOOL_PAGE_LIMIT,
   spoolCandidates,
@@ -210,7 +216,8 @@ let appAccess = null;
 const knownKProfiles = new Map();
 /**
  * What the slot details show instead of the facts: `null` (the facts), `{ kind: 'confirm-release' }`,
- * `{ kind: 'progress' | 'result' | 'error', action: 'assign' | 'link' | 'release', spool, kProfile?, message? }`.
+ * `{ kind: 'progress' | 'result' | 'error', action: 'assign' | 'link' | 'release' | 'check' | 'reread', spool,
+ * kProfile?, message?, startedMs?, slot? }` (`startedMs` for the elapsed time of a re-read, `slot` its answer).
  */
 let slotWork = null;
 /** A line for the inspected slot after a change the panel did not ask for (a live `released` event). */
@@ -1152,6 +1159,8 @@ function slotContext() {
     slotsAvailable,
     reachable: !stopped && latestSnapshot?.connection?.reachable === true,
     appConfigured: typeof appAccess?.configured === 'boolean' ? appAccess.configured : null,
+    printing: printActive(latestSnapshot),
+    extruderLoaded: extruderLoaded(latestSnapshot),
   };
 }
 
@@ -1286,13 +1295,17 @@ function renderSlotModal() {
     appendFact(facts, t.slotReportedLabel, reported.join(' · ') || t.unknownValue);
   }
 
-  const actions = slotActions(info, slotContext());
+  const ctx = slotContext();
+  const actions = slotActions(info, ctx);
   const assignBtn = $('btn-slot-assign');
   assignBtn.hidden = actions.primary === null;
   assignBtn.textContent = actions.primary === 'link' ? t.linkSpool : t.assignSpool;
   assignBtn.disabled = stopped || busy.slot || !actions.enabled;
-  const reason =
-    actions.primary !== null && !actions.enabled && actions.reason ? t.slotReasons[actions.reason] : null;
+  const feeder = slotFeederActions(info, ctx);
+  $('ms-feeder').hidden = !feeder.offered;
+  $('btn-slot-check').disabled = stopped || busy.slot || !feeder.check.enabled;
+  $('btn-slot-reread').disabled = stopped || busy.slot || !feeder.reread.enabled;
+  const reason = slotReasonText(actions, feeder, t);
   $('ms-reason').hidden = reason === null;
   $('ms-reason').textContent = reason ?? '';
   const releaseBtn = $('btn-slot-release');
@@ -1330,19 +1343,31 @@ function renderSlotWork(code) {
   }
 
   if (work.kind === 'progress') {
-    const word =
-      work.action === 'link'
-        ? t.progressLink
-        : work.action === 'release'
-          ? t.progressRelease
-          : t.progressAssign;
-    setLed(led, word, 's-print', true);
-    const writes = work.action === 'assign' && work.writes;
-    text.hidden = !writes;
-    text.textContent = writes ? t.progressAssignHint : '';
+    const words = {
+      link: t.progressLink,
+      release: t.progressRelease,
+      check: t.progressCheck,
+      reread: t.progressReread,
+    };
+    setLed(led, words[work.action] ?? t.progressAssign, 's-print', true);
+    let hint = null;
+    if (work.action === 'assign' && work.writes) hint = t.progressAssignHint;
+    else if (work.action === 'check') hint = t.progressCheckHint;
+    else if (work.action === 'reread') hint = t.progressRereadHint(formatElapsed(work.startedMs, Date.now()));
+    text.hidden = hint === null;
+    text.textContent = hint ?? '';
     back.textContent = t.backTo(code);
     back.disabled = true;
     main.hidden = true;
+    return;
+  }
+
+  if (work.kind === 'result' && (work.action === 'check' || work.action === 'reread')) {
+    setLed(led, work.action === 'check' ? t.resultChecked : t.resultRead, 's-ready');
+    $('ms-work-spool').textContent = '';
+    text.textContent = work.action === 'check' ? t.resultCheckedHint : rereadOutcome(work.slot, t, lang);
+    back.hidden = true;
+    main.textContent = t.done;
     return;
   }
 
@@ -1784,10 +1809,16 @@ async function runSlotAction(action, spool) {
   slotNote = null;
   // A slot with an original Bambu spool is never written: the bridge only compares the spool ID.
   const writes = action === 'assign' && info?.reported?.bambu !== true;
-  slotWork = { kind: 'progress', action, spool, writes };
+  slotWork = { kind: 'progress', action, spool, writes, startedMs: Date.now() };
   renderAll();
+  // A re-read takes 20 to 40 s: the elapsed time counts up meanwhile.
+  const ticker = action === 'reread' ? setInterval(() => renderSlotModal(), 1_000) : null;
   try {
-    if (action === 'assign') {
+    if (action === 'check' || action === 'reread') {
+      const result = await apiPost(`/api/slots/${amsId}/${trayId}/${action}`);
+      mergeSlot(result?.slot);
+      slotWork = { kind: 'result', action, spool: null, slot: result?.slot ?? null };
+    } else if (action === 'assign') {
       const result = await apiPut(`/api/slots/${amsId}/${trayId}`, { spool_id: spool.id });
       mergeSlot(result?.slot);
       const kProfile = result?.k_profile ?? null;
@@ -1819,6 +1850,7 @@ async function runSlotAction(action, spool) {
       slotWork = { kind: 'error', action, spool, message };
     }
   } finally {
+    if (ticker !== null) clearInterval(ticker);
     busy.slot = false;
     renderAll();
   }
@@ -2109,6 +2141,8 @@ $('modal-slot').addEventListener('click', (event) => {
   if (event.target === $('modal-slot')) closeSlotDetails();
 });
 $('btn-slot-assign').addEventListener('click', () => void openPicker());
+$('btn-slot-check').addEventListener('click', () => void runSlotAction('check', null));
+$('btn-slot-reread').addEventListener('click', () => void runSlotAction('reread', null));
 $('btn-slot-release').addEventListener('click', () => {
   if (!inspectedSlot || busy.slot) return;
   const info = slotInfo(inspectedSlot.amsId, inspectedSlot.trayId);
@@ -2126,7 +2160,8 @@ $('btn-work-main').addEventListener('click', () => {
   if (slotWork.kind === 'confirm-release') {
     void runSlotAction('release', slotWork.spool);
   } else if (slotWork.kind === 'error') {
-    if (slotWork.action === 'release' || slotWork.spool) void runSlotAction(slotWork.action, slotWork.spool);
+    const again = ['release', 'check', 'reread'].includes(slotWork.action) || slotWork.spool;
+    if (again) void runSlotAction(slotWork.action, slotWork.spool);
   } else {
     slotWork = null;
     renderSlotModal();

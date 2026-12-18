@@ -12,11 +12,12 @@
 //     moment, and an assignment would end and come back.
 //   - An original Bambu spool in a slot without an assignment, whose spool ID a spool of the copy has, is assigned
 //     to that spool (`source: 'bambu'`) – not while the slot is unverified.
-//   - Unverified: a slot seen empty stays so until a report shows a read state (1, 5, 17, 21) for it. During a print
+//   - Unverified: a slot seen empty stays so until a report shows a read state (1, 5, 17, 21) for it – after a push,
+//     or after a manual re-read (`ams_get_rfid`, the way out for an unverified slot). During a print
 //     or with another slot loaded the AMS reads no tag (spike B): a slot filled again then comes back with the
 //     values of the spool before, without a read state (`print-external` 00:15:04–00:15:14: 10 → 3 → 27 → 11).
 
-import { EXTERNAL_AMS_ID, TRAY_READY, type SlotDetail } from '../printer/model.ts';
+import { EXTERNAL_AMS_ID, TRAY_READ_STATES, TRAY_READY, type SlotDetail } from '../printer/model.ts';
 import type { SlotReleaseReason } from '../../shared/slots.ts';
 import type { AssignmentRow } from './store.ts';
 
@@ -36,17 +37,18 @@ export function releaseReason(
   return slot.bambu === true ? 'bambu_spool' : null;
 }
 
-/** Tray states in which the AMS reads a spool that was pushed in (spike B: 1 and 17 inserted, 5 and 21 reading). */
-export const TRAY_READ_STATES: ReadonlySet<number> = new Set([1, 5, 17, 21]);
+/** Tray states in which the AMS reads a spool (spike B: 1 and 17 inserted, 5 and 21 reading); also `ams_get_rfid`. */
+export { TRAY_READ_STATES };
 
 /**
  * What a report says about whether the AMS read a slot's spool: `emptied` (seen empty: unverified from now on),
- * `read` (a read state: verified), `null` (nothing new). Never anything for the external holder, which has no
+ * `read` (a read state or the slot's bit in `tray_reading_bits`: verified), `null` (nothing new). Never anything for the external holder, which has no
  * sensor and no reader.
  */
 export function verificationOf(slot: SlotDetail): 'emptied' | 'read' | null {
   if (slot.ams_id === EXTERNAL_AMS_ID) return null;
   if (slot.present === false) return 'emptied';
+  if (slot.reading === true) return 'read';
   return slot.state !== null && TRAY_READ_STATES.has(slot.state) ? 'read' : null;
 }
 

@@ -1,6 +1,7 @@
 // The spools in the AMS slots and the external holder (AP-33): which spool sits where, putting a spool into a slot
-// (the bridge writes the slot and selects its K profile) and forgetting one. For the touch panel and the app
-// (admin); not for the slicer. The live WebSocket sends the list again whenever an assignment changes (`slots`).
+// (the bridge writes the slot and selects its K profile) and forgetting one, and two actions of the AMS on one slot:
+// the feed check and reading the tag again. For the touch panel and the app (admin); not for the slicer. The live
+// WebSocket sends the list again whenever an assignment changes (`slots`).
 
 import { createRoute } from '@hono/zod-openapi';
 import { allow } from '../lib/auth.ts';
@@ -11,8 +12,10 @@ import { ErrorResponseSchema } from '../shared/schemas.ts';
 import {
   SlotAssignBodySchema,
   SlotAssignResultSchema,
+  SlotFeedCheckResultSchema,
   SlotListSchema,
   SlotParamSchema,
+  SlotRereadResultSchema,
   SlotSchema,
 } from '../shared/slots.ts';
 
@@ -115,6 +118,71 @@ export function slotRoutes({ slots }: SlotRouteDeps) {
       },
     }),
     (c) => c.json(service().release(c.req.valid('param')), 200),
+  );
+
+  const amsSlotErrors = {
+    400: {
+      description: 'Not an AMS slot: the external holder has no feeder and no tag reader (`invalid_input`)',
+      content: errorContent,
+    },
+    404: { description: 'The printer reports no such slot (`not_found`)', content: errorContent },
+    503: {
+      description:
+        'No recent report of the printer, the connection dropped, the printer refused the command, or the ' +
+        'bridge replays a recording (`unavailable`)',
+      content: errorContent,
+    },
+    504: errorResponses[504],
+  } as const;
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/slots/{ams_id}/{tray_id}/check',
+      ...allow(...SLOT_ROLES),
+      tags: ['Slots'],
+      summary: 'Check the feed of an AMS slot',
+      description:
+        'Sends `ams_select_slot`: the AMS feeder moves the slot’s filament a little (about 4 s) to show that it ' +
+        'grips. Answers once a later status report showed the feeder move (the slot’s hall sensor or tray state ' +
+        '27) and the slot ready again (10 s, then 504). Only an AMS slot (400 for the external holder). Refused ' +
+        '(409) during a print or a filament change, while another printer command waits, and for a slot that is ' +
+        'empty, loaded in the extruder or still being read.',
+      request: { params: SlotParamSchema },
+      responses: {
+        200: jsonContent(SlotFeedCheckResultSchema, 'Checked; the slot afterwards'),
+        ...amsSlotErrors,
+        409: errorResponses[409],
+      },
+    }),
+    async (c) => c.json(await service().checkFeed(c.req.valid('param')), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/slots/{ams_id}/{tray_id}/reread',
+      ...allow(...SLOT_ROLES),
+      tags: ['Slots'],
+      summary: 'Read the tag of an AMS slot again',
+      description:
+        'Sends `ams_get_rfid`: the AMS reads the slot’s spool again, as when it is pushed in – about 21 s for a ' +
+        'third-party spool, which keeps its values, and about 37 s for an original Bambu spool, whose fill level ' +
+        'is estimated again. Answers once a later status report showed the read begin (10 s, then 504) and the ' +
+        'slot ready again with its tag fields (60 s, then 504). **The way out for an `unverified` slot:** ' +
+        'afterwards the slot is verified, an original Bambu spool the copy knows is assigned by its spool ID, and ' +
+        'any other slot keeps its assignment. Only an AMS slot (400 for the external holder). Refused (409) unless ' +
+        'the extruder is empty – the AMS reads no tag while a spool, the external one included, is loaded –, ' +
+        'during a print or a filament change, while another printer command waits, for an empty slot and for one ' +
+        'still being read; 409 too when the spool is pulled out during the read.',
+      request: { params: SlotParamSchema },
+      responses: {
+        200: jsonContent(SlotRereadResultSchema, 'Read; the slot afterwards'),
+        ...amsSlotErrors,
+        409: errorResponses[409],
+      },
+    }),
+    async (c) => c.json(await service().reread(c.req.valid('param')), 200),
   );
 
   return app;

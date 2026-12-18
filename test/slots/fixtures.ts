@@ -44,5 +44,7 @@ export const slot = (amsId: number, trayId: number, change: Partial<SlotDetail> 
   remain: -1,
   bambu: false,
   in_use: false,
+  reading: amsId === 255 ? null : false,
+  hall_out: amsId === 255 ? null : false,
   ...change,
 });

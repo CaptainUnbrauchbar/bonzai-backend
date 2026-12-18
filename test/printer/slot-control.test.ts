@@ -1,6 +1,9 @@
 // `writeSlot` of the control service (AP-33) with a fake transport, the state store fed by hand and manual timers:
 // the slot written with `ams_filament_setting` and confirmed by a report, then the K profile – `extrusion_cali_get`,
 // the choice, `extrusion_cali_sel` confirmed by a report – and every refusal. Also the simulated printer's write.
+// Then the feed check (`ams_select_slot`) and the re-read (`ams_get_rfid`) with their confirmations and refusals,
+// the re-read against the one the printer's screen started in the recording `slot-insert`, and both on the
+// simulated printer.
 
 import { describe, expect, it } from 'vitest';
 import type { Timers } from '../../src/adapters/printer/connection.ts';
@@ -10,6 +13,7 @@ import {
   slotsOfReading,
 } from '../../src/adapters/printer/control-mock.ts';
 import { createPrinterSimulation } from '../../src/adapters/printer/simulation.ts';
+import { readRecording, recordingFile } from './recordings.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import type { SlotSetting } from '../../src/services/printer/commands.ts';
@@ -117,6 +121,7 @@ function harness(options: { publish?: (payload: Record<string, unknown>) => Prom
   let nowMs = Date.parse('2026-12-18T10:00:05Z');
   let trays = structuredClone(TRAYS);
   let extra: Record<string, unknown> = {};
+  let amsExtra: Record<string, unknown> = {};
 
   const control = createPrinterControlService({
     store,
@@ -148,7 +153,7 @@ function harness(options: { publish?: (payload: Record<string, unknown>) => Prom
           gcode_state: 'IDLE',
           nozzle_diameter: 0.4,
           device: { extruder: { info: [{ snow: 0xffff }] } },
-          ams: { tray_exist_bits: 'b', ams: [{ id: '0', tray: trays }] },
+          ams: { tray_exist_bits: 'b', ...amsExtra, ams: [{ id: '0', tray: trays }] },
           vir_slot: [
             { id: '255', tray_type: 'PLA', tray_info_idx: 'GFL99', tray_color: 'FFFFFFFF', cali_idx: -1 },
           ],
@@ -176,6 +181,10 @@ function harness(options: { publish?: (payload: Record<string, unknown>) => Prom
     },
     setExtra: (next: Record<string, unknown>) => {
       extra = next;
+    },
+    /** Fields of `ams` besides the trays, such as `tray_reading_bits`. */
+    setAms: (next: Record<string, unknown>) => {
+      amsExtra = next;
     },
     advance: (ms: number) => {
       nowMs += ms;
@@ -624,3 +633,380 @@ describe('writeSlot on the simulated printer', () => {
 function control(h: Harness, setting: SlotSetting = PETG) {
   return h.control.writeSlot({ amsId: 0, trayId: 0, setting });
 }
+
+const SLOT_0 = { amsId: 0, trayId: 0 };
+
+describe('checkSlotFeed', () => {
+  it('sends ams_select_slot and answers once the feeder moved and the slot is ready again', async () => {
+    const h = harness();
+    let done = false;
+    const pending = h.control.checkSlotFeed(SLOT_0).finally(() => {
+      done = true;
+    });
+    await flush();
+
+    expect(h.published).toEqual([
+      {
+        print: {
+          sequence_id: expect.any(String) as unknown,
+          command: 'ams_select_slot',
+          ams_id: 0,
+          slot_id: 0,
+        },
+      },
+    ]);
+    // The queue runner waits on this before a start.
+    expect(h.control.busy()).toBe(true);
+    // A SUCCESS answer and an unchanged report confirm nothing.
+    h.reply({ command: 'ams_select_slot', sequence_id: h.last().sequence_id, result: 'success' });
+    h.report();
+    await flush();
+    expect(done).toBe(false);
+
+    // HARDWARE.md: state 11 → 27 → 11, and the slot's hall bit for about 1.3 s.
+    h.setTray(0, { state: 27 });
+    h.setAms({ tray_hall_out_bits: '1' });
+    h.report();
+    await flush();
+    expect(done).toBe(false);
+    h.setTray(0, { state: 11 });
+    h.setAms({ tray_hall_out_bits: '0' });
+    h.report();
+
+    const result = await pending;
+    expect(result.moved_at < result.finished_at).toBe(true);
+    expect(h.control.busy()).toBe(false);
+    expect(h.clock.pending).toEqual([]);
+  });
+
+  it('takes the hall bit alone as the move', async () => {
+    const h = harness();
+    const pending = h.control.checkSlotFeed({ amsId: 0, trayId: 1 });
+    await flush();
+    h.setAms({ tray_hall_out_bits: '2' });
+    h.report();
+    h.setAms({ tray_hall_out_bits: '0' });
+    h.report();
+
+    expect(await pending).toEqual({ moved_at: expect.any(String), finished_at: expect.any(String) });
+  });
+
+  it('fails with timeout when the feeder never moves, and fast on a FAIL answer', async () => {
+    const h = harness();
+    const pending = rejection(h.control.checkSlotFeed(SLOT_0));
+    await flush();
+    h.report();
+    h.clock.fireNext();
+    const error = await pending;
+    expect(error.status).toBe(504);
+    expect(text(error)).toContain('feed check');
+    expect(h.control.busy()).toBe(false);
+
+    const refused = harness();
+    const second = rejection(refused.control.checkSlotFeed(SLOT_0));
+    await flush();
+    refused.reply({ command: 'ams_select_slot', sequence_id: refused.last().sequence_id, result: 'FAIL' });
+    expect((await second).status).toBe(503);
+  });
+
+  it.each([
+    ['the external holder', { amsId: 255, trayId: 254 }, 400, 'Only an AMS slot'],
+    ['an address that is none', { amsId: 0, trayId: 7 }, 400, 'neither'],
+    ['a slot the printer does not report', { amsId: 1, trayId: 0 }, 404, 'reports no slot'],
+    ['an empty slot', { amsId: 0, trayId: 2 }, 409, 'no spool in this slot'],
+    ['a slot being read', { amsId: 0, trayId: 3 }, 409, 'still reading'],
+  ])('refuses %s (%o) and sends nothing', async (_name, address, status, words) => {
+    const h = harness();
+    const error = await rejection(h.control.checkSlotFeed(address));
+
+    expect(error.status).toBe(status);
+    expect(text(error)).toContain(words);
+    expect(h.published).toEqual([]);
+  });
+
+  it('refuses during a print, a filament change, for the loaded slot and while another command waits', async () => {
+    const h = harness();
+    h.setExtra({ gcode_state: 'RUNNING' });
+    h.report();
+    expect(text(await rejection(h.control.checkSlotFeed(SLOT_0)))).toContain('print is running');
+
+    h.setExtra({ gcode_state: 'IDLE', ams_status: 0x0100 });
+    h.report();
+    expect(text(await rejection(h.control.checkSlotFeed(SLOT_0)))).toContain('filament change');
+
+    h.setExtra({ ams_status: 0, device: { extruder: { info: [{ snow: 0x0000 }] } } });
+    h.setTray(0, { state: 27 });
+    h.setAms({ tray_hall_out_bits: '1' });
+    h.report();
+    expect(text(await rejection(h.control.checkSlotFeed(SLOT_0)))).toContain('feeding filament');
+    expect(h.published).toEqual([]);
+
+    // Another slot while the extruder is loaded: allowed (HARDWARE.md), and busy meanwhile.
+    const first = h.control.checkSlotFeed({ amsId: 0, trayId: 1 });
+    await flush();
+    expect(text(await rejection(h.control.checkSlotFeed({ amsId: 0, trayId: 1 })))).toContain(
+      'still waiting',
+    );
+    expect(text(await rejection(control(h)))).toContain('still waiting');
+    h.clock.fireNext();
+    await first.catch(() => undefined);
+  });
+
+  it('refuses a printer that has not reported for too long, and in read-only mode', async () => {
+    const h = harness();
+    h.advance(REPORT_STALE_MS + 1);
+    expect((await rejection(h.control.checkSlotFeed(SLOT_0))).status).toBe(503);
+    expect((await rejection(createReadOnlyPrinterControl(silentLogger).checkSlotFeed(SLOT_0))).status).toBe(
+      503,
+    );
+  });
+});
+
+describe('rereadSlot', () => {
+  it('sends ams_get_rfid, sees the read begin and answers with the slot once it is ready again', async () => {
+    const h = harness();
+    let done = false;
+    const pending = h.control.rereadSlot(SLOT_0).finally(() => {
+      done = true;
+    });
+    await flush();
+
+    expect(h.published).toEqual([
+      {
+        print: { sequence_id: expect.any(String) as unknown, command: 'ams_get_rfid', ams_id: 0, slot_id: 0 },
+      },
+    ]);
+    h.reply({ command: 'ams_get_rfid', sequence_id: h.last().sequence_id, result: 'success' });
+    h.report();
+    await flush();
+    expect(h.clock.pending.map((timer) => timer.ms)).toEqual([10_000]);
+
+    // As recorded: 1, then 21 with the read bit while snow names the slot (no feed), then ready.
+    h.setTray(0, { state: 1 });
+    h.report();
+    await flush();
+    expect(h.clock.pending.map((timer) => timer.ms)).toEqual([60_000]);
+    h.setTray(0, { state: 21 });
+    h.setAms({ tray_reading_bits: '1', tray_hall_out_bits: '1' });
+    h.setExtra({ device: { extruder: { info: [{ snow: 0x0000 }] } } });
+    h.report();
+    expect(h.store.state().status?.feed).toEqual({ kind: 'none' });
+    await flush();
+    expect(done).toBe(false);
+    expect(h.control.busy()).toBe(true);
+
+    h.setTray(0, { state: 11 });
+    h.setAms({ tray_reading_bits: '0', tray_hall_out_bits: '0' });
+    h.setExtra({});
+    h.report();
+    const result = await pending;
+    expect(result.slot).toMatchObject({ ams_id: 0, tray_id: 0, state: 11, bambu: false, tray_type: 'PLA' });
+    expect(result.started_at < result.finished_at).toBe(true);
+    expect(h.control.busy()).toBe(false);
+    expect(h.clock.pending).toEqual([]);
+  });
+
+  it('waits through the fill-level estimation of a Bambu spool and answers its new remain', async () => {
+    const h = harness();
+    const pending = h.control.rereadSlot({ amsId: 0, trayId: 1 });
+    await flush();
+    h.setTray(1, { state: 5 });
+    h.setAms({ tray_reading_bits: '2' });
+    h.report();
+    h.setTray(1, { state: 27, remain: -1 });
+    h.setAms({ tray_reading_bits: '0', tray_hall_out_bits: '2' });
+    h.report();
+    await flush();
+    h.setTray(1, { state: 11, remain: 69 });
+    h.setAms({ tray_hall_out_bits: '0' });
+    h.report();
+
+    expect((await pending).slot).toMatchObject({ bambu: true, tray_uuid: BAMBU_UUID, remain: 69 });
+  });
+
+  it('times out when the read does not begin and when it does not end', async () => {
+    const h = harness();
+    const notStarted = rejection(h.control.rereadSlot(SLOT_0));
+    await flush();
+    h.clock.fireNext();
+    expect(text(await notStarted)).toContain('did not start reading');
+
+    const h2 = harness();
+    const notDone = rejection(h2.control.rereadSlot(SLOT_0));
+    await flush();
+    h2.setTray(0, { state: 5 });
+    h2.report();
+    await flush();
+    h2.clock.fireNext();
+    const error = await notDone;
+    expect(error.status).toBe(504);
+    expect(text(error)).toContain('did not finish reading');
+    expect(h2.control.busy()).toBe(false);
+  });
+
+  it('fails when the spool is pulled out during the read, or the connection drops', async () => {
+    const h = harness();
+    const pulled = rejection(h.control.rereadSlot(SLOT_0));
+    await flush();
+    h.setTray(0, { state: 5 });
+    h.report();
+    await flush();
+    h.setTray(0, { state: 10 });
+    h.setAms({ tray_exist_bits: 'a' });
+    h.report();
+    expect(text(await pulled)).toContain('pulled out');
+
+    const h2 = harness();
+    const dropped = rejection(h2.control.rereadSlot(SLOT_0));
+    await flush();
+    h2.setTray(0, { state: 5 });
+    h2.report();
+    await flush();
+    h2.store.handle({ type: 'disconnected', at: '2026-12-18T10:00:50Z' });
+    expect((await dropped).status).toBe(503);
+  });
+
+  it.each([
+    ['another AMS slot', 0x0001],
+    ['the external spool', 0xff00],
+  ])('refuses unless the extruder is empty: %s loaded', async (_name, snow) => {
+    const h = harness();
+    h.setExtra({ device: { extruder: { info: [{ snow }] } } });
+    h.report();
+
+    const error = await rejection(h.control.rereadSlot(SLOT_0));
+    expect(error.status).toBe(409);
+    expect(text(error)).toContain('reads a tag only while nothing is loaded');
+    expect(h.published).toEqual([]);
+  });
+
+  it('refuses when the extruder is not known, and the refusals of the feed check', async () => {
+    const h = harness();
+    h.setExtra({ device: { extruder: { info: [{}] } } });
+    h.report();
+    expect(text(await rejection(h.control.rereadSlot(SLOT_0)))).toContain('nothing is loaded');
+
+    h.setExtra({ gcode_state: 'PAUSE' });
+    h.report();
+    expect(text(await rejection(h.control.rereadSlot(SLOT_0)))).toContain('print is running');
+    expect((await rejection(h.control.rereadSlot({ amsId: 255, trayId: 254 }))).status).toBe(400);
+    h.setExtra({});
+    h.report();
+    expect((await rejection(h.control.rereadSlot({ amsId: 0, trayId: 2 }))).status).toBe(409);
+    expect((await rejection(createReadOnlyPrinterControl(silentLogger).rereadSlot(SLOT_0))).status).toBe(503);
+    expect(h.published).toEqual([]);
+  });
+
+  it('keeps a slot write and a start out while it runs', async () => {
+    const h = harness();
+    const pending = h.control.rereadSlot(SLOT_0);
+    await flush();
+    h.setTray(0, { state: 5 });
+    h.report();
+    await flush();
+    // Between the confirmation of the start and the end no command waits, but the re-read is still busy.
+    expect(h.control.busy()).toBe(true);
+    expect(text(await rejection(control(h)))).toContain('still waiting');
+    expect(text(await rejection(h.control.detectPlate()))).toContain('still waiting');
+    h.clock.fireNext();
+    await pending.catch(() => undefined);
+  });
+
+  it('reads slot 0 as the printer’s screen did in slot-insert (ams_get_rfid at 23:43:18)', async () => {
+    const reports = readRecording(recordingFile('slot-insert')).filter((line) =>
+      line.topic.endsWith('/report'),
+    );
+    const store = createPrinterStateStore({ kind: 'printer', startedAt: reports[0]?.t ?? '' });
+    const clock = manualTimers();
+    let nowMs = Date.parse(reports[0]?.t ?? '');
+    const published: unknown[] = [];
+    const recorded = createPrinterControlService({
+      store,
+      transport: {
+        publish: async (payload) => {
+          published.push(payload);
+        },
+      },
+      plate: () => ({ state: 'clear', type: 'textured_plate' }),
+      log: silentLogger,
+      timers: clock.timers,
+      nowMs: () => nowMs,
+    });
+    const feed = (line: (typeof reports)[number]) => {
+      nowMs = Date.parse(line.t);
+      store.handle({ type: 'message', at: line.t, payload: line.payload });
+    };
+    const time = (line: (typeof reports)[number]) => line.t.slice(11, 23);
+    store.handle({ type: 'connected', at: reports[0]?.t ?? '' });
+    for (const line of reports.filter((l) => time(l) < '23:43:18.000')) feed(line);
+
+    const pending = recorded.rereadSlot(SLOT_0);
+    await flush();
+    expect(published).toHaveLength(1);
+    for (const line of reports.filter((l) => time(l) >= '23:43:18.000' && time(l) < '23:44:00.000')) {
+      feed(line);
+      await flush();
+    }
+
+    const result = await pending;
+    expect(result.started_at.slice(11, 19)).toBe('23:43:19');
+    expect(result.finished_at.slice(11, 19)).toBe('23:43:39');
+    expect(result.slot).toMatchObject({
+      state: 11,
+      present: true,
+      bambu: false,
+      reading: false,
+      in_use: false,
+    });
+  });
+});
+
+describe('the feed check and the re-read on the simulated printer', () => {
+  function simulated() {
+    const start = new Date('2026-12-16T12:00:00Z');
+    let release: (() => void) | null = null;
+    const sim = createSimulatedPrinterControl({
+      source: createPrinterSimulation({ now: () => start }),
+      plate: () => ({ state: 'unknown', type: null }),
+      log: silentLogger,
+      now: () => '2026-12-16T12:00:00Z',
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    });
+    return { ...sim, finish: () => release?.() };
+  }
+
+  it('reads a slot for a while: state 5 with its read bit, busy, then ready with its values', async () => {
+    const sim = simulated();
+    const pending = sim.control.rereadSlot({ amsId: 0, trayId: 0 });
+    await flush();
+
+    expect(sim.control.busy()).toBe(true);
+    expect(sim.slots()?.slots[0]).toMatchObject({ state: 5, reading: true });
+    expect((await rejection(sim.control.checkSlotFeed({ amsId: 0, trayId: 1 }))).status).toBe(409);
+    sim.finish();
+    expect(await pending).toMatchObject({
+      slot: { state: 11, reading: false, bambu: true, tray_uuid: MOCK_TRAY_UUIDS['0/0'] },
+    });
+    expect(sim.control.busy()).toBe(false);
+  });
+
+  it('checks the feed: state 27 with the hall bit for a while', async () => {
+    const sim = simulated();
+    const pending = sim.control.checkSlotFeed({ amsId: 0, trayId: 1 });
+    await flush();
+    expect(sim.slots()?.slots[1]).toMatchObject({ state: 27, hall_out: true });
+    sim.finish();
+    expect(await pending).toEqual({ moved_at: expect.any(String), finished_at: expect.any(String) });
+  });
+
+  it('applies the same refusals', async () => {
+    const sim = simulated();
+
+    expect((await rejection(sim.control.rereadSlot({ amsId: 255, trayId: 254 }))).status).toBe(400);
+    expect((await rejection(sim.control.checkSlotFeed({ amsId: 0, trayId: 3 }))).status).toBe(409);
+    expect((await rejection(sim.control.rereadSlot({ amsId: 1, trayId: 0 }))).status).toBe(404);
+  });
+});

@@ -1,11 +1,14 @@
 // The printer side of the slot assignment (AP-33): the slot details of the state model against the recordings of
-// spike B, the builders of `ams_filament_setting`, `extrusion_cali_get` and `extrusion_cali_sel` against the recorded
-// requests, the answer of `extrusion_cali_get` with its K profiles, and the choice of the K profile.
+// spike B, the feed while the AMS reads a slot, the builders of `ams_filament_setting`, `extrusion_cali_get`,
+// `extrusion_cali_sel`, `ams_select_slot` and `ams_get_rfid` against the recorded requests and echoes, the answer of
+// `extrusion_cali_get` with its K profiles, and the choice of the K profile.
 
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../../src/lib/errors.ts';
 import {
   buildAmsFilamentSettingCommand,
+  buildAmsGetRfidCommand,
+  buildAmsSelectSlotCommand,
   buildExtrusionCaliGetCommand,
   buildExtrusionCaliSelCommand,
   encodePrinterCommand,
@@ -14,10 +17,10 @@ import {
   type SlotSetting,
 } from '../../src/services/printer/commands.ts';
 import { chooseKProfile, parseKProfiles, type KProfile } from '../../src/services/printer/kprofile.ts';
-import { decodeStatus, type SlotDetail } from '../../src/services/printer/model.ts';
+import { decodeStatus, type Feed, type SlotDetail } from '../../src/services/printer/model.ts';
 import { isObject, parseCommandReply } from '../../src/services/printer/report.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
-import { readRecording, recordingFile, replay, stepAt } from './recordings.ts';
+import { readRecording, recordingFile, replay, stepAt, type Step } from './recordings.ts';
 
 const slotOf = (slots: SlotDetail[], amsId: number, trayId: number) =>
   slots.find((slot) => slot.ams_id === amsId && slot.tray_id === trayId);
@@ -90,6 +93,8 @@ describe('slot details on the recordings', () => {
       remain: -1,
       bambu: false,
       in_use: false,
+      reading: false,
+      hall_out: false,
     });
     expect(slotOf(after, 0, 2)).toMatchObject({
       tray_type: 'PLA',
@@ -161,6 +166,130 @@ describe('slot details on the recordings', () => {
       tray_color: 'FFFFFF',
       cali_idx: 2,
     });
+  });
+});
+
+describe('the feed while the AMS reads a slot', () => {
+  const insert = replay('slot-insert');
+  const feedAt = (steps: Step[], time: string): Feed | undefined => stepAt(steps, time).state.status?.feed;
+  /** What the report itself names: snow of the extruder. */
+  const rawSnow = (steps: Step[], time: string): unknown => {
+    const print = stepAt(steps, time).line.payload as {
+      print?: { device?: { extruder?: { info?: unknown[] } } };
+    };
+    return (print.print?.device?.extruder?.info?.[0] as { snow?: unknown } | undefined)?.snow;
+  };
+
+  it.each([
+    // [time, raw snow, what happens]
+    ['23:42:54', 0, 'a third-party spool pushed into slot 0: slot 0 at 21 with its read bit'],
+    ['23:43:21', 0, 'the screen’s ams_get_rfid on slot 0: slot 0 at 21 with its read bit'],
+    ['23:45:22', 1, 'a spool pushed into slot 1: slot 1 at 21 with its read bit'],
+    ['23:45:24', 0, 'slot 1 read: snow names slot 0 (at 27, no read bit of its own) for a moment'],
+    ['23:49:21', 0, 'slot 1 read again: snow names slot 0 for a moment'],
+    ['23:50:54', 3, 'a Bambu spool pushed into slot 3: slot 3 at 21 with its read bit'],
+  ])('is none at %s although snow is %s (%s)', (time, snow) => {
+    expect(rawSnow(insert, time)).toBe(snow);
+    expect(feedAt(insert, time)).toEqual({ kind: 'none' });
+    expect((stepAt(insert, time).state.status?.slots ?? []).some((slot) => slot.in_use)).toBe(false);
+  });
+
+  it('keeps a loaded slot, which sits at 27 with its hall bit (filament-change, print-ams)', () => {
+    const change = replay('filament-change');
+    expect(feedAt(change, '23:24:43')).toEqual({ kind: 'ams', unit: 0, slot: 0 });
+    expect(slotOf(stepAt(change, '23:24:43').state.status?.slots ?? [], 0, 0)).toMatchObject({
+      state: 27,
+      hall_out: true,
+      reading: false,
+      in_use: true,
+    });
+    expect(feedAt(change, '23:31:30')).toEqual({ kind: 'ams', unit: 0, slot: 3 });
+    expect(feedAt(replay('print-ams'), '22:40:00')).toEqual({ kind: 'ams', unit: 0, slot: 0 });
+  });
+
+  it('still names the slot during the fill-level estimation after a Bambu read (no history to tell it from a load)', () => {
+    expect(feedAt(insert, '23:51:06')).toEqual({ kind: 'ams', unit: 0, slot: 3 });
+    expect(feedAt(insert, '23:51:30')).toEqual({ kind: 'none' });
+  });
+
+  it('decodes the read and hall bits of every slot', () => {
+    const slots = stepAt(insert, '23:43:21').state.status?.slots ?? [];
+    expect(slotOf(slots, 0, 0)).toMatchObject({ state: 21, reading: true, hall_out: true });
+    expect(slotOf(slots, 0, 3)).toMatchObject({ state: 11, reading: false, hall_out: false });
+    expect(slotOf(slots, 255, 254)).toMatchObject({ reading: null, hall_out: null });
+  });
+
+  /** A report as HARDWARE.md describes it: snow, the trays of AMS 0 and its read bits. */
+  const report = (
+    feed: { snow?: number; trayNow?: string },
+    states: number[],
+    readingBits = '0',
+    gcodeState = 'IDLE',
+  ) =>
+    decodeStatus({
+      gcode_state: gcodeState,
+      ...(feed.snow === undefined ? {} : { device: { extruder: { info: [{ snow: feed.snow }] } } }),
+      ams: {
+        tray_exist_bits: 'f',
+        tray_reading_bits: readingBits,
+        ...(feed.trayNow === undefined ? {} : { tray_now: feed.trayNow }),
+        ams: [{ id: '0', tray: states.map((state, id) => ({ id: String(id), state })) }],
+      },
+    });
+
+  it('follows HARDWARE.md: a slot read is no feed, a loaded slot is one, a print is never masked', () => {
+    // ams_get_rfid on slot 1: snow and tray_now point to it while it is read.
+    expect(report({ snow: 1 }, [11, 5, 11, 11], '2').feed).toEqual({ kind: 'none' });
+    expect(report({ snow: 1 }, [11, 1, 11, 11]).feed).toEqual({ kind: 'none' });
+    expect(report({ trayNow: '1' }, [11, 21, 11, 11]).feed).toEqual({ kind: 'none' });
+    // Another slot of the same AMS while one is read: the AMS reads only with an empty extruder.
+    expect(report({ snow: 0 }, [27, 5, 11, 11], '2').feed).toEqual({ kind: 'none' });
+    // Loaded: 27 without a read bit.
+    expect(report({ snow: 1 }, [11, 27, 11, 11]).feed).toEqual({ kind: 'ams', unit: 0, slot: 1 });
+    // During a print nothing is masked, nor is the external spool.
+    expect(report({ snow: 1 }, [11, 5, 11, 11], '2', 'RUNNING').feed).toEqual({
+      kind: 'ams',
+      unit: 0,
+      slot: 1,
+    });
+    expect(report({ snow: 0xff00 }, [11, 5, 11, 11], '2').feed).toEqual({ kind: 'external' });
+    // A read on AMS 1 does not mask a slot of AMS 0 (bits 4–7 belong to AMS 1).
+    expect(report({ snow: 1 }, [11, 27, 11, 11], '10').feed).toEqual({ kind: 'ams', unit: 0, slot: 1 });
+  });
+});
+
+describe('ams_select_slot and ams_get_rfid', () => {
+  it('carry exactly sequence_id, command, ams_id and slot_id (HARDWARE.md, as the printer echoes them)', () => {
+    const echo = recordedReply('slot-insert', 'ams_get_rfid');
+    const print = buildAmsGetRfidCommand('402', { amsId: 0, trayId: 0 }).payload.print;
+
+    expect(print).toEqual({ sequence_id: '402', command: 'ams_get_rfid', ams_id: 0, slot_id: 0 });
+    expect(echo).toMatchObject({ ams_id: 0, slot_id: 0, command: 'ams_get_rfid', sequence_id: '402' });
+    expect(buildAmsSelectSlotCommand('7', { amsId: 1, trayId: 3 })).toEqual({
+      namespace: 'print',
+      command: 'ams_select_slot',
+      sequenceId: '7',
+      payload: { print: { sequence_id: '7', command: 'ams_select_slot', ams_id: 1, slot_id: 3 } },
+    });
+    expect(recordedReply('slot-insert', 'ams_select_slot')).toMatchObject({ ams_id: 0, slot_id: 0 });
+  });
+
+  it('address an AMS HT by its id', () => {
+    expect(buildAmsGetRfidCommand('1', { amsId: 128, trayId: 0 }).payload.print).toMatchObject({
+      ams_id: 128,
+      slot_id: 0,
+    });
+  });
+
+  it('refuse the external holder, which has no feeder and no reader, and addresses that are none', () => {
+    expect(errorText(() => buildAmsSelectSlotCommand('1', { amsId: 255, trayId: 254 }))).toContain(
+      'Only an AMS slot',
+    );
+    expect(errorText(() => buildAmsGetRfidCommand('1', { amsId: 255, trayId: 254 }))).toContain(
+      'no tag reader',
+    );
+    expect(errorText(() => buildAmsGetRfidCommand('1', { amsId: 0, trayId: 4 }))).toContain('neither');
+    expect(errorText(() => buildAmsGetRfidCommand('1', { amsId: 128, trayId: 1 }))).toContain('neither');
   });
 });
 

@@ -26,7 +26,17 @@
 //                     `present` only while the printer feeds from it, otherwise not known
 //   in use            p.device.extruder.info[0].snow: unit << 8 | slot, 0xFF00 the external spool, 0xFFFF nothing.
 //                     Without it p.ams.tray_now (255 nothing, 254 external, else unit × 4 + slot). With the external
-//                     spool loaded the P2S reports tray_now "0", so tray_now alone would name AMS slot 0
+//                     spool loaded the P2S reports tray_now "0", so tray_now alone would name AMS slot 0.
+//                     NOT while the AMS reads a slot: then snow and tray_now point to a slot of that AMS for moments
+//                     without any feed (HARDWARE.md, `ams_get_rfid`; recording `slot-insert` 23:42:54, 23:43:21,
+//                     23:45:24). An AMS slot named while its unit has a bit in p.ams.tray_reading_bits, or while the
+//                     named tray is in a read state (1/17 inserted, 5/21 reading), is no feed: `none` – the AMS reads
+//                     only with an empty extruder (spike B). Never while a print is active. State 27 alone does not
+//                     count: a loaded slot sits at 27 with its hall bit for as long as it is loaded (`print-ams`,
+//                     `pause-resume-stop`, `filament-change`). So the fill-level estimation after a Bambu spool's
+//                     read (27, no read bit, about 20 s; `slot-insert` 23:51:05–23:51:25) still reads as a feed of
+//                     that slot: the model keeps no history to tell the two apart, and a feed too many only refuses
+//                     more (a write of that slot, a re-read), where a feed too few would allow too much
 //   USB stick         p.sdcard; its space p.ipcam.tl_external_free_kb / tl_external_total_kb (KiB; FTP's AVBL is not
 //                     supported by the printer)
 //   door              bit 0x00800000 of p.stat (a hex string, longer than 32 bits). Confirmed at the printer on
@@ -39,8 +49,12 @@
 //                     (AP-33): the raw tray `state` (10 empty, 1/17 inserted, 5/21 reading, 27 read or rotating,
 //                     11 ready; spike B), tray_type, tray_info_idx, tray_color (RRGGBBAA, as reported),
 //                     nozzle_temp_min/max (strings in vir_slot, numbers or strings in a tray), tray_uuid and tag_uid
-//                     (`null` when absent or all zeros), cali_idx (the K profile; -1 the printer default), remain.
-//                     Internal: never in the snapshot
+//                     (`null` when absent or all zeros), cali_idx (the K profile; -1 the printer default), remain;
+//                     `reading` the slot's bit of p.ams.tray_reading_bits (the AMS reads its tag), `hall_out` its bit
+//                     of p.ams.tray_hall_out_bits (filament at the slot's outlet sensor: the whole time the slot is
+//                     loaded, and for about 1.3 s during a feed check, `ams_select_slot`). Bit unit × 4 + slot, as
+//                     tray_exist_bits; `null` for an AMS HT and when the field is missing. Internal: never in the
+//                     snapshot
 //   unverified        p.device.ctc.info.temp (rises from 35 to 41 °C during a print; probably the chamber). Kept in
 //                     the model, not in the snapshot, until confirmed
 
@@ -130,6 +144,10 @@ export type SlotDetail = {
   bambu: boolean | null;
   /** The printer feeds from this position right now. */
   in_use: boolean;
+  /** The AMS reads this slot's tag (`tray_reading_bits`); `null` when not reported (the external holder, AMS HT). */
+  reading: boolean | null;
+  /** Filament at the slot's outlet sensor (`tray_hall_out_bits`); `null` when not reported. */
+  hall_out: boolean | null;
 };
 
 const GCODE_STATES = new Map<string, PrinterStateName>([
@@ -144,6 +162,10 @@ const GCODE_STATES = new Map<string, PrinterStateName>([
 
 /** Tray `state` of an empty slot. */
 const TRAY_EMPTY = 10;
+/** Tray states in which the AMS reads a spool (spike B: 1 and 17 inserted, 5 and 21 reading). */
+export const TRAY_READ_STATES: ReadonlySet<number> = new Set([1, 5, 17, 21]);
+/** Printer states of an active print, during which the AMS reads no tag (spike B). */
+const PRINT_ACTIVE: ReadonlySet<PrinterStateName> = new Set(['preparing', 'printing', 'paused']);
 const FEED_NONE = 0xffff;
 const EXTERNAL_UNIT = 0xff;
 /** Bit 23 (0x00800000) of `stat`: the door (confirmed at the printer, 2026-12-17). */
@@ -238,6 +260,7 @@ function slotDetail(
   state: number | null,
   present: boolean | null,
   inUse: boolean,
+  bits: { reading: boolean | null; hall_out: boolean | null } = { reading: null, hall_out: null },
 ): SlotDetail {
   return {
     ...address,
@@ -254,6 +277,7 @@ function slotDetail(
     remain: int(tray.remain),
     bambu: bambuSpool(tray),
     in_use: inUse,
+    ...bits,
   };
 }
 
@@ -297,7 +321,8 @@ function hexBit(value: Json | undefined, index: number): boolean | null {
   return ((BigInt(`0x${s}`) >> BigInt(index)) & 1n) === 1n;
 }
 
-export function decodeFeed(p: JsonObject): Feed {
+/** Where snow (or tray_now) points, taken as it is. */
+function namedFeed(p: JsonObject): Feed {
   const snow = int(at(p, 'device', 'extruder', 'info', 0, 'snow'));
   if (snow !== null && snow >= 0) {
     if (snow === FEED_NONE) return { kind: 'none' };
@@ -309,6 +334,37 @@ export function decodeFeed(p: JsonObject): Feed {
   if (trayNow === 255) return { kind: 'none' };
   if (trayNow === 254) return { kind: 'external' };
   return { kind: 'ams', unit: Math.floor(trayNow / 4), slot: trayNow % 4 };
+}
+
+/** The four bits of a unit in a per-slot bit field such as `tray_reading_bits`; `null` for an AMS HT or none. */
+function unitBits(value: Json | undefined, unit: number): number | null {
+  const s = str(value);
+  if (unit < 0 || unit > 3 || s === null || !/^[0-9a-fA-F]+$/.test(s)) return null;
+  return Number((BigInt(`0x${s}`) >> BigInt(unit * 4)) & 0xfn);
+}
+
+/**
+ * Whether the AMS slot snow names is only the AMS reading a slot (see the header): a read bit on its unit, or the
+ * named tray in a read state, outside an active print.
+ */
+function readingNotFeeding(p: JsonObject, feed: { unit: number; slot: number }): boolean {
+  if (PRINT_ACTIVE.has(GCODE_STATES.get(str(p.gcode_state) ?? '') ?? 'unknown')) return false;
+  const ams = isObject(p.ams) ? p.ams : {};
+  if ((unitBits(ams.tray_reading_bits, feed.unit) ?? 0) !== 0) return true;
+  const unit = (Array.isArray(ams.ams) ? ams.ams.filter(isObject) : []).find(
+    (u) => (int(u.id) ?? 0) === feed.unit,
+  );
+  const tray = (Array.isArray(unit?.tray) ? unit.tray.filter(isObject) : []).find(
+    (t) => (int(t.id) ?? 0) === feed.slot,
+  );
+  const state = tray ? int(tray.state) : null;
+  return state !== null && TRAY_READ_STATES.has(state);
+}
+
+export function decodeFeed(p: JsonObject): Feed {
+  const feed = namedFeed(p);
+  if (feed?.kind === 'ams' && readingNotFeeding(p, feed)) return { kind: 'none' };
+  return feed;
 }
 
 /** The AMS units of a report, with the slot details of their trays. */
@@ -326,7 +382,11 @@ function decodeUnits(p: JsonObject, feed: Feed): { units: AmsUnit[]; slots: Slot
         const fromBits = id < 4 ? hexBit(ams.tray_exist_bits, id * 4 + slot) : null;
         const present = fromBits ?? (state === null ? null : state !== TRAY_EMPTY);
         const inUse = feed?.kind === 'ams' && feed.unit === id && feed.slot === slot;
-        slots.push(slotDetail(tray, { ams_id: id, tray_id: slot }, state, present, inUse));
+        const bits = {
+          reading: id < 4 ? hexBit(ams.tray_reading_bits, id * 4 + slot) : null,
+          hall_out: id < 4 ? hexBit(ams.tray_hall_out_bits, id * 4 + slot) : null,
+        };
+        slots.push(slotDetail(tray, { ams_id: id, tray_id: slot }, state, present, inUse, bits));
         return { slot, ...contents(tray, present, inUse) };
       });
       const humidity = num(unit.humidity_raw);
