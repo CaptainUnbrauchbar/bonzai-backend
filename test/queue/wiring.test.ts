@@ -466,15 +466,83 @@ describe('automatic build plate type sync from printer detections', () => {
     expect(queue.plate()).toMatchObject({ state: 'unknown', type: 'eng_plate' });
   });
 
-  it('takes the plate type from stage 11 even when cur_id is the one of the bridge start', () => {
+  it('does not take the cur_id of the bridge start in stage 11 either, only one that changes there', () => {
     const printer = wiredPrinter();
     printer.connect();
-    printer.report(plateReport('P0501'));
+    printer.report(plateReport('P0101'));
+    expect(queue.plate().type).toBeNull();
+
+    // Stage 11 before the camera answered: the cur_id may still be the one of an earlier print.
+    printer.report(plateReport('P0101', 'RUNNING', { stg_cur: 11 }));
+    printer.report(plateReport('P0101', 'RUNNING', { stg_cur: 11 }));
     expect(queue.plate().type).toBeNull();
 
     printer.report(plateReport('P0501', 'RUNNING', { stg_cur: 11 }));
-
     expect(queue.plate().type).toBe('eng_plate');
+  });
+
+  it("does not take the previous print's cur_id during stage 11: a manual SuperTack stays when its marker is unread", () => {
+    queue.setPlateType('supertack_plate');
+    const printer = wiredPrinter();
+    printer.connect();
+    // Idle after a print on the Textured PEI Plate: the camera saw P0101 last.
+    printer.report(plateReport('P0101', 'FINISH', { stg_cur: -1 }));
+    queue.confirmPlate();
+
+    // The SuperTack plate goes on the bed (in idle `device.plate` stays) and a print starts. Stage 11 begins
+    // before the camera has answered: `cur_id` still names the previous plate.
+    printer.report(plateReport('P0101', 'RUNNING', { stg_cur: 13 }));
+    printer.report(plateReport('P0101', 'RUNNING', { stg_cur: 11 }));
+    printer.report(plateReport('P0101', 'RUNNING', { stg_cur: 11 }));
+    expect(queue.plate()).toMatchObject({ state: 'occupied', type: 'supertack_plate' });
+
+    // The camera cannot read the marker: the printer pauses (0500-8062), and a person ignores it.
+    printer.report(plateReport('00000', 'PAUSE', { stg_cur: 11, print_error: 83_918_946 }));
+    printer.report(plateReport('00000', 'RUNNING', { stg_cur: 4 }));
+    expect(queue.plate()).toMatchObject({ state: 'occupied', type: 'supertack_plate' });
+  });
+
+  it('takes a cur_id that changes during stage 11 once, and does not take the same detection again', () => {
+    queue.setPlateType('textured_plate');
+    const printer = wiredPrinter();
+    printer.connect();
+    printer.report(plateReport('P0101', 'FINISH', { stg_cur: -1 }));
+    printer.report(plateReport('P0101', 'RUNNING', { stg_cur: 11 }));
+    expect(queue.plate().type).toBe('textured_plate');
+
+    // The camera reads the Engineering Plate, which the file does not want: the printer pauses (0500-8051).
+    printer.report(plateReport('P0501', 'PAUSE', { stg_cur: 11, print_error: 83_918_929 }));
+    expect(queue.plate().type).toBe('eng_plate');
+
+    // A person's own choice during the pause is not overwritten by the reports that repeat the detection.
+    queue.setPlateType('textured_plate');
+    printer.report(plateReport('P0501', 'PAUSE', { stg_cur: 11, print_error: 83_918_929 }));
+    printer.report(plateReport('P0501', 'FAILED', { stg_cur: -1 }));
+    expect(queue.plate()).toMatchObject({ state: 'occupied', type: 'textured_plate' });
+  });
+
+  it('keeps a manual plate type through the stage 11 of a recorded print, whose cur_id never changes (print-ams)', () => {
+    queue.setPlateType('cool_plate');
+    const lines = readRecording(recordingFile('print-ams'));
+    const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
+    const firstMs = Date.parse(lines[0]?.t ?? '0');
+    let clock = 0;
+    const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
+    handle({ type: 'connected', at: lines[0]?.t ?? '' });
+
+    const plateIdsInStage11 = new Set<string | null>();
+    for (const line of lines) {
+      if (!line.topic.endsWith('/report')) continue;
+      clock = Date.parse(line.t) - firstMs + 1000;
+      handle({ type: 'message', at: line.t, payload: line.payload });
+      const status = store.state().status;
+      if (status?.stage === 11) plateIdsInStage11.add(status.detected_plate_id);
+    }
+
+    // The recording shows stage 11 with the cur_id of before the start: a confirmation of the same plate and a
+    // stale value look alike, so neither sets the plate type.
+    expect([...plateIdsInStage11]).toEqual(['P0101']);
+    expect(queue.plate().type).toBe('cool_plate');
   });
 
   it('keeps the baseline across a reconnect: only a cur_id that changed during the outage updates', () => {
@@ -493,7 +561,7 @@ describe('automatic build plate type sync from printer detections', () => {
     expect(queue.plate().type).toBe('eng_plate');
   });
 
-  it('never overwrites a manual plate type with a stale startup cur_id, but updates on fresh change or stage 11', () => {
+  it('never overwrites a manual plate type with a stale startup cur_id, but updates on a fresh change', () => {
     queue.setPlateType('supertack_plate');
     const printer = wiredPrinter();
     printer.connect();
@@ -521,7 +589,7 @@ describe('automatic build plate type sync from printer detections', () => {
     });
     expect(queue.plate()).toMatchObject({ state: 'clear', type: 'supertack_plate' });
 
-    // Stage 11 (identifying build plate type at print start) updates plate.type even if cur_id was already known.
+    // A cur_id that changes in stage 11 (identifying build plate type at print start) updates plate.type.
     printer.report({
       print: {
         command: 'push_status',
