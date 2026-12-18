@@ -3,11 +3,13 @@
      dark mode). Focused on AMS management and the bridge's print queue (the printer's own screen stands right beside
      it). Served outside /api without a token; the kiosk loopback proxy adds X-API-Key on /api/* requests. No text
      input. -->
-<html lang="en">
+<html lang="en" class="is-booting">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <meta name="color-scheme" content="dark" />
+    <!-- The build the bridge serves, filled in by the route; the page reloads itself after a deploy changes it. -->
+    <meta name="panel-build" content="" />
     <title>bruno · panel</title>
     <link rel="icon" type="image/svg+xml" href="/panel/assets/icon.svg" />
     <link rel="stylesheet" href="/panel/assets/panel.css" />
