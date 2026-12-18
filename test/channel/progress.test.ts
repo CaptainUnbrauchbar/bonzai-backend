@@ -26,6 +26,14 @@ let reading: PrinterReading;
 let clock: number;
 let gateOpen: boolean;
 let gateAsks: number;
+const gateListeners = new Set<() => void>();
+
+/** The outbox's gate opens: the reporter hears of it, as from `outbox.onGateOpened`. */
+async function openGate(): Promise<void> {
+  gateOpen = true;
+  for (const listener of [...gateListeners]) listener();
+  await advance();
+}
 
 function open(log: Logger = silentLogger): void {
   queue = createQueueService({ db, log });
@@ -37,6 +45,10 @@ function open(log: Logger = silentLogger): void {
       open: () => gateOpen,
       ask: () => {
         gateAsks += 1;
+      },
+      onOpen: (listener) => {
+        gateListeners.add(listener);
+        return () => void gateListeners.delete(listener);
       },
     },
     log,
@@ -53,6 +65,7 @@ beforeEach(() => {
   clock = 0;
   gateOpen = true;
   gateAsks = 0;
+  gateListeners.clear();
   open();
 });
 
@@ -239,33 +252,62 @@ describe('what is never sent', () => {
     expect(snapshots()).toEqual([]);
   });
 
-  it('nothing before the gate is open: it asks for the gate and drops the snapshot', async () => {
+  it('the first snapshot after a start waits for the gate and goes the moment it opens, fresh', async () => {
     gateOpen = false;
-    await readyAndStart();
+    const id = await readyAndStart();
     await report('RUNNING', { progress_percent: 1 });
+    await report('RUNNING', { progress_percent: 2 });
     expect(snapshots()).toEqual([]);
-    expect(gateAsks).toBe(2);
+    // Asked once for the gate, not at every look.
+    expect(gateAsks).toBe(1);
 
-    gateOpen = true;
-    await printFor(31, 2);
-    expect(states()).toEqual(['printing']);
+    vi.advanceTimersByTime(5000);
+    await openGate();
+    expect(snapshots()).toEqual([expect.objectContaining({ job_id: id, state: 'printing', percent: 2 })]);
+    expect(snapshots()[0]?.captured_at).toBe(isoNow());
   });
 
-  it('no further snapshot for a job after the app’s 404; the next job of a request sends again', async () => {
+  it('an end state that could not go waits for the gate as well', async () => {
+    const id = await readyAndStart();
+    await report('RUNNING', { progress_percent: 40 });
+    gateOpen = false;
+    await report('FINISH');
+    expect(states()).toEqual(['preparing', 'printing']);
+
+    await openGate();
+    expect(snapshots().at(-1)).toMatchObject({ job_id: id, state: 'finished', percent: 100 });
+  });
+
+  it('after a 404 the job waits until the gate opens again (an app that lost the channel), then sends', async () => {
     const { log, lines } = capturingLogger();
     open(log);
     fake.controls.queueProgressOutcomes('not_found');
     const first = await readyAndStart();
     await report('RUNNING', { progress_percent: 1 });
     await printFor(70, 2);
-    await report('FINISH');
     expect(snapshots()).toEqual([expect.objectContaining({ job_id: first, state: 'preparing' })]);
     expect(lines.map((line) => line.msg)).toContain(
-      'The app has no 3D request for this job; it sends no further progress',
+      'The app has no 3D request for this job; it sends no further progress until the gate opens again',
     );
 
-    const second = await readyAndStart();
-    expect(snapshots().at(-1)).toMatchObject({ job_id: second, state: 'preparing' });
+    // The outbox met the app without the channel too, and its gate opens again once the channel is back.
+    gateOpen = false;
+    await openGate();
+    expect(snapshots().at(-1)).toMatchObject({ job_id: first, state: 'printing' });
+  });
+
+  it('after ended – the app has not taken the job_started yet – the job tries again after a minute', async () => {
+    fake.controls.queueProgressOutcomes('stored');
+    const id = await readyAndStart();
+    const ended = fake.controls.progress().length;
+    // The fake answers `older` for an older capture; here the app answers `ended` once.
+    vi.spyOn(fake.delivery, 'putProgress').mockResolvedValueOnce({ stored: false, reason: 'ended' });
+    await report('RUNNING', { progress_percent: 1 });
+    await printFor(50, 2);
+    expect(fake.controls.progress()).toHaveLength(ended);
+
+    await printFor(15, 52);
+    expect(snapshots().at(-1)).toMatchObject({ job_id: id, state: 'printing' });
   });
 
   it('none for 15 minutes after a 401, then again', async () => {

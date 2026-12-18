@@ -47,6 +47,7 @@ describe('loadConfig', () => {
       appMissing: null,
       appSyncMinutes: 10,
       appSendBookings: false,
+      endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
       logLevel: 'info',
     });
   });
@@ -57,6 +58,31 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: '' }).appSendBookings).toBe(false);
     expect(problemsOf({ ...PRINTER, APP_SEND_BOOKINGS: 'yes' })).toEqual([
       'APP_SEND_BOOKINGS: must be true or false',
+    ]);
+  });
+
+  it('keeps the files of the newest 100 ended jobs, up to 20 GiB, unless told otherwise', () => {
+    expect(
+      loadConfig({ ...PRINTER, ENDED_JOB_FILES_KEEP: '0', ENDED_JOB_FILES_MAX_GIB: '1' }).endedJobFiles,
+    ).toEqual({ keep: 0, maxBytes: 1024 ** 3 });
+    expect(
+      loadConfig({ ...PRINTER, ENDED_JOB_FILES_KEEP: '10000', ENDED_JOB_FILES_MAX_GIB: '10000' })
+        .endedJobFiles,
+    ).toEqual({ keep: 10000, maxBytes: 10000 * 1024 ** 3 });
+    expect(
+      loadConfig({ ...PRINTER, ENDED_JOB_FILES_KEEP: '', ENDED_JOB_FILES_MAX_GIB: '' }).endedJobFiles,
+    ).toEqual({ keep: 100, maxBytes: 20 * 1024 ** 3 });
+  });
+
+  it.each(['-1', '10001', '2.5', 'all'])('rejects ENDED_JOB_FILES_KEEP=%s', (value) => {
+    expect(problemsOf({ ...PRINTER, ENDED_JOB_FILES_KEEP: value })).toEqual([
+      'ENDED_JOB_FILES_KEEP: must be a whole number of jobs between 0 and 10000',
+    ]);
+  });
+
+  it.each(['0', '10001', '0.5', 'lots'])('rejects ENDED_JOB_FILES_MAX_GIB=%s', (value) => {
+    expect(problemsOf({ ...PRINTER, ENDED_JOB_FILES_MAX_GIB: value })).toEqual([
+      'ENDED_JOB_FILES_MAX_GIB: must be a whole number of GiB between 1 and 10000',
     ]);
   });
 

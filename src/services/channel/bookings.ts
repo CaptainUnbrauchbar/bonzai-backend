@@ -4,7 +4,7 @@
 //
 // Computed once, when the print record ends (the history's `onRecordEnded`, inside the savepoint of the end), from
 // what the record kept at the start: the file's grams per filament with the slot and the spool. Kept on the record
-// (`usage_json`, migration 0012) and, while sending is on, written into the outbox in the same savepoint – one entry
+// (`usage_json`, migration 0013) and, while sending is on, written into the outbox in the same savepoint – one entry
 // per booking, its id made here once and both the item's `id` and the entry's `Idempotency-Key`. So a booking exists
 // if and only if the end was saved, and a restart cannot lose or double it.
 //

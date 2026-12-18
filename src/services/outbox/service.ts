@@ -92,6 +92,11 @@ export type OutboxStatus = {
     contracts: number[] | null;
   };
   lastError: { code: AppFailure; status: number | null; at: string } | null;
+  /**
+   * Entries that could not be written since the start of the bridge, so that their change was kept without them
+   * (`lost`): how many, when the last one was, and its kind. Kept in memory only; the log has a line for each run.
+   */
+  lost: { count: number; lastAt: string | null; lastKind: string | null };
 };
 
 export type OutboxEntryView = Pick<
@@ -135,6 +140,13 @@ export interface Outbox {
    * because the app could not be reached or refused the token asks `hello` again. It never opens the gate itself.
    */
   appReachable(): void;
+  /**
+   * A sender could not write its entry (the job events: a change kept without its event). Counted for `status()`;
+   * the sender logs it.
+   */
+  lost(kind: string): void;
+  /** Tells `listener` whenever the gate opens after it was unchecked or closed; returns the unsubscribe. */
+  onGateOpened(listener: () => void): () => void;
   status(): OutboxStatus;
   /**
    * Sends a parked entry again: it waits at its old place in the order, due at once, with its same id as the
@@ -297,6 +309,9 @@ export function createOutbox(options: OutboxOptions): Outbox {
    */
   let streak = 0;
   let prunedAt = -Infinity;
+  /** Entries a sender could not write since the start (`lost`). */
+  let lost: OutboxStatus['lost'] = { count: 0, lastAt: null, lastKind: null };
+  const gateListeners = new Set<() => void>();
 
   const clearTimer = () => {
     if (timer) clearTimeout(timer);
@@ -374,6 +389,13 @@ export function createOutbox(options: OutboxOptions): Outbox {
         contract: APP_CHANNEL_CONTRACT,
         app_version: gate.appVersion,
       });
+      for (const listener of [...gateListeners]) {
+        try {
+          listener();
+        } catch (error) {
+          log.error('A listener of the outbox’s gate failed', { err: error });
+        }
+      }
     }
     const appNow = hello.now === undefined ? NaN : Date.parse(hello.now);
     if (Number.isFinite(appNow) && Math.abs(appNow - at) > CLOCK_SKEW_MS)
@@ -608,6 +630,17 @@ export function createOutbox(options: OutboxOptions): Outbox {
       wake();
     },
 
+    lost(kind) {
+      lost = { count: lost.count + 1, lastAt: isoNow(now()), lastKind: kind };
+    },
+
+    onGateOpened(listener) {
+      gateListeners.add(listener);
+      return () => {
+        gateListeners.delete(listener);
+      };
+    },
+
     status() {
       const counts = store.counts();
       const head = store.head();
@@ -648,6 +681,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
           head?.last_error && head.last_attempt_at
             ? { code: head.last_error, status: head.last_status, at: head.last_attempt_at }
             : null,
+        lost: { ...lost },
       };
     },
 

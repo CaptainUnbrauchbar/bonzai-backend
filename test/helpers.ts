@@ -43,6 +43,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     appMissing: null,
     appSyncMinutes: 10,
     appSendBookings: false,
+    endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
     logLevel: 'info',
     ...overrides,
   };

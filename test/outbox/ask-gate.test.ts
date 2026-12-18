@@ -81,3 +81,35 @@ describe('askGate', () => {
     await off.stop();
   });
 });
+
+describe('onGateOpened', () => {
+  it('tells its listeners when the gate opens after it was unchecked or closed, not while it stays open', async () => {
+    const opened = vi.fn();
+    const unsubscribe = outbox.onGateOpened(opened);
+    fake.controls.setHello('no_endpoints');
+    outbox.start();
+    outbox.askGate();
+    await advance();
+    expect(opened).not.toHaveBeenCalled();
+
+    // The channel is back: the next hello after the hour opens the gate.
+    fake.controls.setHello('ok');
+    await advance(HOUR);
+    outbox.askGate();
+    await advance();
+    expect(outbox.status().gate.state).toBe('open');
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    outbox.enqueue({ kind: 'job_started', path: '/api/bridge/events', payload: {} });
+    await advance();
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    fake.controls.setHello('no_endpoints');
+    outbox.enqueue({ kind: 'job_started', path: '/api/bridge/events', payload: {} });
+    await advance();
+    fake.controls.setHello('ok');
+    await advance(HOUR);
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+});
