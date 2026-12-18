@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   autoOffHolds,
-  offRefusal,
+  offHold,
+  offWarnings,
   printerForSafety,
   type OffSafetyInput,
 } from '../../src/services/plug/safety.ts';
@@ -34,79 +35,87 @@ function input(values: Partial<OffSafetyInput['printer']> & Partial<OffSafetyInp
 /** Out of sight for long: no temperatures that count. */
 const away = { inSight: false, nozzleC: null, bedC: null, lastReportAgoMs: null };
 
-describe('the safety rule of an off', () => {
-  it('lets an off go for a cold idle printer in sight without a job', () => {
-    expect(offRefusal(input())).toBeNull();
-    expect(offRefusal(input({ state: 'finished' }))).toBeNull();
-    expect(offRefusal(input({ state: 'failed', nozzleC: 50, bedC: 45 }))).toBeNull();
+const warn = (values: Parameters<typeof input>[0] = {}) => offWarnings(input(values));
+const hold = (values: Parameters<typeof input>[0] = {}) => offHold(input(values));
+
+describe('the hints and the hold of a person’s off (the owner’s rule of 2026-12-19)', () => {
+  it('nothing to warn about, a normal hold: a cold idle printer in sight without a job', () => {
+    expect(warn()).toEqual([]);
+    expect(warn({ state: 'finished' })).toEqual([]);
+    expect(warn({ state: 'failed', nozzleC: 50, bedC: 45 })).toEqual([]);
     // In sight the printer's own word counts: no minimum of the plug's reports.
-    expect(offRefusal(input({ plug: plugAt(13.2, 1) }))).toBeNull();
-    expect(offRefusal(input({ plug: { state: null, maxPowerW: null, reports: 0 } }))).toBeNull();
+    expect(warn({ plug: plugAt(13.2, 1) })).toEqual([]);
+    expect(warn({ plug: { state: null, maxPowerW: null, reports: 0 } })).toEqual([]);
+    expect(hold()).toBe('normal');
   });
 
-  it.each(['UPLOADING', 'STARTING', 'PRINTING', 'PAUSED'] as const)(
-    'refuses while a queue job is %s, whatever the printer shows',
-    (status) => {
-      expect(offRefusal(input({ activeJob: status }))).toBe('off_job_active');
-      expect(offRefusal(input({ activeJob: status, ...away, plug: plugAt(5) }))).toBe('off_job_active');
+  it.each(['preparing', 'printing', 'paused'] as const)(
+    'the printer %s: off_printing, emergency',
+    (state) => {
+      expect(warn({ state })).toEqual(['off_printing']);
+      expect(hold({ state })).toBe('emergency');
     },
   );
 
-  it.each(['preparing', 'printing', 'paused'] as const)('refuses while the printer is %s', (state) => {
-    expect(offRefusal(input({ state }))).toBe('off_printing');
+  it.each(['UPLOADING', 'STARTING', 'PRINTING', 'PAUSED'] as const)(
+    'a queue job %s: off_job_active, emergency, whatever the printer shows',
+    (status) => {
+      expect(warn({ activeJob: status })).toEqual(['off_job_active']);
+      expect(hold({ activeJob: status })).toBe('emergency');
+      expect(hold({ activeJob: status, ...away, plug: plugAt(5) })).toBe('emergency');
+    },
+  );
+
+  it('hot: off_hot, a normal hold', () => {
+    expect(warn({ nozzleC: 50.5 })).toEqual(['off_hot']);
+    expect(warn({ bedC: 45.5 })).toEqual(['off_hot']);
+    expect(hold({ nozzleC: 220, bedC: 60 })).toBe('normal');
   });
 
-  it('refuses while the nozzle is above 50 °C or the bed above 45 °C', () => {
-    expect(offRefusal(input({ nozzleC: 50.5 }))).toBe('off_hot');
-    expect(offRefusal(input({ bedC: 45.5 }))).toBe('off_hot');
+  it('in sight above 60 W in the last 3 minutes: off_power_high, a normal hold (the printer says it does not print)', () => {
+    expect(warn({ plug: plugAt(60) })).toEqual([]);
+    expect(warn({ plug: plugAt(61) })).toEqual(['off_power_high']);
+    expect(hold({ plug: plugAt(150) })).toBe('normal');
   });
 
-  it('refuses above 60 W in the last 3 minutes with the printer in sight too, as a second guard', () => {
-    expect(offRefusal(input({ plug: plugAt(60) }))).toBeNull();
-    expect(offRefusal(input({ plug: plugAt(61) }))).toBe('off_power_high');
+  it('out of sight above 60 W in the last 3 minutes: off_power_high, emergency (it may be printing)', () => {
+    expect(warn({ ...away, plug: plugAt(60.5) })).toEqual(['off_power_high']);
+    expect(hold({ ...away, plug: plugAt(60.5) })).toBe('emergency');
+    expect(hold({ ...away, plug: plugAt(150, 2) })).toBe('emergency');
+    expect(hold({ ...away, plug: plugAt(60) })).toBe('normal');
   });
 
-  it('out of sight: the last temperatures count for 20 minutes, then the plug’s power decides', () => {
+  it('out of sight with fewer than 6 reports: off_unverified, a normal hold', () => {
+    expect(warn({ ...away, plug: plugAt(13, 6) })).toEqual([]);
+    expect(warn({ ...away, plug: plugAt(13, 5) })).toEqual(['off_unverified']);
+    expect(warn({ ...away, plug: plugAt(null) })).toEqual(['off_unverified']);
+    expect(hold({ ...away, plug: plugAt(null) })).toBe('normal');
+    // A plug that says now that it is off feeds nothing.
+    expect(warn({ ...away, plug: { state: 'off', maxPowerW: null, reports: 0 } })).toEqual([]);
+  });
+
+  it('out of sight: the last temperatures count for 20 minutes', () => {
     const hot = { inSight: false, nozzleC: 180, bedC: 60 };
-    expect(offRefusal(input({ ...hot, lastReportAgoMs: 19 * 60_000 }))).toBe('off_hot');
-    expect(offRefusal(input({ ...hot, lastReportAgoMs: 21 * 60_000 }))).toBeNull();
-    expect(offRefusal(input({ ...hot, lastReportAgoMs: 21 * 60_000, plug: plugAt(140) }))).toBe(
-      'off_power_high',
-    );
+    expect(warn({ ...hot, lastReportAgoMs: 19 * 60_000 })).toEqual(['off_hot']);
+    expect(warn({ ...hot, lastReportAgoMs: 21 * 60_000 })).toEqual([]);
   });
 
-  it('out of sight: refuses when the highest power of the window is above 60 W, or with fewer than 6 reports', () => {
-    expect(offRefusal(input({ ...away, plug: plugAt(60) }))).toBeNull();
-    expect(offRefusal(input({ ...away, plug: plugAt(60.5) }))).toBe('off_power_high');
-    expect(offRefusal(input({ ...away, plug: plugAt(13, 6) }))).toBeNull();
-    expect(offRefusal(input({ ...away, plug: plugAt(13, 5) }))).toBe('off_unverified');
-    expect(offRefusal(input({ ...away, plug: plugAt(null) }))).toBe('off_unverified');
-    expect(offRefusal(input({ ...away, plug: { state: null, maxPowerW: null, reports: 0 } }))).toBe(
-      'off_unverified',
-    );
-    // Too few reports, but one of them above 60 W: that is the reason.
-    expect(offRefusal(input({ ...away, plug: plugAt(150, 2) }))).toBe('off_power_high');
-  });
-
-  it('D1 (review): a print from the screen out of sight for 25 min, the bed between heater pulses – refused', () => {
-    // The last sample reads 45 W, but the window holds the pulses before it.
+  it('lists every hint that applies, most important first', () => {
     expect(
-      offRefusal({
+      offWarnings({
+        activeJob: 'PRINTING',
+        printer: { inSight: true, state: 'printing', nozzleC: 220, bedC: 60, lastReportAgoMs: 1000 },
+        plug: plugAt(300),
+      }),
+    ).toEqual(['off_printing', 'off_job_active', 'off_hot', 'off_power_high']);
+    // A print from the screen out of sight for 25 min, the bed between heater pulses: the window holds the pulses.
+    expect(
+      offHold({
         activeJob: null,
         printer: { inSight: false, state: 'printing', nozzleC: 220, bedC: 60, lastReportAgoMs: 25 * 60_000 },
         plug: { state: 'on', maxPowerW: 310, reports: 18 },
       }),
-    ).toBe('off_power_high');
-  });
-
-  it('in sight without temperatures: as out of sight', () => {
-    expect(offRefusal(input({ nozzleC: null, plug: plugAt(100) }))).toBe('off_power_high');
-    expect(offRefusal(input({ nozzleC: null, plug: plugAt(12) }))).toBeNull();
-    expect(offRefusal(input({ nozzleC: null, plug: plugAt(12, 3) }))).toBe('off_unverified');
-  });
-
-  it('a plug that says it is off may be switched off again', () => {
-    expect(offRefusal(input({ ...away, plug: { state: 'off', maxPowerW: null, reports: 0 } }))).toBeNull();
+    ).toBe('emergency');
   });
 
   it('reads the printer from its reading: in sight only while reachable and reporting', () => {
