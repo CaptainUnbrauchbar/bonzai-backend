@@ -1,7 +1,7 @@
 // The pure part of the touch panel (/panel): texts (en + de), language & idle-timeout parsing, formatting, live
-// WebSocket message parsing, mode derivation, AMS & queue selectors, filament mapping chips and pre-flight check
-// summaries. No DOM and no network, so Vitest tests every rule directly (test/panel-logic.test.ts). Keep logic.d.ts
-// in sync.
+// WebSocket message parsing, mode derivation, AMS & queue selectors, filament mapping chips, pre-flight check
+// summaries and the spools in the slots (AP-33: what a slot shows, which actions it offers, the spool picker). No
+// DOM and no network, so Vitest tests every rule directly (test/panel-logic.test.ts). Keep logic.d.ts in sync.
 
 /** The major version of the printer snapshot this page reads (`schema_version` of `GET /api/printer`). */
 export const SNAPSHOT_VERSION = 1;
@@ -204,6 +204,100 @@ export const TEXTS = {
     slotStatusInUse: 'Feeding printer',
     slotStatusLoaded: 'Loaded',
     slotStatusEmpty: 'Empty',
+    slotAssignedLabel: 'Assigned',
+    slotLeftLabel: 'Left',
+    slotKProfileLabel: 'K profile',
+    slotReportedLabel: 'AMS reports',
+    slotNone: 'none',
+    sourceManual: 'manual',
+    slotUnassigned: 'unassigned',
+    slotUnknownBambu: 'new spool',
+    slotUnverified: 'unverified',
+    hintUnknownBambu: 'Bambu spool not in the inventory. Link it to a spool.',
+    hintUnverified:
+      "AMS has not read this spool yet. Values may be the previous spool's. Re-read tag to check.",
+    gramsOf: (left, total) => `${left} of ${total}`,
+    kDefault: 'printer default',
+    kIndex: (index) => `profile ${index}`,
+    kNotSelected: 'not selected',
+    assignSpool: 'Assign spool',
+    linkSpool: 'Link spool',
+    removeAssignment: 'Remove assignment',
+    checkFeed: 'Check feed',
+    rereadTag: 'Re-read tag',
+    slotReasons: {
+      printer_offline: 'Printer unreachable.',
+      printing: 'Not while printing.',
+      extruder_loaded: 'Filament loaded. Unload it to re-read the tag.',
+      in_use: 'Printer feeds from this slot. Unload it first.',
+      empty: 'Slot empty.',
+      reading: 'AMS is reading the slot.',
+      unverified: 'Not read since the spool went in. Re-read the tag first.',
+      not_reported: 'Printer does not report this slot.',
+      app_off: 'App access off: no spools.',
+      slots_off: 'Slot assignment unavailable.',
+    },
+    pickerTitle: (slot) => `Assign spool · ${slot}`,
+    pickerLinkTitle: (slot) => `Link spool · ${slot}`,
+    pickerHint: 'Tap selects the spool.',
+    pickerBambuHint: 'Only the spool with this Bambu spool ID.',
+    pickerLinkHint: 'The spool gets the Bambu spool ID. Then the bridge assigns it.',
+    pickerReports: (material) => `Slot reports ${material}`,
+    pickerAll: 'All',
+    pickerLoading: 'Loading spools',
+    pickerEmpty: 'No matching spool.',
+    pickerEmptyHint: 'Create spools in the app.',
+    pickerCurrent: 'in this slot',
+    pickerInSlot: (slot) => `in ${slot}`,
+    pickerMissing: {
+      material: 'no material',
+      filament_id: 'no filament ID',
+      color: 'no colour',
+    },
+    pickerConfirm: 'Assign',
+    pickerLinkConfirm: 'Link',
+    backTo: (label) => `← ${label}`,
+    progressAssign: 'writing',
+    progressAssignHint: 'Write slot · printer confirms · K profile. Takes a few seconds.',
+    progressLink: 'linking',
+    progressRelease: 'removing',
+    progressCheck: 'checking',
+    progressCheckHint: 'Feeder moves the filament a little. Takes a few seconds.',
+    progressReread: 'reading',
+    progressRereadHint: (elapsed) => `AMS reads the spool · ${elapsed} · usually 20 to 40 s.`,
+    resultChecked: 'checked',
+    resultCheckedHint: 'Feeder moved the filament and is ready again.',
+    resultRead: 'read',
+    rereadBambu: (material, left) =>
+      left ? `Bambu spool · ${material} · ${left} left.` : `Bambu spool · ${material}.`,
+    rereadThirdParty: 'Third-party spool: no tag. Its settings are kept.',
+    rereadDone: 'AMS has read the slot.',
+    resultAssigned: 'assigned',
+    resultLinked: 'linked',
+    resultLinkedHint: 'The bridge assigns it with the next printer report.',
+    resultFailed: 'failed',
+    kResult: (name) => `K profile: ${name}`,
+    kResultUnchanged: (name) => `K profile: ${name} (was selected)`,
+    kResultDefault: (reason) => `K profile: printer default (${reason})`,
+    kResultFailed: 'K profile could not be selected. The filament values are written.',
+    kResultBambu: 'Bambu spool: the printer reads its values from the tag.',
+    kReasons: {
+      none: 'no profile for this filament',
+      ambiguous: 'several profiles fit',
+    },
+    done: 'Done',
+    retry: 'Try again',
+    releaseTitle: 'Remove assignment',
+    releaseBody: (name, slot) => `The bridge forgets ${name} in ${slot}. Nothing changes at the printer.`,
+    releaseConfirm: 'Remove',
+    releaseReasons: {
+      released: 'Assignment removed.',
+      removed: 'Slot reported empty: assignment removed.',
+      bambu_spool: 'Bambu spool in the slot: assignment removed.',
+      tray_changed: 'Other Bambu spool in the slot: assignment removed.',
+      moved: 'Spool moved to another slot.',
+      replaced: 'Spool replaced: assignment removed.',
+    },
     queueTitle: 'Print queue',
     noQueuedJobs: 'No queued jobs.',
     startsAfterClear: 'Starts after plate clearance',
@@ -389,6 +483,100 @@ export const TEXTS = {
     slotStatusInUse: 'Aktiv im Druck',
     slotStatusLoaded: 'Geladen',
     slotStatusEmpty: 'Leer',
+    slotAssignedLabel: 'Zugeordnet',
+    slotLeftLabel: 'Rest',
+    slotKProfileLabel: 'K-Profil',
+    slotReportedLabel: 'AMS meldet',
+    slotNone: 'keine',
+    sourceManual: 'manuell',
+    slotUnassigned: 'ohne zuordnung',
+    slotUnknownBambu: 'neue spule',
+    slotUnverified: 'ungeprüft',
+    hintUnknownBambu: 'Bambu-Spule fehlt im Bestand. Verknüpfe sie mit einer Spule.',
+    hintUnverified:
+      'Das AMS hat diese Spule noch nicht gelesen. Die Werte können von der vorigen sein. Lies den Tag neu, um sie zu prüfen.',
+    gramsOf: (left, total) => `${left} von ${total}`,
+    kDefault: 'Drucker-Standard',
+    kIndex: (index) => `Profil ${index}`,
+    kNotSelected: 'nicht gewählt',
+    assignSpool: 'Spule zuordnen',
+    linkSpool: 'Spule verknüpfen',
+    removeAssignment: 'Zuordnung entfernen',
+    checkFeed: 'Vorschub prüfen',
+    rereadTag: 'Tag neu lesen',
+    slotReasons: {
+      printer_offline: 'Drucker nicht erreichbar.',
+      printing: 'Nicht während eines Drucks.',
+      extruder_loaded: 'Filament geladen. Entlade es, um den Tag neu zu lesen.',
+      in_use: 'Der Drucker zieht aus diesem Fach. Erst entladen.',
+      empty: 'Fach leer.',
+      reading: 'Das AMS liest das Fach.',
+      unverified: 'Seit dem Einschieben nicht gelesen. Lies zuerst den Tag neu.',
+      not_reported: 'Der Drucker meldet dieses Fach nicht.',
+      app_off: 'App-Zugang aus: keine Spulen.',
+      slots_off: 'Fachzuordnung nicht verfügbar.',
+    },
+    pickerTitle: (slot) => `Spule zuordnen · ${slot}`,
+    pickerLinkTitle: (slot) => `Spule verknüpfen · ${slot}`,
+    pickerHint: 'Antippen wählt die Spule.',
+    pickerBambuHint: 'Nur die Spule mit dieser Bambu-Spulen-ID.',
+    pickerLinkHint: 'Die Spule bekommt die Bambu-Spulen-ID. Danach ordnet die Bridge sie zu.',
+    pickerReports: (material) => `Fach meldet ${material}`,
+    pickerAll: 'Alle',
+    pickerLoading: 'Lade Spulen',
+    pickerEmpty: 'Keine passende Spule.',
+    pickerEmptyHint: 'Spulen legst du in der App an.',
+    pickerCurrent: 'in diesem Fach',
+    pickerInSlot: (slot) => `in ${slot}`,
+    pickerMissing: {
+      material: 'kein Material',
+      filament_id: 'keine Filament-ID',
+      color: 'keine Farbe',
+    },
+    pickerConfirm: 'Zuordnen',
+    pickerLinkConfirm: 'Verknüpfen',
+    backTo: (label) => `← ${label}`,
+    progressAssign: 'schreibt',
+    progressAssignHint: 'Fach schreiben · Drucker bestätigt · K-Profil. Dauert ein paar Sekunden.',
+    progressLink: 'verknüpft',
+    progressRelease: 'entfernt',
+    progressCheck: 'prüft',
+    progressCheckHint: 'Der Vorschub bewegt das Filament ein Stück. Dauert ein paar Sekunden.',
+    progressReread: 'liest',
+    progressRereadHint: (elapsed) => `Das AMS liest die Spule · ${elapsed} · meist 20 bis 40 s.`,
+    resultChecked: 'geprüft',
+    resultCheckedHint: 'Der Vorschub hat das Filament bewegt und ist wieder bereit.',
+    resultRead: 'gelesen',
+    rereadBambu: (material, left) =>
+      left ? `Bambu-Spule · ${material} · ${left} übrig.` : `Bambu-Spule · ${material}.`,
+    rereadThirdParty: 'Fremdspule: kein Tag. Ihre Einstellungen bleiben.',
+    rereadDone: 'Das AMS hat das Fach gelesen.',
+    resultAssigned: 'zugeordnet',
+    resultLinked: 'verknüpft',
+    resultLinkedHint: 'Die Bridge ordnet sie mit der nächsten Druckermeldung zu.',
+    resultFailed: 'fehlgeschlagen',
+    kResult: (name) => `K-Profil: ${name}`,
+    kResultUnchanged: (name) => `K-Profil: ${name} (war gewählt)`,
+    kResultDefault: (reason) => `K-Profil: Drucker-Standard (${reason})`,
+    kResultFailed: 'K-Profil nicht gewählt. Die Filamentwerte sind geschrieben.',
+    kResultBambu: 'Bambu-Spule: Der Drucker liest die Werte vom Tag.',
+    kReasons: {
+      none: 'kein Profil für dieses Filament',
+      ambiguous: 'mehrere Profile passen',
+    },
+    done: 'Fertig',
+    retry: 'Erneut',
+    releaseTitle: 'Zuordnung entfernen',
+    releaseBody: (name, slot) => `Die Bridge vergisst ${name} in ${slot}. Am Drucker ändert sich nichts.`,
+    releaseConfirm: 'Entfernen',
+    releaseReasons: {
+      released: 'Zuordnung entfernt.',
+      removed: 'Fach leer gemeldet: Zuordnung entfernt.',
+      bambu_spool: 'Bambu-Spule im Fach: Zuordnung entfernt.',
+      tray_changed: 'Andere Bambu-Spule im Fach: Zuordnung entfernt.',
+      moved: 'Spule in ein anderes Fach verschoben.',
+      replaced: 'Spule getauscht: Zuordnung entfernt.',
+    },
     queueTitle: 'Druckwarteschlange',
     noQueuedJobs: 'Keine wartenden Aufträge.',
     startsAfterClear: 'Startet nach Plattenfreigabe',
@@ -449,7 +637,8 @@ export function pickIdleTimeouts(search) {
 }
 
 /**
- * One message of the live WebSocket: `snapshot`, `heartbeat`, `ignored` for an unknown type, `invalid` otherwise.
+ * One message of the live WebSocket: `snapshot`, `heartbeat`, `slots` (the spools in the slots, with the event that
+ * changed them or `null`), `ignored` for an unknown type, `invalid` otherwise.
  */
 export function parseLiveMessage(text) {
   let message;
@@ -468,6 +657,11 @@ export function parseLiveMessage(text) {
       : { type: 'invalid' };
   }
   if (message.type === 'heartbeat') return { type: 'heartbeat' };
+  if (message.type === 'slots') {
+    if (!Array.isArray(message.slots)) return { type: 'invalid' };
+    const event = message.event !== null && typeof message.event === 'object' ? message.event : null;
+    return { type: 'slots', slots: message.slots, event };
+  }
   return { type: 'ignored' };
 }
 
@@ -857,4 +1051,366 @@ export function summarizePreflightChecks(job, plateType, t) {
     items.push({ tone: 'warn', text: w.message || w.code, colorHex: null });
   }
   return items;
+}
+
+// --- spools in the slots (AP-33) --------------------------------------------------------------------------------
+//
+// `GET /api/slots` and the live `slots` message list every slot with what the printer reports, the assigned spool of
+// the bridge's copy and whether it holds an unknown Bambu spool. These helpers mirror the bridge's rules
+// (src/services/slots/service.ts, requireWritableSlot in src/services/printer/control.ts) so the panel only offers
+// what the bridge may do; the bridge still decides and its message is shown when it refuses. Fields that a newer
+// bridge adds (`unverified`) are read when present and treated as absent otherwise.
+
+/** The address of the external spool holder. */
+export const EXTERNAL_AMS_ID = 255;
+export const EXTERNAL_TRAY_ID = 254;
+/** The tray state of an AMS slot that the AMS has read. */
+export const TRAY_READY = 11;
+/** At or below this fill level a spool counts as low. */
+export const LOW_FILL_PERCENT = 20;
+/** How many spools the picker asks for (the bridge's maximum page). */
+export const SPOOL_PAGE_LIMIT = 200;
+
+/** The entry of `slots` for an address, or `null`. */
+export function findSlot(slots, amsId, trayId) {
+  if (!Array.isArray(slots)) return null;
+  return slots.find((slot) => slot && slot.ams_id === amsId && slot.tray_id === trayId) ?? null;
+}
+
+/** The short name of a position: `A1` … or `Ext` for the external holder. */
+export function slotCode(amsId, trayId, t) {
+  return amsId === EXTERNAL_AMS_ID ? t.externalShort : slotLabel(amsId, trayId);
+}
+
+/** A material trimmed and in upper case, `''` without one (as the bridge writes `tray_type`). */
+export function normalMaterial(material) {
+  return typeof material === 'string' ? material.trim().toUpperCase() : '';
+}
+
+/** The material family: the letters a material starts with, so `PLA-CF` is `PLA` (the bridge's rule). */
+export function materialFamily(material) {
+  return /^[A-Z]+/.exec(normalMaterial(material))?.[0] ?? '';
+}
+
+/**
+ * What is left on a spool of the copy: `{ grams, total, percent, low }` from `quantity_g` and `nominal_weight_g`
+ * (`percent` and `total` `null` without a nominal weight), or `null` without a quantity.
+ */
+export function spoolFill(spool, lang) {
+  if (typeof spool?.quantity_g !== 'number' || !Number.isFinite(spool.quantity_g)) return null;
+  const grams = Math.max(0, spool.quantity_g);
+  const nominal =
+    typeof spool.nominal_weight_g === 'number' && spool.nominal_weight_g > 0 ? spool.nominal_weight_g : null;
+  const percent = nominal === null ? null : Math.max(0, Math.min(100, Math.round((grams / nominal) * 100)));
+  return {
+    grams: formatGrams(grams, lang),
+    total: nominal === null ? null : formatGrams(nominal, lang),
+    percent,
+    low: percent !== null && percent <= LOW_FILL_PERCENT,
+  };
+}
+
+/** What a spool lacks for writing a slot (`material`, `filament_id`, `color`), as the bridge refuses it. */
+export function spoolMissing(spool) {
+  const missing = [];
+  if (normalMaterial(spool?.material) === '') missing.push('material');
+  if (typeof spool?.filament_id !== 'string' || spool.filament_id.trim() === '') missing.push('filament_id');
+  if (typeof spool?.color_hex !== 'string' || !/^#?[0-9A-F]{6}$/i.test(spool.color_hex))
+    missing.push('color');
+  return missing;
+}
+
+/**
+ * Which actions the slot details offer: `primary` is `assign`, `link` (an unknown Bambu spool) or `null` (a Bambu
+ * spool the bridge assigned by itself); `enabled` with a `reason` key of `t.slotReasons` when it is not; `release`
+ * when the slot has an assignment (forgetting it sends nothing to the printer, so it is always allowed).
+ * `ctx`: `{ slotsAvailable, reachable, appConfigured }` (`appConfigured` `null` while unknown).
+ */
+export function slotActions(slot, ctx) {
+  if (!ctx?.slotsAvailable) return { primary: 'assign', enabled: false, reason: 'slots_off', release: false };
+  if (!slot) return { primary: null, enabled: false, reason: null, release: false };
+  const release = Boolean(slot.assignment);
+  const bambu = slot.reported?.bambu === true;
+  let primary = 'assign';
+  if (bambu && slot.unknown_bambu_spool === true) primary = 'link';
+  else if (bambu && slot.assignment) primary = null;
+  if (primary === null) return { primary, enabled: false, reason: null, release };
+  const reason = actionBlock(slot, primary, ctx);
+  return { primary, enabled: reason === null, reason, release };
+}
+
+function actionBlock(slot, action, ctx) {
+  if (ctx.appConfigured === false) return 'app_off';
+  // Linking changes the spool in the app; the bridge assigns it by itself afterwards.
+  if (action === 'link') return null;
+  if (!ctx.reachable) return 'printer_offline';
+  if (!slot.reported) return 'not_reported';
+  // An original Bambu spool is never written: the bridge only compares its spool ID – once the AMS read the slot.
+  if (slot.reported.bambu === true) return slot.unverified === true ? 'unverified' : null;
+  if (slot.in_use) return 'in_use';
+  if (!slot.external) {
+    if (slot.present !== true) return 'empty';
+    if (slot.state !== TRAY_READY || slot.reported.bambu === null) return 'reading';
+  }
+  return null;
+}
+
+/** Printer states of an active print, during which the AMS neither checks nor reads a slot. */
+const PRINT_ACTIVE_STATES = new Set(['preparing', 'printing', 'paused']);
+
+/** Whether the snapshot shows an active print. */
+export function printActive(snapshot) {
+  return PRINT_ACTIVE_STATES.has(snapshot?.state);
+}
+
+/** Whether the snapshot shows filament loaded in the extruder: an AMS tray or the external spool in use. */
+export function extruderLoaded(snapshot) {
+  const units = Array.isArray(snapshot?.ams) ? snapshot.ams : [];
+  const tray = units.some((unit) => Array.isArray(unit?.trays) && unit.trays.some((t) => t?.in_use === true));
+  return tray || snapshot?.external_spool?.in_use === true;
+}
+
+/**
+ * The AMS actions of the slot details (the bridge's `requireFeederSlot`): **Check feed** (`check`) and **Re-read tag**
+ * (`reread`), each `{ enabled, reason }` with a key of `t.slotReasons`; `offered` is false for the external holder,
+ * which has no feeder and no reader, and without a slot. `ctx` as for `slotActions` plus `printing` and
+ * `extruderLoaded` (`printActive`, `extruderLoaded` of the snapshot).
+ */
+export function slotFeederActions(slot, ctx) {
+  const none = { enabled: false, reason: null };
+  if (!slot || slot.external === true || slot.ams_id === EXTERNAL_AMS_ID) {
+    return { offered: false, check: none, reread: none };
+  }
+  const check = feederBlock(slot, ctx, false);
+  const reread = feederBlock(slot, ctx, true);
+  return {
+    offered: true,
+    check: { enabled: check === null, reason: check },
+    reread: { enabled: reread === null, reason: reread },
+  };
+}
+
+function feederBlock(slot, ctx, reread) {
+  if (!ctx?.slotsAvailable) return 'slots_off';
+  if (!ctx.reachable) return 'printer_offline';
+  if (!slot.reported) return 'not_reported';
+  if (ctx.printing) return 'printing';
+  if (slot.present !== true) return 'empty';
+  if (slot.in_use) return 'in_use';
+  if (reread && ctx.extruderLoaded) return 'extruder_loaded';
+  if (slot.state !== TRAY_READY) return 'reading';
+  return null;
+}
+
+/**
+ * The one reason line of the slot details: the main action's reason when it is offered and disabled, otherwise the
+ * re-read's, then the feed check's; `null` when nothing is held back.
+ */
+export function slotReasonText(actions, feeder, t) {
+  const keys = [];
+  if (actions?.primary && !actions.enabled && actions.reason) keys.push(actions.reason);
+  if (feeder?.offered) {
+    if (!feeder.reread.enabled && feeder.reread.reason) keys.push(feeder.reread.reason);
+    if (!feeder.check.enabled && feeder.check.reason) keys.push(feeder.check.reason);
+  }
+  const key = keys.find((k) => Object.hasOwn(t.slotReasons, k));
+  return key ? t.slotReasons[key] : null;
+}
+
+/** Seconds since `startMs` as `14 s` (or `1:05 min` from a minute on). */
+export function formatElapsed(startMs, nowMs) {
+  const seconds = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} min`;
+}
+
+/** The outcome line of a re-read from the slot the bridge answered: a Bambu spool with its material and fill level. */
+export function rereadOutcome(slot, t, lang) {
+  const reported = slot?.reported ?? null;
+  if (reported?.bambu === true) {
+    const material = normalMaterial(reported.tray_type) || t.unknownValue;
+    const left =
+      typeof reported.remain_percent === 'number' ? formatPercent(reported.remain_percent, lang) : null;
+    return t.rereadBambu(material, left);
+  }
+  if (reported?.bambu === false) return t.rereadThirdParty;
+  return t.rereadDone;
+}
+
+/**
+ * The spools the picker offers for a slot, each `{ spool, material, match, missing, current, heldBy }`:
+ * - `assign` to a slot with an original Bambu spool: only the spool with the slot's `tray_uuid`;
+ * - `link` (an unknown Bambu spool): only spools without a Bambu spool ID (the bridge refuses the others);
+ * - otherwise every spool; one that lacks material, filament ID or colour is listed last with `missing`.
+ * Sorted: the material the slot reports first (`match` 0), then its family (1), then the rest (2); by name within.
+ * `heldBy` names another slot the spool is assigned to (it moves), `current` marks this slot's own spool.
+ */
+export function spoolCandidates(spools, slot, slots, mode, t) {
+  if (!Array.isArray(spools) || !slot) return [];
+  const reported = normalMaterial(slot.reported?.tray_type);
+  const family = materialFamily(reported);
+  const bambu = slot.reported?.bambu === true;
+  const uuid = slot.reported?.tray_uuid ?? null;
+  const holders = new Map();
+  for (const other of Array.isArray(slots) ? slots : []) {
+    if (other?.assignment) holders.set(other.assignment.spool_id, other);
+  }
+  const candidates = [];
+  for (const spool of spools) {
+    if (!spool || !Number.isInteger(spool.id)) continue;
+    if (mode === 'link') {
+      if (spool.bambu_tray_uuid) continue;
+    } else if (bambu && (uuid === null || spool.bambu_tray_uuid !== uuid)) {
+      continue;
+    } else if (!bambu && spool.bambu_tray_uuid && !slot.external) {
+      // The bridge refuses an original Bambu spool in an AMS slot by hand: the AMS recognises it itself.
+      continue;
+    }
+    const material = normalMaterial(spool.material);
+    const match =
+      reported !== '' && material === reported
+        ? 0
+        : family !== '' && materialFamily(material) === family
+          ? 1
+          : 2;
+    const holder = holders.get(spool.id) ?? null;
+    const current = holder !== null && holder.ams_id === slot.ams_id && holder.tray_id === slot.tray_id;
+    candidates.push({
+      spool,
+      material,
+      match,
+      missing: mode === 'assign' && !bambu ? spoolMissing(spool) : [],
+      current,
+      heldBy: holder && !current ? slotCode(holder.ams_id, holder.tray_id, t) : null,
+    });
+  }
+  return candidates.sort(
+    (a, b) =>
+      Number(a.missing.length > 0) - Number(b.missing.length > 0) ||
+      a.match - b.match ||
+      String(a.spool.name).localeCompare(String(b.spool.name), undefined, {
+        sensitivity: 'base',
+        numeric: true,
+      }) ||
+      a.spool.id - b.spool.id,
+  );
+}
+
+/**
+ * The filter chips of the picker: one per material of the candidates, `{ material, count }` (`''` for spools
+ * without one), the slot's material and its family first, then by count and name.
+ */
+export function materialChips(candidates, reportedMaterial) {
+  const counts = new Map();
+  for (const candidate of candidates ?? []) {
+    counts.set(candidate.material, (counts.get(candidate.material) ?? 0) + 1);
+  }
+  const reported = normalMaterial(reportedMaterial);
+  const family = materialFamily(reported);
+  const rank = (material) =>
+    material === ''
+      ? 3
+      : reported !== '' && material === reported
+        ? 0
+        : family !== '' && materialFamily(material) === family
+          ? 1
+          : 2;
+  return [...counts]
+    .map(([material, count]) => ({ material, count }))
+    .sort(
+      (a, b) =>
+        rank(a.material) - rank(b.material) || b.count - a.count || a.material.localeCompare(b.material),
+    );
+}
+
+/** The candidates of one material chip; `null` for all. */
+export function filterCandidates(candidates, material) {
+  if (!Array.isArray(candidates)) return [];
+  return material === null ? candidates : candidates.filter((candidate) => candidate.material === material);
+}
+
+/**
+ * How a slot row and the slot details show the spool: `{ present, assigned, title, meta, colorHex, fill, hints }`.
+ * With an assigned spool of the copy: its name, maker · material · how the bridge knows it, its colour and what is
+ * left; otherwise what the printer reports (`slotDisplayLines`). `hints` are `[state]` words: an unverified slot, an
+ * unknown Bambu spool, a loaded slot without an assignment.
+ */
+export function slotSpoolView(slot, tray, t, lang) {
+  const trayColor = cssColor(tray?.color_hex);
+  const trayPresent =
+    Boolean(tray) && tray.present !== false && Boolean(tray.material || tray.name || trayColor);
+  const assignment = slot?.assignment ?? null;
+  const spool = assignment ? (slot.spool ?? null) : null;
+  const hints = [];
+  if (slot?.unverified === true) hints.push({ tone: 's-warn', text: t.slotUnverified });
+  if (slot?.unknown_bambu_spool === true) hints.push({ tone: 's-warn', text: t.slotUnknownBambu });
+  else if (slot && !assignment && trayPresent) hints.push({ tone: 's-done', text: t.slotUnassigned });
+
+  if (spool) {
+    const meta = [spool.maker, spool.material, assignment.source === 'bambu' ? t.bambuRfid : t.sourceManual]
+      .filter((part) => typeof part === 'string' && part.trim())
+      .map((part) => part.trim());
+    return {
+      present: true,
+      assigned: true,
+      title: spool.name || t.unknownValue,
+      meta: meta.join(' · '),
+      colorHex: cssColor(spool.color_hex) ?? trayColor,
+      fill: spoolFill(spool, lang),
+      hints,
+    };
+  }
+  const display = trayPresent ? slotDisplayLines(tray, t, lang) : null;
+  return {
+    present: trayPresent || Boolean(assignment),
+    assigned: Boolean(assignment),
+    title: display ? display.title : t.empty,
+    meta: display?.meta ?? null,
+    colorHex: trayColor,
+    fill: null,
+    hints,
+  };
+}
+
+/**
+ * The K profile of an assignment for the slot details, or `null` where none applies (no assignment, a Bambu spool):
+ * the name the panel saw when it assigned the spool (`known`: `{ cali_idx, name }`) if it is still the same profile,
+ * `printer default` for -1, `not selected` for `null` (the K step failed), otherwise the profile's index.
+ */
+export function kProfileLabel(assignment, known, t) {
+  if (!assignment || assignment.source === 'bambu') return null;
+  const index = assignment.cali_idx;
+  if (index === null || index === undefined) return t.kNotSelected;
+  if (index === -1) return t.kDefault;
+  if (known && known.cali_idx === index && typeof known.name === 'string' && known.name) return known.name;
+  return t.kIndex(index);
+}
+
+/**
+ * The K-profile line of an assignment's outcome: `{ tone: 'ok' | 'warn' | 'muted', text }`. `null` (an original
+ * Bambu spool, never written) says the printer reads the tag; `failed` warns that only the filament values were
+ * written.
+ */
+export function kProfileOutcome(kProfile, t) {
+  if (kProfile === null || kProfile === undefined) return { tone: 'muted', text: t.kResultBambu };
+  const name =
+    typeof kProfile.name === 'string' && kProfile.name
+      ? kProfile.name
+      : Number.isInteger(kProfile.cali_idx)
+        ? t.kIndex(kProfile.cali_idx)
+        : t.unknownValue;
+  if (kProfile.status === 'set') return { tone: 'ok', text: t.kResult(name) };
+  if (kProfile.status === 'unchanged') return { tone: 'ok', text: t.kResultUnchanged(name) };
+  if (kProfile.status === 'default') {
+    const reason = Object.hasOwn(t.kReasons, kProfile.reason ?? '') ? t.kReasons[kProfile.reason] : null;
+    return { tone: 'muted', text: reason ? t.kResultDefault(reason) : t.kResult(t.kDefault) };
+  }
+  return { tone: 'warn', text: t.kResultFailed };
+}
+
+/** The line for a release the panel did not start (a live `released` event); unknown reasons read as `released`. */
+export function releaseReasonText(reason, t) {
+  return typeof reason === 'string' && Object.hasOwn(t.releaseReasons, reason)
+    ? t.releaseReasons[reason]
+    : t.releaseReasons.released;
 }

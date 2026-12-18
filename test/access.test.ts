@@ -410,6 +410,18 @@ describe('NFC routes', () => {
   });
 });
 
+describe('slot routes', () => {
+  it('are for the admin and the panel, never the slicer', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/slots']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/slots/{ams_id}/{tray_id}']?.put?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/slots/{ams_id}/{tray_id}']?.delete?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/slots/{ams_id}/{tray_id}/check']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/slots/{ams_id}/{tray_id}/reread']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+  });
+});
+
 describe('routes outside the OpenAPI document', () => {
   it('do not exist, apart from the document itself, the device page and the touch panel', async () => {
     const app = testApp();

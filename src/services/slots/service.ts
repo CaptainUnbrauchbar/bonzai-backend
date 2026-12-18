@@ -1,0 +1,367 @@
+// The spools in the AMS slots and the external holder (AP-33): which spool of the app sits where, putting a spool
+// into a slot (writing the slot and selecting its K profile through the control service), forgetting one, and the
+// watcher that ends assignments the printer's reports contradict and assigns original Bambu spools by their spool
+// ID. Kept in SQLite (`slot_assignment`), so it survives a restart. No Hono.
+//
+// Rules (docs/ARCHITECTURE.md, "AMS slots and spool assignment"):
+//   - A spool sits in one slot at most: assigning it elsewhere moves it.
+//   - A slot with an original Bambu spool is never written; it takes only the spool of the copy with its spool ID.
+//   - Any other slot is written first (`writeSlot`: confirmed by a report) and assigned only once that succeeded;
+//     a K profile that could not be selected does not undo it.
+//   - Forgetting an assignment sends nothing to the printer.
+//   - The feed check and the re-read of an AMS slot go through the control service (`checkSlotFeed`, `rereadSlot`).
+//     A re-read is the way out for an unverified slot: the watcher sees its read states like those of a push, so the
+//     slot is verified, an original Bambu spool the copy knows is assigned by its spool ID, and any other slot keeps
+//     its assignment (released only by the rules below). A confirmed re-read verifies the slot even if a report of
+//     it was missed (the simulation is polled), and the watcher looks at the latest report once more before the
+//     answer, so that the answer shows the assignment.
+//   - The watcher acts on fresh reports only (`rules.ts`), and keeps in memory which slots the AMS has not read
+//     since they were seen empty (`unverified`).
+//   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
+
+import { conflict, notFound, unavailable } from '../../lib/errors.ts';
+import type { Logger } from '../../lib/log.ts';
+import { isoNow } from '../../lib/time.ts';
+import type {
+  Slot,
+  SlotAssignResult,
+  SlotEvent,
+  SlotFeedCheckResult,
+  SlotList,
+  SlotParam,
+  SlotReleaseReason,
+  SlotRereadResult,
+} from '../../shared/slots.ts';
+import type { Database } from '../../db/database.ts';
+import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
+import { findSlot, type PrinterControlService } from '../printer/control.ts';
+import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
+import type { SpoolService } from '../spools/service.ts';
+import { bambuSpoolIdOf, releaseReason, verificationOf } from './rules.ts';
+import { slotSettingOfSpool } from './setting.ts';
+import type { SlotObservation, SlotSource } from './source.ts';
+import { createSlotAssignmentStore, type AssignmentRow } from './store.ts';
+
+export type SlotListener = (event: SlotEvent, list: SlotList) => void;
+
+export interface SlotService {
+  /** Every slot the printer reports and the external holder, with its assignment and spool. */
+  list(): SlotList;
+  /** Puts a spool of the copy into a slot (see the rules above). */
+  assign(slot: SlotParam, spoolId: number): Promise<SlotAssignResult>;
+  /** Forgets the assignment of a slot; nothing is sent to the printer. */
+  release(slot: SlotParam): Slot;
+  /** The feed check of an AMS slot (`ams_select_slot`), with the slot afterwards. */
+  checkFeed(slot: SlotParam): Promise<SlotFeedCheckResult>;
+  /** Reads an AMS slot's spool again (`ams_get_rfid`), with the slot afterwards (see the rules above). */
+  reread(slot: SlotParam): Promise<SlotRereadResult>;
+  /** Starts the watcher on the printer's reports. */
+  start(): void;
+  stop(): void;
+  /** Every change of an assignment, with the list afterwards. */
+  subscribe(listener: SlotListener): () => void;
+}
+
+export type SlotServiceOptions = {
+  db: Database;
+  source: SlotSource;
+  control: PrinterControlService;
+  spools: SpoolService;
+  log: Logger;
+  now?: () => Date;
+  /** The replay of a recording: its slots are no printer's now. No watcher; `assign` and `release` answer 503. */
+  readOnly?: boolean;
+};
+
+const isExternal = (amsId: number, trayId: number) =>
+  amsId === EXTERNAL_AMS_ID && trayId === EXTERNAL_TRAY_ID;
+const key = (amsId: number, trayId: number) => `${amsId}/${trayId}`;
+
+export function createSlotService(options: SlotServiceOptions): SlotService {
+  const { db, source, control, spools, log } = options;
+  const now = options.now ?? (() => new Date());
+  const store = createSlotAssignmentStore(db);
+  const listeners = new Set<SlotListener>();
+  let unsubscribe: (() => void) | null = null;
+  /** The last watcher run failed: the next failure is not logged again. */
+  let failing = false;
+  /** Slots seen empty that have not shown a read state since: their values may be the spool's before. */
+  const unverified = new Set<string>();
+
+  function requireWritable(): void {
+    if (options.readOnly) throw unavailable((m) => m.slots.readOnly);
+  }
+
+  function viewOf(
+    amsId: number,
+    trayId: number,
+    slot: SlotDetail | undefined,
+    row: AssignmentRow | null,
+  ): Slot {
+    const uuid = slot?.bambu === true ? slot.tray_uuid : null;
+    // A Bambu spool's fill level as the AMS estimates it; -1 while it estimates, meaningless for any other spool.
+    const remain =
+      slot?.bambu === true && slot.remain !== null && slot.remain >= 0 ? Math.min(100, slot.remain) : null;
+    const notRead = unverified.has(key(amsId, trayId));
+    return {
+      ams_id: amsId,
+      tray_id: trayId,
+      external: isExternal(amsId, trayId),
+      present: slot?.present ?? null,
+      state: slot?.state ?? null,
+      in_use: slot?.in_use ?? false,
+      reported: slot
+        ? {
+            tray_type: slot.tray_type,
+            tray_info_idx: slot.tray_info_idx,
+            color_hex: slot.tray_color === null ? null : `#${slot.tray_color}`,
+            nozzle_temp_min: slot.nozzle_temp_min,
+            nozzle_temp_max: slot.nozzle_temp_max,
+            cali_idx: slot.cali_idx,
+            bambu: slot.bambu,
+            tray_uuid: slot.tray_uuid,
+            remain_percent: remain,
+          }
+        : null,
+      assignment: row
+        ? {
+            spool_id: row.spool_id,
+            // `scan` is not used yet; such a row would read as a manual one.
+            source: row.source === 'bambu' ? 'bambu' : 'manual',
+            assigned_at: row.assigned_at,
+            cali_idx: row.cali_idx,
+          }
+        : null,
+      spool: row ? spools.find(row.spool_id) : null,
+      unverified: notRead,
+      unknown_bambu_spool:
+        uuid !== null &&
+        !notRead &&
+        slot?.present !== false &&
+        row === null &&
+        spools.findByTrayUuid(uuid) === null,
+    };
+  }
+
+  function list(): SlotList {
+    const observed = source.current()?.slots ?? [];
+    const rows = new Map(store.all().map((row) => [key(row.ams_id, row.tray_id), row]));
+    const addresses = new Map<string, { amsId: number; trayId: number }>();
+    for (const slot of observed)
+      addresses.set(key(slot.ams_id, slot.tray_id), { amsId: slot.ams_id, trayId: slot.tray_id });
+    for (const row of rows.values())
+      addresses.set(key(row.ams_id, row.tray_id), { amsId: row.ams_id, trayId: row.tray_id });
+    addresses.set(key(EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID), {
+      amsId: EXTERNAL_AMS_ID,
+      trayId: EXTERNAL_TRAY_ID,
+    });
+    const ordered = [...addresses.values()].sort((a, b) => a.amsId - b.amsId || a.trayId - b.trayId);
+    return {
+      slots: ordered.map(({ amsId, trayId }) =>
+        viewOf(amsId, trayId, findSlot(observed, { amsId, trayId }), rows.get(key(amsId, trayId)) ?? null),
+      ),
+    };
+  }
+
+  function emit(event: SlotEvent): void {
+    if (listeners.size === 0) return;
+    const after = list();
+    for (const listener of [...listeners]) {
+      try {
+        listener(event, after);
+      } catch (err) {
+        log.error('A listener of the slot assignment failed', { err });
+      }
+    }
+  }
+
+  function noteReleased(row: AssignmentRow, reason: SlotReleaseReason): void {
+    log.info('Released the spool of a slot', {
+      ams_id: row.ams_id,
+      tray_id: row.tray_id,
+      spool_id: row.spool_id,
+      reason,
+    });
+    emit({
+      kind: 'released',
+      ams_id: row.ams_id,
+      tray_id: row.tray_id,
+      spool_id: row.spool_id,
+      source: null,
+      reason,
+    });
+  }
+
+  function put(row: AssignmentRow): void {
+    const { moved, replaced } = store.put(row);
+    if (moved) noteReleased(moved, 'moved');
+    if (replaced) noteReleased(replaced, 'replaced');
+    log.info('Assigned a spool to a slot', {
+      ams_id: row.ams_id,
+      tray_id: row.tray_id,
+      spool_id: row.spool_id,
+      source: row.source,
+    });
+    emit({
+      kind: 'assigned',
+      ams_id: row.ams_id,
+      tray_id: row.tray_id,
+      spool_id: row.spool_id,
+      source: row.source === 'bambu' ? 'bambu' : 'manual',
+      reason: null,
+    });
+  }
+
+  function currentView(amsId: number, trayId: number): Slot {
+    const observed = source.current()?.slots ?? [];
+    return viewOf(amsId, trayId, findSlot(observed, { amsId, trayId }), store.get(amsId, trayId));
+  }
+
+  /** The watcher: one fresh report. */
+  function observe(observation: SlotObservation): void {
+    if (!observation.fresh) return;
+    try {
+      for (const slot of observation.slots) {
+        const verification = verificationOf(slot);
+        if (verification === 'emptied') unverified.add(key(slot.ams_id, slot.tray_id));
+        if (verification === 'read') unverified.delete(key(slot.ams_id, slot.tray_id));
+      }
+      for (const row of store.all()) {
+        const reason = releaseReason(
+          row,
+          findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id }),
+        );
+        if (reason && store.remove(row.ams_id, row.tray_id)) noteReleased(row, reason);
+      }
+      for (const slot of observation.slots) {
+        const uuid = bambuSpoolIdOf(slot);
+        if (uuid === null || unverified.has(key(slot.ams_id, slot.tray_id))) continue;
+        if (store.get(slot.ams_id, slot.tray_id)) continue;
+        const spool = spools.findByTrayUuid(uuid);
+        if (!spool) continue;
+        // Still shown in the slot it sits in (a report between pulling and pushing): it stays there for now.
+        const holder = store.all().find((row) => row.spool_id === spool.id);
+        const holderSlot =
+          holder && findSlot(observation.slots, { amsId: holder.ams_id, trayId: holder.tray_id });
+        if (holderSlot && bambuSpoolIdOf(holderSlot) === uuid) continue;
+        put({
+          ams_id: slot.ams_id,
+          tray_id: slot.tray_id,
+          spool_id: spool.id,
+          source: 'bambu',
+          tray_uuid: uuid,
+          assigned_at: isoNow(now()),
+          cali_idx: null,
+        });
+      }
+      failing = false;
+    } catch (err) {
+      if (!failing) log.error('The slot assignment could not take a printer report', { err });
+      failing = true;
+    }
+  }
+
+  return {
+    list,
+
+    async assign({ ams_id: amsId, tray_id: trayId }, spoolId) {
+      requireWritable();
+      validateSlotAddress({ amsId, trayId });
+      const observation = source.current();
+      if (!observation?.fresh) throw unavailable((m) => m.slots.printerUnknown);
+      const slot = findSlot(observation.slots, { amsId, trayId });
+      if (!slot) throw notFound((m) => m.slots.unknownSlot(amsId, trayId));
+      if (!spools.state().configured) throw unavailable((m) => m.spools.off);
+      const spool = spools.find(spoolId);
+      if (!spool) throw notFound((m) => m.spools.notFound(spoolId));
+
+      if (slot.bambu === true) {
+        // A slot filled again without a read may still show the spool before it (`unverified`): its spool ID proves
+        // nothing until the tag is read again.
+        if (unverified.has(key(amsId, trayId))) throw conflict((m) => m.slots.bambuUnverified);
+        // An original Bambu spool: never written, only recognised by its spool ID.
+        if (slot.tray_uuid === null || spool.bambu_tray_uuid !== slot.tray_uuid) {
+          throw conflict((m) => m.slots.bambuMismatch);
+        }
+        put({
+          ams_id: amsId,
+          tray_id: trayId,
+          spool_id: spool.id,
+          source: 'bambu',
+          tray_uuid: slot.tray_uuid,
+          assigned_at: isoNow(now()),
+          cali_idx: null,
+        });
+        return { slot: currentView(amsId, trayId), k_profile: null };
+      }
+
+      // An original Bambu spool in an AMS slot is the AMS's to recognise: assigned by hand there, the watcher would
+      // take it back to the slot that shows its spool ID. Only the external holder, which has no reader, takes it.
+      if (spool.bambu_tray_uuid !== null && !isExternal(amsId, trayId)) {
+        throw conflict((m) => m.slots.bambuSpoolElsewhere);
+      }
+
+      const setting = slotSettingOfSpool(spool);
+      const written = await control.writeSlot({ amsId, trayId, setting });
+      put({
+        ams_id: amsId,
+        tray_id: trayId,
+        spool_id: spool.id,
+        source: 'manual',
+        tray_uuid: null,
+        assigned_at: isoNow(now()),
+        cali_idx: written.k_profile.status === 'failed' ? null : written.k_profile.cali_idx,
+      });
+      return { slot: currentView(amsId, trayId), k_profile: written.k_profile };
+    },
+
+    release({ ams_id: amsId, tray_id: trayId }) {
+      requireWritable();
+      validateSlotAddress({ amsId, trayId });
+      const row = store.remove(amsId, trayId);
+      if (row) noteReleased(row, 'released');
+      const known =
+        row !== null ||
+        isExternal(amsId, trayId) ||
+        findSlot(source.current()?.slots ?? [], { amsId, trayId }) !== undefined;
+      if (!known) throw notFound((m) => m.slots.unknownSlot(amsId, trayId));
+      return currentView(amsId, trayId);
+    },
+
+    async checkFeed({ ams_id: amsId, tray_id: trayId }) {
+      validateAmsSlotAddress({ amsId, trayId });
+      const checked = await control.checkSlotFeed({ amsId, trayId });
+      return { ...checked, slot: currentView(amsId, trayId) };
+    },
+
+    async reread({ ams_id: amsId, tray_id: trayId }) {
+      validateAmsSlotAddress({ amsId, trayId });
+      const read = await control.rereadSlot({ amsId, trayId });
+      if (!options.readOnly) {
+        unverified.delete(key(amsId, trayId));
+        const latest = source.current();
+        if (latest) observe(latest);
+      }
+      return { started_at: read.started_at, finished_at: read.finished_at, slot: currentView(amsId, trayId) };
+    },
+
+    start() {
+      if (unsubscribe || options.readOnly) return;
+      unsubscribe = source.subscribe(observe);
+      const first = source.current();
+      if (first) observe(first);
+    },
+
+    stop() {
+      unsubscribe?.();
+      unsubscribe = null;
+    },
+
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}

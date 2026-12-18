@@ -234,6 +234,13 @@ describe('parseCommandReply', () => {
       ok: false,
       reason: 'ERROR STATE',
       error_code: 84033549,
+      body: {
+        command: 'project_file',
+        sequence_id: '51274',
+        result: 'FAIL',
+        reason: 'ERROR STATE',
+        err_code: 84033549,
+      },
     });
 
     expect(
@@ -247,6 +254,7 @@ describe('parseCommandReply', () => {
       ok: true,
       reason: null,
       error_code: null,
+      body: { command: 'ledctrl', sequence_id: '34357', result: 'success', reason: '' },
     });
 
     expect(parseCommandReply({ print: { command: 'push_status', gcode_state: 'IDLE' } })).toBeNull();

@@ -93,6 +93,17 @@ export const de = {
     invalidTaskId:
       'Die Task-ID für den Druck muss eine Zahl mit 1 bis 9 Ziffern sein, die nicht mit 0 beginnt.',
     invalidAmsMapping: 'Die AMS-Zuordnung muss mindestens ein gültiges Fach enthalten.',
+    invalidSlot:
+      'Das ist weder ein AMS-Fach (AMS 0 bis 3 mit Fach 0 bis 3, AMS HT 128 bis 135 mit Fach 0) noch die externe Spule (255/254).',
+    invalidTrayType: 'Das Material muss aus 1 bis 20 Buchstaben, Ziffern, Leerzeichen, + oder - bestehen.',
+    invalidFilamentId: 'Die Filament-ID muss aus 2 bis 16 Buchstaben und Ziffern bestehen, etwa GFL99.',
+    invalidColor: 'Die Farbe muss als RRGGBBAA in Hex angegeben sein.',
+    invalidTemperatures:
+      'Die Düsentemperaturen müssen ganze Grad von 0 bis 500 sein, die niedrigste nicht über der höchsten.',
+    invalidCaliIdx: 'Das K-Profil muss eine ganze Zahl ab -1 sein.',
+    invalidNozzle: 'Der Düsendurchmesser muss eine Zahl über 0 und bis 2 mm sein.',
+    notAnAmsSlot:
+      'Das geht nur mit einem AMS-Fach: Der externe Spulenhalter hat weder Vorschub noch Tag-Leser.',
     timeoutStart: 'Der Drucker hat den Druckstart nicht rechtzeitig bestätigt.',
     timeoutPause: 'Der Drucker hat das Pausieren nicht rechtzeitig bestätigt.',
     timeoutResume: 'Der Drucker hat das Fortsetzen nicht rechtzeitig bestätigt.',
@@ -101,6 +112,39 @@ export const de = {
     timeoutSpeed: 'Der Drucker hat die neue Geschwindigkeitsstufe nicht rechtzeitig bestätigt.',
     timeoutLight: 'Der Drucker hat das Umschalten der Kammerbeleuchtung nicht rechtzeitig bestätigt.',
     timeoutDetectPlate: 'Die Plattenerkennung am Drucker wurde nicht rechtzeitig abgeschlossen.',
+  },
+  slots: {
+    off: 'Die Zuordnung der Spulen zu den Fächern gibt es auf dieser Bridge nicht.',
+    readOnly: 'Die Fächer einer abgespielten Aufzeichnung lassen sich nicht ändern.',
+    unknownSlot: (amsId: number, trayId: number) => `Der Drucker meldet kein Fach ${trayId} am AMS ${amsId}.`,
+    printerUnknown:
+      'Die Bridge hat keinen aktuellen Bericht vom Drucker und weiß deshalb gerade nicht, was in den Fächern steckt.',
+    bambuSpool:
+      'In diesem Fach steckt eine Original-Bambu-Spule. Die Bridge ändert ihre Werte nie: Der Drucker liest sie vom Tag der Spule.',
+    bambuMismatch:
+      'In diesem Fach steckt eine Original-Bambu-Spule, aber nicht diese. Wähl die Spule mit ihrer Bambu-Spulen-ID oder verknüpf die ID zuerst mit der Spule.',
+    bambuUnverified:
+      'Das AMS hat dieses Fach seit dem Einschieben nicht gelesen: Die Bambu-Spulen-ID kann noch die der Spule davor sein. Lies zuerst den Tag neu.',
+    bambuSpoolElsewhere:
+      'Das ist eine Original-Bambu-Spule: Das AMS liest sie selbst, sie kommt also nur durch Einschieben in ein Fach. Von Hand geht sie nur auf den externen Spulenhalter.',
+    slotInUse: 'Der Drucker zieht gerade Filament aus diesem Fach. Entlade es zuerst.',
+    slotEmpty: 'In diesem Fach steckt keine Spule.',
+    slotNotReady: 'Das AMS liest dieses Fach noch. Warte einen Moment und versuch es noch einmal.',
+    spoolWithoutMaterial: (name: string) =>
+      `Die Spule „${name}“ hat kein Material. Trag es zuerst in der App ein.`,
+    spoolWithoutFilamentId: (name: string) =>
+      `Die Spule „${name}“ hat keine Filament-ID. Trag sie zuerst in der App ein.`,
+    spoolWithoutColor: (name: string) =>
+      `Die Spule „${name}“ hat keine Farbe. Trag sie zuerst in der App ein.`,
+    timeoutWrite: 'Der Drucker hat die neuen Werte des Fachs nicht rechtzeitig bestätigt.',
+    timeoutKProfile: 'Der Drucker hat zum K-Profil nicht rechtzeitig geantwortet.',
+    printing: 'Gerade läuft ein Druck. Das AMS prüft oder liest ein Fach nur, wenn der Drucker nicht druckt.',
+    extruderLoaded:
+      'Im Drucker ist Filament geladen. Das AMS liest einen Tag nur, wenn nichts geladen ist: Entlade es zuerst.',
+    timeoutCheck: 'Das AMS hat die Vorschubprüfung nicht rechtzeitig bestätigt.',
+    timeoutReadStart: 'Das AMS hat nicht rechtzeitig angefangen, den Tag zu lesen.',
+    timeoutRead: 'Das AMS ist nicht rechtzeitig mit dem Lesen des Tags fertig geworden.',
+    emptiedDuringRead: 'Die Spule wurde herausgezogen, während das AMS sie gelesen hat.',
   },
   ftps: {
     invalidRemoteName:

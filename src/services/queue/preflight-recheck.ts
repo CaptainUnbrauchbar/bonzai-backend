@@ -12,7 +12,9 @@
 // Only runs while the printer is in sight (`queue.printerView()?.connected === true` and `reportIsFresh`), so a
 // printer that is switched off or silently unreachable never revokes existing releases. It also waits until the
 // printer's model is known (the answer to `get_version`), since without it every job is blocked and every released
-// job would go back on hold. Existing queue rules (`setPreflight`) apply unchanged: a blocked job or a released
+// job would go back on hold. It waits, too, while the inputs are in flux (`inFlux`: an AMS slot being read, or a
+// slot command of the control under way – during a read the AMS reports the slot without its filament for about
+// 20 s, which would take a release back for nothing); the next report after that decides. Existing queue rules (`setPreflight`) apply unchanged: a blocked job or a released
 // job whose filament mapping shifted goes back on hold; a passing check never releases a job by itself.
 
 import { nodeTimers, type Timers } from '../../adapters/printer/connection.ts';
@@ -39,6 +41,11 @@ export type PreflightRecheckerOptions = {
   /** Wall clock in milliseconds, compared with `connection.last_report_at` via `reportIsFresh`. */
   nowMs?: () => number;
   debounceMs?: number;
+  /**
+   * The inputs are in flux for a while (an AMS slot being read, a slot write or re-read of the control): no check
+   * is run or scheduled until it is over.
+   */
+  inFlux?: () => boolean;
 };
 
 export type PreflightRechecker = {
@@ -60,6 +67,7 @@ export function createPreflightRechecker({
   timers = nodeTimers,
   nowMs = () => Date.now(),
   debounceMs = RECHECK_DEBOUNCE_MS,
+  inFlux = () => false,
 }: PreflightRecheckerOptions): PreflightRechecker {
   let closed = false;
   let rechecking = false;
@@ -142,6 +150,8 @@ export function createPreflightRechecker({
       return;
     }
     if (!isReady(snapshot)) return;
+    // Began meanwhile: the next report after it schedules again.
+    if (inFlux()) return;
 
     const fingerprint = preflightInputFingerprint(snapshot);
     // A `pending` run checks only some jobs: inputs that changed since it was scheduled need every job checked.
@@ -214,6 +224,15 @@ export function createPreflightRechecker({
         if (reconnected || silentGap) lastCheckedFingerprint = null;
       }
       lastSeenConnection = { since: snapshot.connection.since, reportMs };
+
+      if (inFlux()) {
+        // Decided by the first report after it: nothing scheduled now may run in the middle of it.
+        if (timer !== null) {
+          clearPending();
+          flushWaiters();
+        }
+        return;
+      }
 
       const fingerprint = preflightInputFingerprint(snapshot);
       if (fingerprint !== lastCheckedFingerprint) {

@@ -17,12 +17,16 @@
 // NFC (AP-30): a client the route lets see the reader (admin and panel, not the slicer) gets an `nfc` message with
 // the NFC state right after the first snapshot, and one for every event of the NFC service at once, unthrottled –
 // a tag placed is something a person waits for, and such events are rare.
+//
+// Slots (AP-33): the same for the spools in the slots – a `slots` message with the list right after the first
+// snapshot (after the NFC state), and one at every change of an assignment, for admin and panel.
 
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { PrinterLiveMessage } from '../../shared/live.ts';
 import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
+import type { SlotEvent, SlotList } from '../../shared/slots.ts';
 import type { PrinterService } from './snapshot.ts';
 
 export const LIVE_DEFAULTS = {
@@ -73,9 +77,17 @@ export interface LiveNfcSource {
   subscribe(listener: (event: NfcEvent | null, state: NfcState) => void): () => void;
 }
 
+/** What the feed needs of the slot assignment. */
+export interface LiveSlotSource {
+  list(): SlotList;
+  subscribe(listener: (event: SlotEvent, list: SlotList) => void): () => void;
+}
+
 export type LiveOpenOptions = {
   /** Whether this client gets the NFC messages (admin and panel). */
   nfc?: boolean;
+  /** Whether this client gets the `slots` messages (admin and panel). */
+  slots?: boolean;
 };
 
 export interface PrinterLive {
@@ -93,6 +105,8 @@ export type PrinterLiveOptions = Partial<typeof LIVE_DEFAULTS> & {
   printer: PrinterService;
   /** The NFC service; without one no client gets NFC messages. */
   nfc?: LiveNfcSource | null;
+  /** The slot assignment; without one no client gets `slots` messages. */
+  slots?: LiveSlotSource | null;
   log: Logger;
   now?: () => number;
 };
@@ -107,6 +121,8 @@ type Entry = {
   alive: boolean;
   /** Gets the NFC messages. */
   nfc: boolean;
+  /** Gets the `slots` messages. */
+  slots: boolean;
   onGone?: () => void;
 };
 
@@ -117,7 +133,7 @@ function keyOf(snapshot: PrinterSnapshot): string {
 }
 
 export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
-  const { printer, log, now = Date.now, nfc = null } = options;
+  const { printer, log, now = Date.now, nfc = null, slots = null } = options;
   // A limit given as `undefined` keeps its default.
   const given = Object.entries(options).filter(([key, value]) => key in LIVE_DEFAULTS && value !== undefined);
   const o: typeof LIVE_DEFAULTS = { ...LIVE_DEFAULTS, ...Object.fromEntries(given) };
@@ -211,6 +227,20 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     }
   });
 
+  function slotsText(event: SlotEvent | null, list: SlotList): string {
+    return JSON.stringify({ type: 'slots', event, slots: list.slots } satisfies PrinterLiveMessage);
+  }
+
+  // Serialised once for all clients that see the slots.
+  const unsubscribeSlots = slots?.subscribe((event, list) => {
+    let text: string | undefined;
+    for (const entry of entries) {
+      if (!entry.slots) continue;
+      text ??= slotsText(event, list);
+      deliver(entry, text);
+    }
+  });
+
   function heartbeat() {
     const at = now();
     const message: PrinterLiveMessage = { type: 'heartbeat', sent_at: isoNow(new Date(at)) };
@@ -240,6 +270,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         lastSentAt: 0,
         alive: true,
         nfc: nfc !== null && openOptions.nfc === true,
+        slots: slots !== null && openOptions.slots === true,
       };
       entries.add(entry);
       startTimers();
@@ -247,6 +278,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       const snapshot = printer.snapshot();
       sendSnapshot(entry, snapshot, keyOf(snapshot));
       if (entry.nfc && nfc && entries.has(entry)) deliver(entry, nfcText(null, nfc.state()));
+      if (entry.slots && slots && entries.has(entry)) deliver(entry, slotsText(null, slots.list()));
       return {
         pong: () => {
           entry.alive = true;
@@ -265,6 +297,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       stopping = true;
       stopTimers();
       unsubscribeNfc?.();
+      unsubscribeSlots?.();
       const open = [...entries];
       if (open.length === 0) return;
       log.info('Closing live connections', { clients: open.length });

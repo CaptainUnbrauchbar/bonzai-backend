@@ -34,12 +34,15 @@ import {
   type PrinterControlService,
 } from './services/printer/control.ts';
 import { createPrinterLive } from './services/printer/live.ts';
+import { TRAY_READ_STATES } from './services/printer/model.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
 import { createPrinterStateStore, type PrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
 import { createPreflightRechecker } from './services/queue/preflight-recheck.ts';
 import { createSpoolService, type SpoolService } from './services/spools/service.ts';
+import { createSlotService } from './services/slots/service.ts';
+import { pollingSlotSource, slotSourceFromStore, type SlotSource } from './services/slots/source.ts';
 import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
 import {
@@ -133,6 +136,10 @@ function openPrinter(): {
   control: PrinterControlService;
   watcher: { stop(): void } | null;
   runnerPrinter: RunnerPrinter;
+  /** What the slot assignment reads of the slots. */
+  slotSource: SlotSource;
+  /** The replay: its slots are no printer's now, so the slot assignment neither follows them nor changes. */
+  slotsReadOnly: boolean;
 } {
   const startedAt = isoNow();
   if (config.printer) {
@@ -149,7 +156,16 @@ function openPrinter(): {
     });
     const uploader = createFtpsUploader({ printer: config.printer, log });
     const look = () => ({ reading: store.current(), stickReportedAt: stickReportedAt() });
-    return { source: store, store, connection, control, watcher: null, runnerPrinter: { uploader, look } };
+    return {
+      source: store,
+      store,
+      connection,
+      control,
+      watcher: null,
+      runnerPrinter: { uploader, look },
+      slotSource: slotSourceFromStore(store),
+      slotsReadOnly: false,
+    };
   }
   if (config.mockPrinter?.kind === 'replay') {
     const { recording, speed } = config.mockPrinter;
@@ -166,6 +182,8 @@ function openPrinter(): {
       control: createReadOnlyPrinterControl(log),
       watcher: null,
       runnerPrinter: null,
+      slotSource: slotSourceFromStore(store),
+      slotsReadOnly: true,
     };
   }
   const simulated = createSimulatedPrinterControl({
@@ -185,6 +203,8 @@ function openPrinter(): {
     control: simulated.control,
     watcher,
     runnerPrinter: { uploader: createMockFtpsUploader(), look },
+    slotSource: pollingSlotSource(simulated.slots),
+    slotsReadOnly: false,
   };
 }
 const {
@@ -194,6 +214,8 @@ const {
   control: printerControl,
   watcher: queueWatcher,
   runnerPrinter,
+  slotSource,
+  slotsReadOnly,
 } = openPrinter();
 const printer = createPrinterService({
   source: printerSource,
@@ -213,8 +235,6 @@ function openNfc(): { nfc: NfcService | null; nfcMock: MockNfcControls | null } 
   return { nfc, nfcMock: mock?.controls ?? null };
 }
 const { nfc, nfcMock } = openNfc();
-// Changes of the snapshot, and the NFC events, over a WebSocket (step 1.10).
-const live = createPrinterLive({ printer, log, nfc });
 // The camera through the bridge (step 1.12): a relay to go2rtc for the one configured stream, if there is one.
 const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
@@ -249,9 +269,36 @@ function openSpools(): SpoolService {
   return spools;
 }
 const spools = openSpools();
+// The spools in the slots (AP-33): kept in the database, watching the printer's reports from the start. Read-only in
+// the replay: the watcher would release assignments for slots of a recording, and nothing may change them there.
+const slots = createSlotService({
+  db,
+  source: slotSource,
+  control: printerControl,
+  spools,
+  log,
+  readOnly: slotsReadOnly,
+});
+slots.start();
+// Changes of the snapshot, the NFC events and the changes of the slot assignment over a WebSocket (step 1.10).
+const live = createPrinterLive({ printer, log, nfc, slots });
 const jobFiles = createJobFileStore(config.dataDir);
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
-const preflightRechecker = createPreflightRechecker({ queue, printer, store: printerStore, log });
+const preflightRechecker = createPreflightRechecker({
+  queue,
+  printer,
+  store: printerStore,
+  log,
+  // A slot being read reports no filament for a while; a slot command of the control changes the trays: wait.
+  inFlux: () =>
+    printerControl.busy() ||
+    (printerStore
+      ?.state()
+      .status?.slots.some(
+        (slot) => slot.reading === true || (slot.state !== null && TRAY_READ_STATES.has(slot.state)),
+      ) ??
+      false),
+});
 // The queue runner starts released jobs (AP-24). The replay is read-only: it starts nothing there.
 const runner = runnerPrinter
   ? createQueueRunner({
@@ -277,6 +324,7 @@ const app = createApp(config, {
   nfc,
   nfcMock,
   spools,
+  slots,
 });
 
 const websocket = { server: createWebSocketServer() };
@@ -304,6 +352,7 @@ const shutdown = createShutdown({
     // Before the HTTP server: a create or a link waiting for the app holds its request open.
     { name: 'app access', run: () => spools.close() },
     { name: 'http server', run: () => closeServer(server) },
+    { name: 'slot assignment', run: () => slots.stop() },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     { name: 'preflight re-check', run: () => preflightRechecker.close() },
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),

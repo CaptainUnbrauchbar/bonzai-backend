@@ -71,7 +71,10 @@ whenever a fingerprint of the release inputs changes: plate type on the bed, AMS
 (`present`, `material`, `color_hex`, `filament_id`), nozzle diameter, and printer model. It never runs while the
 printer is out of sight (disconnected or no fresh report), so a printer that is switched off never takes back
 existing releases. It also waits until the printer's model is known (the answer to `get_version`): without it every
-job would be blocked and every released job put on hold. Existing rules apply unchanged: a blocked job or a
+job would be blocked and every released job put on hold. And it waits while the inputs are in flux (`inFlux`): an
+AMS slot being read (`tray_reading_bits`, tray state 1, 5, 17 or 21), during which the AMS reports the slot without
+its filament for about 20 s, or a slot command of the control under way (`busy()`); the first report after that
+decides, so a tag re-read with unchanged values takes no release back. Existing rules apply unchanged: a blocked job or a
 released job whose mapping changes goes back on hold; passing never releases a job by itself.
 
 ### Transitions
@@ -203,7 +206,13 @@ the rules of the queue and of the control in order; it has none of its own about
   room; a free-space value is used only while it is fresh), and `control.startPrint` runs the pre-flight of phase
   `start`, compares the mapping with the released one and sends `project_file` with a fresh 9-digit `task_id`.
   `startSent(id, taskId, remoteName)` is the hook right before the send: the plate is `occupied` from then on.
-- **Before the send** anything that fails puts the job back on hold with its reason (table above); a refused
+- **A busy control is no failure:** while the control has a command sequence under way (a command waiting for its
+  confirmation, a plate scan, a slot write: `control.busy()`), the runner takes no job and looks again every second.
+  When the control turns busy during the upload, the job waits in `UPLOADING` with its file on the stick (nothing is
+  uploaded twice) and starts once the control is free; `startPrint` is called in the same tick as that last look,
+  so it never meets the busy refusal. A cancel during the wait ends the job and sends nothing. After 2 minutes of a
+  busy control the job goes back on hold with `start_refused`.
+- **Before the send** anything else that fails puts the job back on hold with its reason (table above); a refused
   start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
 - **After the send** the reports decide: one that shows `preparing`/`printing` with the `task_id` makes the job
   `STARTING` → `PRINTING`; when none does within the time limit (20 s, counted from the send, after a restart of

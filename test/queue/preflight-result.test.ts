@@ -184,6 +184,7 @@ describe('preflight_result on jobs', () => {
       [4, 'job_preflight_result'],
       [5, 'job_start'],
       [6, 'spool_copy'],
+      [7, 'slot_assignment'],
     ]);
     openApp();
 

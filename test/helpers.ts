@@ -107,6 +107,8 @@ export function testApp(
     runner?: AppDeps['runner'];
     /** The app access; off unless given. */
     spools?: AppDeps['spools'];
+    /** The slot assignment; none unless given (its routes answer 503). */
+    slots?: AppDeps['slots'];
     /** `null`: NFC off. Default: the mock reader (with its routes). */
     nfc?: { nfc: NfcService; mock: MockNfcControls | null } | null;
   } = {},
@@ -144,6 +146,7 @@ export function testApp(
     nfc: nfc?.nfc ?? null,
     nfcMock: nfc?.mock ?? null,
     spools: extra.spools,
+    slots: extra.slots,
   });
 }
 

@@ -5,6 +5,9 @@
 //
 // Layout focus:
 //   - Left column: AMS management (full-width slots with remaining fill bars, slot detail modal, external spool).
+//     Spools in the slots (AP-33): each slot shows the assigned spool of the bridge's copy (`GET /api/slots`, live
+//     `slots` messages); the slot details assign a spool through a touch picker (`PUT /api/slots/…`), link an
+//     unknown Bambu spool (`POST /api/spools/{id}/link`) and remove an assignment after a confirm step (`DELETE`).
 //   - Right column: Print queue & plate clearance gate (compact active-print bar when printing, prominent 2-step
 //     plate clearance gate when needed, full list of queued jobs with thumbnails, badges, filament chips, blockers
 //     and per-job pre-flight re-check).
@@ -25,8 +28,14 @@ import {
   derivePanelMode,
   describePrintWarning,
   expectedEnd,
+  EXTERNAL_AMS_ID,
+  extruderLoaded,
+  EXTERNAL_TRAY_ID,
+  filterCandidates,
+  findSlot,
   formatClock,
   formatDuration,
+  formatElapsed,
   formatGrams,
   formatPercent,
   formatSeconds,
@@ -34,19 +43,33 @@ import {
   isDarkColor,
   jobDisplayName,
   jobFilamentChips,
+  kProfileLabel,
+  kProfileOutcome,
+  materialChips,
   parseLiveMessage,
   pickIdleTimeouts,
   pickLanguage,
   PLATE_TYPES,
   plateTypeName,
+  printActive,
   printerDisplayName,
   reconnectDelay,
+  releaseReasonText,
+  rereadOutcome,
   selectActiveJob,
   selectLastJob,
   selectQueuedJobs,
   SILENCE_MS,
+  slotActions,
   slotDisplayLines,
+  slotCode,
+  slotFeederActions,
   slotLabel,
+  slotReasonText,
+  slotSpoolView,
+  SPOOL_PAGE_LIMIT,
+  spoolCandidates,
+  spoolFill,
   summarizePreflightChecks,
   TEXTS,
   unitLabel,
@@ -56,6 +79,7 @@ import {
 
 const POLL_MS = 5_000;
 const QUEUE_REFRESH_MS = 10_000;
+const APP_ACCESS_REFRESH_MS = 60_000;
 const BANNER_AUTO_MS = 8_000;
 const WAKE_ABSORB_MS = 320;
 
@@ -119,6 +143,10 @@ async function apiPost(path, body = undefined) {
   return apiRequest(path, init);
 }
 
+async function apiDelete(path) {
+  return apiRequest(path, { method: 'DELETE' });
+}
+
 async function apiPut(path, body) {
   return apiRequest(path, {
     method: 'PUT',
@@ -168,13 +196,35 @@ const busy = {
   plateDetect: false,
   plateConfirm: false,
   recheckJobId: null,
+  slot: false,
 };
 
 let platePickerOpen = false;
 let confirmModalOpen = false;
 let confirmOutcome = 'good';
-/** `{ kind: 'ams', unitId: number, slot: number } | { kind: 'external' } | null` */
+/** The slot whose details are open: `{ amsId, trayId }` (the external holder 255/254), or `null`. */
 let inspectedSlot = null;
+
+// Spools in the slots (AP-33).
+/** The list of `GET /api/slots` or the last live `slots` message; `null` until the first arrives. */
+let latestSlots = null;
+/** `false` once the bridge answered that it has no slot assignment (503). */
+let slotsAvailable = true;
+/** `GET /api/app-access`; `null` while unknown. */
+let appAccess = null;
+/** The K profile the panel saw when it assigned a spool, by slot: `{ cali_idx, name }` (the list has no names). */
+const knownKProfiles = new Map();
+/**
+ * What the slot details show instead of the facts: `null` (the facts), `{ kind: 'confirm-release' }`,
+ * `{ kind: 'progress' | 'result' | 'error', action: 'assign' | 'link' | 'release' | 'check' | 'reread', spool,
+ * kProfile?, message?, startedMs?, slot? }` (`startedMs` for the elapsed time of a re-read, `slot` its answer).
+ */
+let slotWork = null;
+/** A line for the inspected slot after a change the panel did not ask for (a live `released` event). */
+let slotNote = null;
+/** The open spool picker: `{ mode, amsId, trayId, spools, loading, error, material, selectedId }`, or `null`. */
+let picker = null;
+const slotKey = (amsId, trayId) => `${amsId}/${trayId}`;
 let inspectedJobId = null;
 
 // --- standby lockscreen & low-power sleep (synced with bruno-kiosk-idle via proxy SSE) -----------------------
@@ -485,40 +535,63 @@ function renderAmsPanel(snapshot) {
     }
   }
 
-  // External spool row (always visible at bottom of AMS panel)
+  // External spool row (always visible at bottom of AMS panel). It has no sensor: an assigned spool counts as there.
   const ext = snapshot?.external_spool;
-  const extColor = cssColor(ext?.color_hex);
-  const extPresent = Boolean(
-    ext && (ext.in_use || (ext.present !== false && (ext.material || ext.name || extColor))),
-  );
+  const extView = slotSpoolView(slotInfo(EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID), ext, t, lang);
+  const extColor = extView.colorHex;
+  const extPresent = extView.present || Boolean(ext?.in_use);
   const extBtn = $('btn-ext-spool');
   extBtn.className = `ext-row${ext?.in_use ? ' is-active' : ''}${!extPresent ? ' is-empty' : ''}`;
   const extSpool = $('ext-spool');
-  extSpool.className = extPresent
-    ? `spool spool-sm${isDarkColor(extColor) ? ' is-dark' : ''}`
-    : 'spool spool-sm empty';
+  extSpool.className =
+    extPresent && extColor
+      ? `spool spool-sm${isDarkColor(extColor) ? ' is-dark' : ''}`
+      : 'spool spool-sm empty';
   if (extPresent && extColor) extSpool.style.setProperty('--c', extColor);
   $('ext-name').textContent = extPresent
-    ? ext.name || ext.material || t.externalLabel
+    ? extView.title === t.empty
+      ? t.externalLabel
+      : extView.title
     : `${t.externalLabel} · ${t.empty}`;
+  const extHint = extView.hints[0] ?? null;
+  setLed($('ext-hint'), extHint ? extHint.text : '', extHint ? extHint.tone : '');
+  const extGrams = $('ext-grams');
+  extGrams.textContent = extView.fill?.grams ?? '';
+  extGrams.className = `slot-pct mono${extView.fill?.low ? ' is-low' : ''}`;
   const extUse = $('ext-use');
   extUse.hidden = !ext?.in_use;
   extUse.textContent = t.active;
 }
 
+/** The entry of the slot list for an address, or `null`. */
+function slotInfo(amsId, trayId) {
+  return findSlot(latestSlots, amsId, trayId);
+}
+
+/** What the snapshot reports for an address: an AMS tray or the external spool, or `null`. */
+function trayOf(amsId, trayId) {
+  if (amsId === EXTERNAL_AMS_ID) return latestSnapshot?.external_spool ?? null;
+  const unit = (latestSnapshot?.ams ?? []).find((u) => u.id === amsId);
+  return unit?.trays?.find((tr) => tr.slot === trayId) ?? null;
+}
+
+function buildLed(text, tone, live = false) {
+  const led = document.createElement('span');
+  setLed(led, text, tone, live);
+  return led;
+}
+
 function buildSlotRow(unitId, tray) {
-  const color = cssColor(tray.color_hex);
-  const present = tray.present !== false && Boolean(tray.material || tray.name || color);
+  const view = slotSpoolView(slotInfo(unitId, tray.slot), tray, t, lang);
+  const color = view.colorHex;
+  const present = view.present;
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = `slot-row${tray.in_use ? ' is-active' : ''}${!present ? ' is-empty' : ''}`;
-  btn.addEventListener('click', () => {
-    inspectedSlot = { kind: 'ams', unitId, slot: tray.slot };
-    renderSlotModal();
-  });
+  btn.addEventListener('click', () => openSlotDetails(unitId, tray.slot));
 
   const spool = document.createElement('span');
-  spool.className = present ? `spool${isDarkColor(color) ? ' is-dark' : ''}` : 'spool empty';
+  spool.className = present && color ? `spool${isDarkColor(color) ? ' is-dark' : ''}` : 'spool empty';
   if (present && color) spool.style.setProperty('--c', color);
 
   const main = document.createElement('span');
@@ -531,10 +604,9 @@ function buildSlotRow(unitId, tray) {
   code.className = 'slot-code mono';
   code.textContent = slotLabel(unitId, tray.slot);
 
-  const display = present ? slotDisplayLines(tray, t, lang) : null;
   const name = document.createElement('span');
   name.className = 'slot-name';
-  name.textContent = display ? display.title : t.empty;
+  name.textContent = view.title;
 
   top.append(code, name);
 
@@ -547,27 +619,41 @@ function buildSlotRow(unitId, tray) {
 
   main.append(top);
 
-  if (display?.meta) {
-    const meta = document.createElement('span');
-    meta.className = 'slot-meta';
-    meta.textContent = display.meta;
-    main.append(meta);
+  if (view.hints.length > 0 || view.meta) {
+    const sub = document.createElement('span');
+    sub.className = 'slot-sub';
+    for (const hint of view.hints) sub.append(buildLed(hint.text, hint.tone));
+    if (view.meta) {
+      const meta = document.createElement('span');
+      meta.className = 'slot-meta';
+      meta.textContent = view.meta;
+      sub.append(meta);
+    }
+    main.append(sub);
   }
 
   btn.append(spool, main);
 
-  if (display && display.remainPercent !== null) {
+  // An assigned spool shows the grams left from the app's inventory; otherwise the AMS's own estimate.
+  const amsRemain = !view.assigned && present ? slotDisplayLines(tray, t, lang) : null;
+  const remainText = view.fill ? view.fill.grams : (amsRemain?.remainText ?? null);
+  const remainPercent = view.fill ? view.fill.percent : (amsRemain?.remainPercent ?? null);
+  const low = view.fill ? view.fill.low : Boolean(amsRemain?.low);
+  if (remainText) {
     const rem = document.createElement('span');
     rem.className = 'slot-remain';
     const pct = document.createElement('span');
-    pct.className = `slot-pct mono${display.low ? ' is-low' : ''}`;
-    pct.textContent = display.remainText;
-    const bar = document.createElement('span');
-    bar.className = `fill-bar${display.low ? ' is-low' : tray.in_use ? ' is-active' : ''}`;
-    const barFill = document.createElement('i');
-    barFill.style.setProperty('--p', `${display.remainPercent}%`);
-    bar.append(barFill);
-    rem.append(pct, bar);
+    pct.className = `slot-pct mono${low ? ' is-low' : ''}`;
+    pct.textContent = remainText;
+    rem.append(pct);
+    if (remainPercent !== null) {
+      const bar = document.createElement('span');
+      bar.className = `fill-bar${low ? ' is-low' : tray.in_use ? ' is-active' : ''}`;
+      const barFill = document.createElement('i');
+      barFill.style.setProperty('--p', `${remainPercent}%`);
+      bar.append(barFill);
+      rem.append(bar);
+    }
     btn.append(rem);
   }
 
@@ -1068,69 +1154,460 @@ function renderConfirmModal() {
   $('btn-confirm-cancel').disabled = busy.plateConfirm;
 }
 
+function slotContext() {
+  return {
+    slotsAvailable,
+    reachable: !stopped && latestSnapshot?.connection?.reachable === true,
+    appConfigured: typeof appAccess?.configured === 'boolean' ? appAccess.configured : null,
+    printing: printActive(latestSnapshot),
+    extruderLoaded: extruderLoaded(latestSnapshot),
+  };
+}
+
+/** The name of a position for titles: `Slot A1` / `External spool`. */
+function slotTitleOf(amsId, trayId) {
+  return amsId === EXTERNAL_AMS_ID ? t.externalLabel : t.slotDetailTitle(slotLabel(amsId, trayId));
+}
+
+function openSlotDetails(amsId, trayId) {
+  inspectedSlot = { amsId, trayId };
+  slotWork = null;
+  slotNote = null;
+  renderSlotModal();
+  void refreshAppAccess();
+}
+
+function closeSlotDetails() {
+  if (busy.slot) return;
+  inspectedSlot = null;
+  slotWork = null;
+  slotNote = null;
+  renderSlotModal();
+}
+
+function appendFact(list, label, value, { mono = false, fill = null } = {}) {
+  const dt = document.createElement('dt');
+  dt.textContent = label;
+  const dd = document.createElement('dd');
+  if (mono) dd.className = 'mono';
+  if (fill && fill.percent !== null) {
+    const wrap = document.createElement('span');
+    wrap.className = 'detail-fill';
+    const text = document.createElement('span');
+    text.className = 'mono';
+    text.textContent = value;
+    const bar = document.createElement('span');
+    bar.className = `fill-bar${fill.low ? ' is-low' : ''}`;
+    const barFill = document.createElement('i');
+    barFill.style.setProperty('--p', `${fill.percent}%`);
+    bar.append(barFill);
+    wrap.append(text, bar);
+    dd.append(wrap);
+  } else {
+    dd.textContent = value;
+  }
+  list.append(dt, dd);
+}
+
 function renderSlotModal() {
   const modal = $('modal-slot');
-  if (!inspectedSlot || !latestSnapshot) {
+  if (!inspectedSlot || !latestSnapshot || picker) {
     modal.hidden = true;
     return;
   }
-
-  let tray = null;
-  let slotTitle = t.externalLabel;
-  let codeText = t.externalShort;
-  if (inspectedSlot.kind === 'external') {
-    tray = latestSnapshot.external_spool;
-  } else {
-    const unit = (latestSnapshot.ams ?? []).find((u) => u.id === inspectedSlot.unitId);
-    tray = unit?.trays?.find((tr) => tr.slot === inspectedSlot.slot) ?? null;
-    codeText = slotLabel(inspectedSlot.unitId, inspectedSlot.slot);
-    slotTitle = t.slotDetailTitle(codeText);
-  }
-
-  if (!tray) {
+  const { amsId, trayId } = inspectedSlot;
+  const tray = trayOf(amsId, trayId);
+  const info = slotInfo(amsId, trayId);
+  if (!tray && !info && !slotWork) {
     inspectedSlot = null;
     modal.hidden = true;
     return;
   }
 
   modal.hidden = false;
-  const color = cssColor(tray.color_hex);
-  const present = tray.present !== false && Boolean(tray.material || tray.name || color);
+  const code = slotCode(amsId, trayId, t);
+  const slotTitle = slotTitleOf(amsId, trayId);
+  const view = slotSpoolView(info, tray, t, lang);
+  const color = view.colorHex;
   const spool = $('ms-spool');
-  spool.className = present
-    ? `spool spool-lg${isDarkColor(color) ? ' is-dark' : ''}`
-    : 'spool spool-lg empty';
-  if (present && color) spool.style.setProperty('--c', color);
+  spool.className =
+    view.present && color ? `spool spool-lg${isDarkColor(color) ? ' is-dark' : ''}` : 'spool spool-lg empty';
+  if (view.present && color) spool.style.setProperty('--c', color);
 
-  $('ms-slot-code').textContent = codeText;
-  $('ms-title').textContent = present ? tray.name || tray.material || slotTitle : `${slotTitle} · ${t.empty}`;
+  const codeRow = $('ms-code-row');
+  const codeEl = $('ms-slot-code');
+  codeEl.textContent = code;
+  codeRow.replaceChildren(codeEl);
+  if (tray?.in_use || info?.in_use) codeRow.append(buildLed(t.active, 's-print'));
+  for (const hint of view.hints) codeRow.append(buildLed(hint.text, hint.tone));
+  $('ms-title').textContent = view.present
+    ? view.title === t.empty
+      ? slotTitle
+      : view.title
+    : `${slotTitle} · ${t.empty}`;
+
+  $('ms-view-details').hidden = slotWork !== null;
+  $('ms-view-work').hidden = slotWork === null;
+  if (slotWork) {
+    renderSlotWork(code);
+    return;
+  }
+
+  $('ms-alert-unverified').hidden = info?.unverified !== true;
+  $('ms-alert-unverified').textContent = t.hintUnverified;
+  $('ms-alert-bambu').hidden = info?.unknown_bambu_spool !== true;
+  $('ms-alert-bambu').textContent = t.hintUnknownBambu;
+  const note = slotNote && slotNote.key === slotKey(amsId, trayId) ? slotNote.text : null;
+  $('ms-note').hidden = note === null;
+  $('ms-note').textContent = note ?? '';
 
   const facts = $('ms-facts');
   facts.replaceChildren();
-  const rows = [
-    [t.slotStatusLabel, tray.in_use ? t.slotStatusInUse : present ? t.slotStatusLoaded : t.slotStatusEmpty],
-  ];
-  if (present) {
-    rows.push([t.slotMaterialLabel, dash(tray.material)]);
-    if (tray.name && tray.name !== tray.material) rows.push([t.slotPresetLabel, tray.name]);
-    rows.push([
-      t.slotTagLabel,
-      tray.bambu_spool === true ? t.bambuRfid : tray.bambu_spool === false ? t.thirdParty : t.unknownValue,
-    ]);
-    if (tray.filament_id) rows.push([t.slotFilamentIdLabel, tray.filament_id]);
-    rows.push([
-      t.slotRemainLabel,
-      typeof tray.remain_percent === 'number' ? formatPercent(tray.remain_percent, lang) : t.unknownValue,
-    ]);
+  const inUse = Boolean(tray?.in_use || info?.in_use);
+  appendFact(
+    facts,
+    t.slotStatusLabel,
+    inUse ? t.slotStatusInUse : view.present ? t.slotStatusLoaded : t.slotStatusEmpty,
+  );
+  const assignment = info?.assignment ?? null;
+  appendFact(facts, t.slotTagLabel, view.assigned ? view.title : t.slotNone);
+  if (assignment) {
+    const parts = [assignment.source === 'bambu' ? t.bambuRfid : t.sourceManual];
+    const at = clock(assignment.assigned_at);
+    if (at) parts.push(at);
+    appendFact(facts, t.slotAssignedLabel, parts.join(' · '));
   }
-  for (const [label, value] of rows) {
-    const dt = document.createElement('dt');
-    dt.textContent = label;
-    const dd = document.createElement('dd');
-    dd.className = label === t.slotFilamentIdLabel || label === t.slotRemainLabel ? 'mono' : '';
-    dd.textContent = value;
-    facts.append(dt, dd);
+  if (view.fill) {
+    const text = view.fill.total ? t.gramsOf(view.fill.grams, view.fill.total) : view.fill.grams;
+    appendFact(facts, t.slotLeftLabel, text, { fill: view.fill });
   }
+  const kLabel = kProfileLabel(assignment, knownKProfiles.get(slotKey(amsId, trayId)) ?? null, t);
+  if (kLabel) appendFact(facts, t.slotKProfileLabel, kLabel);
+  const trayColor = cssColor(tray?.color_hex);
+  if (tray && tray.present !== false && (tray.material || tray.name || trayColor)) {
+    const reported = [];
+    if (tray.material) reported.push(tray.material);
+    if (tray.name && tray.name !== tray.material) reported.push(tray.name);
+    if (tray.bambu_spool === true) reported.push(t.bambuRfid);
+    else if (tray.bambu_spool === false) reported.push(t.thirdParty);
+    if (tray.filament_id) reported.push(tray.filament_id);
+    if (typeof tray.remain_percent === 'number') reported.push(formatPercent(tray.remain_percent, lang));
+    appendFact(facts, t.slotReportedLabel, reported.join(' · ') || t.unknownValue);
+  }
+
+  const ctx = slotContext();
+  const actions = slotActions(info, ctx);
+  const assignBtn = $('btn-slot-assign');
+  assignBtn.hidden = actions.primary === null;
+  assignBtn.textContent = actions.primary === 'link' ? t.linkSpool : t.assignSpool;
+  assignBtn.disabled = stopped || busy.slot || !actions.enabled;
+  const feeder = slotFeederActions(info, ctx);
+  $('ms-feeder').hidden = !feeder.offered;
+  $('btn-slot-check').disabled = stopped || busy.slot || !feeder.check.enabled;
+  $('btn-slot-reread').disabled = stopped || busy.slot || !feeder.reread.enabled;
+  const reason = slotReasonText(actions, feeder, t);
+  $('ms-reason').hidden = reason === null;
+  $('ms-reason').textContent = reason ?? '';
+  const releaseBtn = $('btn-slot-release');
+  releaseBtn.hidden = !actions.release;
+  releaseBtn.textContent = t.removeAssignment;
+  releaseBtn.disabled = stopped || busy.slot;
+  $('btn-slot-close').disabled = busy.slot;
+}
+
+function renderSlotWork(code) {
+  const work = slotWork;
+  const led = $('ms-work-led');
+  const spoolName = work.spool?.name ?? '';
+  $('ms-work-spool').textContent = spoolName;
+  const text = $('ms-work-text');
+  const kLine = $('ms-work-k');
+  kLine.hidden = true;
+  text.hidden = false;
+  const back = $('btn-work-back');
+  const main = $('btn-work-main');
+  back.hidden = false;
+  main.hidden = false;
+  back.disabled = false;
+  main.disabled = false;
+  main.className = 'btn btn-primary modal-btn modal-btn-primary';
+
+  if (work.kind === 'confirm-release') {
+    setLed(led, '', '');
+    $('ms-work-spool').textContent = t.releaseTitle;
+    text.textContent = t.releaseBody(spoolName || t.slotTagLabel, code);
+    back.textContent = t.cancelAction;
+    main.textContent = t.releaseConfirm;
+    main.className = 'btn btn-danger modal-btn modal-btn-primary';
+    return;
+  }
+
+  if (work.kind === 'progress') {
+    const words = {
+      link: t.progressLink,
+      release: t.progressRelease,
+      check: t.progressCheck,
+      reread: t.progressReread,
+    };
+    setLed(led, words[work.action] ?? t.progressAssign, 's-print', true);
+    let hint = null;
+    if (work.action === 'assign' && work.writes) hint = t.progressAssignHint;
+    else if (work.action === 'check') hint = t.progressCheckHint;
+    else if (work.action === 'reread') hint = t.progressRereadHint(formatElapsed(work.startedMs, Date.now()));
+    text.hidden = hint === null;
+    text.textContent = hint ?? '';
+    back.textContent = t.backTo(code);
+    back.disabled = true;
+    main.hidden = true;
+    return;
+  }
+
+  if (work.kind === 'result' && (work.action === 'check' || work.action === 'reread')) {
+    setLed(led, work.action === 'check' ? t.resultChecked : t.resultRead, 's-ready');
+    $('ms-work-spool').textContent = '';
+    text.textContent = work.action === 'check' ? t.resultCheckedHint : rereadOutcome(work.slot, t, lang);
+    back.hidden = true;
+    main.textContent = t.done;
+    return;
+  }
+
+  if (work.kind === 'result') {
+    setLed(led, work.action === 'link' ? t.resultLinked : t.resultAssigned, 's-ready');
+    // An assigned spool is the title above by now; a linked one is not assigned yet.
+    if (work.action === 'assign') $('ms-work-spool').textContent = '';
+    text.hidden = work.action !== 'link';
+    text.textContent = work.action === 'link' ? t.resultLinkedHint : '';
+    if (work.action === 'assign') {
+      const outcome = kProfileOutcome(work.kProfile, t);
+      kLine.hidden = false;
+      kLine.className = `modal-alert ${outcome.tone === 'warn' ? 'warn' : outcome.tone === 'ok' ? 'ok' : 'muted'}`;
+      kLine.textContent = outcome.text;
+    }
+    back.hidden = true;
+    main.textContent = t.done;
+    return;
+  }
+
+  // error
+  setLed(led, t.resultFailed, 's-bad');
+  text.hidden = true;
+  kLine.hidden = false;
+  kLine.className = 'modal-alert bad';
+  kLine.textContent = work.message;
+  back.textContent = t.backTo(code);
+  main.textContent = t.retry;
+}
+
+// --- spool picker -----------------------------------------------------------------------------------------------
+
+function pickerSlot() {
+  return picker ? slotInfo(picker.amsId, picker.trayId) : null;
+}
+
+function pickerCandidates() {
+  if (!picker || !Array.isArray(picker.spools)) return [];
+  return spoolCandidates(picker.spools, pickerSlot(), latestSlots, picker.mode, t);
+}
+
+async function openPicker() {
+  if (!inspectedSlot || busy.slot) return;
+  const info = slotInfo(inspectedSlot.amsId, inspectedSlot.trayId);
+  const actions = slotActions(info, slotContext());
+  if (!actions.primary || !actions.enabled) return;
+  picker = {
+    mode: actions.primary,
+    amsId: inspectedSlot.amsId,
+    trayId: inspectedSlot.trayId,
+    spools: null,
+    loading: true,
+    error: null,
+    material: null,
+    selectedId: null,
+  };
+  renderSlotModal();
+  renderPicker();
+  try {
+    const answer = await apiRequest(`/api/spools?limit=${SPOOL_PAGE_LIMIT}`);
+    if (!picker) return;
+    picker.spools = Array.isArray(answer?.spools) ? answer.spools : [];
+    picker.error = null;
+    // Preselect the slot's own spool when it is among the candidates (a Bambu slot has only that one).
+    const candidates = pickerCandidates();
+    const preselect = candidates.find((c) => c.current) ?? (candidates.length === 1 ? candidates[0] : null);
+    if (preselect && preselect.missing.length === 0) picker.selectedId = preselect.spool.id;
+  } catch (error) {
+    if (!picker) return;
+    if (refusal(error)) return;
+    picker.error = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
+  } finally {
+    if (picker) {
+      picker.loading = false;
+      renderPicker();
+    }
+  }
+}
+
+function closePicker() {
+  picker = null;
+  $('modal-picker').hidden = true;
+  renderSlotModal();
+}
+
+/** The whole picker; called on opening, loading, a chip and a selection – not on every snapshot (scroll stays). */
+function renderPicker() {
+  const modal = $('modal-picker');
+  if (!picker) {
+    modal.hidden = true;
+    return;
+  }
+  modal.hidden = false;
+  const info = pickerSlot();
+  const code = slotCode(picker.amsId, picker.trayId, t);
+  $('mk-title').textContent = picker.mode === 'link' ? t.pickerLinkTitle(code) : t.pickerTitle(code);
+  const reported = typeof info?.reported?.tray_type === 'string' ? info.reported.tray_type.trim() : '';
+  const hint = reported ? [t.pickerReports(reported)] : [];
+  hint.push(
+    picker.mode === 'link'
+      ? t.pickerLinkHint
+      : info?.reported?.bambu === true
+        ? t.pickerBambuHint
+        : t.pickerHint,
+  );
+  $('mk-hint').textContent = hint.join(' · ');
+
+  const candidates = pickerCandidates();
+  const chips = materialChips(candidates, reported);
+  if (picker.material !== null && !chips.some((chip) => chip.material === picker.material)) {
+    picker.material = null;
+  }
+  const chipRow = $('mk-chips');
+  chipRow.replaceChildren();
+  chipRow.hidden = chips.length < 2;
+  const addChip = (label, count, material) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip';
+    chip.setAttribute('aria-pressed', picker.material === material ? 'true' : 'false');
+    const name = document.createElement('span');
+    name.textContent = label;
+    const figure = document.createElement('span');
+    figure.className = 'chip-count';
+    figure.textContent = String(count);
+    chip.append(name, figure);
+    chip.addEventListener('click', () => {
+      if (!picker) return;
+      picker.material = material;
+      renderPicker();
+      $('mk-list').scrollTop = 0;
+    });
+    chipRow.append(chip);
+  };
+  addChip(t.pickerAll, candidates.length, null);
+  for (const chip of chips) addChip(chip.material || t.unknownValue, chip.count, chip.material);
+
+  const list = $('mk-list');
+  list.replaceChildren();
+  const shown = filterCandidates(candidates, picker.material);
+  if (picker.loading || picker.error || shown.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'picker-empty';
+    const line = document.createElement('span');
+    line.className = 'picker-empty-line';
+    line.textContent = picker.loading ? t.pickerLoading : picker.error ? picker.error : t.pickerEmpty;
+    empty.append(line);
+    if (!picker.loading && !picker.error) {
+      const sub = document.createElement('span');
+      sub.className = 'picker-empty-hint';
+      sub.textContent = t.pickerEmptyHint;
+      empty.append(sub);
+    }
+    list.append(empty);
+  } else {
+    for (const candidate of shown) list.append(buildPickRow(candidate));
+  }
+  renderPickerActions();
+}
+
+function buildPickRow(candidate) {
+  const { spool } = candidate;
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'pick-row';
+  row.dataset.spoolId = String(spool.id);
+  row.setAttribute('aria-pressed', picker?.selectedId === spool.id ? 'true' : 'false');
+  row.disabled = candidate.missing.length > 0;
+  row.addEventListener('click', () => {
+    if (!picker || row.disabled) return;
+    picker.selectedId = spool.id;
+    for (const other of $('mk-list').querySelectorAll('.pick-row')) {
+      other.setAttribute('aria-pressed', other === row ? 'true' : 'false');
+    }
+    renderPickerActions();
+  });
+
+  const color = cssColor(spool.color_hex);
+  const ring = document.createElement('span');
+  ring.className = color ? `spool${isDarkColor(color) ? ' is-dark' : ''}` : 'spool empty';
+  if (color) ring.style.setProperty('--c', color);
+
+  const main = document.createElement('span');
+  main.className = 'pick-main';
+  const name = document.createElement('span');
+  name.className = 'pick-name';
+  name.textContent = spool.name || t.unknownValue;
+  const meta = document.createElement('span');
+  if (candidate.missing.length > 0) {
+    meta.className = 'pick-meta is-missing';
+    meta.textContent = candidate.missing.map((key) => t.pickerMissing[key]).join(' · ');
+  } else {
+    meta.className = 'pick-meta';
+    meta.textContent = [spool.maker, spool.material, spool.color_name]
+      .filter((part) => typeof part === 'string' && part.trim())
+      .join(' · ');
+  }
+  main.append(name, meta);
+
+  const right = document.createElement('span');
+  right.className = 'pick-right';
+  if (candidate.current) right.append(buildLed(t.pickerCurrent, 's-print'));
+  else if (candidate.heldBy) right.append(buildLed(t.pickerInSlot(candidate.heldBy), 's-wait'));
+  const fill = spoolFill(spool, lang);
+  if (fill?.grams) {
+    const grams = document.createElement('span');
+    grams.className = `slot-pct mono${fill.low ? ' is-low' : ''}`;
+    grams.textContent = fill.grams;
+    right.append(grams);
+    if (fill.percent !== null) {
+      const bar = document.createElement('span');
+      bar.className = `fill-bar${fill.low ? ' is-low' : ''}`;
+      const barFill = document.createElement('i');
+      barFill.style.setProperty('--p', `${fill.percent}%`);
+      bar.append(barFill);
+      right.append(bar);
+    }
+  }
+
+  row.append(ring, main, right);
+  return row;
+}
+
+/** The picker's buttons; also on every render, as the slot may change while it is open. */
+function renderPickerActions() {
+  if (!picker) return;
+  const back = $('btn-picker-back');
+  back.textContent = t.backTo(slotTitleOf(picker.amsId, picker.trayId));
+  const confirm = $('btn-picker-confirm');
+  confirm.textContent = picker.mode === 'link' ? t.pickerLinkConfirm : t.pickerConfirm;
+  const actions = slotActions(pickerSlot(), slotContext());
+  const selected = pickerCandidates().find((c) => c.spool.id === picker.selectedId) ?? null;
+  confirm.disabled =
+    stopped ||
+    busy.slot ||
+    picker.loading ||
+    selected === null ||
+    selected.missing.length > 0 ||
+    actions.primary !== picker.mode ||
+    !actions.enabled;
 }
 
 function renderJobModal() {
@@ -1220,10 +1697,14 @@ function closeModals() {
   platePickerOpen = false;
   confirmModalOpen = false;
   inspectedSlot = null;
+  slotWork = null;
+  slotNote = null;
+  picker = null;
   inspectedJobId = null;
   $('modal-plate-type').hidden = true;
   $('modal-plate-confirm').hidden = true;
   $('modal-slot').hidden = true;
+  $('modal-picker').hidden = true;
   $('modal-job').hidden = true;
 }
 
@@ -1239,6 +1720,7 @@ function renderAll() {
   renderPlatePickerModal();
   renderConfirmModal();
   renderSlotModal();
+  renderPickerActions();
   renderJobModal();
 }
 
@@ -1251,6 +1733,126 @@ async function refreshQueue() {
     renderAll();
   } catch (error) {
     refusal(error);
+  }
+}
+
+async function refreshSlots() {
+  if (stopped) return;
+  try {
+    const answer = await apiRequest('/api/slots');
+    if (Array.isArray(answer?.slots)) {
+      latestSlots = answer.slots;
+      slotsAvailable = true;
+    }
+    renderAll();
+  } catch (error) {
+    if (refusal(error)) return;
+    if (error instanceof RequestError && error.status === 503) {
+      slotsAvailable = false;
+      renderAll();
+    }
+  }
+}
+
+async function refreshAppAccess() {
+  if (stopped) return;
+  try {
+    appAccess = await apiRequest('/api/app-access');
+    renderAll();
+  } catch (error) {
+    // Unknown: the actions stay offered and the bridge says why it refuses.
+    refusal(error);
+  }
+}
+
+/** Takes the slot list of a live `slots` message; notes a release the panel did not ask for on the open slot. */
+function applySlots(slots, event) {
+  latestSlots = slots;
+  slotsAvailable = true;
+  if (
+    event?.kind === 'released' &&
+    event.reason !== 'released' &&
+    inspectedSlot &&
+    event.ams_id === inspectedSlot.amsId &&
+    event.tray_id === inspectedSlot.trayId
+  ) {
+    slotNote = { key: slotKey(event.ams_id, event.tray_id), text: releaseReasonText(event.reason, t) };
+  }
+  if (!isSleeping()) renderAll();
+}
+
+/** Replaces one slot of the list with the bridge's answer (the live message follows). */
+function mergeSlot(slot) {
+  if (!slot || typeof slot.ams_id !== 'number' || typeof slot.tray_id !== 'number') return;
+  const list = Array.isArray(latestSlots) ? latestSlots : [];
+  const index = list.findIndex((s) => s.ams_id === slot.ams_id && s.tray_id === slot.tray_id);
+  latestSlots = index === -1 ? [...list, slot] : list.map((s, i) => (i === index ? slot : s));
+}
+
+/** The picker's confirm: assign (`PUT`) or link (`POST …/link`) the selected spool. */
+function confirmPicker() {
+  if (!picker || busy.slot) return;
+  const spool = picker.spools?.find((s) => s.id === picker.selectedId) ?? null;
+  if (!spool) return;
+  const { mode, amsId, trayId } = picker;
+  picker = null;
+  $('modal-picker').hidden = true;
+  inspectedSlot = { amsId, trayId };
+  void runSlotAction(mode, spool);
+}
+
+async function runSlotAction(action, spool) {
+  if (stopped || busy.slot || !inspectedSlot) return;
+  const { amsId, trayId } = inspectedSlot;
+  const info = slotInfo(amsId, trayId);
+  busy.slot = true;
+  slotNote = null;
+  // A slot with an original Bambu spool is never written: the bridge only compares the spool ID.
+  const writes = action === 'assign' && info?.reported?.bambu !== true;
+  slotWork = { kind: 'progress', action, spool, writes, startedMs: Date.now() };
+  renderAll();
+  // A re-read takes 20 to 40 s: the elapsed time counts up meanwhile.
+  const ticker = action === 'reread' ? setInterval(() => renderSlotModal(), 1_000) : null;
+  try {
+    if (action === 'check' || action === 'reread') {
+      const result = await apiPost(`/api/slots/${amsId}/${trayId}/${action}`);
+      mergeSlot(result?.slot);
+      slotWork = { kind: 'result', action, spool: null, slot: result?.slot ?? null };
+    } else if (action === 'assign') {
+      const result = await apiPut(`/api/slots/${amsId}/${trayId}`, { spool_id: spool.id });
+      mergeSlot(result?.slot);
+      const kProfile = result?.k_profile ?? null;
+      if (kProfile && kProfile.status !== 'failed') {
+        knownKProfiles.set(slotKey(amsId, trayId), { cali_idx: kProfile.cali_idx, name: kProfile.name });
+      } else {
+        knownKProfiles.delete(slotKey(amsId, trayId));
+      }
+      slotWork = { kind: 'result', action, spool, kProfile };
+    } else if (action === 'link') {
+      const uuid = info?.reported?.tray_uuid;
+      if (typeof uuid !== 'string' || !uuid) throw new RequestError(409, null);
+      await apiPost(`/api/spools/${spool.id}/link`, { bambu_tray_uuid: uuid });
+      slotWork = { kind: 'result', action, spool };
+      void refreshSlots();
+    } else {
+      const slot = await apiDelete(`/api/slots/${amsId}/${trayId}`);
+      mergeSlot(slot);
+      knownKProfiles.delete(slotKey(amsId, trayId));
+      slotWork = null;
+      slotNote = { key: slotKey(amsId, trayId), text: t.releaseReasons.released };
+    }
+    clearNotice('action');
+  } catch (error) {
+    if (refusal(error)) {
+      slotWork = null;
+    } else {
+      const message = (error instanceof RequestError && error.apiMessage) || t.actionFailed;
+      slotWork = { kind: 'error', action, spool, message };
+    }
+  } finally {
+    if (ticker !== null) clearInterval(ticker);
+    busy.slot = false;
+    renderAll();
   }
 }
 
@@ -1532,18 +2134,43 @@ $('btn-confirm-submit').addEventListener('click', () => void submitPlateConfirm(
 
 $('btn-ext-spool').addEventListener('click', () => {
   if (!latestSnapshot) return;
-  inspectedSlot = { kind: 'external' };
-  renderSlotModal();
+  openSlotDetails(EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID);
 });
-$('btn-slot-close').addEventListener('click', () => {
-  inspectedSlot = null;
-  renderSlotModal();
-});
+$('btn-slot-close').addEventListener('click', () => closeSlotDetails());
 $('modal-slot').addEventListener('click', (event) => {
-  if (event.target === $('modal-slot')) {
-    inspectedSlot = null;
+  if (event.target === $('modal-slot')) closeSlotDetails();
+});
+$('btn-slot-assign').addEventListener('click', () => void openPicker());
+$('btn-slot-check').addEventListener('click', () => void runSlotAction('check', null));
+$('btn-slot-reread').addEventListener('click', () => void runSlotAction('reread', null));
+$('btn-slot-release').addEventListener('click', () => {
+  if (!inspectedSlot || busy.slot) return;
+  const info = slotInfo(inspectedSlot.amsId, inspectedSlot.trayId);
+  if (!info?.assignment) return;
+  slotWork = { kind: 'confirm-release', spool: info.spool ?? null };
+  renderSlotModal();
+});
+$('btn-work-back').addEventListener('click', () => {
+  if (busy.slot) return;
+  slotWork = null;
+  renderSlotModal();
+});
+$('btn-work-main').addEventListener('click', () => {
+  if (busy.slot || !slotWork) return;
+  if (slotWork.kind === 'confirm-release') {
+    void runSlotAction('release', slotWork.spool);
+  } else if (slotWork.kind === 'error') {
+    const again = ['release', 'check', 'reread'].includes(slotWork.action) || slotWork.spool;
+    if (again) void runSlotAction(slotWork.action, slotWork.spool);
+  } else {
+    slotWork = null;
     renderSlotModal();
   }
+});
+$('btn-picker-back').addEventListener('click', () => closePicker());
+$('btn-picker-confirm').addEventListener('click', () => confirmPicker());
+$('modal-picker').addEventListener('click', (event) => {
+  if (event.target === $('modal-picker')) closePicker();
 });
 
 $('btn-job-close').addEventListener('click', () => {
@@ -1565,7 +2192,7 @@ $('btn-pause-resume').addEventListener('click', () => void togglePauseResume());
 $('btn-ignore').addEventListener('click', () => void ignoreWarningPause());
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !busy.plateConfirm && !busy.plateType && !busy.plateDetect) {
+  if (event.key === 'Escape' && !busy.plateConfirm && !busy.plateType && !busy.plateDetect && !busy.slot) {
     closeModals();
   }
 });
@@ -1660,6 +2287,8 @@ function feedDown() {
   if (stopped) return;
   startPolling();
   scheduleReconnect();
+  // Without the live feed no `slots` messages arrive: read the list instead (and with the queue refresh).
+  void refreshSlots();
   renderAll();
 }
 
@@ -1681,6 +2310,10 @@ async function connectFeed() {
     feed.lastMessage = Date.now();
     if (typeof event.data !== 'string') return;
     const message = parseLiveMessage(event.data);
+    if (message.type === 'slots') {
+      applySlots(message.slots, message.event);
+      return;
+    }
     if (message.type !== 'snapshot') return;
     if (!feed.live) {
       feed.live = true;
@@ -1697,8 +2330,14 @@ setInterval(() => {
 }, 15_000);
 
 setInterval(() => {
-  if (!stopped && !isSleeping()) void refreshQueue();
+  if (stopped || isSleeping()) return;
+  void refreshQueue();
+  if (!feed.live) void refreshSlots();
 }, QUEUE_REFRESH_MS);
+
+setInterval(() => {
+  if (!stopped && !isSleeping()) void refreshAppAccess();
+}, APP_ACCESS_REFRESH_MS);
 
 // --- start ----------------------------------------------------------------------------------------------------
 
@@ -1706,3 +2345,5 @@ renderAll();
 startPolling();
 void connectFeed();
 void refreshQueue();
+void refreshSlots();
+void refreshAppAccess();

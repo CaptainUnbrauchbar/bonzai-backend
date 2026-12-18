@@ -10,6 +10,12 @@
 // queue tells its subscribers), and once at the start of the bridge. Calls are debounced, and one run at a time:
 // a call during a run makes one more run afterwards, never a second one at once.
 //
+// A busy control (a command waiting for its confirmation, a plate scan, a slot write) is no failure: before it takes
+// a job the runner looks again every `RUNNER_BUSY_POLL_MS` while the control is busy; after the upload it waits for
+// the control (the file stays on the stick, nothing is uploaded twice) up to `RUNNER_BUSY_LIMIT_MS`, then puts the
+// job back on hold (`start_refused`). `control.startPrint` is called in the same tick as the last look at `busy()`,
+// so the busy refusal cannot come in between.
+//
 // What it never does: start a job the queue did not name, start from a stale look at the printer, try a failed
 // start again by itself, or consider the plate clear again. It logs codes only (no host, access code or message).
 
@@ -21,7 +27,7 @@ import {
   type PrinterFileUploader,
   type StickSpaceInfo,
 } from '../../adapters/printer/ftps.ts';
-import { AppError } from '../../lib/errors.ts';
+import { AppError, conflict } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import type { PrinterControlResult } from '../../shared/control.ts';
 import type { PreflightResult } from '../../shared/preflight.ts';
@@ -41,6 +47,10 @@ import type { JobRecord } from './store.ts';
 
 /** How long the runner waits after a call before it looks, so that a burst of changes makes one run. */
 export const RUNNER_DEBOUNCE_MS = 200;
+/** How often the runner looks at a busy control again (a slot write, a plate scan, another command). */
+export const RUNNER_BUSY_POLL_MS = 1_000;
+/** How long a job whose file is on the stick waits for a busy control before it goes back on hold. */
+export const RUNNER_BUSY_LIMIT_MS = 120_000;
 
 /** What the runner sees of the printer. */
 export type PrinterLook = {
@@ -64,6 +74,10 @@ export type QueueRunnerOptions = {
   debounceMs?: number;
   /** The time limit of a start: the control's, counted from the send. */
   startTimeoutMs?: number;
+  /** How often to look at a busy control again. */
+  busyPollMs?: number;
+  /** How long an uploaded job waits for a busy control before it goes back on hold. */
+  busyLimitMs?: number;
   taskId?: () => string;
 };
 
@@ -105,6 +119,8 @@ export function createQueueRunner({
   nowMs = () => Date.now(),
   debounceMs = RUNNER_DEBOUNCE_MS,
   startTimeoutMs = DEFAULT_START_TIMEOUT_MS,
+  busyPollMs = RUNNER_BUSY_POLL_MS,
+  busyLimitMs = RUNNER_BUSY_LIMIT_MS,
   taskId = newTaskId,
 }: QueueRunnerOptions): QueueRunner {
   let closed = false;
@@ -120,6 +136,10 @@ export function createQueueRunner({
   /** The job the runner sent a stop for by itself: once per job. */
   let autoStopped: number | null = null;
   let waiters: (() => void)[] = [];
+  /** The look again at a busy control, before a job is taken. */
+  let busyTimer: unknown = null;
+  /** Ends the wait of an uploaded job for a busy control early (a change of the queue, the close). */
+  let wakeWait: (() => void) | null = null;
 
   const idle = () => !running && debounce === null;
   const flushWaiters = () => {
@@ -130,6 +150,8 @@ export function createQueueRunner({
 
   function poke(): void {
     if (closed) return;
+    // A cancel during the wait for a busy control is seen at once.
+    wakeWait?.();
     if (running) {
       again = true;
       return;
@@ -195,9 +217,51 @@ export function createQueueRunner({
       log.debug('The queue runner waits: no fresh report of the printer');
       return;
     }
+    if (control.busy()) {
+      // A slot write or a plate scan is under way: the job stays as it is, and the runner looks again soon.
+      log.debug('The queue runner waits: the printer control is busy');
+      lookAgainSoon();
+      return;
+    }
     const begun = queue.beginStart();
     if (!('started' in begun)) return;
     await start(begun.started);
+  }
+
+  function lookAgainSoon(): void {
+    if (busyTimer !== null) return;
+    busyTimer = timers.setTimeout(() => {
+      busyTimer = null;
+      poke();
+    }, busyPollMs);
+  }
+
+  function sleep(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = timers.setTimeout(() => {
+        wakeWait = null;
+        resolve();
+      }, ms);
+      wakeWait = () => {
+        wakeWait = null;
+        timers.clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+
+  /**
+   * Waits while the control is busy, the job is still uploading and the runner open, until `until`. `'idle'` means
+   * the control was free at the last look; the caller looks once more before it sends.
+   */
+  async function waitForControl(jobId: number, until: number): Promise<'idle' | 'ended' | 'timeout'> {
+    for (;;) {
+      if (closed || queue.job(jobId).status !== 'UPLOADING') return 'ended';
+      if (!control.busy()) return 'idle';
+      const left = until - nowMs();
+      if (left <= 0) return 'timeout';
+      await sleep(Math.min(busyPollMs, left));
+    }
   }
 
   /** The active job: the time limit of its start, and the stop after a cancel. */
@@ -304,6 +368,30 @@ export function createQueueRunner({
       return abort(job, 'upload_failed', error);
     }
 
+    // The file is on the stick: a busy control delays the start, it does not refuse it. The last look at `busy()`
+    // is in the same tick as the call of `startPrint` (no `await` in between), so its busy refusal cannot come.
+    let until: number | null = null;
+    while (control.busy()) {
+      if (until === null) {
+        until = nowMs() + busyLimitMs;
+        log.info('The start waits for the printer control: another command is under way', { job: job.id });
+      }
+      const wait = await waitForControl(job.id, until);
+      if (wait === 'idle') continue;
+      if (wait === 'timeout') {
+        log.warn('The printer control stayed busy; the start is given up', {
+          job: job.id,
+          cause: 'control_busy',
+        });
+      }
+      return abort(
+        job,
+        'start_refused',
+        conflict((m) => m.control.commandInProgress),
+        { remoteName },
+      );
+    }
+
     const id = taskId();
     let sent = false;
     try {
@@ -363,6 +451,9 @@ export function createQueueRunner({
       unsubscribe();
       if (debounce !== null) timers.clearTimeout(debounce);
       debounce = null;
+      if (busyTimer !== null) timers.clearTimeout(busyTimer);
+      busyTimer = null;
+      wakeWait?.();
       clearDeadline();
       if (!running) flushWaiters();
       return new Promise<void>((resolve) => {
