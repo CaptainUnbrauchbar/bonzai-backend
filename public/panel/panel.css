@@ -927,8 +927,9 @@ svg.i {
   flex: 1;
 }
 
-/* The gate's buttons confirm on a hold of 2 s: a teal fill grows over the button (the hold-to-cancel's pattern,
-   --hold through the CSSOM) and runs back when the finger lets go early. Label above, the hint below. */
+/* The gate's buttons confirm on a hold of 1 s (the plug's switches: 2 s): a teal fill grows over the button (the
+   hold-to-cancel's pattern, --hold through the CSSOM) and runs back when the finger lets go early. Label above, the
+   hint below. */
 .plate-hold {
   position: relative;
   flex-direction: column;

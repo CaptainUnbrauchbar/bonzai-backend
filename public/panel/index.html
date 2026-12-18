@@ -102,14 +102,14 @@
               <p class="top-sub" id="power-off-hint"></p>
               <p class="top-warn" id="power-off-reason" hidden></p>
               <div class="top-actions">
-                <!-- On a hold of 2 s, as the plate's and the switch-off (owner, 2026-12-18) -->
+                <!-- On a hold of 2 s, as the switch-off (owner, 2026-12-18) -->
                 <button
                   class="btn btn-primary top-btn power-on-btn plate-hold"
                   id="btn-power-on"
                   type="button"
                 >
                   <span class="plate-hold-label" id="power-on-label">Switch the printer on</span>
-                  <span class="hold-hint" id="power-on-hint">hold 2 s</span>
+                  <span class="hold-hint" id="power-on-hint">hold for 2 s</span>
                 </button>
               </div>
             </div>
@@ -158,7 +158,7 @@
               </div>
             </div>
 
-            <!-- Plate clearance gate: the panel stands at the printer, so each button confirms on a hold of 2 s (no
+            <!-- Plate clearance gate: the panel stands at the printer, so each button confirms on a hold of 1 s (no
                  second step); what a person needs before confirming stands in the gate itself -->
             <div class="top-stack" id="top-plate" hidden>
               <div class="top-row">
@@ -175,7 +175,7 @@
                   type="button"
                 >
                   <span class="plate-hold-label" id="plate-clear-label">Plate is clear</span>
-                  <span class="hold-hint" id="plate-clear-hint">hold 2 s</span>
+                  <span class="hold-hint" id="plate-clear-hint">hold for 1 s</span>
                 </button>
                 <button
                   class="btn btn-secondary top-btn plate-fail-btn plate-hold"
@@ -184,7 +184,7 @@
                   hidden
                 >
                   <span class="plate-hold-label" id="plate-failed-label">Print failed</span>
-                  <span class="hold-hint" id="plate-failed-hint">hold 2 s</span>
+                  <span class="hold-hint" id="plate-failed-hint">hold for 1 s</span>
                 </button>
               </div>
             </div>
@@ -305,7 +305,7 @@
             type="button"
           >
             <span class="plate-hold-label" id="power-off-label">Switch the printer off</span>
-            <span class="hold-hint" id="power-off-hold-hint">hold 2 s</span>
+            <span class="hold-hint" id="power-off-hold-hint">hold for 2 s</span>
           </button>
         </div>
       </div>

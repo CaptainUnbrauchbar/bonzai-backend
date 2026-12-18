@@ -15,8 +15,7 @@ import {
   plugSheet,
   plugUnavailable,
   plugWentOn,
-  POWER_OFF_HOLD_MS,
-  POWER_ON_HOLD_MS,
+  PLUG_HOLD_MS,
   powerOffView,
   powerReasonText,
   PRINTER_BOOT_MS,
@@ -89,8 +88,7 @@ describe('the panel and the smart plug', () => {
       expect(Object.keys(t.plug.offRefused).sort()).toEqual([...PLUG_OFF_REFUSALS].sort());
       expect(Object.keys(t.plug.unavailable).sort()).toEqual([...PLUG_UNAVAILABLE_REASONS].sort());
     }
-    expect(POWER_OFF_HOLD_MS).toBe(2_000);
-    expect(POWER_ON_HOLD_MS).toBe(2_000);
+    expect(PLUG_HOLD_MS).toBe(2_000);
     expect(PRINTER_BOOT_MS).toBeGreaterThanOrEqual(120_000);
   });
 

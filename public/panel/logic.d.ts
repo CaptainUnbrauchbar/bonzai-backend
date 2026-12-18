@@ -4,6 +4,7 @@ export const SNAPSHOT_VERSION: number;
 export const SILENCE_MS: number;
 export const HOLD_CANCEL_MS: number;
 export const PLATE_HOLD_MS: number;
+export const PLUG_HOLD_MS: number;
 export const WARM_BED_C: number;
 export const DEFAULT_IDLE_DIM_S: number;
 export const DEFAULT_IDLE_OFF_S: number;
@@ -166,6 +167,7 @@ export type PanelMode =
   'loading' | 'power_off' | 'power_starting' | 'offline' | 'printing' | 'plate_clearance' | 'idle';
 export type PrinterPower = 'pending' | 'none' | 'off' | 'starting' | 'on';
 export function derivePanelMode(snapshot: unknown, queue: unknown, power?: PrinterPower): PanelMode;
+export function holdHintText(holdMs: number, t: Record<string, unknown>, lang: string): string;
 export function holdProgress(startMs: number, nowMs: number, holdMs?: number): number;
 export type PlateHoldBlock = 'stopped' | 'busy' | 'waking' | 'gate_closed';
 export function plateHoldBlock(
@@ -183,8 +185,6 @@ export function plateConfirmOutcome(
   button: 'clear' | 'failed',
 ): 'good' | 'bad' | null;
 export const PRINTER_BOOT_MS: number;
-export const POWER_OFF_HOLD_MS: number;
-export const POWER_ON_HOLD_MS: number;
 export type PlugOnBlock = 'stopped' | 'busy' | 'waking' | 'not_off' | 'refused';
 export function plugOnBlock(
   ctx:

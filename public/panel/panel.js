@@ -81,8 +81,8 @@ import {
   plugReading,
   plugSheet,
   plugWentOn,
-  POWER_OFF_HOLD_MS,
-  POWER_ON_HOLD_MS,
+  PLUG_HOLD_MS,
+  holdHintText,
   plugOnBlock,
   powerOffView,
   powerReasonText,
@@ -174,12 +174,12 @@ $('btn-light').setAttribute('aria-label', t.lightLabel);
 $('wake-shield').setAttribute('aria-label', t.wakeShieldLabel);
 $('plate-clear-label').textContent = t.plateClearBtn;
 $('plate-failed-label').textContent = t.plateFailedBtn;
-$('plate-clear-hint').textContent = t.plateHoldHint;
-$('plate-failed-hint').textContent = t.plateHoldHint;
+$('plate-clear-hint').textContent = holdHintText(PLATE_HOLD_MS, t, lang);
+$('plate-failed-hint').textContent = holdHintText(PLATE_HOLD_MS, t, lang);
 $('power-on-label').textContent = t.power.switchOn;
-$('power-on-hint').textContent = t.plateHoldHint;
+$('power-on-hint').textContent = holdHintText(PLUG_HOLD_MS, t, lang);
 $('power-off-label').textContent = t.plug.switchOff;
-$('power-off-hold-hint').textContent = t.plateHoldHint;
+$('power-off-hold-hint').textContent = holdHintText(PLUG_HOLD_MS, t, lang);
 
 /**
  * A refused or failed HTTP request; `status` 0 when the bridge could not be reached. `details` are the error's
@@ -3030,9 +3030,9 @@ cancelBtn.addEventListener('contextmenu', (event) => event.preventDefault());
 // --- hold to confirm the plate, hold to switch the printer off ----------------------------------------------------
 //
 // The panel stands at the printer: a hold of PLATE_HOLD_MS on a button of the plate gate confirms the plate, without
-// a confirmation sheet (the app keeps its sheet, as it may confirm from afar); a hold of POWER_OFF_HOLD_MS on the plug
-// sheet's "Switch the printer off", and of POWER_ON_HOLD_MS on the off view's "Switch the printer on", switch the plug
-// the same way. A fill grows over
+// a confirmation sheet (the app keeps its sheet, as it may confirm from afar); a hold of PLUG_HOLD_MS on the plug
+// sheet's "Switch the printer off" and on the off view's "Switch the printer on" switches the plug the same way. Each
+// button holds for its own duration, and its hint says it. A fill grows over
 // the button while it is held; released early, moved off the button, or stopped by the state (the gate closes because
 // the printer is out of sight or a job is active, a confirmation is under way; the bridge would refuse the off now,
 // a print began), it runs back and nothing is sent. A press on the dimmed display holds (the kiosk helper wakes the
@@ -3163,7 +3163,7 @@ function plugHoldContext() {
 }
 
 attachHold($('btn-power-off'), {
-  holdMs: POWER_OFF_HOLD_MS,
+  holdMs: PLUG_HOLD_MS,
   block: (phase) => plugOffBlock(plugHoldContext(), phase),
   run: () => switchPlug('off'),
 });
@@ -3171,7 +3171,7 @@ attachHold($('btn-power-off'), {
 // Switching on is a hold too (owner, 2026-12-18): a finger that was down before the view turned to "printer off"
 // never pressed this button, so it cannot complete a hold on it.
 attachHold($('btn-power-on'), {
-  holdMs: POWER_ON_HOLD_MS,
+  holdMs: PLUG_HOLD_MS,
   block: (phase) => plugOnBlock(plugHoldContext(), phase),
   run: () => switchPlug('on'),
 });

@@ -16,9 +16,13 @@ export const HOLD_CANCEL_MS = 1_500;
 
 /**
  * How long a button of the plate gate is held to confirm the plate: the panel stands at the printer, so a hold
- * replaces the second step of a confirmation sheet (owner, 2026-12-18; the app keeps its confirmation sheet).
+ * replaces the second step of a confirmation sheet (owner, 2026-12-18; the app keeps its confirmation sheet). 1 s since
+ * the owner's wish of 2026-12-18: the plate is confirmed many times a day, the plug's switches stay at PLUG_HOLD_MS.
  */
-export const PLATE_HOLD_MS = 2_000;
+export const PLATE_HOLD_MS = 1_000;
+
+/** How long "Switch the printer on" and "Switch the printer off" are held (owner, 2026-12-18). */
+export const PLUG_HOLD_MS = 2_000;
 
 /** Bed temperature at or above which plate clearance warns that the bed is still warm. */
 export const WARM_BED_C = 45;
@@ -238,7 +242,7 @@ export const TEXTS = {
     plateClearBtn: 'Plate is clear',
     plateFailedBtn: 'Print failed',
     plateBedWarm: (temp) => `Bed is still ${temp} °C.`,
-    plateHoldHint: 'hold 2 s',
+    holdFor: (seconds) => `hold for ${seconds} s`,
     plateConfirmOutcomeGood: 'Good',
     plateConfirmOutcomeBad: 'Failed',
     plateConfirmStartsNext: (name) => `Starts right away: ${name}`,
@@ -628,7 +632,7 @@ export const TEXTS = {
     plateClearBtn: 'Platte ist frei',
     plateFailedBtn: 'Druck misslungen',
     plateBedWarm: (temp) => `Bett noch ${temp} °C.`,
-    plateHoldHint: '2 s halten',
+    holdFor: (seconds) => `${seconds} s halten`,
     plateConfirmOutcomeGood: 'Gelungen',
     plateConfirmOutcomeBad: 'Misslungen',
     plateConfirmStartsNext: (name) => `Startet sofort danach: ${name}`,
@@ -1555,6 +1559,12 @@ export function derivePanelMode(snapshot, queue, power = 'none') {
 
 // --- confirming the plate on a hold ------------------------------------------------------------------------------
 
+/** The hint under a hold button for a hold of `holdMs`: "hold for 1 s", "2 s halten". */
+export function holdHintText(holdMs, t, lang) {
+  const seconds = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(holdMs / 1000);
+  return t.holdFor(seconds);
+}
+
 /** The share of a hold done at `nowMs`, from 0 to 1, for a hold of `holdMs`; 0 for one that has not started. */
 export function holdProgress(startMs, nowMs, holdMs = PLATE_HOLD_MS) {
   if (!Number.isFinite(startMs) || !Number.isFinite(nowMs) || !(holdMs > 0)) return 0;
@@ -1623,16 +1633,12 @@ export function plateConfirmOutcome(lastJob, button) {
 // --- the printer's smart plug (AP-44) ------------------------------------------------------------------------------
 //
 // The plug belongs to an MQTT bridge on the server; the bruno bridge reads it and switches it (`GET /api/plug`,
-// `POST /api/plug/switch`, the live `plug` message). Both switches are a hold of 2 s at the panel, as the plate's
-// confirmation (it stands at the printer; owner, 2026-12-18). Switching off cuts the printer's power: never offered
+// `POST /api/plug/switch`, the live `plug` message). Both switches are a hold of 2 s at the panel (PLUG_HOLD_MS; it
+// stands at the printer, owner, 2026-12-18). Switching off cuts the printer's power: never offered
 // while it prints, and shown disabled with the reason whenever the bridge would refuse it.
 
 /** How long after the plug went on the panel shows "starting" while the printer has not reported (boot: ~1 min). */
 export const PRINTER_BOOT_MS = 180_000;
-/** The hold that switches the printer off: as the plate's, since the panel stands at the printer. */
-export const POWER_OFF_HOLD_MS = 2_000;
-/** The hold that switches it on: the same 2 s, so that switching never happens by a stray tap (owner, 2026-12-18). */
-export const POWER_ON_HOLD_MS = 2_000;
 
 /** Refusals of an `off` that mean the printer prints: the button is not offered at all then. */
 const PRINTING_REFUSALS = new Set(['off_job_active', 'off_printing']);

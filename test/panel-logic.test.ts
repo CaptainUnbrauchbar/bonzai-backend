@@ -53,6 +53,8 @@ import {
   pickIdleTimeouts,
   pickLanguage,
   PLATE_HOLD_MS,
+  PLUG_HOLD_MS,
+  holdHintText,
   PLATE_TYPES as PANEL_PLATE_TYPES,
   plateConfirmOutcome,
   plateHoldBlock,
@@ -656,18 +658,32 @@ describe('panel mode derivation and queue selectors', () => {
 });
 
 describe('confirming the plate on a hold', () => {
-  it('fills over 2 s from the timestamps and is done at 2000 ms', () => {
-    expect(PLATE_HOLD_MS).toBe(2_000);
-    expect(holdProgress(1_000, 1_000)).toBe(0);
-    expect(holdProgress(1_000, 2_000)).toBe(0.5);
-    expect(holdProgress(1_000, 2_999)).toBeLessThan(1);
-    expect(holdProgress(1_000, 3_000)).toBe(1);
-    expect(holdProgress(1_000, 9_000)).toBe(1);
+  it('fills over 1 s for the plate and 2 s for the plug, from the timestamps', () => {
+    expect(PLATE_HOLD_MS).toBe(1_000);
+    expect(PLUG_HOLD_MS).toBe(2_000);
+    // The plate: let go at 0.9 s, nothing is done; at 1.0 s it is (the panel sends one confirm then).
+    expect(holdProgress(1_000, 1_000, PLATE_HOLD_MS)).toBe(0);
+    expect(holdProgress(1_000, 1_500, PLATE_HOLD_MS)).toBe(0.5);
+    expect(holdProgress(1_000, 1_900, PLATE_HOLD_MS)).toBeLessThan(1);
+    expect(holdProgress(1_000, 2_000, PLATE_HOLD_MS)).toBe(1);
+    expect(holdProgress(1_000, 2_000)).toBe(1); // the default is the plate's
+    // The plug's switches: 2 s.
+    expect(holdProgress(1_000, 2_000, PLUG_HOLD_MS)).toBe(0.5);
+    expect(holdProgress(1_000, 2_999, PLUG_HOLD_MS)).toBeLessThan(1);
+    expect(holdProgress(1_000, 3_000, PLUG_HOLD_MS)).toBe(1);
+    expect(holdProgress(1_000, 9_000, PLUG_HOLD_MS)).toBe(1);
     // A clock that went back, a hold not started, a zero length: nothing is done.
     expect(holdProgress(5_000, 4_000)).toBe(0);
     expect(holdProgress(Number.NaN, 4_000)).toBe(0);
     expect(holdProgress(0, 4_000, 0)).toBe(0);
     expect(holdProgress(0, 750, 1_500)).toBe(0.5);
+  });
+
+  it('names the duration of each button under it', () => {
+    expect(holdHintText(PLATE_HOLD_MS, TEXTS.de, 'de')).toBe('1 s halten');
+    expect(holdHintText(PLATE_HOLD_MS, TEXTS.en, 'en')).toBe('hold for 1 s');
+    expect(holdHintText(PLUG_HOLD_MS, TEXTS.de, 'de')).toBe('2 s halten');
+    expect(holdHintText(1_500, TEXTS.de, 'de')).toBe('1,5 s halten');
   });
 
   it('keeps a display that was off or in standby behind the shield when the kiosk state stream breaks', () => {
