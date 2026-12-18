@@ -155,7 +155,8 @@ export type QueueService = {
 
 /**
  * Told inside the transaction of a change, right after a job was written: its status, its outcome or anything else
- * changed. Synchronous; it must not throw and must not open a transaction (the print records, AP-27).
+ * changed. Synchronous, and it must not open a transaction (the print records, AP-27). It cannot stop the queue: the
+ * service runs it in a savepoint of its own, and a hook that throws is undone, logged, and the change goes through.
  */
 export type JobSavedHook = (before: JobRecord, after: JobRecord) => void;
 
@@ -221,6 +222,38 @@ export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueD
     log.warn('A stored list of a job cannot be read and counts as empty', { job: jobId, column });
   };
 
+  /** The hook failed on its last call: the next failure of the row is not logged again. */
+  let hookFailing = false;
+  /**
+   * Tells `onJobSaved` of a written job, in a savepoint of its own, so that the hook can never stop the queue's
+   * change. When it throws – a JavaScript error, or a statement of its own that SQLite refused – the queue's
+   * transaction is still open and holds the queue's writes and whatever the hook wrote before it failed (SQLite undoes
+   * only the refused statement, not the transaction); `ROLLBACK TO` takes the hook's writes back, so the transaction
+   * is as it was before the call, and the queue's own writes after it commit with the change. Only an error after
+   * which SQLite has rolled back the whole transaction by itself (a full disk, an I/O error) takes the savepoint with
+   * it: then `ROLLBACK TO` fails, the change could not be kept anyway, and the hook's error goes to the caller as any
+   * failed write of the queue would.
+   */
+  const jobSaved = (before: JobRecord, after: JobRecord): void => {
+    if (!onJobSaved) return;
+    db.exec('SAVEPOINT queue_job_saved');
+    try {
+      onJobSaved(before, after);
+      db.exec('RELEASE queue_job_saved');
+      hookFailing = false;
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK TO queue_job_saved');
+        db.exec('RELEASE queue_job_saved');
+      } catch {
+        throw error;
+      }
+      if (!hookFailing)
+        log.error('The hook for a saved job failed; the queue goes on', { job: after.id, err: error });
+      hookFailing = true;
+    }
+  };
+
   const mustFind = (id: number): JobRecord => {
     const job = findJob(db, id, corrupt);
     if (!job) throw notFound((m) => m.queue.jobNotFound(id));
@@ -248,7 +281,7 @@ export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueD
       },
       at,
     );
-    onJobSaved?.(before, saved);
+    jobSaved(before, saved);
     if (leavesQueue) closeRanks();
     // A job back from a start that failed goes in front: it was the next one, and a person should see it first.
     if (entersQueue) {
@@ -504,7 +537,7 @@ export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueD
         const last = before.lastJobId === null ? undefined : findJob(db, before.lastJobId, corrupt);
         if (outcome && last && isFinal(last.status)) {
           const saved = saveJob(db, { ...last, outcome }, now());
-          onJobSaved?.(last, saved);
+          jobSaved(last, saved);
         }
         return setPlate(result.value, null);
       }),
