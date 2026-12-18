@@ -93,9 +93,6 @@ function namesGcodeState(payload: unknown): boolean {
   return message.kind === 'status' && Object.hasOwn(message.report, 'gcode_state');
 }
 
-/** P2S `stg_cur` while identifying the build plate marker at print start (`plate-detection-spike`). */
-const STAGE_BUILD_PLATE_DETECTION = 11;
-
 /**
  * Wraps `store.handle` so every MQTT or replay event updates the printer state store and then notifies the queue.
  *
@@ -119,14 +116,11 @@ export function wirePrinterStoreToQueue(
   /** The `device.plate.cur_id` of the last fresh report, kept across reconnects; `undefined` until the first one
    * after the bridge started. */
   let lastSeenPlateId: string | null | undefined = undefined;
-  /** True while the printer is (or just was) in stage 11 build-plate detection. */
-  let inPlateCheckStage = false;
 
   return (event) => {
     store.handle(event);
     if (event.type !== 'message') {
       fresh = false;
-      inPlateCheckStage = false;
     } else if (namesGcodeState(event.payload)) {
       fresh = true;
     }
@@ -137,18 +131,20 @@ export function wirePrinterStoreToQueue(
     if (!observation) return;
     try {
       queue.printerObserved(observation);
-      // The plate type follows only a fresh detection of the printer's camera that names a known plate:
-      // stage 11 runs or just ran, or `cur_id` differs from the baseline. The baseline is the `cur_id` of the
-      // first fresh report after the bridge started, never a detection itself (it can be the plate of an
-      // earlier print, also when the plate type is unset); it is kept across reconnects, so a `cur_id` that
-      // changed during an outage counts as detected meanwhile. An unread marker (`"00000"`, e.g. Cool Plate
-      // SuperTack) keeps a manual selection. Never changes `plate.state`.
+      // The plate type follows only a fresh detection of the printer's camera that names a known plate: a
+      // `cur_id` that differs from the one of the fresh report before. The first `cur_id` after the bridge
+      // started is the baseline, never a detection itself (it can be the plate of an earlier print, also when
+      // the plate type is unset); it is kept across reconnects, so a `cur_id` that changed during an outage
+      // counts as detected meanwhile. An unchanged `cur_id` is no detection, also not during stage 11 at a print
+      // start (identifying the build plate): until its camera has answered, the P2S still reports the plate of
+      // the previous print, and a report cannot tell that stale value from a confirmation of the same plate
+      // (to-do `plate-type-stage11-stale-cur-id`). An unread marker (`"00000"`, e.g. Cool Plate SuperTack)
+      // keeps a manual selection. Never changes `plate.state`.
       if (state.status && observation.connected) {
         const plateId = state.status.detected_plate_id;
         const detectedType = state.status.detected_plate_type;
-        const nowInCheck = state.status.stage === STAGE_BUILD_PLATE_DETECTION;
         const plateIdChanged = lastSeenPlateId !== undefined && plateId !== lastSeenPlateId;
-        if (detectedType !== null && (plateIdChanged || nowInCheck || inPlateCheckStage)) {
+        if (detectedType !== null && plateIdChanged) {
           const currentPlateType = queue.plate().type;
           if (currentPlateType !== detectedType) {
             queue.setPlateType(detectedType);
@@ -160,7 +156,6 @@ export function wirePrinterStoreToQueue(
           }
         }
         lastSeenPlateId = plateId;
-        inPlateCheckStage = nowInCheck;
       }
       failing = false;
     } catch (error) {

@@ -97,12 +97,16 @@ when they need it. Read the section of the area you change; keep it current in t
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
   not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. `wiring.ts`
   also syncs `plate.type` automatically from fresh P2S build-plate camera detections (`detected_plate_type` mapped
-  from `device.plate.cur_id`: `P0101` → `textured_plate`, `P0501` → `eng_plate`) only while stage 11
-  (`stg_cur === 11`) runs or just ran, or when `cur_id` differs from the baseline: the first `cur_id` after a bridge
-  start, kept across reconnects. So the `cur_id` reported after a bridge start never sets the plate type, not even
-  an unset one (it can be the plate of an earlier print), and after a reconnect only a `cur_id` that changed during
-  the outage does. An unreadable marker (`"00000"`, e.g. Cool Plate SuperTack) never overwrites a manual plate
-  selection, and `plate.state` never changes.
+  from `device.plate.cur_id`: `P0101` → `textured_plate`, `P0501` → `eng_plate`) only when `cur_id` differs from
+  the one of the fresh report before (kept across reconnects; the first one after a bridge start is the baseline).
+  So the `cur_id` reported after a bridge start never sets the plate type, not even an unset one (it can be the
+  plate of an earlier print), and after a reconnect only a `cur_id` that changed during the outage does. Stage 11
+  at a print start (`stg_cur === 11`, identifying the build plate) adds nothing of its own (to-do
+  `plate-type-stage11-stale-cur-id`, 2026-12-18): in idle the P2S never updates `device.plate`, so until its camera
+  has answered it reports the plate of the previous print, and the recordings show stage 11 only with an unchanged
+  `cur_id`; an unchanged `cur_id` there is not taken, a changed one is taken once. The price: a detection that
+  confirms the same plate as before does not correct a manual selection. An unreadable marker (`"00000"`, e.g.
+  Cool Plate SuperTack) never overwrites a manual plate selection, and `plate.state` never changes.
   REST routes live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type`,
   `POST /api/plate/detect` – admin, panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
   `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` – admin, panel;
@@ -535,7 +539,8 @@ when they need it. Read the section of the area you change; keep it current in t
   7. **Rule for the start (AP-24):** `print_mapping` is returned also when the result is `blocked` (for
      display); the start sends it only from a result of phase `start` that `passed`. It compares that
      `print_mapping` with the one of the phase `release` the person released (`jobs.print_mapping_json`, kept by
-     `queue.setPreflight`; a released job whose release pre-flight passes with another mapping goes back on hold),
+     `queue.setPreflight`; a released job whose release pre-flight passes with another mapping goes back on hold
+     with `hold_reason` `mapping_changed`, one whose release pre-flight is blocked with `preflight_blocked`),
      and blocks when they differ (a spool changed after the release).
 - Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
   (`project_file`, `pause`, `resume`, `ignore`, `stop`, `print_speed`, `ledctrl`, plus the fixed idle build-plate
