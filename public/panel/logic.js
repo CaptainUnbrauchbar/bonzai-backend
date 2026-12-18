@@ -589,7 +589,7 @@ export function isDarkColor(hex) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b < 58;
 }
 
-/** Short printer display name from `firmware.modules` `ota.product` (e.g. `Bambu Lab P2S` -> `P2S`), fallback `bonzai`. */
+/** Short printer display name from `firmware.modules` `ota.product` (e.g. `Bambu Lab P2S` -> `P2S`), fallback `bruno`. */
 export function printerDisplayName(snapshot) {
   const modules = snapshot?.firmware?.modules;
   if (Array.isArray(modules)) {
@@ -601,7 +601,7 @@ export function printerDisplayName(snapshot) {
       return stripped || ota.product.trim();
     }
   }
-  return 'bonzai';
+  return 'bruno';
 }
 
 /** Human-readable job title without the `.gcode.3mf` / `.3mf` suffix; adds plate number if `plate > 1`. */
