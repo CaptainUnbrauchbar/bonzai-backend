@@ -237,17 +237,6 @@ const {
   slotSource,
   slotsReadOnly,
 } = openPrinter();
-// What the printer's codes mean (AP-43): read once from the data folder, where `npm run hms:fetch` puts it.
-const hms = loadHmsCatalogue(join(config.dataDir, HMS_CATALOGUE_FILE), log);
-const printer = createPrinterService({
-  source: printerSource,
-  plate: () => {
-    const { state, since, type } = queue.plate();
-    return { state, since, type };
-  },
-  hms,
-  defaultLanguage: config.defaultLanguage,
-});
 /** The NFC reader (AP-30): PC/SC with real hardware, the mock reader with mock hardware; none when off. */
 function openNfc(): { nfc: NfcService | null; nfcMock: MockNfcControls | null } {
   if (!config.nfc) return { nfc: null, nfcMock: null };
@@ -316,6 +305,19 @@ const slots = createSlotService({
   readOnly: slotsReadOnly,
 });
 slots.start();
+// What the printer's codes mean (AP-43): read once from the data folder, where `npm run hms:fetch` puts it.
+const hms = loadHmsCatalogue(join(config.dataDir, HMS_CATALOGUE_FILE), log);
+const printer = createPrinterService({
+  source: printerSource,
+  plate: () => {
+    const { state, since, type } = queue.plate();
+    return { state, since, type };
+  },
+  hms,
+  defaultLanguage: config.defaultLanguage,
+  // The OrcaSlicer preset of the spool in each slot (AP-37), for the plug-in.
+  slicerPresets: () => slots.slicerPresets(),
+});
 // Running prints and prints from the printer's screen for the print records. The replay's prints are no printer's now.
 const stopHistory = history.watch({
   queue,
