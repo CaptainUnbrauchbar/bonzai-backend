@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  compareColors,
   isFilamentUsed,
   mapFilaments,
   normalizeMaterial,
   rgbKey,
 } from '../../src/services/preflight/index.ts';
+import { CLEARLY_NEARER_GAP, CLEARLY_NEARER_RATIO } from '../../src/services/preflight/mapping.ts';
 import type { AmsTray, AmsUnit, ExternalSpool } from '../../src/shared/printer.ts';
 import type { ParsedFilament } from '../../src/shared/threemf.ts';
 
@@ -688,5 +690,310 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
         estimated: false,
       },
     ]);
+  });
+});
+
+describe('colour by what a person sees, not by equal RGB (to-do preflight-colour-hue-matching)', () => {
+  const slot = (s: number) => ({ kind: 'ams', unit: 0, slot: s });
+  const distance = (x: string, y: string) => compareColors(x, y).distance as number;
+
+  it('maps a green to the only green slot among several of the material, without a warning', () => {
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42' })],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PLA', color_hex: '#1F6C3FFF' }),
+          tray(1, { material: 'PLA', color_hex: '#000000FF' }),
+        ]),
+      ],
+      external_spool: null,
+    });
+
+    expect(res.blockers).toEqual([]);
+    expect(res.warnings).toEqual([]);
+    expect(res.entries[0]).toMatchObject({ status: 'mapped', match_kind: 'auto_color', target: slot(0) });
+    expect(res.print_mapping?.ams_mapping).toEqual([0]);
+  });
+
+  it('takes the clearly nearest of several slots in the same colour', () => {
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42' })],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PLA', color_hex: '#1F6C3FFF' }),
+          tray(1, { material: 'PLA', color_hex: '#3CB371FF' }),
+          tray(2, { material: 'PLA', color_hex: '#000000FF' }),
+        ]),
+      ],
+      external_spool: null,
+    });
+
+    expect(res.blockers).toEqual([]);
+    expect(res.warnings).toEqual([]);
+    expect(res.entries[0]).toMatchObject({ match_kind: 'auto_color', target: slot(1) });
+  });
+
+  it('stays ambiguous when two slots in the same colour are about equally near, naming those two', () => {
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42' })],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PLA', color_hex: '#228B22FF' }),
+          tray(1, { material: 'PLA', color_hex: '#61C680FF' }),
+          tray(2, { material: 'PLA', color_hex: '#000000FF' }),
+        ]),
+      ],
+      external_spool: null,
+    });
+
+    expect(res.print_mapping).toBeNull();
+    expect(res.blockers).toEqual([
+      {
+        code: 'filament_ambiguous',
+        scope: 'job',
+        filament_id: 1,
+        expected: 'PLA',
+        candidates: [slot(0), slot(1)],
+      },
+    ]);
+    expect(res.entries[0]).toMatchObject({ status: 'ambiguous', candidates: [slot(0), slot(1)] });
+  });
+
+  it.each<[string, string, number | null, string]>([
+    ['#3CB371', '#61C680', null, 'the next is less than twice as far'],
+    ['#00A040', '#61C680', 0, 'the next is more than twice as far and far enough to see'],
+    ['#00B044', '#00B347', null, 'twice as far, but closer than one just noticeable difference'],
+  ])('defines "clearly nearer" for %s and %s (winner %s): %s', (first, second, winner) => {
+    const d1 = distance('#00AE42', first);
+    const d2 = distance('#00AE42', second);
+    const clearly = d2 >= CLEARLY_NEARER_RATIO * d1 && d2 - d1 >= CLEARLY_NEARER_GAP;
+    expect(clearly).toBe(winner !== null);
+
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42' })],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PLA', color_hex: `${first}FF` }),
+          tray(1, { material: 'PLA', color_hex: `${second}FF` }),
+        ]),
+      ],
+      external_spool: null,
+    });
+    if (winner === null) {
+      expect(res.blockers.map((b) => b.code)).toEqual(['filament_ambiguous']);
+    } else {
+      expect(res.blockers).toEqual([]);
+      expect(res.entries[0]?.target).toEqual(slot(winner));
+    }
+  });
+
+  it('never guesses the nearest slot when none of the material has the same colour', () => {
+    // Orange is nearer to red than blue is, but it is not red: a person chooses.
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#FF0000' })],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PLA', color_hex: '#FF6A13FF' }),
+          tray(1, { material: 'PLA', color_hex: '#0000FFFF' }),
+        ]),
+      ],
+      external_spool: null,
+    });
+
+    expect(res.print_mapping).toBeNull();
+    expect(res.blockers[0]).toMatchObject({ code: 'filament_ambiguous', candidates: [slot(0), slot(1)] });
+  });
+
+  it('takes the only slot of the material silently when its colour is the same, and warns only when different', () => {
+    const blackSlot = [amsUnit(0, [tray(0, { material: 'PLA', color_hex: '#161616FF' })])];
+
+    const black = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#000000' })],
+      ams: blackSlot,
+      external_spool: null,
+    });
+    expect(black.blockers).toEqual([]);
+    expect(black.warnings).toEqual([]);
+    expect(black.entries[0]).toMatchObject({ match_kind: 'auto_color', target: slot(0) });
+
+    const white = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#FFFFFF' })],
+      ams: blackSlot,
+      external_spool: null,
+    });
+    expect(white.blockers).toEqual([]);
+    expect(white.entries[0]).toMatchObject({ match_kind: 'auto_material', target: slot(0) });
+    expect(white.warnings).toEqual([
+      {
+        code: 'color_mismatch',
+        scope: 'job',
+        filament_id: 1,
+        target: slot(0),
+        expected: '#FFFFFF',
+        actual: '#161616',
+      },
+    ]);
+  });
+
+  it.each([null, '#00000000'])('never prefers a slot without a colour (%s) over one that fits', (none) => {
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42' })],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PLA', color_hex: none }),
+          tray(1, { material: 'PLA', color_hex: '#1F6C3FFF' }),
+        ]),
+      ],
+      external_spool: null,
+    });
+
+    expect(res.blockers).toEqual([]);
+    expect(res.warnings).toEqual([]);
+    expect(res.entries[0]).toMatchObject({ match_kind: 'auto_color', target: slot(1) });
+  });
+
+  it('treats a slot reporting 00000000 as one without a colour, never as an equal black', () => {
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#000000' })],
+      ams: [amsUnit(0, [tray(0, { material: 'PLA', color_hex: '#00000000' })])],
+      external_spool: null,
+    });
+
+    expect(res.entries[0]).toMatchObject({ match_kind: 'auto_material', target: slot(0) });
+    expect(res.warnings).toEqual([
+      { code: 'color_unknown', scope: 'job', filament_id: 1, target: slot(0), expected: '#000000' },
+    ]);
+  });
+
+  it('still lets one equal RGB win over a nearer-looking slot of the same colour', () => {
+    const res = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42' })],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PLA', color_hex: '#00B044FF' }),
+          tray(1, { material: 'PLA', color_hex: '#00AE42FF' }),
+        ]),
+      ],
+      external_spool: null,
+    });
+
+    expect(res.entries[0]).toMatchObject({ match_kind: 'auto_exact', target: slot(1) });
+  });
+
+  it('warns about a slot chosen by hand only when its colour is different', () => {
+    const ams = [
+      amsUnit(0, [
+        tray(0, { material: 'PLA', color_hex: '#1F6C3FFF' }),
+        tray(1, { material: 'PLA', color_hex: '#FFFFFFFF' }),
+      ]),
+    ];
+    const byHand = (s: number) =>
+      mapFilaments({
+        filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42' })],
+        ams,
+        external_spool: null,
+        overrides: [{ filament_id: 1, target: { kind: 'ams', unit: 0, slot: s } }],
+      });
+
+    expect(byHand(0).warnings).toEqual([]);
+    expect(byHand(1).warnings.map((w) => [w.code, w.expected, w.actual])).toEqual([
+      ['color_mismatch', '#00AE42', '#FFFFFF'],
+    ]);
+  });
+
+  it('maps a filament to a slot of its colour left over after an override took another', () => {
+    const res = mapFilaments({
+      filaments: [
+        filament(1, { type: 'PLA', color_hex: '#00AE42' }),
+        filament(2, { type: 'PLA', color_hex: '#00AE42' }),
+      ],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PLA', color_hex: '#00AE42FF' }),
+          tray(1, { material: 'PLA', color_hex: '#1F6C3FFF' }),
+        ]),
+      ],
+      external_spool: null,
+      overrides: [{ filament_id: 1, target: { kind: 'ams', unit: 0, slot: 0 } }],
+    });
+
+    expect(res.blockers).toEqual([]);
+    expect(res.entries.map((e) => [e.match_kind, e.target])).toEqual([
+      ['manual', slot(0)],
+      ['auto_color', slot(1)],
+    ]);
+  });
+
+  it('still never lets two automatically mapped filaments share a tray through a colour match', () => {
+    const res = mapFilaments({
+      filaments: [
+        filament(1, { type: 'PLA', color_hex: '#FFFFFF' }),
+        filament(2, { type: 'PLA', color_hex: '#F0F0F0' }),
+      ],
+      ams: [
+        amsUnit(0, [
+          tray(0, { material: 'PLA', color_hex: '#FFFFFFFF' }),
+          tray(1, { material: 'PLA', color_hex: '#000000FF' }),
+        ]),
+      ],
+      external_spool: null,
+    });
+
+    expect(res.print_mapping).toBeNull();
+    expect(res.blockers.map((b) => [b.code, b.filament_id])).toEqual([
+      ['filament_ambiguous', 1],
+      ['filament_ambiguous', 2],
+    ]);
+  });
+
+  it('keeps every mapping the rule of equal RGB made (no queued job changes its mapping at the update)', () => {
+    // The rule before: one equal RGB among the slots of the material, or else the only slot of the material.
+    const palette = [
+      '#FFFFFF',
+      '#F5F5F5',
+      '#000000',
+      '#161616',
+      '#00AE42',
+      '#1F6C3F',
+      '#FF0000',
+      '#0000FF',
+      null,
+    ];
+    const materials = ['PLA', 'PETG'];
+    const before = (wanted: string | null, trays: { material: string; color: string | null }[]) => {
+      const ofMaterial = trays.map((t, i) => ({ ...t, i })).filter((t) => t.material === 'PLA');
+      const equal = ofMaterial.filter((t) => wanted !== null && rgbKey(t.color) === rgbKey(wanted));
+      if (equal.length === 1) return equal[0]!.i;
+      if (equal.length === 0 && ofMaterial.length === 1) return ofMaterial[0]!.i;
+      return null;
+    };
+    let compared = 0;
+    for (const wanted of palette) {
+      for (const c0 of palette) {
+        for (const c1 of palette) {
+          for (const m1 of materials) {
+            const trays = [
+              { material: 'PLA', color: c0 },
+              { material: m1, color: c1 },
+            ];
+            const old = before(wanted, trays);
+            if (old === null) continue;
+            const res = mapFilaments({
+              filaments: [filament(1, { type: 'PLA', color_hex: wanted })],
+              ams: [
+                amsUnit(
+                  0,
+                  trays.map((t, i) => tray(i, { material: t.material, color_hex: t.color })),
+                ),
+              ],
+              external_spool: null,
+            });
+            expect(res.entries[0]?.target, `${wanted} on ${JSON.stringify(trays)}`).toEqual(slot(old));
+            compared += 1;
+          }
+        }
+      }
+    }
+    expect(compared).toBeGreaterThan(100);
   });
 });

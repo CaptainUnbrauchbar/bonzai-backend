@@ -48,7 +48,18 @@ export const PrintAmsMappingSchema = z
   .meta({ id: 'PrintAmsMapping' });
 export type PrintAmsMapping = z.infer<typeof PrintAmsMappingSchema>;
 
-export const FILAMENT_MATCH_KINDS = ['manual', 'auto_exact', 'auto_material', 'unmapped'] as const;
+/**
+ * How a filament found its slot: `manual` (chosen by a person), `auto_exact` (the one slot of the material with an
+ * equal RGB), `auto_color` (the slot of the material whose colour a person calls the same, clearly the nearest),
+ * `auto_material` (the only loaded slot of the material, whatever its colour), `unmapped`.
+ */
+export const FILAMENT_MATCH_KINDS = [
+  'manual',
+  'auto_exact',
+  'auto_color',
+  'auto_material',
+  'unmapped',
+] as const;
 export type FilamentMatchKind = (typeof FILAMENT_MATCH_KINDS)[number];
 
 export const FILAMENT_MAPPING_STATUSES = ['mapped', 'unmapped', 'ambiguous', 'mismatch'] as const;

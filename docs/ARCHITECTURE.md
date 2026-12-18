@@ -477,8 +477,19 @@ when they need it. Read the section of the area you change; keep it current in t
   1. **Match by material type and colour, never by filament ID (`tray_info_idx` / `filament_id`).** OrcaSlicer
      2.5.4 writes its own minted `OF…` filament IDs into `slice_info.config` while the AMS reports Bambu `GF…`
      IDs, so comparing IDs would fail on valid spools. Materials are compared case-insensitively as exact types
-     (`PLA` ≠ `PLA-CF`, `PLA` ≠ `PETG`); colours are compared by 6-digit RGB hex ignoring alpha (`#FFFFFF` =
-     `#FFFFFFFF`).
+     (`PLA` ≠ `PLA-CF`, `PLA` ≠ `PETG`). The colour is chosen in the slicer for the look only and changes nothing
+     about the print, so it is compared as a person sees it (`src/services/preflight/color.ts`, to-do
+     `preflight-colour-hue-matching`): *equal* is the same 6-digit RGB ignoring alpha (`#FFFFFF` = `#FFFFFFFF`);
+     otherwise `compareColors` judges two colours `same` (one colour family: a light and a dark green, two whites,
+     the slicer's `#000000` and the AMS's `#161616`), `different` (a strong deviation: blue against white, red
+     against orange, black against grey) or `unknown` (no colour on one side; `00000000` counts as none). It works in
+     OKLab with the toe lightness of Okhsl (close to CIE L* near black): colours closer than 0.05 are the same; a colour with chroma below 0.035
+     is neutral, and a neutral is the same as another colour while the lightness differs by less than 0.18 and the
+     other has at most a tint of hue (one ellipse: cream or a pale pastel against white is the same, pink or navy
+     is not); two colours with a hue are the same when they share a hue family on OKLab's hue angle (pink, red,
+     orange, yellow, green, teal, blue, purple; a dark or greyish orange or yellow is brown). Clear filament
+     (alpha up to `0x20`) is judged like white, a translucent colour by its RGB. The table of pairs in
+     `test/preflight/color.test.ts` is the specification.
   2. **Used filaments only:** a filament with `used_grams === 0` (and `used_meters === 0` or `null`) is padded as
      unused (`-1` / `{ ams_id: 255, slot_id: 255 }`) in `ams_mapping`/`ams_mapping2`; a filament without usage
      numbers is conservatively treated as used.
@@ -487,19 +498,28 @@ when they need it. Read the section of the area you change; keep it current in t
      `vir_slot` settings while unloaded. A tray chosen by a manual override is taken out of the pool.
   4. **Resolution & ambiguity:**
      - Zero matching-material candidates → blocked (`filament_no_matching_material`).
-     - Exactly one exact RGB colour match → mapped automatically (`auto_exact`, no warning).
-     - Multiple exact RGB colour matches → **ambiguous** (`filament_ambiguous`, listing all candidates): not
+     - Exactly one equal RGB colour match → mapped automatically (`auto_exact`, no warning).
+     - Multiple equal RGB colour matches → **ambiguous** (`filament_ambiguous`, listing all candidates): not
        started, waits in the queue until a person chooses a slot by hand.
-     - No exact colour match and exactly one loaded slot with the material, not taken by an override → mapped
-       automatically (`auto_material`) with a non-blocking `color_mismatch` warning.
-     - No exact colour match and several loaded slots with the material (counting those taken by overrides) →
-       **ambiguous** (`filament_ambiguous`): a slot left over after an override is a guess, not a match.
+     - No equal colour, but slots of the pool whose colour is `same` → the nearest of them is mapped
+       automatically (`auto_color`, no warning) when it is clearly nearer than the next: the next is at least twice
+       as far and at least 0.02 (one just noticeable difference) farther (`CLEARLY_NEARER_RATIO`,
+       `CLEARLY_NEARER_GAP`). Two about equally near → **ambiguous**, listing those `same` slots (the spools'
+       remaining weight is to decide there later, to-do `preflight-spool-remaining`). A slot without a colour is
+       never `same`, so it never wins over one that fits.
+     - No slot of the pool in the `same` colour and exactly one loaded slot with the material, not taken by an
+       override → mapped automatically (`auto_material`), with a non-blocking `color_mismatch` warning when its
+       colour is `different` (`color_unknown` when it reports none).
+     - No slot of the pool in the `same` colour and several loaded slots with the material (counting those taken
+       by overrides) → **ambiguous** (`filament_ambiguous`): the nearest is never guessed, since none fits, and a
+       slot left over after an override is a guess, not a match.
      - An auto-mapped filament sharing a physical tray with any other filament → **ambiguous**
        (`filament_ambiguous`); only deliberate manual overrides may map two filaments to the same AMS tray.
   5. **Manual overrides:** a person can override any used filament's target to an AMS tray or (for single-filament
      prints only) the external spool. Wrong material (`filament_material_mismatch`), empty target
      (`filament_target_empty`) and external spool on multi-filament prints (`external_spool_multi_filament`)
-     always block; colour difference (`color_mismatch`), a matched slot without a colour (`color_unknown`),
+     always block; a strongly different colour (`color_mismatch`, only for the judgement `different`, never for
+     `same`), a matched slot without a colour (`color_unknown`),
      unverified external spool presence (`external_spool_unverified`), insufficient remaining grams
      (`low_filament`, from inventory grams when present or Bambu `remain_percent` × 1000 g estimate), an override
      for a filament the plate does not use (`override_filament_not_used`, ignored) and a spool loaded from the

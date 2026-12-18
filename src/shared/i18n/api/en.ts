@@ -186,7 +186,7 @@ export const en = {
     },
     warnings: {
       color_mismatch: (filamentId: string, expected: string, actual: string) =>
-        `Filament ${filamentId} asks for ${expected}, but the chosen slot has ${actual}.`,
+        `Filament ${filamentId} asks for ${expected}, but the chosen slot has ${actual}, a clearly different colour.`,
       color_unknown: (filamentId: string, expected: string) =>
         `Filament ${filamentId} asks for ${expected}, but the colour of the chosen slot is unknown.`,
       low_filament: (required: string, remaining: string) =>
