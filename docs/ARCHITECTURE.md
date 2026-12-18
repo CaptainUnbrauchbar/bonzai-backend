@@ -31,7 +31,8 @@ when they need it. Read the section of the area you change; keep it current in t
   other kinds with 403 and writes `x-roles` into the OpenAPI document. `test/access.test.ts` walks the document:
   a route without `x-roles`, or one that lets a kind in that it does not name, fails the test; so does a route
   that is missing from the document. Give a new route the fewest kinds it needs – the panel never gets file
-  upload, G-code or settings; the slicer may upload, read the printer and watch the camera, and nothing else (a test
+  upload, G-code or settings (it runs the queue, the plate and the slots at the printer; a test lists what it must
+  never get); the slicer may upload, read the printer and watch the camera, and nothing else (a test
   lists its routes; see "Device page" for why it reads and watches). A WebSocket handshake from a browser cannot
   carry a header token; it carries a ticket instead (`?ticket=…`, `src/lib/tickets.ts`, B5): fetched over REST with a token, 256 random bits, valid
   for 30 s, once, for the path it was issued for, and of the kind of the token that fetched it, so `allow(...)`
@@ -104,9 +105,9 @@ when they need it. Read the section of the area you change; keep it current in t
   selection, and `plate.state` never changes.
   REST routes live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type`,
   `POST /api/plate/detect` – admin, panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
-  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` – admin, panel;
-  `POST /api/jobs`, `release` (runs the pre-flight first),
-  `hold`, `move`, `requeue`, `DELETE` – admin only). `plate.type` flows into `GET /api/printer` and
+  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight`, `release` (runs
+  the pre-flight first), `hold`, `move`, `requeue`, `DELETE` – admin, panel: the touch panel runs the queue at the
+  printer, by the same rules; `POST /api/jobs` – admin only). `plate.type` flows into `GET /api/printer` and
   `GET /api/printer/live`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An

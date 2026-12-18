@@ -311,8 +311,9 @@ So that both repositories read alike (details in the app's `docs/ARCHITECTURE.md
 
 ### 4.4 Access
 
-- Three tokens by purpose, all from `.env`: **admin** (the app in the admin's browser), **panel** (no file
-  upload, no G-code, no settings), **slicer** (the upload, and reading the printer and watching the camera for the
+- Three tokens by purpose, all from `.env`: **admin** (the app in the admin's browser), **panel** (runs the
+  queue at the printer – release, hold, move, queue again, delete – the plate and the slots; no file upload, no
+  G-code, no settings; owner, 2026-12-18), **slicer** (the upload, and reading the printer and watching the camera for the
   device page in OrcaSlicer's Device tab, which sends the preset's one key; nothing that controls anything). A
   token comes in `Authorization: Bearer` or in `X-API-Key` (OctoPrint style, as OrcaSlicer sends it); with both,
   both must carry the same token.

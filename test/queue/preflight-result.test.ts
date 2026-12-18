@@ -366,11 +366,12 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     expect(queue.job(uploaded.id).printMapping).toEqual(SLOT_2);
   });
 
-  it('answers 404 for an unknown job and stays admin-only', async () => {
+  it('answers 404 for an unknown job, takes the panel by the same rules and keeps the slicer out', async () => {
     expect((await post('/api/jobs/99/release')).status).toBe(404);
 
     const uploaded = await slicerUpload();
-    expect((await post(`/api/jobs/${uploaded.id}/release`, 'panel')).status).toBe(403);
+    // The touch panel runs the queue at the printer: its release meets the queue's rules, not a refusal of its kind.
+    expect((await post(`/api/jobs/${uploaded.id}/release`, 'panel')).status).toBe(409);
     expect((await post(`/api/jobs/${uploaded.id}/release`, 'slicer')).status).toBe(403);
   });
 });
