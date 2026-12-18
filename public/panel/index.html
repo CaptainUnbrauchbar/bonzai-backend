@@ -25,6 +25,8 @@
           </svg>
           <span class="printer-name" id="printer-name">bruno</span>
           <span class="led" id="printer-state"></span>
+          <!-- The printer's smart plug (AP-44): the power it draws; a tap opens the plug sheet -->
+          <button class="plug-btn mono" id="btn-plug" type="button" hidden></button>
           <span class="led" id="printer-alert"></span>
           <span class="led" id="printer-firmware"></span>
           <span class="led" id="meta-state"></span>
@@ -91,6 +93,37 @@
               <span class="top-msg" data-t="loadingTitle">Connecting to bridge</span>
             </div>
 
+            <!-- The printer is off at its plug (AP-44): no alarm; a hold of 2 s switches it on -->
+            <div class="top-stack" id="top-power-off" hidden>
+              <div class="top-row">
+                <strong class="top-heading" data-t-power="offTitle">Printer is off</strong>
+                <span class="mono muted top-since" id="power-off-facts"></span>
+              </div>
+              <p class="top-sub" id="power-off-hint"></p>
+              <p class="top-warn" id="power-off-reason" hidden></p>
+              <div class="top-actions">
+                <!-- On a hold of 2 s, as the switch-off (owner, 2026-12-18) -->
+                <button
+                  class="btn btn-primary top-btn power-on-btn plate-hold"
+                  id="btn-power-on"
+                  type="button"
+                >
+                  <span class="plate-hold-label" id="power-on-label">Switch the printer on</span>
+                  <span class="hold-hint" id="power-on-hint">hold for 2 s</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- The plug went on: the printer boots (about a minute) until its first report -->
+            <div class="top-stack" id="top-power-starting" hidden>
+              <div class="top-row">
+                <span class="led s-wait live" id="power-starting-led"></span>
+                <strong class="top-heading" data-t-power="startingTitle">Printer is starting</strong>
+                <span class="mono muted top-since" id="power-starting-since"></span>
+              </div>
+              <p class="top-sub" data-t-power="startingHint">Takes about a minute.</p>
+            </div>
+
             <!-- Offline -->
             <div class="top-stack" id="top-offline" hidden>
               <div class="top-row">
@@ -115,6 +148,25 @@
               </div>
               <div class="layer-bar" id="active-bar"><i></i></div>
               <p class="active-warn" id="active-warn" hidden></p>
+              <button
+                class="switch-row"
+                id="active-power-off"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                hidden
+              >
+                <span class="switch-label" data-t="powerOffAfter">Power off after the print</span>
+                <span class="switch-track" aria-hidden="true"></span>
+              </button>
+              <p
+                class="muted modal-hint switch-hint"
+                id="active-power-off-hint"
+                hidden
+                data-t="powerOffAfterSkipped"
+              >
+                Skipped while another job is released to follow.
+              </p>
               <div class="top-actions">
                 <button class="btn btn-secondary top-btn" id="btn-pause-resume" type="button">Pause</button>
                 <button class="btn btn-tonal top-btn" id="btn-ignore" type="button" hidden>Ignore</button>
@@ -125,7 +177,7 @@
               </div>
             </div>
 
-            <!-- Plate clearance gate: the panel stands at the printer, so each button confirms on a hold of 2 s (no
+            <!-- Plate clearance gate: the panel stands at the printer, so each button confirms on a hold of 1 s (no
                  second step); what a person needs before confirming stands in the gate itself -->
             <div class="top-stack" id="top-plate" hidden>
               <div class="top-row">
@@ -142,7 +194,7 @@
                   type="button"
                 >
                   <span class="plate-hold-label" id="plate-clear-label">Plate is clear</span>
-                  <span class="hold-hint" id="plate-clear-hint">hold 2 s</span>
+                  <span class="hold-hint" id="plate-clear-hint">hold for 1 s</span>
                 </button>
                 <button
                   class="btn btn-secondary top-btn plate-fail-btn plate-hold"
@@ -151,7 +203,7 @@
                   hidden
                 >
                   <span class="plate-hold-label" id="plate-failed-label">Print failed</span>
-                  <span class="hold-hint" id="plate-failed-hint">hold 2 s</span>
+                  <span class="hold-hint" id="plate-failed-hint">hold for 1 s</span>
                 </button>
               </div>
             </div>
@@ -236,6 +288,43 @@
             data-t="close"
           >
             Close
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: the printer's smart plug (AP-44): its readings and switching the printer off on a hold of 2 s (the
+         panel stands at the printer: no second step), never offered while it prints, disabled with the reason when
+         the bridge would refuse it -->
+    <div
+      class="modal-backdrop"
+      id="modal-plug"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mpl-title"
+      hidden
+    >
+      <div class="card modal-box">
+        <div class="modal-head">
+          <div class="plug-head">
+            <h2 class="h modal-title" id="mpl-title" data-t-plug="title">Printer plug</h2>
+            <span class="led" id="mpl-state"></span>
+            <span class="mono muted plug-stale" id="mpl-stale"></span>
+          </div>
+        </div>
+        <dl class="detail-grid" id="mpl-facts"></dl>
+        <p class="modal-alert" id="mpl-note" hidden></p>
+        <div class="modal-actions">
+          <button class="btn btn-secondary modal-btn" id="btn-plug-close" type="button" data-t="close">
+            Close
+          </button>
+          <button
+            class="btn btn-danger-line modal-btn plate-hold power-off-hold"
+            id="btn-power-off"
+            type="button"
+          >
+            <span class="plate-hold-label" id="power-off-label">Switch the printer off</span>
+            <span class="hold-hint" id="power-off-hold-hint">hold for 2 s</span>
           </button>
         </div>
       </div>
@@ -388,6 +477,26 @@
           <div class="job-rail">
             <button class="btn btn-primary job-rail-main" id="btn-job-main" type="button" hidden></button>
             <p class="muted modal-hint job-rail-hint" id="mj-main-hint" hidden></p>
+            <!-- "Power off after the print" (owner, 2026-12-19): only with a plug set up, beside the release -->
+            <button
+              class="switch-row"
+              id="mj-power-off"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              hidden
+            >
+              <span class="switch-label" data-t="powerOffAfter">Power off after the print</span>
+              <span class="switch-track" aria-hidden="true"></span>
+            </button>
+            <p
+              class="muted modal-hint switch-hint"
+              id="mj-power-off-hint"
+              hidden
+              data-t="powerOffAfterSkipped"
+            >
+              Skipped while another job is released to follow.
+            </p>
             <div class="job-rail-pair" id="mj-move" hidden>
               <button class="btn btn-secondary job-rail-btn" id="btn-job-up" type="button" data-t="moveUp">
                 Move up

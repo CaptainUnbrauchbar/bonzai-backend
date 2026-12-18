@@ -16,9 +16,13 @@ export const HOLD_CANCEL_MS = 1_500;
 
 /**
  * How long a button of the plate gate is held to confirm the plate: the panel stands at the printer, so a hold
- * replaces the second step of a confirmation sheet (owner, 2026-12-18; the app keeps its confirmation sheet).
+ * replaces the second step of a confirmation sheet (owner, 2026-12-18; the app keeps its confirmation sheet). 1 s since
+ * the owner's wish of 2026-12-18: the plate is confirmed many times a day, the plug's switches stay at PLUG_HOLD_MS.
  */
-export const PLATE_HOLD_MS = 2_000;
+export const PLATE_HOLD_MS = 1_000;
+
+/** How long "Switch the printer on" and "Switch the printer off" are held (owner, 2026-12-18). */
+export const PLUG_HOLD_MS = 2_000;
 
 /** Bed temperature at or above which plate clearance warns that the bed is still warm. */
 export const WARM_BED_C = 45;
@@ -53,6 +57,28 @@ const READY_STATES = new Set(['idle', 'finished', 'failed']);
  * Short texts matching docs/DESIGN.md ("Konsole" in the OrcaSlicer look) and bruno-workshop: calm, factual,
  * sentence case labels, lowercase `[state]` words, units with a space, no greetings or exclamation marks.
  */
+/**
+ * The plate types by their English original names, in every language of the panel (owner, 2026-12-19): the names the
+ * printer, Bambu Studio and OrcaSlicer show, so the panel matches what stands on the plate and in the slicer.
+ */
+const PLATE_NAMES = {
+  textured_plate: 'Textured PEI Plate',
+  hot_plate: 'High Temp / Smooth PEI',
+  supertack_plate: 'Cool Plate SuperTack',
+  cool_plate: 'Cool Plate',
+  textured_cool_plate: 'Textured Cool Plate',
+  eng_plate: 'Engineering Plate',
+};
+/** The same, short, for the top bar's plate button and the job cards. */
+const PLATE_NAMES_SHORT = {
+  textured_plate: 'Textured PEI',
+  hot_plate: 'Smooth PEI',
+  supertack_plate: 'SuperTack',
+  cool_plate: 'Cool Plate',
+  textured_cool_plate: 'Textured Cool',
+  eng_plate: 'Engineering',
+};
+
 export const TEXTS = {
   en: {
     title: 'Panel',
@@ -87,22 +113,8 @@ export const TEXTS = {
       occupied: 'plate occupied',
       unknown: 'plate unknown',
     },
-    plateTypes: {
-      textured_plate: 'Textured PEI Plate',
-      hot_plate: 'High Temp / Smooth PEI',
-      supertack_plate: 'Cool Plate SuperTack',
-      cool_plate: 'Cool Plate',
-      textured_cool_plate: 'Textured Cool Plate',
-      eng_plate: 'Engineering Plate',
-    },
-    plateTypesShort: {
-      textured_plate: 'Textured PEI',
-      hot_plate: 'Smooth PEI',
-      supertack_plate: 'SuperTack',
-      cool_plate: 'Cool Plate',
-      textured_cool_plate: 'Textured Cool',
-      eng_plate: 'Engineering',
-    },
+    plateTypes: PLATE_NAMES,
+    plateTypesShort: PLATE_NAMES_SHORT,
     jobStatus: {
       QUEUED: 'queued',
       UPLOADING: 'uploading',
@@ -165,6 +177,8 @@ export const TEXTS = {
     historyTab: 'History',
     startJob: 'Start',
     releaseJob: 'Release',
+    powerOffAfter: 'Power off after the print',
+    powerOffAfterSkipped: 'Skipped while another job is released to follow.',
     holdJob: 'Hold',
     reviewWarnings: 'See warnings',
     moveUp: 'Move up',
@@ -238,7 +252,7 @@ export const TEXTS = {
     plateClearBtn: 'Plate is clear',
     plateFailedBtn: 'Print failed',
     plateBedWarm: (temp) => `Bed is still ${temp} °C.`,
-    plateHoldHint: 'hold 2 s',
+    holdFor: (seconds) => `hold for ${seconds} s`,
     plateConfirmOutcomeGood: 'Good',
     plateConfirmOutcomeBad: 'Failed',
     plateConfirmStartsNext: (name) => `Starts right away: ${name}`,
@@ -390,6 +404,59 @@ export const TEXTS = {
     unsupported: (version) => `Snapshot version ${version} is not supported.`,
     actionFailed: 'Action failed.',
     wakeShieldLabel: 'Screen off. Tap to wake.',
+    // The printer's smart plug (AP-44)
+    power: {
+      off: 'off',
+      starting: 'starting',
+      offTitle: 'Printer is off',
+      offHint: 'Jobs wait until the printer is on.',
+      offStartsNext: (name) => `Starts once the printer is on and ready: ${name}`,
+      switchOn: 'Switch the printer on',
+      switchingOn: 'Switching on',
+      startingTitle: 'Printer is starting',
+      startingHint: 'Takes about a minute.',
+      todayKwh: (kwh) => `today ${kwh} kWh`,
+      waitOff: 'Waiting: printer off',
+      waitStarting: 'Waiting: printer starting',
+      slotOff: 'Printer is off.',
+      slotStarting: 'Printer is starting.',
+    },
+    plug: {
+      title: 'Printer plug',
+      on: 'on',
+      off: 'off',
+      offline: 'plug offline',
+      pendingOn: 'switching on',
+      pendingOff: 'switching off',
+      asOf: (clock) => `as of ${clock}`,
+      powerLabel: 'Power',
+      voltageLabel: 'Voltage',
+      currentLabel: 'Current',
+      frequencyLabel: 'Frequency',
+      todayLabel: 'Today',
+      autoOffLabel: 'Auto off',
+      autoOffAt: (clock) => `at ${clock}`,
+      autoOffAfter: (minutes) => `after ${minutes} min idle and cold`,
+      switchOff: 'Switch the printer off',
+      switchingOff: 'Switching off',
+      failed: 'Switching failed.',
+      emergencyHold: (seconds) => `hold for ${seconds} s – emergency stop`,
+      // Hints under the switch-off, never a refusal (owner, 2026-12-19): what switching off would do now.
+      offWarnings: {
+        off_printing: 'The printer is printing – switching off ends the print.',
+        off_job_active: 'A job of the queue is being sent, started or printed – switching off ends it.',
+        off_hot: 'The nozzle or the bed is still hot.',
+        off_power_high: 'The printer draws a lot of power – it may be heating or printing.',
+        off_unverified:
+          'The printer is out of sight and the plug reports no current power: what it does now is not known.',
+      },
+      unavailable: {
+        not_configured: "No plug is set up. Switching needs a plug in the bridge's settings.",
+        broker_unreachable:
+          "The bridge cannot reach the plug's MQTT broker. Switching works again once it is connected.",
+        unavailable: 'The plug or its MQTT bridge is offline. Switching works again once both are online.',
+      },
+    },
   },
   de: {
     title: 'Panel',
@@ -424,22 +491,9 @@ export const TEXTS = {
       occupied: 'platte belegt',
       unknown: 'platte unbekannt',
     },
-    plateTypes: {
-      textured_plate: 'Strukturierte PEI-Platte',
-      hot_plate: 'Glatte PEI-Platte (High Temp)',
-      supertack_plate: 'Cool Plate SuperTack',
-      cool_plate: 'Cool Plate',
-      textured_cool_plate: 'Strukturierte Cool Plate',
-      eng_plate: 'Engineering Plate',
-    },
-    plateTypesShort: {
-      textured_plate: 'Texturiertes PEI',
-      hot_plate: 'Glattes PEI',
-      supertack_plate: 'SuperTack',
-      cool_plate: 'Cool Plate',
-      textured_cool_plate: 'Strukt. Cool',
-      eng_plate: 'Engineering',
-    },
+    // The plates keep their English original names (owner, 2026-12-19).
+    plateTypes: PLATE_NAMES,
+    plateTypesShort: PLATE_NAMES_SHORT,
     jobStatus: {
       QUEUED: 'wartet',
       UPLOADING: 'lädt hoch',
@@ -503,6 +557,8 @@ export const TEXTS = {
     historyTab: 'Verlauf',
     startJob: 'Starten',
     releaseJob: 'Freigeben',
+    powerOffAfter: 'Nach dem Druck ausschalten',
+    powerOffAfterSkipped: 'Wird übersprungen, solange danach ein Auftrag freigegeben ist.',
     holdJob: 'Zurückhalten',
     reviewWarnings: 'Warnungen ansehen',
     moveUp: 'Nach oben',
@@ -576,7 +632,7 @@ export const TEXTS = {
     plateClearBtn: 'Platte ist frei',
     plateFailedBtn: 'Druck misslungen',
     plateBedWarm: (temp) => `Bett noch ${temp} °C.`,
-    plateHoldHint: '2 s halten',
+    holdFor: (seconds) => `${seconds} s halten`,
     plateConfirmOutcomeGood: 'Gelungen',
     plateConfirmOutcomeBad: 'Misslungen',
     plateConfirmStartsNext: (name) => `Startet sofort danach: ${name}`,
@@ -728,6 +784,62 @@ export const TEXTS = {
     unsupported: (version) => `Snapshot-Version ${version} wird nicht unterstützt.`,
     actionFailed: 'Aktion fehlgeschlagen.',
     wakeShieldLabel: 'Bildschirm aus. Tippen zum Wecken.',
+    // Die Steckdose des Druckers (AP-44)
+    power: {
+      off: 'aus',
+      starting: 'startet',
+      offTitle: 'Drucker ist aus',
+      offHint: 'Aufträge warten, bis der Drucker an ist.',
+      offStartsNext: (name) => `Startet, sobald der Drucker an und bereit ist: ${name}`,
+      switchOn: 'Drucker einschalten',
+      switchingOn: 'Schaltet ein',
+      startingTitle: 'Drucker startet',
+      startingHint: 'Dauert etwa eine Minute.',
+      todayKwh: (kwh) => `heute ${kwh} kWh`,
+      waitOff: 'Wartet: Drucker aus',
+      waitStarting: 'Wartet: Drucker startet',
+      slotOff: 'Drucker ist aus.',
+      slotStarting: 'Drucker startet.',
+    },
+    plug: {
+      title: 'Steckdose des Druckers',
+      on: 'an',
+      off: 'aus',
+      offline: 'Steckdose offline',
+      pendingOn: 'schaltet ein',
+      pendingOff: 'schaltet aus',
+      asOf: (clock) => `Stand ${clock}`,
+      powerLabel: 'Leistung',
+      voltageLabel: 'Spannung',
+      currentLabel: 'Strom',
+      frequencyLabel: 'Frequenz',
+      todayLabel: 'Heute',
+      autoOffLabel: 'Automatisch aus',
+      autoOffAt: (clock) => `um ${clock}`,
+      autoOffAfter: (minutes) => `nach ${minutes} min kalt im Leerlauf`,
+      switchOff: 'Drucker ausschalten',
+      switchingOff: 'Schaltet aus',
+      failed: 'Schalten fehlgeschlagen.',
+      emergencyHold: (seconds) => `${seconds} s halten – Not-Aus`,
+      // Hinweise unter dem Ausschalten, nie eine Sperre (Owner, 2026-12-19): was Ausschalten jetzt bewirkt.
+      offWarnings: {
+        off_printing: 'Der Drucker druckt – Ausschalten bricht den Druck ab.',
+        off_job_active:
+          'Ein Auftrag wird gerade gesendet, gestartet oder gedruckt – Ausschalten bricht ihn ab.',
+        off_hot: 'Düse oder Bett ist noch heiß.',
+        off_power_high: 'Der Drucker zieht viel Strom – er heizt oder druckt vielleicht.',
+        off_unverified:
+          'Der Drucker ist nicht in Sicht und die Steckdose meldet keine aktuelle Leistung: Was er gerade tut, ist unbekannt.',
+      },
+      unavailable: {
+        not_configured:
+          'Keine Steckdose eingerichtet. Schalten braucht eine Steckdose in den Einstellungen der Bridge.',
+        broker_unreachable:
+          'Die Bridge erreicht den MQTT-Broker der Steckdose nicht. Schalten geht wieder, sobald sie verbunden ist.',
+        unavailable:
+          'Die Steckdose oder ihre MQTT-Bridge ist offline. Schalten geht wieder, sobald beide online sind.',
+      },
+    },
   },
 };
 
@@ -766,7 +878,8 @@ export function pickIdleTimeouts(search) {
 
 /**
  * One message of the live WebSocket: `snapshot`, `heartbeat`, `slots` (the spools in the slots, with the event that
- * changed them or `null`), `ignored` for an unknown type, `invalid` otherwise.
+ * changed them or `null`), `plug` (the printer's smart plug, as `GET /api/plug` answers), `ignored` for an unknown
+ * type, `invalid` otherwise.
  */
 export function parseLiveMessage(text) {
   let message;
@@ -789,6 +902,12 @@ export function parseLiveMessage(text) {
     if (!Array.isArray(message.slots)) return { type: 'invalid' };
     const event = message.event !== null && typeof message.event === 'object' ? message.event : null;
     return { type: 'slots', slots: message.slots, event, freshness: slotFreshness(message) };
+  }
+  if (message.type === 'plug') {
+    const plug = message.plug;
+    return plug !== null && typeof plug === 'object' && !Array.isArray(plug)
+      ? { type: 'plug', plug }
+      : { type: 'invalid' };
   }
   return { type: 'ignored' };
 }
@@ -1144,14 +1263,51 @@ export function refusedReleaseJob(error) {
 
 /**
  * The body of a release (`POST /api/jobs/{id}/release`): the job's `preflight_fingerprint` as the person was shown
- * it – the same job object the card or the details drew – so the bridge releases only what was seen; `undefined`
- * (no body, as before) for a job without one.
+ * it – the same job object the card or the details drew – so the bridge releases only what was seen, and
+ * `power_off_after` as the details' switch showed it (`powerOffAfter` a boolean; left out from a card, which keeps
+ * the job's value); `undefined` (no body, as before) with neither.
  */
-export function releaseBody(job) {
+export function releaseBody(job, powerOffAfter = undefined) {
   const value = job?.preflight_fingerprint;
-  return typeof value === 'string' && value.length > 0 && value.length <= 400
-    ? { preflight_fingerprint: value }
-    : undefined;
+  const body = {};
+  if (typeof value === 'string' && value.length > 0 && value.length <= 400)
+    body.preflight_fingerprint = value;
+  if (typeof powerOffAfter === 'boolean') body.power_off_after = powerOffAfter;
+  return Object.keys(body).length > 0 ? body : undefined;
+}
+
+/**
+ * The switch "Power off after the print" of a job (owner, 2026-12-19): `null` when it is not shown – no plug set up
+ * (`plug.configured`), no job, or the job ended –, else `{ on, busy, skipped }`: on as the job says
+ * (`power_off_after`), or as the change under way for it sets it (`pending`: `{ jobId, value }`, `busy` then);
+ * `skipped` while it is on and another job of `queue` is released to follow it (`QUEUED`, not on hold, and for a
+ * queued job behind it in the queue: `queue_position` greater – one ahead prints first and is gone by its end): the
+ * bridge leaves the plug on then, so the queue goes on. The bridge switches the plug off after the job completed, once the
+ * nozzle has cooled down; it changes until the job ends, also while it prints.
+ */
+export function powerOffAfterView(job, plug, pending = null, queue = null) {
+  if (plug?.configured !== true || !job || !Number.isInteger(job.id)) return null;
+  if (job.status !== 'QUEUED' && !ACTIVE_JOB_STATUSES.has(job.status)) return null;
+  const mine = pending !== null && pending?.jobId === job.id;
+  const on = mine ? pending.value === true : job.power_off_after === true;
+  const jobs = Array.isArray(queue?.jobs) ? queue.jobs : [];
+  // The running job: every released job follows it; a queued one: only those behind it.
+  const follows = (other) =>
+    job.status !== 'QUEUED' ||
+    (Number.isInteger(job.queue_position) &&
+      Number.isInteger(other.queue_position) &&
+      other.queue_position > job.queue_position);
+  const skipped =
+    on &&
+    jobs.some(
+      (other) =>
+        other &&
+        other.id !== job.id &&
+        other.status === 'QUEUED' &&
+        other.on_hold === false &&
+        follows(other),
+    );
+  return { on, busy: mine, skipped };
 }
 
 /**
@@ -1346,7 +1502,9 @@ export function createTapGuard() {
 /**
  * What decides the layout under the finger, as a key: the visible top of the queue column, the open sheets, the
  * job whose details are open and their view (`details`, `confirm-delete`, `error`), the slot details' view, and the
- * queue's view (`queue` or `history`). Content that changes in place (texts, chips, a busy word) is not part of it.
+ * queue's view (`queue` or `history`), the top bar's parts that come and go and can be tapped (`bar`: the plug's
+ * reading), and the plug sheet's view (`plugView`: whether its note and its switch-off button are shown). Content
+ * that changes in place (texts, chips, a busy word) is not part of it.
  */
 export function layoutKey({
   top = null,
@@ -1355,8 +1513,10 @@ export function layoutKey({
   jobView = null,
   slotView = null,
   view = 'queue',
+  bar = null,
+  plugView = null,
 } = {}) {
-  return JSON.stringify([top, [...sheets].sort(), jobId, jobView, slotView, view]);
+  return JSON.stringify([top, [...sheets].sort(), jobId, jobView, slotView, view, bar, plugView]);
 }
 
 /** Whether the layout changed between two renders; the first render (`previous` `null`) is no change. */
@@ -1404,16 +1564,25 @@ export function jobActionFailure(error, timedOut, t) {
 }
 
 /**
- * Derives which top mode the queue column shows:
- * - `loading`: no snapshot received yet
- * - `offline`: printer unreachable or state `unknown`
+ * Derives which top mode the queue column shows, with `power` of `printerPower` (the plug; `none` without one). A
+ * printer that reports is on, whatever the plug says (it may hang on another socket, or the plug's report be wrong):
+ * the plug only explains a printer that is out of sight.
+ * - `loading`: no snapshot received yet, or the printer is out of sight while the plug is not known yet
+ * - `power_off`: the printer is out of sight and the plug freshly says off: the printer is off, which is no alarm
+ * - `power_starting`: the plug went on a moment ago and the printer has not reported yet
+ * - `offline`: printer unreachable or state `unknown` otherwise
  * - `printing`: printer is preparing/printing/paused, or a queue job is active (`UPLOADING`/`STARTING`/`PRINTING`/`PAUSED`)
  * - `plate_clearance`: printer is reachable and ready, no active job, and plate is `occupied` or `unknown`
  * - `idle`: printer is reachable and ready, no active job, and plate is `clear`
  */
-export function derivePanelMode(snapshot, queue) {
+export function derivePanelMode(snapshot, queue, power = 'none') {
   if (!snapshot) return 'loading';
-  if (!snapshot.connection?.reachable || snapshot.state === 'unknown') return 'offline';
+  if (!snapshot.connection?.reachable || snapshot.state === 'unknown') {
+    if (power === 'off') return 'power_off';
+    if (power === 'starting') return 'power_starting';
+    if (power === 'pending') return 'loading';
+    return 'offline';
+  }
   const activeJob = selectActiveJob(queue);
   if (
     activeJob ||
@@ -1428,6 +1597,12 @@ export function derivePanelMode(snapshot, queue) {
 }
 
 // --- confirming the plate on a hold ------------------------------------------------------------------------------
+
+/** The hint under a hold button for a hold of `holdMs`: "hold for 1 s", "2 s halten". */
+export function holdHintText(holdMs, t, lang) {
+  const seconds = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(holdMs / 1000);
+  return t.holdFor(seconds);
+}
 
 /** The share of a hold done at `nowMs`, from 0 to 1, for a hold of `holdMs`; 0 for one that has not started. */
 export function holdProgress(startMs, nowMs, holdMs = PLATE_HOLD_MS) {
@@ -1492,6 +1667,288 @@ export function plateConfirmOutcome(lastJob, button) {
   if (!lastJob || typeof lastJob !== 'object') return null;
   if (button === 'failed') return 'bad';
   return lastJob.status === 'COMPLETED' ? 'good' : null;
+}
+
+// --- the printer's smart plug (AP-44) ------------------------------------------------------------------------------
+//
+// The plug belongs to an MQTT bridge on the server; the bruno bridge reads it and switches it (`GET /api/plug`,
+// `POST /api/plug/switch`, the live `plug` message). Both switches are a hold of 2 s at the panel (PLUG_HOLD_MS; it
+// stands at the printer, owner, 2026-12-18). Switching off is never refused for a hot printer or a high power (owner,
+// 2026-12-19): what it would do now stands under the button as hints (`switch.off_warnings`). Only while the printer
+// prints or a job is active does it take a hold of 10 s (`switch.off_hold` `emergency`): an emergency stop that a
+// stray touch never sets off.
+
+/** How long after the plug went on the panel shows "starting" while the printer has not reported (boot: ~1 min). */
+export const PRINTER_BOOT_MS = 180_000;
+
+/** How long "Switch the printer off" is held while the printer prints: the emergency stop (owner, 2026-12-19). */
+export const EMERGENCY_OFF_HOLD_MS = 10_000;
+
+/**
+ * How switching off is held now: `emergency` (EMERGENCY_OFF_HOLD_MS, sent with `emergency: true`) while the printer
+ * prints or a job is active – as the bridge says (`switch.off_hold`), or as the panel sees it (`mode` `printing`) –,
+ * otherwise `normal` (PLUG_HOLD_MS).
+ */
+export function plugOffHold(plug, mode) {
+  return plug?.switch?.off_hold === 'emergency' || mode === 'printing' ? 'emergency' : 'normal';
+}
+
+/** The length of a switch-off hold of the kind `hold` (`plugOffHold`). */
+export function plugOffHoldMs(hold) {
+  return hold === 'emergency' ? EMERGENCY_OFF_HOLD_MS : PLUG_HOLD_MS;
+}
+
+/**
+ * The hints under the switch-off, most important first: the bridge's `switch.off_warnings` as texts of
+ * `t.plug.offWarnings`; an unknown code is left out.
+ */
+export function plugOffWarnings(plug, t) {
+  const codes = plug?.switch?.off_warnings;
+  if (!Array.isArray(codes)) return [];
+  return codes
+    .filter((code) => Object.hasOwn(t.plug.offWarnings, code))
+    .map((code) => t.plug.offWarnings[code]);
+}
+
+/**
+ * The text of a refused switch for the plug sheet: for a 409 `plug.off_needs_emergency` (a print began during a 2 s
+ * hold) its first detail – the bridge's "hold for 10 s" –, since the hints under the button already name the rest;
+ * otherwise the bridge's message, or `null`.
+ */
+export function plugSwitchFailure(message, details) {
+  const first = Array.isArray(details) ? details[0] : null;
+  if (first?.path === 'plug.off_needs_emergency' && typeof first.message === 'string' && first.message) {
+    return first.message;
+  }
+  return typeof message === 'string' && message ? message : null;
+}
+
+const plugOn = (plug) => plug?.state === 'on' || plug?.switch?.pending === 'on';
+
+/**
+ * Why the plug cannot be switched at all now, or `null` when it can: the bridge's own reason (`switch.unavailable`),
+ * or – from an answer without it – `not_configured` without a plug, `broker_unreachable`, `unavailable` (the MQTT
+ * bridge or the plug offline).
+ */
+export function plugUnavailable(plug) {
+  if (!plug || typeof plug !== 'object' || plug.configured !== true) return 'not_configured';
+  if (plug.switch && typeof plug.switch === 'object' && 'unavailable' in plug.switch) {
+    return typeof plug.switch.unavailable === 'string' ? plug.switch.unavailable : null;
+  }
+  if (plug.broker_connected === false) return 'broker_unreachable';
+  if (plug.bridge_online === false || plug.available === false) return 'unavailable';
+  return null;
+}
+
+/**
+ * What the plug says of the printer's power, for the panel's mode (`derivePanelMode`). A printer that reports (reachable,
+ * its state known) is `on`, whatever the plug says: it may hang on another socket, or the plug's report be wrong, and
+ * hiding pause and stop of a print that runs would be worse than missing an "off". Otherwise:
+ * - `pending`: the plug's status has not been read yet (`loaded` false);
+ * - `none`: no plug, its state never reported, or an `off` that is stale: the panel behaves as without one;
+ * - `off`: the plug freshly reports off;
+ * - `starting`: a switch on is under way, or the plug is on and the panel saw it go on less than PRINTER_BOOT_MS ago
+ *   (`onSinceMs`, on the clock of `nowMs`);
+ * - `on`: otherwise – a printer out of sight on a plug that is on is a real "unreachable".
+ */
+export function printerPower(plug, snapshot, { loaded = true, onSinceMs = null, nowMs = 0 } = {}) {
+  if (!loaded) return 'pending';
+  if (!plug || typeof plug !== 'object' || plug.configured !== true) return 'none';
+  const reachable = snapshot?.connection?.reachable === true && snapshot.state !== 'unknown';
+  if (reachable) return 'on';
+  if (plug.switch?.pending === 'on') return 'starting';
+  if (plug.state === 'off') return plug.state_stale === true ? 'none' : 'off';
+  if (plug.state !== 'on') return 'none';
+  const since = typeof onSinceMs === 'number' ? nowMs - onSinceMs : Number.NaN;
+  return since >= 0 && since < PRINTER_BOOT_MS ? 'starting' : 'on';
+}
+
+/**
+ * Whether `next` shows the plug going on after `previous`, so that the panel notes the time for `printerPower`: a
+ * switch on just published (also on a page that never saw the plug off), or `on` after a reported `off`.
+ */
+export function plugWentOn(previous, next) {
+  if (!plugOn(next)) return false;
+  if (next.switch?.pending === 'on' && previous?.switch?.pending !== 'on') return true;
+  return previous?.state === 'off' && !plugOn(previous);
+}
+
+/**
+ * The text of a wait for an unreachable printer as the plug explains it, or `null` to keep the panel's own:
+ * `printer_offline` while the plug is off or the printer starts is no alarm – "printer off", "printer starting".
+ * `kind` `wait` for a job's start, `slot` for a slot's action.
+ */
+export function powerReasonText(reason, power, t, kind = 'wait') {
+  if (reason !== 'printer_offline') return null;
+  if (power === 'off') return kind === 'slot' ? t.power.slotOff : t.power.waitOff;
+  if (power === 'starting') return kind === 'slot' ? t.power.slotStarting : t.power.waitStarting;
+  return null;
+}
+
+function formatNumber(value, lang, digits, fixed = false) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return new Intl.NumberFormat(lang, {
+    maximumFractionDigits: digits,
+    minimumFractionDigits: fixed ? digits : 0,
+  }).format(value);
+}
+
+/** Watts as the panel shows them: `13 W`, below 10 W with one decimal (`4,2 W`); `null` without a value. */
+export function formatWatts(watts, lang) {
+  if (typeof watts !== 'number' || !Number.isFinite(watts) || watts < 0) return null;
+  return `${formatNumber(watts, lang, watts < 10 ? 1 : 0)} W`;
+}
+
+/** Kilowatt hours with two decimals, without the unit (`0,48`); `null` without a value. */
+export function formatKwh(kwh, lang) {
+  return formatNumber(kwh, lang, 2, true);
+}
+
+/**
+ * The plug in the top bar beside the printer's state, or `null` when nothing is shown (no plug; the plug off or a
+ * switch on under way – the main area says so; a state never reported): `{ text, tone, tappable }` – the power it
+ * draws while on (`quiet`, `muted` when the value is stale; a tap opens the plug sheet), a switch off under way,
+ * or `plug offline` (`muted`, no tap) when the plug or its MQTT bridge cannot be reached.
+ */
+export function plugReading(plug, t, lang) {
+  if (!plug || typeof plug !== 'object' || plug.configured !== true) return null;
+  if (plugUnavailable(plug) !== null) return { text: t.plug.offline, tone: 'muted', tappable: false };
+  if (plug.switch?.pending === 'off') return { text: t.plug.pendingOff, tone: 'quiet', tappable: true };
+  if (plug.state !== 'on' || plug.switch?.pending === 'on') return null;
+  return {
+    text: formatWatts(plug.power_w, lang) ?? t.plug.on,
+    tone: plug.state_stale === true ? 'muted' : 'quiet',
+    tappable: true,
+  };
+}
+
+/**
+ * Why a hold on "Switch the printer off" may not start (`phase` `start`) or must stop (`keep`), or `null` when it
+ * may: `stopped` (no panel token), `busy` (a switch is under way), `waking` (the display is in standby or off: only
+ * at the start, as the plate's hold), `off` (no plug, or it is not on), `refused` (the plug cannot be switched:
+ * `switch.can_off` false, its reason in `switch.unavailable`), `hold_changed` (only while held: a hold begun as a
+ * normal one, `startedAs`, while the printer began to print – the off needs the emergency hold now).
+ * `ctx`: `{ plug, mode, stopped, busy, powerState, startedAs }`.
+ */
+export function plugOffBlock(ctx, phase = 'start') {
+  if (ctx?.stopped) return 'stopped';
+  if (ctx?.busy) return 'busy';
+  if (phase === 'start' && WAKING_POWER_STATES.has(ctx?.powerState)) return 'waking';
+  const plug = ctx?.plug;
+  if (!plug || plug.configured !== true || plug.state !== 'on' || plug.switch?.pending === 'off')
+    return 'off';
+  if (plug.switch?.can_off !== true) return 'refused';
+  if (phase === 'keep' && ctx.startedAs === 'normal' && plugOffHold(plug, ctx.mode) === 'emergency') {
+    return 'hold_changed';
+  }
+  return null;
+}
+
+/**
+ * Why a hold on the off view's "Switch the printer on" may not start (`phase` `start`) or must stop (`keep`), or
+ * `null` when it may: `stopped`, `busy` (a switch is under way), `waking` (only at the start), `not_off` (the
+ * off view is not shown: the printer reports, starts or is unreachable on a plug that is on), `refused` (the plug
+ * cannot be switched now, or a switch on is under way). `ctx`: `{ plug, mode, stopped, busy, powerState }`.
+ */
+export function plugOnBlock(ctx, phase = 'start') {
+  if (ctx?.stopped) return 'stopped';
+  if (ctx?.busy) return 'busy';
+  if (phase === 'start' && WAKING_POWER_STATES.has(ctx?.powerState)) return 'waking';
+  if (ctx?.mode !== 'power_off') return 'not_off';
+  const sw = ctx.plug?.switch;
+  if (sw?.can_on !== true || sw?.pending === 'on') return 'refused';
+  return null;
+}
+
+/**
+ * The plug sheet (opened from the top bar's reading): `{ state, stale, facts, notes, offShown, offEnabled, offHold }` –
+ * `state` the head's word (`{ text, tone, live }`: on, off, or a switch under way), `stale` "as of …" when the values
+ * are older than the bridge trusts, `facts` the readings (`{ label, value, mono }`: mono for figures), `notes` the
+ * lines under the readings (`{ text, tone }`: the bridge's text of a switch that failed first, then why the plug
+ * cannot be switched, then the hints of `plugOffWarnings`), whether the switch-off is shown (while the plug is on,
+ * also while the printer prints) and enabled, and its hold (`plugOffHold`: 2 s, or 10 s as the emergency stop).
+ * `ctx`: `{ mode, stopped, busy, failure, now }` (`failure` a text or `null`, `now` a Date for the clocks).
+ */
+export function plugSheet(plug, ctx, t, lang) {
+  const tp = t.plug;
+  const sw = plug?.switch ?? {};
+  const pending = sw.pending ?? null;
+  const state =
+    pending === 'off'
+      ? { text: tp.pendingOff, tone: 's-wait', live: true }
+      : pending === 'on'
+        ? { text: tp.pendingOn, tone: 's-wait', live: true }
+        : plug?.state === 'on'
+          ? { text: tp.on, tone: 's-ready', live: false }
+          : plug?.state === 'off'
+            ? { text: tp.off, tone: 's-done', live: false }
+            : { text: '', tone: '', live: false };
+  const now = ctx?.now instanceof Date ? ctx.now : new Date();
+  const at = plug?.state_stale === true ? formatClock(plug?.state_at, now, lang) : null;
+  const unit = (value, suffix, digits) => {
+    const text = formatNumber(value, lang, digits);
+    return text === null ? t.unknownValue : `${text} ${suffix}`;
+  };
+  const kwh = formatKwh(plug?.today_kwh, lang);
+  const facts = [
+    { label: tp.powerLabel, value: formatWatts(plug?.power_w, lang) ?? t.unknownValue, mono: true },
+    { label: tp.voltageLabel, value: unit(plug?.voltage_v, 'V', 0), mono: true },
+    { label: tp.currentLabel, value: unit(plug?.current_a, 'A', 2), mono: true },
+    { label: tp.frequencyLabel, value: unit(plug?.freq_hz, 'Hz', 1), mono: true },
+    { label: tp.todayLabel, value: kwh === null ? t.unknownValue : `${kwh} kWh`, mono: true },
+  ];
+  const autoOff = plug?.auto_off;
+  if (autoOff?.enabled === true) {
+    const due = formatClock(autoOff.due_at, now, lang);
+    const value = due
+      ? tp.autoOffAt(due)
+      : Number.isInteger(autoOff.minutes)
+        ? tp.autoOffAfter(autoOff.minutes)
+        : null;
+    if (value) facts.push({ label: tp.autoOffLabel, value, mono: false });
+  }
+
+  const block = plugOffBlock({ plug, mode: ctx?.mode, stopped: ctx?.stopped, busy: false, powerState: null });
+  const offShown = block !== 'off';
+  const offEnabled = block === null && !ctx?.busy;
+  const unavailable = plugUnavailable(plug);
+  const notes = [];
+  if (typeof ctx?.failure === 'string' && ctx.failure) notes.push({ text: ctx.failure, tone: 'bad' });
+  if (unavailable !== null && Object.hasOwn(tp.unavailable, unavailable)) {
+    notes.push({ text: tp.unavailable[unavailable], tone: 'warn' });
+  }
+  if (offShown) for (const text of plugOffWarnings(plug, t)) notes.push({ text, tone: 'warn' });
+  return {
+    state,
+    stale: at ? tp.asOf(at) : null,
+    facts,
+    notes,
+    offShown,
+    offEnabled,
+    offHold: plugOffHold(plug, ctx?.mode),
+  };
+}
+
+/**
+ * The main area while the printer is off at its plug: `{ facts, hint, canOn, reason }` – today's energy as a fact
+ * (`null` without it), the hint (`{ text, next }`: the released job that starts once the printer is on and ready on
+ * a clear plate, `next` true; otherwise that jobs wait), whether "Switch the printer on" can be held, and why not.
+ */
+export function powerOffView(plug, queue, t, lang) {
+  const kwh = formatKwh(plug?.today_kwh, lang);
+  const next = willStartAfterConfirm(queue);
+  const plateClear = queue?.plate?.state === 'clear';
+  const hint =
+    next && plateClear
+      ? { text: t.power.offStartsNext(jobDisplayName(next, t)), next: true }
+      : { text: t.power.offHint, next: false };
+  const unavailable = plugUnavailable(plug);
+  const canOn = plug?.switch?.can_on === true && plug?.switch?.pending !== 'on';
+  const reason =
+    canOn || unavailable === null || !Object.hasOwn(t.plug.unavailable, unavailable)
+      ? null
+      : t.plug.unavailable[unavailable];
+  return { facts: kwh === null ? null : t.power.todayKwh(kwh), hint, canOn, reason };
 }
 
 /** Finds the currently active filament (AMS tray or external spool with `in_use === true`), or `null`. */
@@ -1880,9 +2337,10 @@ function feederBlock(slot, ctx, reread) {
 
 /**
  * The one reason line of the slot details: the main action's reason when it is offered and disabled, otherwise the
- * re-read's, then the feed check's; `null` when nothing is held back.
+ * re-read's, then the feed check's; `null` when nothing is held back. With `power` of `printerPower`, an
+ * unreachable printer that is off or starting says so (`powerReasonText`) instead of "unreachable".
  */
-export function slotReasonText(actions, feeder, t) {
+export function slotReasonText(actions, feeder, t, power = 'none') {
   const keys = [];
   if (actions?.primary && !actions.enabled && actions.reason) keys.push(actions.reason);
   if (feeder?.offered) {
@@ -1890,7 +2348,8 @@ export function slotReasonText(actions, feeder, t) {
     if (!feeder.check.enabled && feeder.check.reason) keys.push(feeder.check.reason);
   }
   const key = keys.find((k) => Object.hasOwn(t.slotReasons, k));
-  return key ? t.slotReasons[key] : null;
+  if (!key) return null;
+  return powerReasonText(key, power, t, 'slot') ?? t.slotReasons[key];
 }
 
 /** Seconds since `startMs` as `14 s` (or `1:05 min` from a minute on). */

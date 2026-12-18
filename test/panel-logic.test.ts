@@ -53,6 +53,8 @@ import {
   pickIdleTimeouts,
   pickLanguage,
   PLATE_HOLD_MS,
+  PLUG_HOLD_MS,
+  holdHintText,
   PLATE_TYPES as PANEL_PLATE_TYPES,
   plateConfirmOutcome,
   plateHoldBlock,
@@ -289,8 +291,11 @@ describe('formatting, slot display and filament chips', () => {
     expect(jobDisplayName({ filename: 'bracket.gcode.3mf', plate: 2 }, TEXTS.de)).toBe('bracket · Platte 2');
     expect(jobDisplayName({ filename: 'part.3mf', plate: 3 }, TEXTS.en)).toBe('part · Plate 3');
 
-    expect(plateTypeName('textured_plate', TEXTS.de, false)).toBe('Strukturierte PEI-Platte');
-    expect(plateTypeName('textured_plate', TEXTS.de, true)).toBe('Texturiertes PEI');
+    // The plates keep their English original names in German too (owner, 2026-12-19).
+    expect(plateTypeName('textured_plate', TEXTS.de, false)).toBe('Textured PEI Plate');
+    expect(plateTypeName('textured_plate', TEXTS.de, true)).toBe('Textured PEI');
+    expect(TEXTS.de.plateTypes).toEqual(TEXTS.en.plateTypes);
+    expect(TEXTS.de.plateTypesShort).toEqual(TEXTS.en.plateTypesShort);
     expect(plateTypeName('future_plate', TEXTS.de, true)).toBe('future_plate');
     expect(plateTypeName(null, TEXTS.de, true)).toBeNull();
 
@@ -569,7 +574,7 @@ describe('panel mode derivation and queue selectors', () => {
     );
     expect(passed).toEqual([
       { tone: 'pass', text: 'Drucker und Düse passen', colorHex: null },
-      { tone: 'pass', text: 'Platte: Texturiertes PEI', colorHex: null },
+      { tone: 'pass', text: 'Platte: Textured PEI', colorHex: null },
       { tone: 'pass', text: 'PLA → A2', colorHex: '#FFFFFF' },
       { tone: 'warn', text: 'Farbe weicht ab.', colorHex: null },
     ]);
@@ -656,18 +661,32 @@ describe('panel mode derivation and queue selectors', () => {
 });
 
 describe('confirming the plate on a hold', () => {
-  it('fills over 2 s from the timestamps and is done at 2000 ms', () => {
-    expect(PLATE_HOLD_MS).toBe(2_000);
-    expect(holdProgress(1_000, 1_000)).toBe(0);
-    expect(holdProgress(1_000, 2_000)).toBe(0.5);
-    expect(holdProgress(1_000, 2_999)).toBeLessThan(1);
-    expect(holdProgress(1_000, 3_000)).toBe(1);
-    expect(holdProgress(1_000, 9_000)).toBe(1);
+  it('fills over 1 s for the plate and 2 s for the plug, from the timestamps', () => {
+    expect(PLATE_HOLD_MS).toBe(1_000);
+    expect(PLUG_HOLD_MS).toBe(2_000);
+    // The plate: let go at 0.9 s, nothing is done; at 1.0 s it is (the panel sends one confirm then).
+    expect(holdProgress(1_000, 1_000, PLATE_HOLD_MS)).toBe(0);
+    expect(holdProgress(1_000, 1_500, PLATE_HOLD_MS)).toBe(0.5);
+    expect(holdProgress(1_000, 1_900, PLATE_HOLD_MS)).toBeLessThan(1);
+    expect(holdProgress(1_000, 2_000, PLATE_HOLD_MS)).toBe(1);
+    expect(holdProgress(1_000, 2_000)).toBe(1); // the default is the plate's
+    // The plug's switches: 2 s.
+    expect(holdProgress(1_000, 2_000, PLUG_HOLD_MS)).toBe(0.5);
+    expect(holdProgress(1_000, 2_999, PLUG_HOLD_MS)).toBeLessThan(1);
+    expect(holdProgress(1_000, 3_000, PLUG_HOLD_MS)).toBe(1);
+    expect(holdProgress(1_000, 9_000, PLUG_HOLD_MS)).toBe(1);
     // A clock that went back, a hold not started, a zero length: nothing is done.
     expect(holdProgress(5_000, 4_000)).toBe(0);
     expect(holdProgress(Number.NaN, 4_000)).toBe(0);
     expect(holdProgress(0, 4_000, 0)).toBe(0);
     expect(holdProgress(0, 750, 1_500)).toBe(0.5);
+  });
+
+  it('names the duration of each button under it', () => {
+    expect(holdHintText(PLATE_HOLD_MS, TEXTS.de, 'de')).toBe('1 s halten');
+    expect(holdHintText(PLATE_HOLD_MS, TEXTS.en, 'en')).toBe('hold for 1 s');
+    expect(holdHintText(PLUG_HOLD_MS, TEXTS.de, 'de')).toBe('2 s halten');
+    expect(holdHintText(1_500, TEXTS.de, 'de')).toBe('1,5 s halten');
   });
 
   it('keeps a display that was off or in standby behind the shield when the kiosk state stream breaks', () => {
@@ -1733,6 +1752,15 @@ describe('the panel follow-ups of 2026-12-18', () => {
     expect(releaseBody({ id: 1, preflight_fingerprint: '' })).toBeUndefined();
     expect(releaseBody({ id: 1, preflight_fingerprint: 'x'.repeat(401) })).toBeUndefined();
     expect(releaseBody(null)).toBeUndefined();
+  });
+
+  it('send "Power off after the print" with a release from the details, as their switch shows it', () => {
+    const job = { id: 1, preflight_fingerprint: 'abc' };
+    expect(releaseBody(job, true)).toEqual({ preflight_fingerprint: 'abc', power_off_after: true });
+    expect(releaseBody(job, false)).toEqual({ preflight_fingerprint: 'abc', power_off_after: false });
+    // From a card (no switch shown) the job keeps its value: nothing is sent.
+    expect(releaseBody(job, undefined)).toEqual({ preflight_fingerprint: 'abc' });
+    expect(releaseBody({ id: 1 }, true)).toEqual({ power_off_after: true });
   });
 
   it('take the job of a refused release as it is now, and keep the blocked and gone cases', () => {

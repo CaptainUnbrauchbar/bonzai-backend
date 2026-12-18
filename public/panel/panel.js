@@ -15,6 +15,11 @@
 //     re-check and delete it (after a confirm step), and the history of ended jobs queues one again
 //     (`POST /api/jobs/{id}/requeue`). Releasing never confirms the plate: the bridge starts a released job only
 //     once the plate is clear.
+//   - The printer's smart plug (AP-44; `GET /api/plug`, live `plug` messages): while the plug is off the queue
+//     column says "Printer is off" with "Switch the printer on" (a hold of 2 s, `POST /api/plug/switch`), then "starting"
+//     until the printer's first report – no "unreachable" alarm meanwhile. The top bar shows the power beside the
+//     printer's state; a tap opens the plug sheet, which switches the printer off on a hold of 2 s, never while it
+//     prints, disabled with the reason whenever the bridge would refuse the off.
 //
 // Display idle standby & low-power sleep:
 //   - Follows `bruno-kiosk-idle.service` via SSE (`GET /kiosk/events` on the kiosk loopback proxy):
@@ -72,6 +77,19 @@ import {
   PLATE_TYPES,
   plateConfirmOutcome,
   plateHoldBlock,
+  plugOffBlock,
+  plugOffHold,
+  plugOffHoldMs,
+  plugSwitchFailure,
+  plugReading,
+  plugSheet,
+  plugWentOn,
+  PLUG_HOLD_MS,
+  holdHintText,
+  plugOnBlock,
+  powerOffView,
+  powerReasonText,
+  printerPower,
   streamLossView,
   plateTypeName,
   preflightKey,
@@ -83,6 +101,7 @@ import {
   releaseAction,
   releaseReasonText,
   releaseBody,
+  powerOffAfterView,
   releaseRefusal,
   refusedReleaseJob,
   RELEASE_REFUSED_INERT_MS,
@@ -147,14 +166,24 @@ document.title = `bruno · ${t.title}`;
 for (const element of document.querySelectorAll('[data-t]')) {
   element.textContent = t[element.dataset.t];
 }
+for (const element of document.querySelectorAll('[data-t-power]')) {
+  element.textContent = t.power[element.dataset.tPower];
+}
+for (const element of document.querySelectorAll('[data-t-plug]')) {
+  element.textContent = t.plug[element.dataset.tPlug];
+}
 
 const $ = (id) => document.getElementById(id);
 $('btn-light').setAttribute('aria-label', t.lightLabel);
 $('wake-shield').setAttribute('aria-label', t.wakeShieldLabel);
 $('plate-clear-label').textContent = t.plateClearBtn;
 $('plate-failed-label').textContent = t.plateFailedBtn;
-$('plate-clear-hint').textContent = t.plateHoldHint;
-$('plate-failed-hint').textContent = t.plateHoldHint;
+$('plate-clear-hint').textContent = holdHintText(PLATE_HOLD_MS, t, lang);
+$('plate-failed-hint').textContent = holdHintText(PLATE_HOLD_MS, t, lang);
+$('power-on-label').textContent = t.power.switchOn;
+$('power-on-hint').textContent = holdHintText(PLUG_HOLD_MS, t, lang);
+$('power-off-label').textContent = t.plug.switchOff;
+$('power-off-hold-hint').textContent = holdHintText(PLUG_HOLD_MS, t, lang);
 
 /**
  * A refused or failed HTTP request; `status` 0 when the bridge could not be reached. `details` are the error's
@@ -274,6 +303,8 @@ const busy = {
   plateConfirmKind: null,
   recheckJobId: null,
   slot: false,
+  /** A switch of the plug under way: `on` or `off`; `null` when none. */
+  plug: null,
   /**
    * The job action under way: `{ id, action, controller, timedOut }` (`start`, `release`, `hold`, `up`, `down`,
    * `requeue`, `delete`); `null` again once it answered, timed out or was given up by closing its details.
@@ -290,6 +321,17 @@ let shownDetailsJob = null;
  */
 let releaseInertUntil = 0;
 const releaseHeldBack = () => releaseInert(releaseInertUntil, performance.now());
+/** The printer's smart plug as `GET /api/plug` and the live `plug` message tell it (AP-44); `null` without one. */
+let latestPlug = null;
+/** Whether the plug's status was read once (until then an unreachable printer shows the loading view, no alarm). */
+let plugLoaded = false;
+/** When the panel saw the plug go on (`Date.now()`), for the "starting" view; `null` when it did not. */
+let plugOnSinceMs = null;
+let plugSheetOpen = false;
+/** The bridge's text of the last switch that failed, shown in the plug sheet or the off view; `null` when none. */
+let plugFailure = null;
+/** The change of a job's "Power off after the print" under way: `{ jobId, value }`, or `null`. */
+let powerOffWork = null;
 /** The slot whose details are open: `{ amsId, trayId }` (the external holder 255/254), or `null`. */
 let inspectedSlot = null;
 
@@ -517,7 +559,15 @@ function dismissWakeShield(event) {
   kioskPowerState = 'active';
 }
 
-const TOP_VIEWS = ['top-loading', 'top-offline', 'top-printing', 'top-plate', 'top-idle'];
+const TOP_VIEWS = [
+  'top-loading',
+  'top-power-off',
+  'top-power-starting',
+  'top-offline',
+  'top-printing',
+  'top-plate',
+  'top-idle',
+];
 let lastLayout = null;
 
 /**
@@ -535,22 +585,45 @@ const SLOT_PARTS = [
   'ms-feeder',
   'btn-slot-release',
 ];
-const JOB_PARTS = ['mj-notice', 'btn-job-main', 'mj-main-hint', 'mj-move'];
+const JOB_PARTS = [
+  'mj-notice',
+  'btn-job-main',
+  'mj-main-hint',
+  'mj-power-off',
+  'mj-power-off-hint',
+  'mj-move',
+];
+/** A toggle row's part of the layout: hidden, or its state (a change from elsewhere flips it under the finger). */
+const switchPart = (id) => ($(id).hidden ? '-' : $(id).getAttribute('aria-checked'));
 const shownParts = (ids) => ids.filter((id) => !$(id).hidden).join(',');
+
+/** The top area's view, and in the running job's view its switch "Power off after the print". */
+function topLayout() {
+  const top = TOP_VIEWS.find((id) => !$(id).hidden) ?? null;
+  return top === 'top-printing'
+    ? `${top}|${switchPart('active-power-off')}|${$('active-power-off-hint').hidden ? '' : 'hint'}`
+    : top;
+}
 
 /** The layout under the finger as it is shown now (`layoutKey`). */
 function currentLayout() {
   const jobOpen = !$('modal-job').hidden;
   const slotOpen = !$('modal-slot').hidden;
   return layoutKey({
-    top: TOP_VIEWS.find((id) => !$(id).hidden) ?? null,
+    top: topLayout(),
     sheets: [...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
     jobId: jobOpen ? inspectedJobId : null,
     jobView: jobOpen
-      ? (jobWork?.kind ?? `details:${shownParts(JOB_PARTS)}:${$('btn-job-main').dataset.action ?? ''}`)
+      ? (jobWork?.kind ??
+        `details:${shownParts(JOB_PARTS)}:${$('btn-job-main').dataset.action ?? ''}:${switchPart('mj-power-off')}`)
       : null,
     slotView: slotOpen ? (slotWork?.kind ?? `facts:${shownParts(SLOT_PARTS)}`) : null,
     view: queueView,
+    // The plug's reading in the top bar comes and goes, and opens the plug sheet; the sheet's note and button too.
+    bar: $('btn-plug').hidden ? null : 'plug',
+    plugView: $('modal-plug').hidden
+      ? null
+      : `note:${!$('mpl-note').hidden}|off:${!$('btn-power-off').hidden}|hold:${$('btn-power-off').dataset.hold ?? ''}`,
   });
 }
 
@@ -593,7 +666,9 @@ new MutationObserver(noteLayout).observe(document.body, {
   subtree: true,
   attributes: true,
   // `data-action`: the job rail's main button changes its action in place (Hold, Release, Start).
-  attributeFilter: ['hidden', 'data-action'],
+  // `data-hold`: the switch-off turns from the 2 s hold to the 10 s emergency hold in place.
+  // `aria-checked`: a toggle row ("Power off after the print") turned over from elsewhere.
+  attributeFilter: ['hidden', 'data-action', 'data-hold', 'aria-checked'],
 });
 
 $('wake-shield').addEventListener('pointerdown', dismissWakeShield);
@@ -684,11 +759,18 @@ const PREFLIGHT_TONES = {
   pending: 's-warn',
 };
 
-function renderTopbar(snapshot, queue) {
+function renderTopbar(snapshot, queue, mode = derivePanelMode(snapshot, queue, currentPower())) {
   $('printer-name').textContent = printerDisplayName(snapshot);
 
   if (!snapshot) {
     setLed($('printer-state'), '', '');
+    setLed($('printer-alert'), '', '');
+  } else if (mode === 'power_off') {
+    // Off at its plug: a state, not an alarm.
+    setLed($('printer-state'), t.power.off, 's-done');
+    setLed($('printer-alert'), '', '');
+  } else if (mode === 'power_starting') {
+    setLed($('printer-state'), t.power.starting, 's-wait', true);
     setLed($('printer-alert'), '', '');
   } else if (!snapshot.connection?.reachable || snapshot.state === 'unknown') {
     setLed($('printer-state'), t.feed.offline, 's-bad');
@@ -728,6 +810,14 @@ function renderTopbar(snapshot, queue) {
   const reachable = Boolean(snapshot?.connection?.reachable);
   lightBtn.setAttribute('aria-pressed', snapshot?.chamber_light === true ? 'true' : 'false');
   lightBtn.disabled = stopped || !reachable || busy.light;
+
+  // The plug's reading beside the printer's state: the power while on, "plug offline" muted; a tap opens its sheet.
+  const reading = plugReading(latestPlug, t, lang);
+  const plugBtn = $('btn-plug');
+  plugBtn.hidden = reading === null;
+  plugBtn.textContent = reading?.text ?? '';
+  plugBtn.classList.toggle('is-muted', reading?.tone === 'muted');
+  plugBtn.disabled = stopped || !reading?.tappable;
 }
 
 function renderAmsPanel(snapshot) {
@@ -921,6 +1011,8 @@ function buildSlotRow(unitId, tray) {
 function renderQueueTop(mode, snapshot, queue) {
   const box = $('queue-top');
   $('top-loading').hidden = mode !== 'loading';
+  $('top-power-off').hidden = mode !== 'power_off';
+  $('top-power-starting').hidden = mode !== 'power_starting';
   $('top-offline').hidden = mode !== 'offline';
   $('top-printing').hidden = mode !== 'printing';
   $('top-plate').hidden = mode !== 'plate_clearance';
@@ -929,6 +1021,31 @@ function renderQueueTop(mode, snapshot, queue) {
   if (mode === 'loading') {
     box.className = 'card queue-top';
     setLed($('loading-led'), t.feed.connecting, 's-wait');
+    return;
+  }
+
+  if (mode === 'power_off') {
+    // The printer is off at its plug: said plainly, no alarm; switching on is one tap.
+    box.className = 'card queue-top';
+    const view = powerOffView(latestPlug, queue, t, lang);
+    $('power-off-facts').textContent = view.facts ?? '';
+    const hint = $('power-off-hint');
+    hint.textContent = view.hint.text;
+    hint.className = view.hint.next ? 'top-next-hint' : 'top-sub';
+    const reason = plugFailure ?? view.reason;
+    $('power-off-reason').hidden = reason === null;
+    $('power-off-reason').textContent = reason ?? '';
+    const onBtn = $('btn-power-on');
+    onBtn.disabled = stopped || busy.plug !== null || !view.canOn;
+    $('power-on-label').textContent = busy.plug === 'on' ? t.power.switchingOn : t.power.switchOn;
+    return;
+  }
+
+  if (mode === 'power_starting') {
+    box.className = 'card queue-top';
+    setLed($('power-starting-led'), t.power.starting, 's-wait', true);
+    $('power-starting-since').textContent =
+      plugOnSinceMs === null ? '' : formatElapsed(plugOnSinceMs, Date.now());
     return;
   }
 
@@ -1010,6 +1127,8 @@ function renderActivePrintStrip(box, snapshot, queue) {
   $('active-title').textContent = activeJob
     ? jobDisplayName(activeJob, t)
     : snapshot.job?.name || t.unnamedPrint;
+  // A job of the queue: whether the plug goes off after it, changeable while it prints.
+  renderPowerOffSwitch($('active-power-off'), activeJob, false);
 
   const bar = $('active-bar');
   bar.className = paused ? 'layer-bar is-paused' : 'layer-bar';
@@ -1187,6 +1306,11 @@ function renderQueueList(snapshot, queue) {
 }
 
 /** One line under a job card: a blocker (`bad`), why it is back on hold or a warning (`warn`), why it waits. */
+/** Why a start waits, as `t.startWaits` says it – a printer off at its plug or starting is no "offline". */
+function startWaitText(reason) {
+  return powerReasonText(reason, currentPower(), t, 'wait') ?? own(t.startWaits, reason);
+}
+
 function buildCardLine(text, tone) {
   const line = document.createElement('p');
   line.className = `q-line is-${tone}`;
@@ -1346,7 +1470,7 @@ function buildQueueJobCard(job, isNext, snapshot, queue) {
   // Why it waits: a released job, or one whose release would not start it right away.
   const waits = !job.on_hold || action === 'release' || action === 'review';
   if (waits && outlook.reason && own(t.startWaits, outlook.reason)) {
-    card.append(buildCardLine(t.startWaits[outlook.reason], 'wait'));
+    card.append(buildCardLine(startWaitText(outlook.reason), 'wait'));
   }
 
   return card;
@@ -1655,7 +1779,7 @@ function renderSlotModal() {
   $('ms-feeder').hidden = !feeder.offered;
   $('btn-slot-check').disabled = stopped || busy.slot || !feeder.check.enabled;
   $('btn-slot-reread').disabled = stopped || busy.slot || !feeder.reread.enabled;
-  const reason = slotReasonText(actions, feeder, t);
+  const reason = slotReasonText(actions, feeder, t, currentPower());
   $('ms-reason').hidden = reason === null;
   $('ms-reason').textContent = reason ?? '';
   const releaseBtn = $('btn-slot-release');
@@ -2105,7 +2229,7 @@ function renderJobModal() {
   const startsNext = queued && !job.on_hold && outlook.startsNow;
   waitEl.hidden = !waits && !startsNext;
   waitEl.className = startsNext ? 'modal-alert next' : 'modal-alert';
-  waitEl.textContent = startsNext ? t.startsNow : waits ? (own(t.startWaits, outlook.reason) ?? '') : '';
+  waitEl.textContent = startsNext ? t.startsNow : waits ? (startWaitText(outlook.reason) ?? '') : '';
 
   // An ended job (its result is the badge above, time and grams the facts): when it ended, the outcome, why it failed.
   const endedGrid = $('mj-ended');
@@ -2192,6 +2316,8 @@ function renderJobModal() {
     locked ||
     (ended && !canRequeue(job)) ||
     ((main.dataset.action === 'start' || main.dataset.action === 'release') && releaseHeldBack());
+  // Beside the release: "Power off after the print", for any job that has not ended (a plug set up).
+  renderPowerOffSwitch($('mj-power-off'), queued ? job : null, locked);
 
   const moves = moveOptions(job, latestQueue);
   $('mj-move').hidden = !queued;
@@ -2211,6 +2337,47 @@ function renderJobModal() {
   deleteBtn.textContent = t.deleteJob;
   deleteBtn.disabled = locked;
   // Close stays usable while an action runs: it gives the action up (`abandonShownJobAction`).
+}
+
+/**
+ * A job's switch "Power off after the print" (`powerOffAfterView`): hidden without a plug or for an ended job; the
+ * job it stands for in `data-job-id`; waits while a change of it or (`locked`) a job action runs.
+ */
+function renderPowerOffSwitch(row, job, locked) {
+  const view = powerOffAfterView(job, latestPlug, powerOffWork, latestQueue);
+  row.hidden = view === null;
+  // While it is on and another job is released to follow, the bridge leaves the plug on: said under the row.
+  $(`${row.id}-hint`).hidden = !view?.skipped;
+  if (view === null) {
+    delete row.dataset.jobId;
+    return;
+  }
+  row.dataset.jobId = String(job.id);
+  row.setAttribute('aria-checked', view.on ? 'true' : 'false');
+  row.disabled = stopped || locked || powerOffWork !== null;
+}
+
+/**
+ * Turns a job's "Power off after the print" over (`PUT /api/jobs/{id}/power-off-after`): the switch shows the new
+ * state at once and waits for the answer; a refusal (the job ended meanwhile) shows the bridge's message in the
+ * banner and the switch goes back to what the job says.
+ */
+async function togglePowerOffAfter(row) {
+  const jobId = Number(row.dataset.jobId);
+  if (stopped || powerOffWork !== null || row.disabled || !Number.isInteger(jobId)) return;
+  const value = row.getAttribute('aria-checked') !== 'true';
+  powerOffWork = { jobId, value };
+  renderAll();
+  try {
+    const job = await apiPut(`/api/jobs/${jobId}/power-off-after`, { value });
+    if (Number.isInteger(job?.id)) latestQueue = withJob(latestQueue, job);
+  } catch (error) {
+    if (!refusal(error)) showActionError(error);
+    void refreshQueue();
+  } finally {
+    powerOffWork = null;
+    renderAll();
+  }
 }
 
 /** The work view of the job details: the delete confirmation, or a failed action with "Try again". */
@@ -2265,13 +2432,36 @@ function closeModals() {
   $('modal-slot').hidden = true;
   $('modal-picker').hidden = true;
   $('modal-job').hidden = true;
+  plugSheetOpen = false;
+  plugFailure = null;
+  $('modal-plug').hidden = true;
 }
+
+/** What the plug says of the printer's power now (`printerPower`). */
+function currentPower() {
+  return printerPower(latestPlug, latestSnapshot, {
+    loaded: plugLoaded,
+    onSinceMs: plugOnSinceMs,
+    nowMs: Date.now(),
+  });
+}
+
+let startingTimer = 0;
 
 function renderAll() {
   if (isSleeping()) return;
-  const mode = derivePanelMode(latestSnapshot, latestQueue);
+  const mode = derivePanelMode(latestSnapshot, latestQueue, currentPower());
+  // While the printer boots: the elapsed time each second, and the alarm once PRINTER_BOOT_MS passed without a report.
+  if (mode === 'power_starting' && !startingTimer) {
+    startingTimer = setInterval(() => {
+      if (!isSleeping()) renderAll();
+    }, 1_000);
+  } else if (mode !== 'power_starting' && startingTimer) {
+    clearInterval(startingTimer);
+    startingTimer = 0;
+  }
 
-  renderTopbar(latestSnapshot, latestQueue);
+  renderTopbar(latestSnapshot, latestQueue, mode);
   renderAmsPanel(latestSnapshot);
   renderQueueTop(mode, latestSnapshot, latestQueue);
   renderQueueList(latestSnapshot, latestQueue);
@@ -2279,9 +2469,114 @@ function renderAll() {
   renderSlotModal();
   renderPickerActions();
   renderJobModal();
+  renderPlugModal(mode);
+}
+
+/** The plug sheet, opened from the top bar's reading: the readings, and the switch-off on a hold. */
+function renderPlugModal(mode) {
+  // Without a plug, or once it is off (the main area offers the switch-on), the sheet has nothing to offer.
+  if (plugSheetOpen && busy.plug === null) {
+    const off = latestPlug?.state === 'off' && !latestPlug?.switch?.pending;
+    if (!latestPlug?.configured || off) plugSheetOpen = false;
+  }
+  const modal = $('modal-plug');
+  modal.hidden = !plugSheetOpen;
+  if (!plugSheetOpen) return;
+  const sheet = plugSheet(
+    latestPlug,
+    { mode, stopped, busy: busy.plug !== null, failure: plugFailure, now: new Date() },
+    t,
+    lang,
+  );
+  setLed($('mpl-state'), sheet.state.text, sheet.state.tone, sheet.state.live);
+  $('mpl-stale').textContent = sheet.stale ?? '';
+  const facts = $('mpl-facts');
+  facts.replaceChildren();
+  for (const fact of sheet.facts) appendFact(facts, fact.label, fact.value, { mono: fact.mono });
+  // The hints, one per line: the failure of the last switch in red, the rest as warnings.
+  const note = $('mpl-note');
+  note.hidden = sheet.notes.length === 0;
+  note.className = `modal-alert plug-notes ${sheet.notes.some((n) => n.tone === 'bad') ? 'bad' : 'warn'}`;
+  note.textContent = sheet.notes.map((n) => n.text).join('\n');
+  const offBtn = $('btn-power-off');
+  offBtn.hidden = !sheet.offShown;
+  offBtn.disabled = !sheet.offEnabled;
+  // A held button keeps its kind until the hold ends (`attachHold`); the attribute is part of the layout.
+  offBtn.dataset.hold = sheet.offHold;
+  offBtn.classList.toggle('is-emergency', sheet.offHold === 'emergency');
+  $('power-off-label').textContent = busy.plug === 'off' ? t.plug.switchingOff : t.plug.switchOff;
+  $('power-off-hold-hint').textContent =
+    sheet.offHold === 'emergency'
+      ? t.plug.emergencyHold(Math.round(plugOffHoldMs('emergency') / 1000))
+      : holdHintText(PLUG_HOLD_MS, t, lang);
+}
+
+function closePlugSheet() {
+  plugSheetOpen = false;
+  plugFailure = null;
+  renderAll();
 }
 
 // --- actions --------------------------------------------------------------------------------------------------
+
+/** How long the panel waits for a switch's answer: the bridge waits up to 5 s for the plug to follow. */
+const PLUG_SWITCH_TIMEOUT_MS = 12_000;
+
+/** Takes the plug's status (`GET /api/plug`, the live `plug` message, a switch's answer). */
+function applyPlug(plug) {
+  const next = plug !== null && typeof plug === 'object' ? plug : null;
+  if (plugWentOn(latestPlug, next)) plugOnSinceMs = Date.now();
+  // A failed switch is told until the plug's state changes.
+  if (latestPlug?.state !== next?.state) plugFailure = null;
+  latestPlug = next;
+  plugLoaded = true;
+  renderAll();
+}
+
+async function refreshPlug() {
+  if (stopped) return;
+  try {
+    applyPlug(await apiRequest('/api/plug'));
+  } catch (error) {
+    if (refusal(error)) return;
+    // A bridge without the route has no plug; any other failure: the live message or the next read tells.
+    if (error?.status === 404) latestPlug = null;
+    if (!plugLoaded) {
+      plugLoaded = true;
+      renderAll();
+    }
+  }
+}
+
+/**
+ * Switches the plug: `on` from the off view's button (one tap: switching on is harmless), `off` from the plug sheet's
+ * hold. A refusal shows the bridge's text where the switch was asked for; the plug is read again either way.
+ */
+async function switchPlug(state, { emergency = false } = {}) {
+  if (stopped || busy.plug !== null) return;
+  busy.plug = state;
+  plugFailure = null;
+  renderAll();
+  try {
+    // `emergency` only for an off held 10 s while the printer prints; a 409 `plug.off_needs_emergency` (a print began
+    // during a 2 s hold) shows the bridge's text, and the plug read again turns the button to the 10 s hold.
+    const body = state === 'off' && emergency ? { state, emergency: true } : { state };
+    const result = await apiPost('/api/plug/switch', body, { signal: timeLimit(PLUG_SWITCH_TIMEOUT_MS) });
+    if (state === 'on') plugOnSinceMs = Date.now();
+    if (state === 'off') plugSheetOpen = false;
+    if (result?.plug) applyPlug(result.plug);
+  } catch (error) {
+    if (!refusal(error)) {
+      plugFailure =
+        (error instanceof RequestError ? plugSwitchFailure(error.apiMessage, error.details) : null) ??
+        t.plug.failed;
+      void refreshPlug();
+    }
+  } finally {
+    busy.plug = null;
+    renderAll();
+  }
+}
 
 async function refreshQueue(signal = undefined) {
   if (stopped) return;
@@ -2683,7 +2978,10 @@ async function runJobAction(jobId, action, shownJob = null) {
  */
 function jobActionRequest(jobId, action, shownJob = null) {
   if (action === 'start' || action === 'release') {
-    const body = releaseBody(shownJob);
+    // From the details: "Power off after the print" as their switch shows it; from a card the job keeps its value.
+    const fromDetails = shownJob !== null && inspectedJobId === jobId;
+    const view = fromDetails ? powerOffAfterView(shownJob, latestPlug, powerOffWork) : null;
+    const body = releaseBody(shownJob, view?.on);
     return (signal) => apiPost(`/api/jobs/${jobId}/release`, body, { signal });
   }
   if (action === 'hold') return (signal) => apiPost(`/api/jobs/${jobId}/hold`, undefined, { signal });
@@ -2812,29 +3110,41 @@ cancelBtn.addEventListener('pointercancel', resetHoldCancel);
 cancelBtn.addEventListener('lostpointercapture', resetHoldCancel);
 cancelBtn.addEventListener('contextmenu', (event) => event.preventDefault());
 
-// --- hold to confirm the plate -----------------------------------------------------------------------------------
+// --- hold to confirm the plate, hold to switch the printer off ----------------------------------------------------
 //
 // The panel stands at the printer: a hold of PLATE_HOLD_MS on a button of the plate gate confirms the plate, without
-// a confirmation sheet (the app keeps its sheet, as it may confirm from afar). A fill grows over the button while it
-// is held; released early, moved off the button, or stopped by the state (the gate closes because the printer is out
-// of sight or a job is active, a confirmation is under way), it runs back and nothing is sent. A press on the dimmed
-// display holds (the kiosk helper wakes the display on the touch); a touch on the standby image or the black screen
-// only wakes it and starts no hold – it lands on the shield, not on the button, even if the finger stays down.
-// Animation frames run only while a finger holds the button.
+// a confirmation sheet (the app keeps its sheet, as it may confirm from afar); a hold of PLUG_HOLD_MS on the plug
+// sheet's "Switch the printer off" and on the off view's "Switch the printer on" switches the plug the same way. Each
+// button holds for its own duration, and its hint says it. A fill grows over
+// the button while it is held; released early, moved off the button, or stopped by the state (the gate closes because
+// the printer is out of sight or a job is active, a confirmation is under way; the bridge would refuse the off now,
+// a print began), it runs back and nothing is sent. A press on the dimmed display holds (the kiosk helper wakes the
+// display on the touch); a touch on the standby image or the black screen only wakes it and starts no hold – it lands
+// on the shield, not on the button, even if the finger stays down. Animation frames run only while a finger holds the
+// button.
 
 function plateHoldContext() {
   return {
-    mode: derivePanelMode(latestSnapshot, latestQueue),
+    mode: derivePanelMode(latestSnapshot, latestQueue, currentPower()),
     stopped,
     busy: busy.plateConfirm,
     powerState: kioskPowerState,
   };
 }
 
-function attachPlateHold(button, kind) {
+/**
+ * Makes `button` act on a hold of `holdMs`: `block(phase, token)` names why a hold may not start (`start`) or must
+ * stop (`keep`), `null` when it may; `run(token)` sends the action once the hold completed and returns its promise.
+ * `begin()` (optional) gives the hold's token as it starts – what the hold is for, kept until it ends – and
+ * `holdMs` may be a function of it (the switch-off: 2 s, or 10 s as the emergency stop while the printer prints).
+ */
+function attachHold(button, { holdMs, block, run, begin = () => null }) {
   let pointerId = null;
   let startMs = 0;
   let frame = 0;
+  /** What the hold under way is for (`begin()`), and how long it takes. */
+  let token = null;
+  let lengthMs = 0;
   /** The hold completed: the fill stays full while the confirmation runs. */
   let sent = false;
   /** The finger of a completed hold, still down: when it lifts, taps are swallowed as after a layout change. */
@@ -2854,17 +3164,18 @@ function attachPlateHold(button, kind) {
   function tick() {
     frame = 0;
     if (pointerId === null) return;
-    if (plateHoldBlock(plateHoldContext(), 'keep') !== null) {
+    if (block('keep', token) !== null) {
       release();
       return;
     }
-    const ratio = holdProgress(startMs, performance.now(), PLATE_HOLD_MS);
+    const ratio = holdProgress(startMs, performance.now(), lengthMs);
     show(ratio);
     if (ratio >= 1) {
       sent = true;
       lingerId = pointerId;
+      const done = token;
       release();
-      void submitPlateConfirm(kind).finally(() => {
+      void run(done).finally(() => {
         sent = false;
         show(0);
       });
@@ -2875,7 +3186,10 @@ function attachPlateHold(button, kind) {
 
   button.addEventListener('pointerdown', (event) => {
     if (button.disabled || event.button > 0 || pointerId !== null || sent) return;
-    if (plateHoldBlock(plateHoldContext(), 'start') !== null) return;
+    const started = begin();
+    if (block('start', started) !== null) return;
+    token = started;
+    lengthMs = typeof holdMs === 'function' ? holdMs(started) : holdMs;
     pointerId = event.pointerId;
     startMs = performance.now();
     button.classList.add('is-holding');
@@ -2919,8 +3233,43 @@ function attachPlateHold(button, kind) {
   button.addEventListener('contextmenu', (event) => event.preventDefault());
 }
 
+function attachPlateHold(button, kind) {
+  attachHold(button, {
+    holdMs: PLATE_HOLD_MS,
+    block: (phase) => plateHoldBlock(plateHoldContext(), phase),
+    run: () => submitPlateConfirm(kind),
+  });
+}
+
 attachPlateHold($('btn-plate-clear'), 'clear');
 attachPlateHold($('btn-plate-failed'), 'failed');
+
+function plugHoldContext() {
+  return {
+    plug: latestPlug,
+    mode: derivePanelMode(latestSnapshot, latestQueue, currentPower()),
+    stopped,
+    busy: busy.plug !== null,
+    powerState: kioskPowerState,
+  };
+}
+
+// Switching off: 2 s, or 10 s as the emergency stop while the printer prints (owner, 2026-12-19). The kind is taken as
+// the hold starts; a normal hold stops when a print begins under it, and only a 10 s hold sends `emergency`.
+attachHold($('btn-power-off'), {
+  begin: () => plugOffHold(latestPlug, derivePanelMode(latestSnapshot, latestQueue, currentPower())),
+  holdMs: (kind) => plugOffHoldMs(kind),
+  block: (phase, kind) => plugOffBlock({ ...plugHoldContext(), startedAs: kind }, phase),
+  run: (kind) => switchPlug('off', { emergency: kind === 'emergency' }),
+});
+
+// Switching on is a hold too (owner, 2026-12-18): a finger that was down before the view turned to "printer off"
+// never pressed this button, so it cannot complete a hold on it.
+attachHold($('btn-power-on'), {
+  holdMs: PLUG_HOLD_MS,
+  block: (phase) => plugOnBlock(plugHoldContext(), phase),
+  run: () => switchPlug('on'),
+});
 
 // --- button & modal wiring ------------------------------------------------------------------------------------
 
@@ -2992,6 +3341,9 @@ $('modal-job').addEventListener('click', (event) => {
 $('btn-job-recheck').addEventListener('click', () => {
   if (inspectedJobId !== null && busy.job === null) void recheckJob(inspectedJobId);
 });
+for (const id of ['mj-power-off', 'active-power-off']) {
+  $(id).addEventListener('click', () => void togglePowerOffAfter($(id)));
+}
 $('btn-job-main').addEventListener('click', () => {
   const action = $('btn-job-main').dataset.action;
   if (inspectedJobId !== null && action) void runJobAction(inspectedJobId, action, shownDetailsJob);
@@ -3019,12 +3371,29 @@ $('btn-job-work-main').addEventListener('click', () => {
 });
 
 $('btn-light').addEventListener('click', () => void toggleLight());
+$('btn-plug').addEventListener('click', () => {
+  if (stopped || $('btn-plug').disabled) return;
+  plugFailure = null;
+  plugSheetOpen = true;
+  renderAll();
+});
+$('btn-plug-close').addEventListener('click', () => closePlugSheet());
+$('modal-plug').addEventListener('click', (event) => {
+  if (event.target === $('modal-plug') && busy.plug === null) closePlugSheet();
+});
 $('btn-pause-resume').addEventListener('click', () => void togglePauseResume());
 $('btn-ignore').addEventListener('click', () => void ignoreWarningPause());
 
 document.addEventListener('keydown', (event) => {
   // A job action under way does not keep the sheet open: closing gives it up (`abandonShownJobAction`).
-  if (event.key === 'Escape' && !busy.plateConfirm && !busy.plateType && !busy.plateDetect && !busy.slot) {
+  if (
+    event.key === 'Escape' &&
+    !busy.plateConfirm &&
+    !busy.plateType &&
+    !busy.plateDetect &&
+    !busy.slot &&
+    busy.plug === null
+  ) {
     closeModals();
     renderAll();
   }
@@ -3091,6 +3460,8 @@ async function pollLoop(generation) {
       if (!current()) return;
       const wasDown = feed.bridgeDown;
       applySnapshot(snapshot);
+      // Without the live feed no `plug` messages arrive: read the plug with each snapshot.
+      void refreshPlug();
       // While polling: every BUILD_CHECK_MS, and at once when the bridge is back.
       maybeCheckBuild(wasDown);
     } catch (error) {
@@ -3160,6 +3531,10 @@ async function connectFeed() {
     const message = parseLiveMessage(event.data);
     if (message.type === 'slots') {
       applySlots(message.slots, message.event, message.freshness);
+      return;
+    }
+    if (message.type === 'plug') {
+      applyPlug(message.plug);
       return;
     }
     if (message.type !== 'snapshot') return;
@@ -3373,4 +3748,5 @@ startPolling();
 void connectFeed();
 void refreshQueue();
 void refreshSlots();
+void refreshPlug();
 void refreshAppAccess();

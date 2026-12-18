@@ -485,16 +485,18 @@ when they need it. Read the section of the area you change; keep it current in t
   `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent plate clearance gate that names
   the job the confirmation starts – the first released one – or says that none is released yet, shows a warm bed
   (≥ 45 °C) as an alert line (its place kept while the gate shows, invisible on a cool bed, so the buttons and the
-  queue never move when the bed crosses 45 °C), and confirms on a **hold of 2 s** (to-do `panel-plate-hold-confirm`, owner
-  2026-12-18: the panel stands at the printer, so there is no confirmation sheet; the app keeps its sheet, as it
-  may confirm from afar): **Plate is clear** and, after a print of the queue, **Print failed**, each with the hint
-  `hold 2 s`; a teal fill grows over the button (`--hold` through the CSSOM, on animation frames only while held),
-  runs back when the finger lets go early or leaves the button, and the one `POST /api/plate/confirm` goes out
-  when the hold completes (`holdProgress`, `PLATE_HOLD_MS`). **Plate is clear** records the outcome `good` after a
-  completed print and none after a failed or cancelled one, **Print failed** records `bad`
-  (`plateConfirmOutcome`). A press on the dimmed display holds (and wakes it: the display dims 30 s after the last
-  touch, so the hold after taking the part off usually starts there); a touch on the standby image or the black
-  screen only wakes it and starts no hold, also while the finger stays down as the page appears, and a hold
+  queue never move when the bed crosses 45 °C), and confirms on a **hold of 1 s** (to-do `panel-plate-hold-confirm`,
+  owner 2026-12-18: the panel stands at the printer, so there is no confirmation sheet; the app keeps its sheet, as
+  it may confirm from afar; 2 s at first, 1 s since the owner's wish of the same day, while the plug's switches hold
+  for 2 s, `PLUG_HOLD_MS`, and switching off while the printer prints for 10 s as the emergency stop,
+  `EMERGENCY_OFF_HOLD_MS`, owner 2026-12-19): **Plate is clear** and, after a print of the queue, **Print failed**, each with the hint
+  `hold for 1 s` (`holdHintText`); a teal fill grows over the button (`--hold` through the CSSOM, on animation
+  frames only while held), runs back when the finger lets go early or leaves the button, and the one
+  `POST /api/plate/confirm` goes out when the hold completes (`holdProgress`, `PLATE_HOLD_MS`). **Plate is clear**
+  records the outcome `good` after a completed print and none after a failed or cancelled one, **Print failed**
+  records `bad` (`plateConfirmOutcome`). A press on the dimmed display holds (and wakes it: the display dims 30 s
+  after the last touch, so the hold after taking the part off usually starts there); a touch on the standby image or
+  the black screen only wakes it and starts no hold, also while the finger stays down as the page appears, and a hold
   stops when the gate closes – the printer out of sight, a job active – or a confirmation is under way
   (`plateHoldBlock`); live updates change the buttons' texts in place, so a hold survives them. Then the
   scrollable list of all queued jobs with thumbnails,
@@ -636,7 +638,14 @@ when they need it. Read the section of the area you change; keep it current in t
   warning that it could not be selected). The list is rebuilt only on opening, loading and a chip, so a live update
   keeps its scroll position. Creating a spool from the panel is the later to-do `panel-spool-dialogs`. Tried with
   `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. The smart plug (AP-44) has its own
-  routes and live message (below, "Smart plug").
+  routes and live message (below, "Smart plug"); the panel's plug sheet (a tap on the top bar's reading) offers
+  "Switch the printer off" whenever the plug is on – a hold of 2 s, of 10 s while the printer prints (`switch.off_hold`
+  `emergency`, sent with `"emergency": true`) – and lists `switch.off_warnings` under it as hints, never as a lock
+  (owner, 2026-12-19). The plate types keep their English original names in both languages (`PLATE_NAMES`), as the
+  printer and the slicer name them. With a plug set up, a job that has not ended shows the toggle row "Power off
+  after the print" (`powerOffAfterView`, owner 2026-12-19): in the job details under Release (sent with the release
+  as `power_off_after`) and in the running job's view; a tap sets it on the job at once
+  (`PUT /api/jobs/{id}/power-off-after`), also while the job prints, and the tap guard counts the row and its state.
 - Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
   wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
   snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`) or a new job arrives (the highest id in
@@ -2290,11 +2299,12 @@ when they need it. Read the section of the area you change; keep it current in t
     whenever it changed, read at most once a second for all clients (so a value going stale or a printer cooling down,
     which changes `off_warnings` and `off_hold`, arrives too).
   - **Practical checks for the owner** (on the server, after the deploy): (1) on the panel switch the plug on with the
-    printer off: the printer boots and connects within about a minute (`GET /api/printer` reachable), the plate stays
-    as it was. (2) During a print the off button needs the 10 s hold (emergency stop) and shows "The printer is
-    printing – switching off ends the print"; a short hold switches nothing; after the 10 s the printer goes off and
-    the job ends `printer_lost_print`. With a hot idle printer the normal 2 s hold switches off, with the hint. (3) After a print, compare its
-    `energy_wh` (`GET /api/history`) with the plug's own counter (`today_kwh` before and after, in Home Assistant or
+    printer off (a hold of 2 s on "Drucker einschalten"): the printer boots and connects within about a minute
+    (`GET /api/printer` reachable), the plate stays as it was. (2) During a print the off button needs the 10 s hold
+    (emergency stop) and shows "The printer is printing – switching off ends the print"; a short hold switches
+    nothing; after the 10 s the printer goes off and the job ends `printer_lost_print`. With a hot idle printer the
+    normal 2 s hold switches off, with the hint. (3) After a print, compare its `energy_wh` (`GET /api/history`)
+    with the plug's own counter (`today_kwh` before and after, in Home Assistant or
     `GET /api/plug`): they should agree to a few Wh, and `energy_power_wh` within a few percent. (4) Stop the MQTT
     bridge for a moment: `GET /api/plug` shows `bridge_online: false` and a switch is refused with
     `plug.unavailable`; Home Assistant keeps working. **Questions for the owner** (from the review; they size the rule):
