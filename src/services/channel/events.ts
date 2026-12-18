@@ -13,8 +13,8 @@
 // | `job_outcome`   | the outcome a person gives with the plate confirmation                          |
 // | `job_removed`   | a `QUEUED` job deleted                                                          |
 //
-// A job without a request sends none (the owner's own prints): the contract has no job event without a request, and
-// the notices for push messages (AP-40) are another step. The bridge has no way to set or change the request of a
+// A job without a request sends none (the owner's own prints): the contract has no job event without a request; the
+// notices for push messages (AP-40, `notices.ts`) go for every print. The bridge has no way to set or change the request of a
 // job after its upload, so the contract's `job_started` for a request set on an active job and `job_removed` for a
 // request taken away never arise. `open_jobs` – the other jobs of the request that are queued or active – is counted
 // in the same transaction. A job event never expires, so it carries no `expires_at`.

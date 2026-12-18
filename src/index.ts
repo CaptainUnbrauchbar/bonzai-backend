@@ -32,6 +32,7 @@ import { createNfcService, type NfcService } from './services/nfc/service.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
 import { createUsageBookings, type UsageBookings } from './services/channel/bookings.ts';
 import { createJobEvents } from './services/channel/events.ts';
+import { createNoticeWatch, noticeHintsFrom } from './services/channel/notices.ts';
 import { createProgressReporter } from './services/channel/progress.ts';
 import { createPrintHistory } from './services/history/service.ts';
 import { createOutbox, signalReachable } from './services/outbox/service.ts';
@@ -391,6 +392,23 @@ const progress = appAccess.delivery
     })
   : null;
 progress?.start();
+// The notices for push messages (AP-40): a finished print, a pause, an HMS error, into the outbox with a time to live;
+// off without app access and in the replay, whose prints are no printer's now.
+const noticeHints =
+  appAccess.delivery && !slotsReadOnly && printerStore ? noticeHintsFrom(printerStore) : null;
+const notices =
+  appAccess.delivery && !slotsReadOnly
+    ? createNoticeWatch({
+        db,
+        log,
+        outbox,
+        queue,
+        reading: () => printerSource.current(),
+        hms,
+        hints: noticeHints ?? undefined,
+      })
+    : null;
+notices?.start();
 // Changes of the snapshot, the NFC events, the changes of the slot assignment and the load window over a WebSocket
 // (step 1.10).
 const live = createPrinterLive({ printer, log, nfc, slots, spoolLoad });
@@ -475,6 +493,17 @@ const shutdown = createShutdown({
     ...(nfc ? [{ name: 'nfc reader', run: () => nfc.close() }] : []),
     // A snapshot under way is cut off; it is never sent again.
     ...(progress ? [{ name: 'progress', run: () => progress.stop() }] : []),
+    ...(notices
+      ? [
+          {
+            name: 'notices',
+            run: () => {
+              notices.stop();
+              noticeHints?.stop();
+            },
+          },
+        ]
+      : []),
     // The delivery under way is cut off; its entry goes again with the same key after the restart.
     { name: 'outbox', run: () => outbox.stop() },
     // Before the HTTP server: a create or a link waiting for the app holds its request open.
