@@ -212,8 +212,12 @@ the rules of the queue and of the control in order; it has none of its own about
   Then `beginStart` takes the job (`UPLOADING`), the FTPS adapter puts its file on the stick as
   `bonzai-<id>-<stem>.gcode.3mf` (the file of the printing job and those of queued jobs are never deleted to make
   room; a free-space value is used only while it is fresh), and `control.startPrint` runs the pre-flight of phase
-  `start`, compares the mapping with the released one and sends `project_file` with a fresh 9-digit `task_id`.
-  `startSent(id, taskId, remoteName)` is the hook right before the send: the plate is `occupied` from then on.
+  `start`, compares the mapping with the released one, selects the K profiles of the used slots again where the
+  printer lost them (at most 30 s, the control busy meanwhile; when it sent anything, the pre-flight runs once more)
+  and sends `project_file` with a fresh 9-digit `task_id`. `startSent(id, taskId, remoteName, warnings)` is the hook
+  right before the send: the plate is `occupied` from then on, and a K profile that could not be selected again is
+  kept as a warning `k_profile_not_selected` in the job's `preflight_result` (`docs/ARCHITECTURE.md`, "AMS slots and
+  spool assignment"). Such a warning never stops the start.
 - **A busy control is no failure:** while the control has a command sequence under way (a command waiting for its
   confirmation, a plate scan, a slot write: `control.busy()`), the runner takes no job and looks again every second.
   When the control turns busy during the upload, the job waits in `UPLOADING` with its file on the stick (nothing is
