@@ -257,6 +257,8 @@ export function formatPreflightBlocker(blocker: PreflightBlocker, m: ApiMessages
       );
     case 'filament_target_empty':
       return t.filament_target_empty(String(blocker.filament_id ?? '?'));
+    case 'ams_reading':
+      return t.ams_reading(String(blocker.filament_id ?? '?'));
     default:
       return t[blocker.code];
   }

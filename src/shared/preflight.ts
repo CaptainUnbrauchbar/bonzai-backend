@@ -103,6 +103,7 @@ export const PREFLIGHT_BLOCKER_CODES = [
   'filament_material_mismatch',
   'filament_target_empty',
   'external_spool_multi_filament',
+  'ams_reading',
 ] as const;
 export type PreflightBlockerCode = (typeof PREFLIGHT_BLOCKER_CODES)[number];
 
@@ -142,6 +143,8 @@ export const PREFLIGHT_BLOCKER_SCOPES = {
   filament_material_mismatch: 'job',
   filament_target_empty: 'job',
   external_spool_multi_filament: 'job',
+  // The filament mapping waits for the read: the release needs the mapping, so this blocks it like the mapping does.
+  ams_reading: 'job',
 } as const satisfies Record<PreflightBlockerCode, PreflightScope>;
 
 const PreflightScopeSchema = z.enum(PREFLIGHT_SCOPES).meta({

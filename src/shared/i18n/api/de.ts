@@ -195,6 +195,8 @@ export const de = {
         `Filament ${filamentId} braucht ${expected}, aber im gewählten Slot liegt ${actual}.`,
       filament_target_empty: (filamentId: string) =>
         `Im gewählten Slot für Filament ${filamentId} ist keine Spule geladen.`,
+      ams_reading: (filamentId: string) =>
+        `Das AMS liest gerade noch eine Spule ein, Filament ${filamentId} lässt sich noch nicht zuordnen. Versuche es gleich noch einmal.`,
       external_spool_multi_filament:
         'Die externe Spule kann nur für Drucke mit einem einzelnen Filament genutzt werden.',
     },

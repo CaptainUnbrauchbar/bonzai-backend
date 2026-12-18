@@ -134,12 +134,15 @@ describe('the state model on the recordings', () => {
   describe('spools pushed into slots (slot-insert)', () => {
     const steps = replay('slot-insert');
 
-    it('shows a spool being read as present but without contents', () => {
+    it('shows a spool being read as present but without contents, and as being read', () => {
       expect(stepAt(steps, '23:45:20').reading.ams[0]?.trays[1]).toMatchObject({
         present: true,
         material: null,
         bambu_spool: null,
+        reading: true,
       });
+      // Once read, the flag is gone (it is only present while true).
+      expect(stepAt(steps, '23:46:00').reading.ams[0]?.trays[1]).not.toHaveProperty('reading');
     });
 
     it('reads a third-party spool: no tag, no remaining filament, its filament id', () => {

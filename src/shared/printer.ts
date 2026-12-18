@@ -124,6 +124,14 @@ export const AmsTraySchema = z
   .object({
     slot: z.number().int().min(0).meta({ description: 'Slot of the unit, counted from 0' }),
     ...filamentFields,
+    reading: z
+      .literal(true)
+      .optional()
+      .meta({
+        description:
+          'The AMS is reading the spool in this slot (its tag, after an insert); until it ends the filament fields ' +
+          'say nothing about it. Present only while it reads. Added after schema_version 1.',
+      }),
   })
   .meta({ id: 'AmsTray' });
 export type AmsTray = z.infer<typeof AmsTraySchema>;
