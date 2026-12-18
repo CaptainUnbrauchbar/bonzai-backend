@@ -7,6 +7,13 @@
     name: [acl, git, tar]
     state: present
 
+# nfc-pcsc (the NFC reader, AP-30) has a native part, @pokusew/pcsclite, that `npm ci` compiles with node-gyp:
+# a C++ compiler and make, Python for node-gyp, and the headers of pcsc-lite (spike C on Debian 13).
+- name: Install what the native build of the NFC library needs
+  ansible.builtin.apt:
+    name: '{{ bridge_build_packages }}'
+    state: present
+
 - name: Create the service account
   ansible.builtin.user:
     name: '{{ bridge_user }}'
@@ -157,6 +164,18 @@
         NODE_ENV: development
         npm_config_update_notifier: 'false'
       changed_when: true
+
+    # nfc-pcsc is an optional dependency, so a failed native build does not stop `npm ci`: the bridge would run
+    # without NFC. Loading it only loads the library; it opens no PC/SC context.
+    - name: Check that the NFC library was built
+      ansible.builtin.command:
+        argv: [node, -e, "require('nfc-pcsc')"]
+        chdir: '{{ bridge_release_dir }}'
+      become: true
+      become_user: '{{ bridge_build_user }}'
+      changed_when: false
+      register: bridge_nfc_library
+      failed_when: bridge_nfc_required | bool and bridge_nfc_library.rc != 0
 
     - name: Hand the release to root
       ansible.builtin.file:
