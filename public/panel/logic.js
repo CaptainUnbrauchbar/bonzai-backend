@@ -431,9 +431,9 @@ export const TEXTS = {
         off_printing: 'The printer is printing. You can switch off after the print.',
         off_hot: 'The nozzle or bed is still hot. You can switch off once both have cooled down.',
         off_power_high:
-          'The printer draws a lot of power: it may be heating or printing. You can switch off once it draws less.',
+          'The printer draws a lot of power: it may be heating or printing. You can switch off once it has drawn little for 3 minutes.',
         off_unverified:
-          'The printer is out of sight and the plug reports no power. You can switch off once either reports again.',
+          'The printer is out of sight and the plug has not yet reported enough power readings to show it is idle. You can switch off once the printer reports or 3 minutes of readings are in.',
       },
       unavailable: {
         not_configured: "No plug is set up. Switching needs a plug in the bridge's settings.",
@@ -821,9 +821,9 @@ export const TEXTS = {
         off_printing: 'Der Drucker druckt. Ausschalten geht nach dem Druck.',
         off_hot: 'Düse oder Bett ist noch heiß. Ausschalten geht, sobald beide abgekühlt sind.',
         off_power_high:
-          'Der Drucker zieht viel Strom: Er heizt oder druckt vielleicht. Ausschalten geht, sobald er weniger zieht.',
+          'Der Drucker zieht viel Strom: Er heizt oder druckt vielleicht. Ausschalten geht, sobald er 3 Minuten lang wenig gezogen hat.',
         off_unverified:
-          'Der Drucker ist nicht erreichbar und die Steckdose meldet keine Leistung. Ausschalten geht, sobald sich einer von beiden wieder meldet.',
+          'Der Drucker ist nicht erreichbar, und die Steckdose hat noch zu wenige Leistungswerte gemeldet, um zu zeigen, dass er ruht. Ausschalten geht, sobald der Drucker sich meldet oder 3 Minuten Werte vorliegen.',
       },
       unavailable: {
         not_configured:
