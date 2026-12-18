@@ -356,13 +356,14 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     const refused = await post(`/api/jobs/${uploaded.id}/release`, 'admin', 'de');
 
     expect(refused.status).toBe(409);
-    expect(await refused.json()).toEqual({
-      error: {
-        code: 'conflict',
-        message:
-          'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
-      },
+    const body = (await refused.json()) as ErrorResponse & { job: Job };
+    expect(body.error).toEqual({
+      code: 'conflict',
+      message:
+        'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
     });
+    // The job as it is now rides along, so that the client shows the new mapping at once.
+    expect(body.job).toEqual(await getJob(uploaded.id, 'de'));
     const held = await getJob(uploaded.id);
     expect(held).toMatchObject({ on_hold: true, preflight: 'passed' });
     expect(held.preflight_result?.print_mapping).toEqual(SLOT_2);

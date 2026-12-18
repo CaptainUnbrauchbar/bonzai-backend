@@ -69,6 +69,22 @@ database, and its result is always kept – also when the release is then refuse
 hold until released), a released job that becomes blocked or whose filament mapping shifts goes back on hold by
 itself, and a stale `passed` is never trusted: the release still decides on a fresh result.
 
+**A release applies to what the person saw** (to-do `release-seen-mapping`, 2026-12-18): the re-check may rewrite the
+result of a job on hold at any time – after a spool swap, or when a job that was ambiguous gets a mapping – while the
+panel or the app still shows the old chips. So every job carries `preflight_fingerprint`, a short value for the
+filament mapping and the warnings of its `preflight_result` (`src/services/preflight/fingerprint.ts`), and a release
+names it (`{ "preflight_fingerprint": "…" }`). The bridge releases only while the fresh result of the release's own
+pre-flight still stands for it: the same mapping (the notion of `samePrintMapping`: `use_ams`, `ams_mapping` and
+`ams_mapping2` in order) and no warning the person did not see – a warning that went away does not count, and a
+warning counts by its code, filament, slot and colours, not by its grams. Otherwise the release is refused with 409,
+the job stays on hold with the new result, and the answer carries the job (`job`, with the new value) so that the
+client shows it at once; releasing with the new value releases it. The value is a fingerprint of the content, not a
+time: a re-check that changes nothing keeps it. The pre-flight, the comparison and the release are one synchronous
+transaction, so no re-check comes between them. A release without the value behaves as before (only a mapping that
+changed with the release's own check is refused); it becomes required once the panel and the app send it. For a job
+that is released already nothing changes: a re-check that passes with another mapping puts it back on hold
+(`mapping_changed`), by the same notion of another mapping; a new warning alone does not.
+
 **Automatic re-check (`src/services/queue/preflight-recheck.ts`):** watches the queue and the printer state store
 and re-checks every `QUEUED` job (debounced, 500 ms) once after the first fresh report after a start of the bridge,
 whenever the printer comes back in sight (after a disconnect or a silent gap longer than `REPORT_STALE_MS`), and
@@ -114,7 +130,7 @@ again (the release runs the pre-flight again), and a start that timed out and a 
 
 | Action | Allowed when |
 | --- | --- |
-| Release | The job is `QUEUED` and the pre-flight that the release runs first passes with the mapping kept before (or the job had none) |
+| Release | The job is `QUEUED` and the pre-flight that the release runs first passes – with the value the person saw (`preflight_fingerprint`): the same mapping and no new warning; without it: the mapping kept before (or the job had none) |
 | Run the pre-flight again | The job is `QUEUED` |
 | Put on hold | The job is `QUEUED` |
 | Move in the queue | The job is `QUEUED` |
@@ -277,14 +293,16 @@ with its one row. The service changes them in transactions: a step that fails ha
     release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases).
   - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
     print_mapping }`, each blocker and warning with `code`, `scope`, its parameters and `message` in the language
-    of the request; and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
+    of the request; `preflight_fingerprint` (what a release would start, see above); and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
     before the send, or a release pre-flight took its release back).
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
     plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
-    queued on hold), `POST /api/jobs/{id}/release` (runs the release pre-flight first and keeps its result; 409
-    `conflict` with the blockers in `details` as `preflight.<code>` when it is blocked, 409 when it passes with
-    another mapping than the one kept before – the job stays on hold so that a person sees the new mapping, and
-    a second release releases it – and 409 for a job that is not `QUEUED`), `POST /api/jobs/{id}/hold`,
+    queued on hold), `POST /api/jobs/{id}/release` (optional body `{ preflight_fingerprint }`, at most 1 KiB; runs
+    the release pre-flight first and keeps its result; 409 `conflict` with the blockers in `details` as
+    `preflight.<code>` when it is blocked; 409 when it passes but no longer stands for the value given – another
+    mapping, or a new warning – or, without a value, with another mapping than the one kept before: the job stays
+    on hold, the answer carries it as `job` with the new result and value, and a release with that value releases
+    it; 409 for a job that is not `QUEUED`), `POST /api/jobs/{id}/hold`,
     `POST /api/jobs/{id}/move`,
     `POST /api/jobs/{id}/requeue`, `DELETE /api/jobs/{id}`. The panel never gets file upload or queue management,
     and the slicer gets no queue access here.

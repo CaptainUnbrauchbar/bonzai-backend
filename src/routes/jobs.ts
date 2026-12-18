@@ -28,6 +28,8 @@ import type { JobRecord } from '../services/queue/store.ts';
 import type { Language } from '../shared/i18n/core.ts';
 import { JobListSchema, JobSchema, MoveJobRequestSchema, QueueOverviewSchema } from '../shared/queue.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
+import { zodToAppError } from '../lib/openapi.ts';
+import { ReleaseConflictSchema, ReleaseJobRequestSchema } from '../shared/queue.ts';
 
 export type JobRouteDeps = {
   queue: QueueService;
@@ -248,6 +250,17 @@ export function jobRoutes({
     },
   );
 
+  // The body names at most what the person was shown: a few bytes. Read only up to a limit.
+  app.use(
+    '/api/jobs/:id/release',
+    bodyLimit({
+      maxSize: RELEASE_MAX_BODY_BYTES,
+      onError: () => {
+        throw payloadTooLarge((m) => m.errors.bodyTooLarge);
+      },
+    }),
+  );
+
   app.openapi(
     createRoute({
       method: 'post',
@@ -259,26 +272,58 @@ export function jobRoutes({
         'Runs the release pre-flight (phase `release`) again against the live printer and the plate type set ' +
         'on the bed, keeps its result (`preflight`, `preflight_result`) and releases the job only if it ' +
         'passed; the queue then starts it once the plate is clear. A blocked result is refused with 409 ' +
-        '`conflict`, its blockers in `details` (`path`: `preflight.<code>`); a passed one whose filament ' +
-        'mapping differs from the one kept before is refused with 409 too and stays on hold, so that a person ' +
-        'sees the new mapping first. Either way the job keeps the new result. 409 also for a job that is not ' +
+        '`conflict`, its blockers in `details` (`path`: `preflight.<code>`). With `preflight_fingerprint` in the ' +
+        'body (the job’s value as the person was shown it), a passed result is refused with 409 too when it maps ' +
+        'the filaments differently or has a warning that was not shown; without it, when its filament mapping ' +
+        'differs from the one kept before. Such a job stays on hold and the answer carries it as `job`, with ' +
+        'the new result and value, so that a person sees it first. Either way the job keeps the new result. ' +
+        'Check and release are one step: no re-check comes between them. 409 also for a job that is not ' +
         '`QUEUED`.',
-      request: { params: JobIdParams },
+      request: {
+        params: JobIdParams,
+        body: {
+          required: false,
+          content: { 'application/json': { schema: ReleaseJobRequestSchema } },
+        },
+      },
       responses: {
         200: jsonContent(JobSchema, 'Released job'),
         400: errorResponses[400],
         404: errorResponses[404],
         409: {
           description:
-            'The job is not `QUEUED`, its fresh pre-flight is blocked (blockers in `details`), or its filament ' +
-            'mapping changed (`conflict`)',
+            'The job is not `QUEUED`, its fresh pre-flight is blocked (blockers in `details`), or it no longer ' +
+            'stands for what was shown: another filament mapping or a new warning (`conflict`, the job in `job`)',
+          content: { 'application/json': { schema: ReleaseConflictSchema } },
+        },
+        413: { description: 'The body is larger than 1 KiB (`payload_too_large`)', content: errorContent },
+        415: {
+          description: 'A body that is not `application/json` (`validation_error`)',
           content: errorContent,
         },
       },
     }),
-    (c) => {
+    async (c) => {
       const { id } = c.req.valid('param');
-      return c.json(jobOf(c)(queue.release(id, check)), 200);
+      // No body, as before, or `{ preflight_fingerprint }`.
+      let seen: string | undefined;
+      const raw = (await c.req.text()).trim();
+      if (raw !== '') {
+        const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
+        if (!contentType.includes('application/json')) {
+          throw new AppError('validation_error', 415, (m) => m.errors.unsupportedContentType);
+        }
+        let body: unknown;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          throw validationError((m) => m.errors.invalidJson);
+        }
+        const parsed = ReleaseJobRequestSchema.safeParse(body);
+        if (!parsed.success) throw zodToAppError(parsed.error);
+        seen = parsed.data.preflight_fingerprint;
+      }
+      return c.json(jobOf(c)(queue.release(id, check, seen)), 200);
     },
   );
 
@@ -433,3 +478,6 @@ export function jobRoutes({
 
   return app;
 }
+
+/** The largest body of a release: `{ preflight_fingerprint }` is a few dozen bytes. */
+const RELEASE_MAX_BODY_BYTES = 1024;

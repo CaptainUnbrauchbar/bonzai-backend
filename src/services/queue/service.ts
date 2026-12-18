@@ -15,7 +15,10 @@ import { isoNow } from '../../lib/time.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { PlateType } from '../../shared/plate.ts';
 import type { PreflightResult, PrintAmsMapping, StoredPreflightResult } from '../../shared/preflight.ts';
+import type { Job } from '../../shared/queue.ts';
+import type { ErrorResponse } from '../../shared/schemas.ts';
 import { formatPreflightBlocker } from '../preflight/check.ts';
+import { compareSeen, type SeenComparison } from '../preflight/fingerprint.ts';
 import { samePrintMapping } from '../preflight/mapping.ts';
 import {
   canDelete,
@@ -61,6 +64,7 @@ import {
   type PlateRecord,
   type PrintOutcome,
 } from './store.ts';
+import { serializeJob } from './serialize.ts';
 
 export const MOVES = ['top', 'up', 'down', 'bottom'] as const;
 export type Move = (typeof MOVES)[number];
@@ -98,9 +102,11 @@ export type QueueService = {
   /**
    * Releases a queued job whose pre-flight passed. With `check` the pre-flight runs again first and its result is
    * kept whatever comes of the release: a job that is now blocked, or whose filament mapping changed, is refused
-   * (409) and keeps the new result.
+   * (409) and keeps the new result. With `seen` (the job's `preflight_fingerprint` as a person was shown it) the
+   * fresh result must still stand for it (`compareSeen`), else the release is refused (409, `ReleaseChangedError`);
+   * without it only a mapping that changed with this very check is refused.
    */
-  release(id: number, check?: PreflightCheck): JobRecord;
+  release(id: number, check?: PreflightCheck, seen?: string): JobRecord;
   /**
    * Runs the release pre-flight of a queued job again and keeps its result: status, mapping (by the rules of
    * `setPreflight`) and the whole result. Refused (409) for a job that is not queued.
@@ -185,6 +191,28 @@ function preflightNotPassed(result: StoredPreflightResult | null): AppError {
       message: (m: ApiMessages) => formatPreflightBlocker(blocker, m),
     })),
   );
+}
+
+/**
+ * 409 for a release whose fresh pre-flight passed but no longer stands for what the person saw: another filament
+ * mapping, or a new warning. The job with that result rides along as `job`, so that a client shows it at once.
+ */
+export class ReleaseChangedError extends AppError {
+  readonly job: JobRecord;
+
+  constructor(reason: 'mapping_changed' | 'new_warning', job: JobRecord) {
+    super(
+      'conflict',
+      409,
+      reason === 'new_warning' ? (m) => m.queue.newWarning : (m) => m.queue.mappingChanged,
+    );
+    this.name = 'ReleaseChangedError';
+    this.job = job;
+  }
+
+  override toBody(m: ApiMessages): ErrorResponse & { job: Job } {
+    return { ...super.toBody(m), job: serializeJob(this.job, m) };
+  }
 }
 
 const refusalText =
@@ -425,25 +453,36 @@ export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueD
         ),
       ),
 
-    release: (id, check) => {
-      // The fresh result is kept also when the release is refused: the refusal is thrown after the commit.
+    release: (id, check, seen) => {
+      // The fresh result is kept also when the release is refused: the refusal is thrown after the commit. Check,
+      // comparison and release are one synchronous transaction: no re-check can come between them.
       const outcome = db.transaction(
-        (): { released: JobRecord } | { blocked: JobRecord } | { mappingChanged: JobRecord } => {
+        ():
+          | { released: JobRecord }
+          | { blocked: JobRecord }
+          | { changed: 'mapping_changed' | 'new_warning'; job: JobRecord } => {
           const job = mustFind(id);
           if (!check) return { released: store(job, allowed(releaseRule(core(job)))) };
           const checked = recheck(job, check);
           if (checked.preflight !== 'passed') return { blocked: checked };
-          // The person releases the mapping they saw: one that changed with this check is shown first.
-          const changed =
+          // The person releases what they saw. Named (`seen`), the fresh result must still stand for it; unnamed,
+          // a mapping that changed with this check is shown first.
+          let changed: SeenComparison = 'current';
+          if (seen !== undefined) {
+            changed = compareSeen(seen, checked.preflightResult);
+          } else if (
             job.printMapping !== null &&
             checked.printMapping !== null &&
-            !samePrintMapping(job.printMapping, checked.printMapping);
-          if (changed) return { mappingChanged: checked };
+            !samePrintMapping(job.printMapping, checked.printMapping)
+          ) {
+            changed = 'mapping_changed';
+          }
+          if (changed !== 'current') return { changed, job: checked };
           return { released: store(checked, allowed(releaseRule(core(checked)))) };
         },
       );
       if ('blocked' in outcome) throw preflightNotPassed(outcome.blocked.preflightResult);
-      if ('mappingChanged' in outcome) throw conflict((m) => m.queue.mappingChanged);
+      if ('changed' in outcome) throw new ReleaseChangedError(outcome.changed, outcome.job);
       return outcome.released;
     },
 

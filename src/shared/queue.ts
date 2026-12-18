@@ -14,6 +14,7 @@ import { MOVES } from '../services/queue/service.ts';
 import { PRINT_OUTCOMES } from '../services/queue/store.ts';
 import { PlateTypeSchema } from './plate.ts';
 import { JobPreflightResultSchema } from './preflight.ts';
+import { ErrorResponseSchema } from './schemas.ts';
 import { ParsedFilamentSchema, ParsedObjectSchema } from './threemf.ts';
 
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-17T14:03:00Z' });
@@ -91,6 +92,15 @@ export const JobSchema = z
         '`POST /api/jobs/{id}/preflight` and `POST /api/jobs/{id}/release`; the one right before the start ' +
         '(`phase: start`) is kept here when it put the job back on hold (`hold_reason`)',
     }),
+    preflight_fingerprint: z.string().meta({
+      description:
+        'A short value that stands for what a release would start: the filament mapping of `preflight_result` ' +
+        'and its warnings. Send it with `POST /api/jobs/{id}/release` as the one the person was shown: the ' +
+        'release is refused (409) when the fresh pre-flight maps the filaments differently or has a warning ' +
+        'that is not in it. A fingerprint of the content, not a time: a re-check that changes nothing keeps it, ' +
+        'and a warning that went away does not count. Opaque: copy it, never build it',
+      example: '3fa29c1b07.9b0c2d4e11',
+    }),
     hold_reason: z
       .enum(HOLD_REASONS)
       .nullable()
@@ -140,6 +150,33 @@ export const JobListSchema = z
   })
   .meta({ id: 'JobList' });
 export type JobList = z.infer<typeof JobListSchema>;
+
+export const ReleaseJobRequestSchema = z
+  .object({
+    preflight_fingerprint: z
+      .string()
+      .min(1)
+      .max(400)
+      .optional()
+      .meta({
+        description:
+          'The job’s `preflight_fingerprint` as the person was shown it. Given, the job is released only while ' +
+          'the fresh pre-flight still stands for it; left out, the release behaves as before (only a mapping that ' +
+          'changed with this very check is refused)',
+      }),
+  })
+  .meta({ id: 'ReleaseJobRequest' });
+export type ReleaseJobRequest = z.infer<typeof ReleaseJobRequestSchema>;
+
+/** The 409 of a release whose pre-flight no longer stands for what was shown: the error and the job as it is now. */
+export const ReleaseConflictSchema = ErrorResponseSchema.extend({
+  job: JobSchema.optional().meta({
+    description:
+      'With a release refused because the fresh pre-flight maps the filaments differently, or has a new ' +
+      'warning: the job with that result and its new `preflight_fingerprint`, so that the client shows it at once',
+  }),
+}).meta({ id: 'ReleaseConflict' });
+export type ReleaseConflict = z.infer<typeof ReleaseConflictSchema>;
 
 export const MoveJobRequestSchema = z
   .object({
