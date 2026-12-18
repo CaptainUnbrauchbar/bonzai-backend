@@ -250,7 +250,82 @@ describe('a delivery', () => {
 describe('the gate: the app’s hello (contract 1)', () => {
   const HOUR = 3_600_000;
 
-  it('asks hello once after the start, not before every delivery', async () => {
+  it('asks nothing while nothing waits: a start with an empty outbox sends no request for a day', async () => {
+    const outbox = open();
+    await advance(24 * HOUR);
+
+    expect(fake.controls.helloCalls()).toBe(0);
+    expect(fake.controls.deliveryAttempts()).toEqual([]);
+    expect(outbox.status()).toMatchObject({
+      worker: 'idle',
+      pending: 0,
+      gate: { state: 'unchecked', checkedAt: null, nextCheckAt: null },
+    });
+  });
+
+  it('asks hello once for the first entry that waits, and not again for the next ones', async () => {
+    const outbox = open();
+    await advance(HOUR);
+    outbox.enqueue(event(1));
+    expect(outbox.status().worker).toBe('checking');
+    await advance();
+    expect(fake.controls.helloCalls()).toBe(1);
+    expect(received()).toEqual([1]);
+
+    await advance(24 * HOUR);
+    outbox.enqueue(event(2));
+    await advance();
+    expect(received()).toEqual([1, 2]);
+    expect(fake.controls.helloCalls()).toBe(1);
+  });
+
+  it('stops asking once the last waiting entry expired behind a closed gate; the next entry asks when due', async () => {
+    fake.controls.setHello('no_endpoints');
+    const outbox = open();
+    outbox.enqueue({ ...event(1), ttlMs: 1.5 * HOUR });
+    outbox.enqueue({ ...event(2), ttlMs: 2.5 * HOUR });
+    await advance();
+    expect(fake.controls.helloCalls()).toBe(1);
+    await advance(2 * HOUR);
+    expect(fake.controls.helloCalls()).toBe(3);
+
+    // 14:30: the second entry expires too; the check planned for 15:00 is dropped.
+    await advance(HOUR / 2);
+    expect(outbox.status()).toMatchObject({
+      worker: 'paused',
+      pending: 0,
+      expired: 2,
+      gate: { state: 'closed', reason: 'no_endpoints', checkedAt: '2026-12-18T14:00:00Z', nextCheckAt: null },
+    });
+    await advance(HOUR);
+    expect(fake.controls.helloCalls()).toBe(3);
+
+    // 15:30, the last answer is older than the hour: the next entry asks at once.
+    fake.controls.setHello('ok');
+    outbox.enqueue(event(3));
+    await advance();
+    expect(fake.controls.helloCalls()).toBe(4);
+    expect(received()).toEqual([3]);
+  });
+
+  it('keeps the time of the next ask for an entry that comes before it, and drops it with the entry', async () => {
+    fake.controls.setHello('no_endpoints');
+    const outbox = open();
+    outbox.enqueue({ ...event(1), ttlMs: 10 * 60_000 });
+    await advance(10 * 60_000);
+    expect(outbox.status()).toMatchObject({ pending: 0, expired: 1 });
+
+    // 12:20, the last answer came at 12:00: this entry waits for the ask at 13:00 and expires at 12:50 before it.
+    await advance(10 * 60_000);
+    outbox.enqueue({ ...event(2), ttlMs: 30 * 60_000 });
+    await advance();
+    expect(outbox.status().gate.nextCheckAt).toBe('2026-12-18T13:00:00Z');
+    await advance(24 * HOUR);
+    expect(fake.controls.helloCalls()).toBe(1);
+    expect(outbox.status()).toMatchObject({ pending: 0, expired: 2, gate: { nextCheckAt: null } });
+  });
+
+  it('asks hello once for the first entries, not before every delivery', async () => {
     const outbox = open();
     for (const n of [1, 2, 3]) outbox.enqueue(event(n));
     await advance();

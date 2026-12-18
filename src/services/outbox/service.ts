@@ -8,12 +8,14 @@
 //
 // The gate (contract 1 of the bridge → app channel, `docs/BRIDGE_APP_CHANNEL.md` of the main repository, section 3):
 // nothing is delivered until `GET /api/bridge/hello` answered 200 with the bridge's contract in `contracts`. It is
-// asked after the start, and again after a delivery met 401, 403 or 404. An app from before the contract answers 404
-// on every path: without the gate it would have every entry parked on its first try. A closed gate parks nothing; the
-// entries wait, and `hello` is asked again – every hour for an app without the channel, another contract or an answer
-// that cannot be read; after 15 min (or once the app is reached again) for a refused token; with the growing delay
-// below (or once the app is reached again) when the app could not be reached. A request of the spool copy that
-// succeeds never opens the gate: it proves that the app is there, not that it has the channel.
+// asked only while an entry waits: for the first entry after the start, and again after a delivery met 401, 403 or
+// 404. An app from before the contract answers 404 on every path: without the gate it would have every entry parked on
+// its first try. A closed gate parks nothing; the entries wait, and `hello` is asked again – every hour for an app
+// without the channel, another contract or an answer that cannot be read; after 15 min (or once the app is reached
+// again) for a refused token; with the growing delay below (or once the app is reached again) when the app could not
+// be reached. With nothing waiting nothing is asked: once the last waiting entry is delivered or expired, the asking
+// stops, and the next entry asks at once if the time for the next ask has passed, otherwise at that time. A request of
+// the spool copy that succeeds never opens the gate: it proves that the app is there, not that it has the channel.
 //
 // The worker delivers one entry at a time, in the order they were made (so the entries of one print stay in their
 // order), through the bridge's client of the app:
@@ -81,6 +83,7 @@ export type OutboxStatus = {
     status: number | null;
     since: string;
     checkedAt: string | null;
+    /** `null` while open and while nothing waits: `hello` is asked only for a waiting entry. */
     nextCheckAt: string | null;
     appVersion: string | null;
     contracts: number[] | null;
@@ -365,12 +368,16 @@ export function createOutbox(options: OutboxOptions): Outbox {
       prune(at);
       const expired = store.expire(isoNow(new Date(at)));
       if (expired > 0) log.info('Outbox entries expired before they could be delivered', { expired });
+      // Nothing waits: no `hello` and no timer; the gate stays as it is, and the next entry wakes the worker.
+      const head = store.head();
+      if (!head) return;
       /** Looks again at `due`, or earlier when a time to live runs out before. */
       const wakeAt = (due: number): void => {
         const expiry = store.nextExpiry();
         schedule((expiry === null ? due : Math.min(due, Date.parse(expiry))) - at);
       };
       if (!gateOpen()) {
+        // A closed gate keeps the time of its next ask; one that has passed is asked at once.
         if (gate.nextCheckAt !== null && at < gate.nextCheckAt) return wakeAt(gate.nextCheckAt);
         await checkGate();
         // Cut off by the stop: nothing more this round.
@@ -378,8 +385,6 @@ export function createOutbox(options: OutboxOptions): Outbox {
         continue;
       }
 
-      const head = store.head();
-      if (!head) return;
       const due = Date.parse(head.next_attempt_at);
       if (due > at) return wakeAt(due);
       await deliverOne(head);
@@ -518,7 +523,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
         ? 'off'
         : stopped
           ? 'stopped'
-          : checking || gate.state === 'unchecked'
+          : checking || (gate.state === 'unchecked' && counts.pending > 0)
             ? 'checking'
             : delivering
               ? 'delivering'
@@ -542,7 +547,8 @@ export function createOutbox(options: OutboxOptions): Outbox {
           status: gate.status,
           since: isoNow(new Date(gate.since)),
           checkedAt: iso(gate.checkedAt),
-          nextCheckAt: gate.state === 'open' ? null : iso(gate.nextCheckAt),
+          // Asked only while entries wait.
+          nextCheckAt: gate.state === 'open' || counts.pending === 0 ? null : iso(gate.nextCheckAt),
           appVersion: gate.appVersion,
           contracts: gate.contracts,
         },

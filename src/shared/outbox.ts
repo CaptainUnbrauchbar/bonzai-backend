@@ -25,7 +25,7 @@ export const OUTBOX_WORKER_STATES = [
 ] as const;
 /**
  * - `off`: the app access is off; entries wait.
- * - `checking`: the app's `hello` is asked (after the start, after 401, 403 or 404).
+ * - `checking`: the app's `hello` is asked (for the first waiting entry after the start, after 401, 403 or 404).
  * - `idle`: nothing waits.
  * - `waiting`: entries wait for their next try.
  * - `delivering`: one is on its way.
@@ -47,7 +47,7 @@ export const OUTBOX_GATE_REASONS = [
   'unreachable',
 ] as const;
 /**
- * Why the gate is closed:
+ * Why the gate is closed (it is asked again only while entries wait):
  * - `no_endpoints`: 404 – an app from before the contract (or another `APP_URL`); `hello` again in an hour.
  * - `contract`: the app does not list the bridge's contract; again in an hour.
  * - `invalid_answer`: a `hello` the bridge cannot read; again in an hour.
@@ -61,7 +61,8 @@ export const OutboxGateSchema = z
     state: z.enum(OUTBOX_GATE_STATES).meta({
       description:
         "`open`: the app's `hello` lists the bridge's contract, entries are delivered. `closed`: nothing is " +
-        'delivered and nothing parked (`reason`). `unchecked`: not asked yet since the start',
+        'delivered and nothing parked (`reason`). `unchecked`: not asked yet since the start (it is asked once an ' +
+        'entry waits)',
     }),
     reason: z
       .enum(OUTBOX_GATE_REASONS)
@@ -80,7 +81,7 @@ export const OutboxGateSchema = z
     checked_at: timestamp().nullable().meta({ description: 'When `hello` last answered' }),
     next_check_at: timestamp()
       .nullable()
-      .meta({ description: 'When `hello` is asked next; `null` while open' }),
+      .meta({ description: 'When `hello` is asked next; `null` while open and while nothing waits' }),
     app_version: z.string().nullable().meta({ description: 'As the last `hello` named it' }),
     contracts: z.array(z.number().int()).nullable().meta({ description: 'The contracts the app speaks' }),
   })

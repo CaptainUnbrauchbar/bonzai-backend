@@ -268,15 +268,15 @@ export const en = {
     /** Why the gate is closed: nothing is delivered, nothing is lost. */
     gate: {
       no_endpoints:
-        'The app does not offer the channel for the bridge (an app from before contract 1, or APP_URL points elsewhere). Events and bookings wait; the bridge asks again every hour.',
+        'The app does not offer the channel for the bridge (an app from before contract 1, or APP_URL points elsewhere). Events and bookings wait; while any wait, the bridge asks again every hour.',
       contract:
-        "The app does not speak the bridge's contract 1. Events and bookings wait; the bridge asks again every hour.",
+        "The app does not speak the bridge's contract 1. Events and bookings wait; while any wait, the bridge asks again every hour.",
       invalid_answer:
-        "The app's answer to the bridge's hello could not be read. Events and bookings wait; the bridge asks again every hour.",
+        "The app's answer to the bridge's hello could not be read. Events and bookings wait; while any wait, the bridge asks again every hour.",
       unauthorized:
-        "The app does not accept the bridge's token (APP_API_TOKEN). Events and bookings wait; the bridge asks again in 15 minutes.",
+        "The app does not accept the bridge's token (APP_API_TOKEN). Events and bookings wait; while any wait, the bridge asks again after 15 minutes.",
       forbidden:
-        "The app does not let the bridge's token use the channel. Events and bookings wait; the bridge asks again in 15 minutes.",
+        "The app does not let the bridge's token use the channel. Events and bookings wait; while any wait, the bridge asks again after 15 minutes.",
       unreachable:
         'The bridge cannot reach the app right now. Events and bookings wait and go once it answers.',
     },
