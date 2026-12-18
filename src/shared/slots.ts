@@ -164,11 +164,56 @@ export const SlotSchema = z
   .meta({ id: 'Slot' });
 export type Slot = z.infer<typeof SlotSchema>;
 
+/**
+ * Why the slot list is not the printer's right now: `no_report` (nothing heard of the printer since the bridge
+ * started), `printer_unreachable` (no connection), `printer_silent` (connected, but no status report since the
+ * connection was made or for more than 10 s), `awaiting_slots` (connected and reporting, but the reports since the
+ * connection was made have not yet carried what is in the slots – the list is the one of before).
+ */
+export const SLOT_STALE_REASONS = [
+  'no_report',
+  'printer_unreachable',
+  'printer_silent',
+  'awaiting_slots',
+] as const;
+export type SlotStaleReason = (typeof SLOT_STALE_REASONS)[number];
+
+/** Whether the slot list is the printer's now; shared by `GET /api/slots` and the live `slots` message. */
+export const SlotFreshnessSchema = z.object({
+  fresh: z.boolean().meta({
+    description:
+      'The reported values of `slots` are the printer’s right now, and the bridge acts on them. `false`: they ' +
+      'are the last ones known – show them as such, not as fact – and putting a spool into a slot, a feed check ' +
+      'and a re-read answer 503 until it is `true` again. Assignments are the bridge’s own and stay valid',
+  }),
+  stale_since: timestamp()
+    .nullable()
+    .meta({
+      description:
+        'With `fresh` `false`: the time of the last report that showed the slots as the printer’s – the list is ' +
+        'as of then. `null` with `fresh` `true`, and when there has been no such report since the bridge started',
+    }),
+  stale_reason: z
+    .enum(SLOT_STALE_REASONS)
+    .nullable()
+    .meta({
+      description:
+        'With `fresh` `false`, why: `no_report` (nothing heard of the printer since the bridge started), ' +
+        '`printer_unreachable` (no connection to the printer), `printer_silent` (connected, but no status ' +
+        'report since the connection was made or for more than 10 s), `awaiting_slots` (the printer is ' +
+        'connected and reports, but since the connection was made it has not yet said what is in the AMS and ' +
+        'on the external holder: the bridge asks it again by itself; next to a printer that is otherwise live, ' +
+        'say "waiting for the AMS’s state", not "printer unreachable"). `null` with `fresh` `true`',
+    }),
+});
+export type SlotFreshness = z.infer<typeof SlotFreshnessSchema>;
+
 export const SlotListSchema = z
   .object({
     slots: z.array(SlotSchema).meta({
       description: 'Every slot the printer reports, by `ams_id` and `tray_id`, then the external holder',
     }),
+    ...SlotFreshnessSchema.shape,
   })
   .meta({ id: 'SlotList' });
 export type SlotList = z.infer<typeof SlotListSchema>;

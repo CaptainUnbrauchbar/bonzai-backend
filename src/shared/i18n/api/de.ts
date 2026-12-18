@@ -39,6 +39,8 @@ export const de = {
     invalidFormField: (field: string) => `Das Formularfeld \`${field}\` muss eine positive ganze Zahl sein.`,
     mappingChanged:
       'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+    fileGone:
+      'Die Datei dieses Jobs ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
     refusals: {
       job_not_queued: 'Dieser Job wartet nicht mehr in der Warteschlange.',
       job_is_active: 'Dieser Job wird gerade gestartet oder gedruckt. Brich ihn zuerst ab.',
@@ -119,6 +121,8 @@ export const de = {
     unknownSlot: (amsId: number, trayId: number) => `Der Drucker meldet kein Fach ${trayId} am AMS ${amsId}.`,
     printerUnknown:
       'Die Bridge hat keinen aktuellen Bericht vom Drucker und weiß deshalb gerade nicht, was in den Fächern steckt.',
+    awaitingSlots:
+      'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau noch nicht gemeldet, was im AMS und auf dem externen Halter steckt. Bis dahin macht die Bridge nichts mit den Fächern. Versuch es gleich noch einmal.',
     bambuSpool:
       'In diesem Fach steckt eine Original-Bambu-Spule. Die Bridge ändert ihre Werte nie: Der Drucker liest sie vom Tag der Spule.',
     bambuMismatch:
@@ -276,6 +280,30 @@ export const de = {
       invalid_response: 'Die Antwort der App ließ sich nicht lesen. Prüfe APP_URL.',
       aborted: 'Die Bridge wird gerade beendet.',
     },
+  },
+  printer: {
+    stages: {
+      none: 'Kein Druckschritt',
+      printing: 'Druckt',
+      auto_bed_leveling: 'Automatische Bettnivellierung',
+      heatbed_preheating: 'Heizbett vorheizen',
+      sweeping_xy_mech_mode: 'X- und Y-Achse abfahren',
+      changing_filament: 'Filament wechseln',
+      heating_hotend: 'Düse aufheizen',
+      calibrating_extrusion: 'Extrusion kalibrieren',
+      identifying_build_plate_type: 'Druckplatte erkennen',
+      homing_toolhead: 'Druckkopf referenzieren',
+      cleaning_nozzle_tip: 'Düsenspitze reinigen',
+      print_calibration_lines: 'Kalibrierlinien drucken',
+      waiting_for_heatbed_temperature: 'Auf Betttemperatur warten',
+      purifying_chamber_air: 'Kammerluft reinigen',
+    },
+    unknownStage: (code: number) => `Unbekannter Schritt (${code})`,
+    airductModes: {
+      cooling: 'Kühlen',
+      heating: 'Heizen',
+    },
+    unknownAirductMode: (code: number) => `Unbekannter Modus (${code})`,
   },
   hms: {
     printErrors: {

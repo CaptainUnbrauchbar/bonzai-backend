@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-18T18:09:59Z",
+  "source": "simulation",
+  "connection": {
+    "reachable": true,
+    "since": "2026-12-18T18:09:46Z",
+    "last_report_at": "2026-12-18T18:09:59Z"
+  },
+  "state": "idle",
+  "job": null,
+  "temperatures": {
+    "nozzle": {
+      "current": 22,
+      "target": 0
+    },
+    "bed": {
+      "current": 22,
+      "target": 0
+    },
+    "chamber": {
+      "current": 22,
+      "target": null
+    }
+  },
+  "ams": [
+    {
+      "id": 0,
+      "humidity_percent": 18,
+      "temperature": 24,
+      "firmware": "00.00.07.00",
+      "trays": [
+        {
+          "slot": 0,
+          "present": true,
+          "material": "PLA",
+          "name": "PLA Basic",
+          "color_hex": "#FFFFFF",
+          "remain_percent": 80,
+          "bambu_spool": true,
+          "in_use": false,
+          "filament_id": "GFA00"
+        },
+        {
+          "slot": 1,
+          "present": true,
+          "material": "PETG",
+          "name": "PETG",
+          "color_hex": "#1A1A1A",
+          "remain_percent": null,
+          "bambu_spool": false,
+          "in_use": false,
+          "filament_id": "GFG99"
+        },
+        {
+          "slot": 2,
+          "present": true,
+          "material": "PLA",
+          "name": "PLA Matte",
+          "color_hex": "#FFAA00",
+          "remain_percent": 35,
+          "bambu_spool": true,
+          "in_use": false,
+          "filament_id": "GFA01"
+        },
+        {
+          "slot": 3,
+          "present": false,
+          "name": null,
+          "color_hex": null,
+          "remain_percent": null,
+          "bambu_spool": null,
+          "material": null,
+          "filament_id": null,
+          "in_use": false
+        }
+      ]
+    }
+  ],
+  "external_spool": {
+    "present": false,
+    "material": null,
+    "name": null,
+    "color_hex": null,
+    "remain_percent": null,
+    "bambu_spool": null,
+    "in_use": false,
+    "filament_id": null
+  },
+  "firmware": {
+    "printer": "01.02.00.00",
+    "modules": [
+      {
+        "name": "ota",
+        "product": "Bambu Lab P2S",
+        "version": "01.02.00.00"
+      }
+    ]
+  },
+  "usb_stick": true,
+  "door_open": false,
+  "speed_level": "standard",
+  "chamber_light": true,
+  "nozzle_diameter": 0.4,
+  "plate": {
+    "state": "unknown",
+    "since": "2026-12-18T18:09:46Z",
+    "type": null
+  }
+}
