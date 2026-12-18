@@ -327,6 +327,15 @@ when they need it. Read the section of the area you change; keep it current in t
   browser) stops the page with one line saying that it belongs in OrcaSlicer's Device tab with the slicer key in
   the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Confirmed live inside OrcaSlicer's Device
   tab on the server (2026-12-18; follow-up `device-camera-live-badge-red`).
+- OrcaSlicer plug-in (AP-37, `orca-plugin/`, not part of the build or of `npm run check`): one Python file that
+  OrcaSlicer 2.5.4 loads on the owner's desktop. Its printer agent `bruno-bridge`, chosen in the bridge's printer
+  preset, turns `GET /api/printer` into printer-shaped status messages, so OrcaSlicer's own AMS sync sets the
+  filament slots and colours; its script part then moves each slot to the preset the snapshot names
+  (`slicer_preset`, still to come per tray and for the external spool) or to the user's preset with the slot's
+  `filament_id`. It reads with the preset's print host and API key (the slicer token, in `X-API-Key`) and stops
+  with a notice on a `schema_version` other than 1, so a change that raises it needs a new plug-in too. Install
+  guide, the fields it reads and the `slicer_preset` contract: `orca-plugin/README.md`; tests:
+  `python -m unittest` in that folder.
 - Touch panel (AP-45, `touch-panel-layout` done 2026-12-18, B12): `GET /panel` serves the kiosk page for the 8-inch display
   next to the printer (Waveshare 8DP-CAPLCD, landscape `1280 × 800` at `kiosk_scale: 1.5` → `853 × 533` CSS px;
   the scale is Chromium's page zoom, the output of cage stays at 1 so that text is sharp).
