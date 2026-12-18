@@ -66,7 +66,16 @@ import {
   reconnectDelay,
   releaseAction,
   releaseReasonText,
+  releaseBody,
   releaseRefusal,
+  refusedReleaseJob,
+  canRequeue,
+  withJob,
+  stageWord,
+  firmwareWord,
+  slotFreshness,
+  slotsStaleWord,
+  isAwaitingSlots,
   rereadOutcome,
   selectActiveJob,
   selectHistoryJobs,
@@ -177,14 +186,21 @@ describe('language, idle timeouts, live messages, version and reconnects', () =>
       snapshot: { schema_version: 1 },
     });
     expect(parseLiveMessage('{"type":"heartbeat"}')).toEqual({ type: 'heartbeat' });
+    const fresh = { fresh: true, since: null, reason: null };
     expect(parseLiveMessage('{"type":"slots","event":null,"slots":[{"ams_id":0}]}')).toEqual({
       type: 'slots',
       slots: [{ ams_id: 0 }],
       event: null,
+      freshness: fresh,
     });
     expect(
       parseLiveMessage('{"type":"slots","event":{"kind":"released","reason":"removed"},"slots":[]}'),
-    ).toEqual({ type: 'slots', slots: [], event: { kind: 'released', reason: 'removed' } });
+    ).toEqual({ type: 'slots', slots: [], event: { kind: 'released', reason: 'removed' }, freshness: fresh });
+    expect(
+      parseLiveMessage(
+        '{"type":"slots","event":null,"slots":[],"fresh":false,"stale_since":"2026-12-18T18:42:00Z","stale_reason":"awaiting_slots"}',
+      ),
+    ).toMatchObject({ freshness: { fresh: false, since: '2026-12-18T18:42:00Z', reason: 'awaiting_slots' } });
     expect(parseLiveMessage('{"type":"slots","slots":null}')).toEqual({ type: 'invalid' });
     expect(parseLiveMessage('{"type":"future"}')).toEqual({ type: 'ignored' });
     for (const bad of ['{', 'null', '{}', '{"type":"snapshot","snapshot":null}']) {
@@ -367,8 +383,71 @@ describe('formatting, slot display and filament chips', () => {
       'de',
     );
     expect(chips).toEqual([
-      { material: 'PLA', colorHex: '#FFFFFF', grams: '38 g', slot: 'A2' },
-      { material: 'PLA', colorHex: '#FFAA00', grams: '5,5 g', slot: 'A3' },
+      {
+        material: 'PLA',
+        colorHex: '#FFFFFF',
+        grams: '38 g',
+        slot: 'A2',
+        slotColorHex: null,
+        slotMaterial: null,
+      },
+      {
+        material: 'PLA',
+        colorHex: '#FFAA00',
+        grams: '5,5 g',
+        slot: 'A3',
+        slotColorHex: null,
+        slotMaterial: null,
+      },
+    ]);
+  });
+
+  it('draws the colour the mapped slot held beside the file colour, when the pre-flight kept it', () => {
+    const job = {
+      filaments: [
+        { id: 1, type: 'PLA', color_hex: '#00AE42', used_grams: 38, used_meters: 12 },
+        { id: 2, type: 'PETG', color_hex: '#1A1A1A', used_grams: 9, used_meters: 3 },
+        { id: 3, type: 'PLA', color_hex: '#FFFFFF', used_grams: 2, used_meters: 1 },
+      ],
+      preflight_result: {
+        print_mapping: {
+          use_ams: true,
+          ams_mapping: [0, 1, -1],
+          ams_mapping2: [
+            { ams_id: 0, slot_id: 0 },
+            { ams_id: 0, slot_id: 1 },
+            { ams_id: 255, slot_id: 255 },
+          ],
+        },
+        filaments: [
+          // By the file's filament id, not by position.
+          {
+            filament_id: 2,
+            target: { ams_id: 0, slot_id: 1 },
+            target_material: 'PETG',
+            target_color_hex: '#000000FF',
+          },
+          {
+            filament_id: 1,
+            target: { ams_id: 0, slot_id: 0 },
+            target_material: 'PLA',
+            target_color_hex: '#1F8F3A',
+          },
+          { filament_id: 3, target: null, target_material: null, target_color_hex: null },
+        ],
+      },
+    };
+    expect(jobFilamentChips(job, TEXTS.en, 'en')).toMatchObject([
+      { colorHex: '#00AE42', slot: 'A1', slotColorHex: '#1F8F3A', slotMaterial: 'PLA' },
+      { colorHex: '#1A1A1A', slot: 'A2', slotColorHex: '#000000FF', slotMaterial: 'PETG' },
+      { colorHex: '#FFFFFF', slot: null, slotColorHex: null, slotMaterial: null },
+    ]);
+    // A result stored before the bridge kept it: the file's colour only.
+    const old = { ...job, preflight_result: { print_mapping: job.preflight_result.print_mapping } };
+    expect(jobFilamentChips(old, TEXTS.en, 'en').map((chip) => chip.slotColorHex)).toEqual([
+      null,
+      null,
+      null,
     ]);
   });
 });
@@ -1051,6 +1130,7 @@ describe('the taps after a layout change and a job action that never answers', (
       status: 409,
       message: 'Refused.',
       details: refused.details,
+      job: null,
     });
     // Timed out: whatever the aborted request threw, the time-out text.
     expect(jobActionFailure(refused, true, TEXTS.de)).toEqual({
@@ -1058,11 +1138,13 @@ describe('the taps after a layout change and a job action that never answers', (
       message:
         'Die Bridge hat nicht innerhalb von 15 s geantwortet. Vielleicht führt sie die Aktion noch aus.',
       details: null,
+      job: null,
     });
     expect(jobActionFailure(new Error('network'), false, TEXTS.en)).toEqual({
       status: 0,
       message: null,
       details: null,
+      job: null,
     });
     // A time-out of a release reads as an error with "Try again", never as a refusal.
     const answer = jobActionFailure(null, true, TEXTS.en);
@@ -1265,6 +1347,28 @@ describe('the spools in the slots (AP-33)', () => {
       });
       const external = slot({ ams_id: 255, tray_id: 254, external: true, present: null, state: null });
       expect(slotFeederActions(external, idle).offered).toBe(false);
+      // A list that is not the printer's now: no feed check, no re-read; waiting for the AMS is no offline printer.
+      const awaiting = { ...idle, slotsFresh: false, slotsStaleReason: 'awaiting_slots' };
+      expect(slotFeederActions(slot(), awaiting)).toMatchObject({
+        check: { enabled: false, reason: 'awaiting_slots' },
+        reread: { enabled: false, reason: 'awaiting_slots' },
+      });
+      const silent = { ...idle, slotsFresh: false, slotsStaleReason: 'printer_silent' };
+      expect(slotFeederActions(slot(), silent).check.reason).toBe('slots_stale');
+      expect(slotFeederActions(slot(), { ...silent, reachable: false }).check.reason).toBe('printer_offline');
+      // Putting a spool in waits too; linking (the app's side) and removing an assignment do not.
+      expect(slotActions(slot(), awaiting)).toMatchObject({
+        primary: 'assign',
+        enabled: false,
+        reason: 'awaiting_slots',
+      });
+      const unknownBambu = slot({
+        reported: { tray_type: 'PLA', bambu: true, tray_uuid: 'U1', cali_idx: -1 },
+        unknown_bambu_spool: true,
+      });
+      expect(slotActions(unknownBambu, awaiting)).toMatchObject({ primary: 'link', enabled: true });
+      const assigned = slot({ assignment: { spool_id: 2, source: 'manual', cali_idx: 1 } });
+      expect(slotActions(assigned, silent).release).toBe(true);
       expect(slotFeederActions(null, idle).offered).toBe(false);
     });
 
@@ -1498,5 +1602,147 @@ describe('the spools in the slots (AP-33)', () => {
       tone: 'muted',
       text: 'Bambu spool: the printer reads its values from the tag.',
     });
+  });
+});
+
+describe('the panel follow-ups of 2026-12-18', () => {
+  it('queue an ended job again only while its file is stored (a bridge without the field: yes)', () => {
+    expect(canRequeue({ id: 1, has_file: true })).toBe(true);
+    expect(canRequeue({ id: 1, has_file: false })).toBe(false);
+    expect(canRequeue({ id: 1 })).toBe(true);
+    expect(canRequeue(null)).toBe(true);
+    for (const lang of ['en', 'de'] as const) expect(TEXTS[lang].requeueNoFile).toBeTruthy();
+  });
+
+  it('name the stage the printer is in while it prepares or prints, in the page language', () => {
+    const at = (state: string, stage: unknown) => ({ state, stage });
+    expect(
+      stageWord(at('preparing', { code: 1, name: 'auto_bed_leveling', label: 'Bett nivellieren' }), 'de'),
+    ).toBe('bett nivellieren');
+    expect(
+      stageWord(
+        at('printing', { code: 21, name: 'purifying_chamber_air', label: 'Purifying the chamber air' }),
+        'en',
+      ),
+    ).toBe('purifying the chamber air');
+    expect(stageWord(at('printing', { code: 99, name: 'unknown', label: 'Unknown stage (99)' }), 'en')).toBe(
+      'unknown stage (99)',
+    );
+    // The coarse state as before: printing itself, no stage, paused, a bridge without the field.
+    expect(stageWord(at('printing', { code: 0, name: 'printing', label: 'Printing' }), 'en')).toBeNull();
+    expect(stageWord(at('preparing', { code: -1, name: 'none', label: 'No stage' }), 'en')).toBeNull();
+    expect(
+      stageWord(at('paused', { code: 2, name: 'heatbed_preheating', label: 'Preheating' }), 'en'),
+    ).toBeNull();
+    expect(stageWord(at('printing', null), 'en')).toBeNull();
+    expect(stageWord(at('printing', { code: 1, name: 'auto_bed_leveling', label: '  ' }), 'en')).toBeNull();
+    expect(stageWord({ state: 'printing' }, 'en')).toBeNull();
+  });
+
+  it('say quietly when the printer runs another firmware than the bridge was tested with', () => {
+    const fw = (status: string) => ({
+      firmware: { printer: '01.04.00.00', check: { status, tested: '01.03.00.00', tested_on: '2026-12-16' } },
+    });
+    expect(firmwareWord(fw('newer'), TEXTS.de)).toBe('neuere firmware');
+    expect(firmwareWord(fw('older'), TEXTS.en)).toBe('older firmware');
+    expect(firmwareWord(fw('tested'), TEXTS.en)).toBeNull();
+    expect(firmwareWord(fw('unknown'), TEXTS.en)).toBeNull();
+    expect(firmwareWord({ firmware: { printer: null } }, TEXTS.en)).toBeNull();
+    expect(firmwareWord(null, TEXTS.en)).toBeNull();
+  });
+
+  it("read whether the slot list is the printer's now, and word it over the AMS", () => {
+    expect(slotFreshness({ slots: [], fresh: true, stale_since: null, stale_reason: null })).toEqual({
+      fresh: true,
+      since: null,
+      reason: null,
+    });
+    expect(slotFreshness({ slots: [] })).toEqual({ fresh: true, since: null, reason: null });
+    const silent = slotFreshness({
+      fresh: false,
+      stale_since: '2026-12-18T18:42:00Z',
+      stale_reason: 'printer_silent',
+    });
+    expect(silent).toEqual({ fresh: false, since: '2026-12-18T18:42:00Z', reason: 'printer_silent' });
+    const clock = (iso: string) => (iso === '2026-12-18T18:42:00Z' ? '19:42' : null);
+    expect(slotsStaleWord(silent, TEXTS.de, clock)).toBe('stand 19:42');
+    expect(slotsStaleWord(silent, TEXTS.en, clock)).toBe('as of 19:42');
+    const awaiting = slotFreshness({
+      fresh: false,
+      stale_since: '2026-12-18T18:42:00Z',
+      stale_reason: 'awaiting_slots',
+    });
+    expect(slotsStaleWord(awaiting, TEXTS.de, clock)).toBe('wartet auf das ams');
+    expect(
+      slotsStaleWord(
+        slotFreshness({ fresh: false, stale_since: null, stale_reason: 'no_report' }),
+        TEXTS.en,
+        clock,
+      ),
+    ).toBe('no state yet');
+    expect(slotsStaleWord(slotFreshness({ fresh: true }), TEXTS.en, clock)).toBeNull();
+    for (const lang of ['en', 'de'] as const) {
+      const reasons = TEXTS[lang].slotReasons as Record<string, string>;
+      expect(reasons.awaiting_slots).toBeTruthy();
+      expect(reasons.slots_stale).toBeTruthy();
+      expect(reasons.awaiting_slots).not.toBe(reasons.printer_offline);
+    }
+  });
+
+  it('tell the bridge\'s "waiting for the AMS" refusal from other 503s', () => {
+    expect(
+      isAwaitingSlots({ status: 503, details: [{ path: 'slots.awaiting_slots', message: 'Wait.' }] }),
+    ).toBe(true);
+    expect(isAwaitingSlots({ status: 503, details: [{ path: 'slots.other', message: 'No.' }] })).toBe(false);
+    expect(isAwaitingSlots({ status: 503, details: null })).toBe(false);
+    expect(
+      isAwaitingSlots({ status: 409, details: [{ path: 'slots.awaiting_slots', message: 'Wait.' }] }),
+    ).toBe(false);
+    expect(isAwaitingSlots(null)).toBe(false);
+  });
+
+  it('send the fingerprint the person saw with a release, and nothing for a job without one', () => {
+    expect(releaseBody({ id: 1, preflight_fingerprint: '3fa29c1b07.5d1e08a4c2.9b0c2d4e11' })).toEqual({
+      preflight_fingerprint: '3fa29c1b07.5d1e08a4c2.9b0c2d4e11',
+    });
+    expect(releaseBody({ id: 1 })).toBeUndefined();
+    expect(releaseBody({ id: 1, preflight_fingerprint: '' })).toBeUndefined();
+    expect(releaseBody({ id: 1, preflight_fingerprint: 'x'.repeat(401) })).toBeUndefined();
+    expect(releaseBody(null)).toBeUndefined();
+  });
+
+  it('take the job of a refused release as it is now, and keep the blocked and gone cases', () => {
+    const now = { id: 4, status: 'QUEUED', on_hold: true, preflight: 'passed', preflight_fingerprint: 'new' };
+    const conflict = { status: 409, message: 'The mapping changed.', job: now };
+    expect(refusedReleaseJob(conflict)).toBe(now);
+    expect(refusedReleaseJob({ status: 409, job: { status: 'QUEUED' } })).toBeNull();
+    // The job in the answer decides, even when the queue read before still shows the old one.
+    const before = { id: 4, status: 'QUEUED', on_hold: true, preflight: 'pending' };
+    expect(releaseRefusal(conflict, before as never)).toEqual({
+      kind: 'mapping_changed',
+      message: 'The mapping changed.',
+      blockers: [],
+    });
+    expect(releaseRefusal(conflict, undefined)).toMatchObject({ kind: 'mapping_changed' });
+    // A blocked fresh pre-flight stays the blocked case.
+    const blocked = { ...conflict, details: [{ path: 'preflight.nozzle_mismatch', message: 'Nozzle.' }] };
+    expect(releaseRefusal(blocked, undefined)).toEqual({
+      kind: 'blocked',
+      message: conflict.message,
+      blockers: ['Nozzle.'],
+    });
+    // A job that left the queue meanwhile is gone.
+    expect(releaseRefusal({ ...conflict, job: { ...now, status: 'PRINTING' } }, undefined).kind).toBe('gone');
+    const answer = jobActionFailure(
+      { status: 409, apiMessage: 'x', details: null, job: now },
+      false,
+      TEXTS.en,
+    );
+    expect(answer.job).toBe(now);
+    // Into the view at once: the queue with the job in its place.
+    const queue = { plate: {}, jobs: [{ id: 3 }, before, { id: 5 }] };
+    expect(withJob(queue, now).jobs).toEqual([{ id: 3 }, now, { id: 5 }]);
+    expect(withJob(queue, { id: 9 })).toBe(queue);
+    expect(withJob(null, now)).toBeNull();
   });
 });

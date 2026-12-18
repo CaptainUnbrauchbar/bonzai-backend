@@ -18,7 +18,7 @@ export function pickIdleTimeouts(search: string): { dimSeconds: number; offSecon
 export type LiveMessage =
   | { type: 'snapshot'; snapshot: Record<string, unknown> }
   | { type: 'heartbeat' }
-  | { type: 'slots'; slots: unknown[]; event: Record<string, unknown> | null }
+  | { type: 'slots'; slots: unknown[]; event: Record<string, unknown> | null; freshness: SlotFreshness }
   | { type: 'ignored' }
   | { type: 'invalid' };
 export function parseLiveMessage(text: string): LiveMessage;
@@ -111,7 +111,7 @@ export type ReleaseRefusal = {
   blockers: string[];
 };
 export function releaseRefusal(
-  error: { status?: number; message?: string | null; details?: unknown } | null | undefined,
+  error: { status?: number; message?: string | null; details?: unknown; job?: unknown } | null | undefined,
   job: PanelJob | null | undefined,
 ): ReleaseRefusal;
 export function preflightKey(job: PanelJob | null | undefined): string;
@@ -148,7 +148,13 @@ export function jobActionFailure(
   error: unknown,
   timedOut: boolean,
   t: Record<string, unknown>,
-): { status: number; message: string | null; details: unknown[] | null };
+): { status: number; message: string | null; details: unknown[] | null; job: PanelJob | null };
+export function refusedReleaseJob(error: unknown): PanelJob | null;
+export function releaseBody(job: unknown): { preflight_fingerprint: string } | undefined;
+export function canRequeue(job: unknown): boolean;
+export function withJob<Q>(queue: Q, job: unknown): Q;
+export function stageWord(snapshot: unknown, lang: string): string | null;
+export function firmwareWord(snapshot: unknown, t: Record<string, unknown>): string | null;
 export type PanelMode = 'loading' | 'offline' | 'printing' | 'plate_clearance' | 'idle';
 export function derivePanelMode(snapshot: unknown, queue: unknown): PanelMode;
 export function holdProgress(startMs: number, nowMs: number, holdMs?: number): number;
@@ -204,6 +210,8 @@ export type JobFilamentChip = {
   material: string;
   colorHex: string | null;
   grams: string | null;
+  slotColorHex: string | null;
+  slotMaterial: string | null;
   slot: string | null;
 };
 export function jobFilamentChips(job: unknown, t: Record<string, unknown>, lang: string): JobFilamentChip[];
@@ -258,7 +266,21 @@ export type PanelSlot = {
   spool?: PanelSpool | null;
   unknown_bambu_spool?: boolean;
 };
-export type SlotContext = { slotsAvailable: boolean; reachable: boolean; appConfigured: boolean | null };
+export type SlotContext = {
+  slotsAvailable: boolean;
+  reachable: boolean;
+  appConfigured: boolean | null;
+  slotsFresh?: boolean;
+  slotsStaleReason?: string | null;
+};
+export type SlotFreshness = { fresh: boolean; since: string | null; reason: string | null };
+export function slotFreshness(source: unknown): SlotFreshness;
+export function slotsStaleWord(
+  freshness: SlotFreshness | null | undefined,
+  t: Record<string, unknown>,
+  clock: (iso: string) => string | null,
+): string | null;
+export function isAwaitingSlots(error: unknown): boolean;
 export type SlotBlockReason =
   | 'printer_offline'
   | 'in_use'
@@ -268,7 +290,9 @@ export type SlotBlockReason =
   | 'app_off'
   | 'slots_off'
   | 'printing'
-  | 'extruder_loaded';
+  | 'extruder_loaded'
+  | 'awaiting_slots'
+  | 'slots_stale';
 export type FeederContext = SlotContext & { printing: boolean; extruderLoaded: boolean };
 export type FeederAction = { enabled: boolean; reason: SlotBlockReason | null };
 export type SlotFeederActions = { offered: boolean; check: FeederAction; reread: FeederAction };
