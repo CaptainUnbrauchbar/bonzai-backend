@@ -28,6 +28,10 @@
 //     The feed check is confirmed by a report showing the feeder move (the slot's hall bit or `state` 27) and done
 //     when the slot is ready again; the re-read by a report showing the slot being read (a read state or its
 //     `tray_reading_bits` bit), done when the slot is ready again with its tag fields reported.
+//   - The three slot commands decide on slot values – a Bambu spool, the slot that feeds, an empty slot – and the
+//     merged report keeps those of before an outage. So they are refused (`unavailable`, 503) until the status
+//     reports of the current connection have carried the slot values themselves (`slotPartsMissing`, ./state.ts):
+//     a first report that is partial proves nothing about the slots.
 
 import { nodeTimers, type PrinterCommandTransport, type Timers } from '../../adapters/printer/connection.ts';
 import { AppError, conflict, gatewayTimeout, notFound, unavailable } from '../../lib/errors.ts';
@@ -81,7 +85,13 @@ import {
   type SlotDetail,
 } from './model.ts';
 import type { CommandReply, JsonObject } from './report.ts';
-import { readingOf, type PrinterState, type PrinterStateListener, type PrinterStateUpdate } from './state.ts';
+import {
+  readingOf,
+  slotPartsMissing,
+  type PrinterState,
+  type PrinterStateListener,
+  type PrinterStateUpdate,
+} from './state.ts';
 
 export const DEFAULT_COMMAND_TIMEOUT_MS = 10_000;
 export const DEFAULT_START_TIMEOUT_MS = 20_000;
@@ -471,6 +481,21 @@ export function createPrinterControlService({
         last_report_at: current.connection.last_report_at,
       });
       throw unavailable((m) => m.control.printerSilent);
+    }
+    return current;
+  }
+
+  /**
+   * The printer for a slot command, which decides on slot values (a Bambu spool, the slot that feeds, an empty
+   * slot): those must be the printer's of this connection, not what the merged report keeps from before an outage
+   * (`slotPartsMissing`). After a (re)connect that takes until the answer to `pushall`.
+   */
+  function requireSlotValues(): PrinterState {
+    const current = requireReachable();
+    const missing = slotPartsMissing(current);
+    if (missing.length > 0) {
+      log.warn('Slot command refused: no report since the connect has carried the slot values', { missing });
+      throw unavailable((m) => m.slots.printerUnknown);
     }
     return current;
   }
@@ -902,7 +927,7 @@ export function createPrinterControlService({
     async writeSlot({ amsId, trayId, setting }) {
       const address = { amsId, trayId };
       validateSlotAddress(address);
-      const current = requireReachable();
+      const current = requireSlotValues();
       if (busy()) throw conflict((m) => m.control.commandInProgress);
       if (current.status?.filament_changing) throw conflict((m) => m.control.filamentChanging);
       requireWritableSlot(current.status?.slots ?? [], address);
@@ -926,7 +951,7 @@ export function createPrinterControlService({
 
     async checkSlotFeed(address) {
       validateAmsSlotAddress(address);
-      const current = requireReachable();
+      const current = requireSlotValues();
       if (busy()) throw conflict((m) => m.control.commandInProgress);
       // requireReachable guarantees a status.
       requireFeederSlot(feederPrinter(current.status as PrinterStatus), address, 'check');
@@ -958,7 +983,7 @@ export function createPrinterControlService({
 
     async rereadSlot(address) {
       validateAmsSlotAddress(address);
-      const current = requireReachable();
+      const current = requireSlotValues();
       if (busy()) throw conflict((m) => m.control.commandInProgress);
       requireFeederSlot(feederPrinter(current.status as PrinterStatus), address, 'reread');
       const cmd = buildAmsGetRfidCommand(nextSequenceId(), address);
