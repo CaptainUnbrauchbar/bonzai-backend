@@ -17,16 +17,24 @@
 //
 // When the slot is read (`advanceRead`): `state` 11, no read bit, and its tag fields reported – until then it may
 // still turn out to hold an original Bambu spool. A slot that showed a read state since it was detected is ready at
-// once. One that never did (during a print or with filament loaded the AMS reads no tag and the slot is back within
-// a second with the values of the spool before) is ready only after it stayed so for `settleMs`, so that a read
-// that starts a moment late is not cut short. A slot reported empty again is `gone`.
+// once – unless the AMS read an original Bambu spool: then it goes on turning the spool to measure what is left
+// (`state` 27 with the hall bit and the feed on that slot, about 18 s; recording `slot-insert` 23:51:05–23:51:25),
+// and the slot is ready only at `state` 11 with `remain` reported (as `rereadSlot` waits), or `levelTimeoutMs` after
+// the read, with the slot as last read. A slot that never showed a read state (during a print or with filament
+// loaded the AMS reads no tag and the slot is back within a second with the values of the spool before) is ready
+// only after it stayed so for `settleMs`, so that a read that starts a moment late is not cut short. A slot reported
+// empty again is `gone`.
 //
 // What happens with a read slot (`decideLoad`):
 //   - the external holder: written for the spool (it has no reader; chosen by hand only)
 //   - a third-party spool into a slot without a Bambu tag: written (`ams_filament_setting`, K profile), also when the
 //     AMS did not read the slot – the values are then the scanned spool's
 //   - an original Bambu spool is never written: the slot is assigned only when the AMS read the spool ID the scanned
-//     spool has (`load`), or a spool ID a spool of the copy has (`learn`, which then learns the tag)
+//     spool has (`load`), or a spool ID a spool of the copy has (`learn`)
+//   - `learn` stores the scanned tag only when the AMS read that very tag (`sameTag`). A Bambu spool has two tags,
+//     so another tag in the slot may be the same spool's – or another spool that was pushed in instead of the
+//     scanned one. The bridge cannot tell the two apart, and a wrong tag on a spool can only be undone in the app:
+//     so the spool is assigned by what the AMS read, and the tag is not stored (`not_verified`)
 //   - a slot the AMS did not read (`unverified`) proves nothing about a Bambu spool: `not_read`
 //   - a Bambu spool that is not the scanned spool: `bambu_mismatch`; none where one was expected:
 //     `bambu_not_recognised`; a Bambu spool no spool of the copy knows (`learn`): `unknown_spool`
@@ -45,6 +53,11 @@ export const LOAD_READ_TIMEOUT_MS = 90_000;
  * read starts about 2.5 s after the push).
  */
 export const LOAD_SETTLE_MS = 3_000;
+/**
+ * How long the AMS may take to measure what is left on an original Bambu spool it has read (about 18 s) before the
+ * bridge goes on with the slot as last read.
+ */
+export const LOAD_LEVEL_TIMEOUT_MS = 45_000;
 /** How long a read slot waits for a busy printer control (a re-read of another slot, a plate scan): as the runner. */
 export const LOAD_BUSY_WAIT_MS = 120_000;
 /** How often the wait looks at the busy control again. */
@@ -55,7 +68,11 @@ export const slotKey = (amsId: number, trayId: number) => `${amsId}/${trayId}`;
 export type ScanResult =
   | { opens: 'load'; uid: string; spool: Spool }
   | { opens: 'learn'; uid: string }
-  | { opens: null; uid: string | null; reason: Exclude<SpoolLoadNoWindowReason, 'busy'> };
+  | {
+      opens: null;
+      uid: string | null;
+      reason: Exclude<SpoolLoadNoWindowReason, 'busy' | 'already_on_reader'>;
+    };
 
 /** What a tag placed on the reader opens. `lookup` finds the spool of the copy with a tag UID. */
 export function classifyScan(tag: NfcTag, lookup: (uid: string) => Spool | null): ScanResult {
@@ -94,12 +111,15 @@ export function watchInsertion(
 }
 
 /** The AMS reads the slot's tag: a read state or its bit in `tray_reading_bits`. */
-const isReading = (slot: SlotDetail): boolean =>
+export const isReading = (slot: SlotDetail): boolean =>
   slot.reading === true || (slot.state !== null && TRAY_READ_STATES.has(slot.state));
 
 /** Present, `state` 11, no read bit, tag fields reported. */
 const isReady = (slot: SlotDetail): boolean =>
   slot.present !== false && slot.state === TRAY_READY && slot.reading !== true && slot.bambu !== null;
+
+/** The AMS has measured what is left on an original Bambu spool: `remain` from 0 (-1 while it measures). */
+const isMeasured = (slot: SlotDetail): boolean => slot.remain !== null && slot.remain >= 0;
 
 /** What the bridge remembers of the slot a window is set on while the AMS reads it. */
 export type ReadWatch = {
@@ -107,29 +127,51 @@ export type ReadWatch = {
   sawRead: boolean;
   /** Since when (epoch ms) the slot has been ready without a read state before; `null` while it is not. */
   readySinceMs: number | null;
+  /**
+   * Since when (epoch ms) the AMS has read an original Bambu spool in the slot and still measures what is left on
+   * it; `null` while it does not.
+   */
+  levelSinceMs: number | null;
 };
 
-export const NEW_READ_WATCH: ReadWatch = { sawRead: false, readySinceMs: null };
+export const NEW_READ_WATCH: ReadWatch = { sawRead: false, readySinceMs: null, levelSinceMs: null };
+/** For a slot the AMS is known to have read already (the slot assignment recognised its Bambu spool). */
+export const READ_WATCH_AFTER_READ: ReadWatch = { sawRead: true, readySinceMs: null, levelSinceMs: null };
 
 /**
  * One fresh report while a window waits for the AMS to read its slot. `ready`: go on to set the slot up. `gone`: the
- * spool was pulled out again. The external holder has no reader and no state: ready at once.
+ * spool was pulled out again. The external holder has no reader and no state: ready at once. A watch that is
+ * `ready` with `levelSinceMs` set gave up waiting for the fill level: the slot counts as last read, whatever its
+ * `state`.
  */
 export function advanceRead(
   watch: ReadWatch,
   slot: SlotDetail | undefined,
   nowMs: number,
   settleMs: number = LOAD_SETTLE_MS,
+  levelTimeoutMs: number = LOAD_LEVEL_TIMEOUT_MS,
 ): { watch: ReadWatch; outcome: 'wait' | 'ready' | 'gone' } {
   // A report that does not name the slot (its AMS unit missing for a moment) says nothing.
   if (!slot) return { watch, outcome: 'wait' };
   if (slot.ams_id === EXTERNAL_AMS_ID) return { watch, outcome: 'ready' };
   if (slot.present === false) return { watch: NEW_READ_WATCH, outcome: 'gone' };
-  if (isReading(slot)) return { watch: { sawRead: true, readySinceMs: null }, outcome: 'wait' };
-  if (!isReady(slot)) return { watch: { ...watch, readySinceMs: null }, outcome: 'wait' };
-  if (watch.sawRead) return { watch, outcome: 'ready' };
+  if (isReading(slot)) return { watch: READ_WATCH_AFTER_READ, outcome: 'wait' };
+  if (watch.sawRead && slot.bambu === true) {
+    // Read as an original Bambu spool: the AMS is done only once it has measured what is left on it.
+    if (isReady(slot) && isMeasured(slot)) return { watch: READ_WATCH_AFTER_READ, outcome: 'ready' };
+    const since = watch.levelSinceMs ?? nowMs;
+    return {
+      watch: { sawRead: true, readySinceMs: null, levelSinceMs: since },
+      outcome: nowMs - since >= levelTimeoutMs ? 'ready' : 'wait',
+    };
+  }
+  if (!isReady(slot)) return { watch: { ...watch, readySinceMs: null, levelSinceMs: null }, outcome: 'wait' };
+  if (watch.sawRead) return { watch: READ_WATCH_AFTER_READ, outcome: 'ready' };
   const since = watch.readySinceMs ?? nowMs;
-  return { watch: { ...watch, readySinceMs: since }, outcome: nowMs - since >= settleMs ? 'ready' : 'wait' };
+  return {
+    watch: { sawRead: false, readySinceMs: since, levelSinceMs: null },
+    outcome: nowMs - since >= settleMs ? 'ready' : 'wait',
+  };
 }
 
 /**
@@ -141,9 +183,42 @@ export function readyAsItStands(slot: SlotDetail): boolean {
 }
 
 /**
+ * Whether the AMS has read an original Bambu spool in the slot and still measures what is left on it: no read
+ * state, the Bambu fields there, `remain` not yet. `unverified` (the AMS did not read the slot since it was seen
+ * empty) rules it out: such a slot shows the values of the spool before and `remain` -1 for good.
+ */
+export function measuringLevel(slot: SlotDetail, unverified: boolean): boolean {
+  return (
+    slot.ams_id !== EXTERNAL_AMS_ID &&
+    slot.present !== false &&
+    !unverified &&
+    !isReading(slot) &&
+    slot.bambu === true &&
+    !isMeasured(slot)
+  );
+}
+
+/** How a slot chosen by hand goes on: set up at once, after its read, or not at all. */
+export type ManualChoice = 'set_up' | 'wait_for_read' | 'wait_for_level' | 'in_use' | 'not_ready';
+
+/**
+ * What a slot chosen by hand allows (the caller has checked that it holds a spool). A slot the window saw filled a
+ * moment ago (`candidate`) and one that is being read are read first; one whose Bambu spool the AMS still measures
+ * waits for that; one that stands ready is set up at once. Any other slot is neither ready nor on its way there –
+ * the slot loaded in the extruder (`state` 27), which would never become ready: refused.
+ */
+export function manualChoice(slot: SlotDetail, candidate: boolean, unverified: boolean): ManualChoice {
+  if (slot.ams_id === EXTERNAL_AMS_ID) return 'set_up';
+  if (candidate || isReading(slot)) return 'wait_for_read';
+  if (measuringLevel(slot, unverified)) return 'wait_for_level';
+  if (slot.in_use) return 'in_use';
+  return isReady(slot) ? 'set_up' : 'not_ready';
+}
+
+/**
  * Whether the AMS read the very tag that was scanned: `tag_uid` of a slot is the 4-byte UID of the tag facing the
- * AMS's reader followed by `00000100` (scope section 4 item 5). A Bambu spool has two tags, so `false` does not
- * mean another spool.
+ * AMS's reader followed by `00000100` (scope section 4 item 5). A Bambu spool has two tags, so `false` may be the
+ * same spool's other tag – or another spool.
  */
 export function sameTag(scannedUid: string, tagUid: string | null): boolean {
   return (
@@ -154,10 +229,20 @@ export function sameTag(scannedUid: string, tagUid: string | null): boolean {
 export type LoadDecision =
   /** Write the slot for the spool and select its K profile (the slot assignment's `assign`). */
   | { action: 'write'; spoolId: number }
-  /** An original Bambu spool the AMS named: assign it by its spool ID, write nothing; `teachUid` is stored on it. */
-  | { action: 'bambu'; spoolId: number; trayUuid: string; teachUid: string | null; verified: boolean }
-  /** `learn`: the AMS read an original Bambu spool the copy does not know. */
-  | { action: 'unknown_spool'; trayUuid: string }
+  /**
+   * An original Bambu spool the AMS named: assign it by its spool ID, write nothing. `teach`: `link` stores the
+   * scanned tag on it (the AMS read that very tag), `not_verified` does not (it read another one), `none`: the tag
+   * is the spool's already. `verified`: the AMS read the scanned tag.
+   */
+  | {
+      action: 'bambu';
+      spoolId: number;
+      trayUuid: string;
+      teach: 'none' | 'link' | 'not_verified';
+      verified: boolean;
+    }
+  /** `learn`: the AMS read an original Bambu spool the copy does not know; `verified` as above. */
+  | { action: 'unknown_spool'; trayUuid: string; verified: boolean }
   | { action: 'fail'; code: 'not_read' | 'bambu_mismatch' | 'bambu_not_recognised' | 'internal' };
 
 export type LoadDecisionInput = {
@@ -193,7 +278,7 @@ export function decideLoad(input: LoadDecisionInput): LoadDecision {
         action: 'bambu',
         spoolId: spool.id,
         trayUuid: slot.tray_uuid,
-        teachUid: null,
+        teach: 'none',
         verified: sameTag(uid, slot.tag_uid),
       };
     }
@@ -204,12 +289,14 @@ export function decideLoad(input: LoadDecisionInput): LoadDecision {
   // `learn`: only what the AMS read tells which spool this is.
   if (external || unverified) return { action: 'fail', code: 'not_read' };
   if (slot.bambu !== true || slot.tray_uuid === null) return { action: 'fail', code: 'bambu_not_recognised' };
-  if (!spoolOfSlot) return { action: 'unknown_spool', trayUuid: slot.tray_uuid };
+  const verified = sameTag(uid, slot.tag_uid);
+  if (!spoolOfSlot) return { action: 'unknown_spool', trayUuid: slot.tray_uuid, verified };
   return {
     action: 'bambu',
     spoolId: spoolOfSlot.id,
     trayUuid: slot.tray_uuid,
-    teachUid: uid,
-    verified: sameTag(uid, slot.tag_uid),
+    // Only the tag the AMS itself read is stored: another one may be another spool's.
+    teach: verified ? 'link' : 'not_verified',
+    verified,
   };
 }

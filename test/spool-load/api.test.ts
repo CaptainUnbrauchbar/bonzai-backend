@@ -47,7 +47,8 @@ afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop();
 });
 
-async function setup() {
+/** `printing`: the simulated printer is two minutes into a print and feeds from slot 0. */
+async function setup(options: { printing?: boolean } = {}) {
   const db = openDatabase(':memory:');
   migrate(db);
   const fake = createFakeApp({ now: () => new Date('2026-12-18T10:00:00Z') });
@@ -61,8 +62,11 @@ async function setup() {
   await spools.refresh();
   // The simulation stands still in its idle first minute; the AMS of the mock reads a spool for 250 ms.
   const start = new Date('2026-12-16T12:00:00Z');
+  let clock = start;
+  const simulation = createPrinterSimulation({ now: () => clock });
+  if (options.printing) clock = new Date(start.getTime() + 120_000);
   const simulated = createSimulatedPrinterControl({
-    source: createPrinterSimulation({ now: () => start }),
+    source: simulation,
     plate: () => ({ state: 'unknown', type: null }),
     log: silentLogger,
     now: () => '2026-12-16T12:00:00Z',
@@ -280,6 +284,41 @@ describe('a scanned spool into the slot it is pushed into, with mock hardware', 
       assignment: { spool_id: PETG, source: 'scan' },
     });
     expect((await load()).window?.id).toBe(2);
+  });
+
+  it('answers 409 at once for a slot neither ready nor being read: the one the printer feeds from', async () => {
+    const { app, load, scanPetg, json, slotList } = await setup({ printing: true });
+    expect((await slotList())[0]).toMatchObject({ present: true, state: 27, in_use: true });
+    await scanPetg();
+
+    const refused = await app.request('/api/spool-load/slot', {
+      method: 'PUT',
+      ...json('panel', { ams_id: 0, tray_id: 0 }),
+    });
+
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as ErrorResponse).error.message).toContain(
+      'feeding filament from this slot',
+    );
+    // Nothing was set: the window waits on, and holds nothing up.
+    expect((await load()).window).toMatchObject({ status: 'waiting', slot: null });
+  });
+
+  it('opens nothing for the same tag while its slot is being read', async () => {
+    const { app, until, scanPetg, insert } = await setup();
+    await scanPetg();
+    await insert(3);
+    await until('reading');
+
+    const again = await app.request('/api/spool-load', { method: 'POST', headers: as('panel') });
+
+    expect(again.status).toBe(200);
+    expect(SpoolLoadScanResultSchema.parse(await again.json())).toMatchObject({
+      opened: false,
+      reason: 'busy',
+      state: { window: { id: 1, status: 'reading' } },
+    });
+    expect(await until('assigned')).toMatchObject({ id: 1, slot: { ams_id: 0, tray_id: 3 } });
   });
 
   it('is for the admin and the panel, the simulated AMS for the admin only, nothing for the slicer', async () => {

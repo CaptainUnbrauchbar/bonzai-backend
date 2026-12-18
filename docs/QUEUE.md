@@ -221,8 +221,9 @@ the rules of the queue and of the control in order; it has none of its own about
   uploaded twice) and starts once the control is free; `startPrint` is called in the same tick as that last look,
   so it never meets the busy refusal. A cancel during the wait ends the job and sends nothing. After 2 minutes of a
   busy control the job goes back on hold with `start_refused`. A load window after an NFC scan that has its slot –
-  the AMS reads the slot a spool was pushed into, or the bridge sets it up – counts as a busy control for the runner
-  as well (`controlHeldByLoadWindow`, wired in `src/index.ts`); the rules of the start are untouched.
+  the AMS reads the slot a spool was pushed into and, with an original Bambu spool, turns it to measure what is
+  left, or the bridge sets the slot up – counts as a busy control for the runner as well
+  (`controlHeldByLoadWindow`, wired in `src/index.ts`); the rules of the start are untouched.
 - **Before the send** anything else that fails puts the job back on hold with its reason (table above); a refused
   start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
 - **After the send** the reports decide: one that shows `preparing`/`printing` with the `task_id` makes the job

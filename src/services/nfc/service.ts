@@ -8,6 +8,13 @@
 // Tag: a card placed on that reader is read once (./tag.ts) – UID, chip, writability, OpenSpool data – and then
 // announced as `tag_placed`; taking it off is `tag_removed`. All commands to one card run one after the other.
 //
+// Placed, or found: a reader that comes up – at a start of the bridge, plugged in again, after a restart of PC/SC –
+// reports the card that lies on it like one just placed. Nobody placed that one: `tag_placed` says so in
+// `already_on_reader`, for a card reported within `attachSettleMs` of its reader coming up, and for a card that was
+// on a reader before that reader became the one in use. Whoever takes a placement for a person's doing (the load
+// window, ../spool-load/) must look at it. PC/SC gives no better sign: a contactless reader may report itself empty
+// for a moment before it finds the card that lies on it, so only the time since it came up tells.
+//
 // Write request: "write this record onto the tag on the reader, or onto the next one placed within N seconds",
 // optionally only onto the tag with a given UID. One at a time; it can be cancelled while it waits. The tag is
 // checked again right before writing, written page by page, read back and compared. Tags are never locked.
@@ -72,7 +79,17 @@ export type NfcServiceOptions = {
   readerMatch: string;
   log: Logger;
   now?: () => Date;
+  /** A card reported within this time of its reader coming up lay there already. Default `NFC_ATTACH_SETTLE_MS`. */
+  attachSettleMs?: number;
 };
+
+/**
+ * How long after a reader came up a card reported on it counts as one that lay there already, not as placed by a
+ * person. PC/SC reports such a card within moments; a card that refuses its first connect comes half a second
+ * later (`CONNECT_RETRY_MS` of the adapter). A tag really placed in this time is not taken for a placement either:
+ * the safe side.
+ */
+export const NFC_ATTACH_SETTLE_MS = 5000;
 
 /** How long the stop waits for a write that is under way before it lets go of the reader anyway. */
 const CLOSE_WAIT_MS = 3000;
@@ -117,6 +134,8 @@ function failureOf(reason: TagErrorReason): NfcWriteFailure {
 type Session = {
   reader: string;
   card: NfcCard;
+  /** The card lay on the reader when the reader came up or became the one in use: nobody placed it just now. */
+  alreadyOnReader: boolean;
   /** Set once the card was read; announced as `tag_placed` then. */
   tag: NfcTag | null;
   ended: boolean;
@@ -137,10 +156,13 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
   const { hardware, readerMatch, log } = options;
   const now = options.now ?? (() => new Date());
   const at = () => isoNow(now());
+  const attachSettleMs = options.attachSettleMs ?? NFC_ATTACH_SETTLE_MS;
 
   const listeners = new Set<NfcListener>();
   /** Watched readers PC/SC reports, by their full name. */
   const readers = new Set<string>();
+  /** When each of them came up (epoch ms). */
+  const attachedAtMs = new Map<string, number>();
   /** The card on each watched reader. */
   const cards = new Map<string, NfcCard>();
   let available = false;
@@ -188,16 +210,33 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
     }
   }
 
-  function beginSession(name: string, card: NfcCard) {
+  function beginSession(name: string, card: NfcCard, alreadyOnReader: boolean) {
     endSession();
-    const s: Session = { reader: name, card, tag: null, ended: false, queue: Promise.resolve() };
+    const s: Session = {
+      reader: name,
+      card,
+      alreadyOnReader,
+      tag: null,
+      ended: false,
+      queue: Promise.resolve(),
+    };
     session = s;
     enqueue(s, async () => {
       const tag = await inspectTag(card, at());
       if (s.ended) return;
       s.tag = tag;
-      log.info('NFC tag placed', { kind: tag.kind, chip: tag.chip, writable: tag.writable });
-      publish({ kind: 'tag_placed', at: at(), tag: structuredClone(tag) });
+      log.info('NFC tag placed', {
+        kind: tag.kind,
+        chip: tag.chip,
+        writable: tag.writable,
+        already_on_reader: alreadyOnReader,
+      });
+      publish({
+        kind: 'tag_placed',
+        at: at(),
+        tag: structuredClone(tag),
+        already_on_reader: alreadyOnReader,
+      });
       await writeIfWaiting(s);
     });
   }
@@ -221,7 +260,8 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
       publish({ kind: 'reader_disconnected', at: at() });
     else publish(null);
     const card = activeName === null ? undefined : cards.get(activeName);
-    if (changedReader && activeName !== null && card) beginSession(activeName, card);
+    // The card was on this reader before the reader became the one in use: nobody placed it just now.
+    if (changedReader && activeName !== null && card) beginSession(activeName, card, true);
   }
 
   function onEvent(event: NfcHardwareEvent) {
@@ -233,18 +273,25 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
         available = false;
         readers.clear();
         cards.clear();
+        attachedAtMs.clear();
         break;
       case 'reader_attached':
         readers.add(event.reader);
+        attachedAtMs.set(event.reader, now().getTime());
         break;
       case 'reader_detached':
         readers.delete(event.reader);
         cards.delete(event.reader);
+        attachedAtMs.delete(event.reader);
         break;
-      case 'card_inserted':
+      case 'card_inserted': {
         cards.set(event.reader, event.card);
-        if (event.reader === activeName) beginSession(event.reader, event.card);
+        // Reported right after its reader came up: the card lay there already (see the header).
+        const cameUpAt = attachedAtMs.get(event.reader);
+        const found = cameUpAt !== undefined && now().getTime() - cameUpAt < attachSettleMs;
+        if (event.reader === activeName) beginSession(event.reader, event.card, found);
         return;
+      }
       case 'card_removed':
         cards.delete(event.reader);
         if (session?.reader === event.reader) endSession();

@@ -8,8 +8,12 @@ import {
   advanceRead,
   classifyScan,
   decideLoad,
+  LOAD_LEVEL_TIMEOUT_MS,
   LOAD_SETTLE_MS,
+  manualChoice,
+  measuringLevel,
   NEW_READ_WATCH,
+  READ_WATCH_AFTER_READ,
   readyAsItStands,
   sameTag,
   watchInsertion,
@@ -155,15 +159,61 @@ describe('when the AMS has read the slot', () => {
     ).toEqual(['wait', 'wait', 'wait', 'wait', 'wait', 'ready']);
   });
 
-  it('takes a Bambu spool as read at its first ready report, before the fill level is estimated', () => {
+  it('waits until the AMS has measured a Bambu spool it has read: 27 and 11 with remain -1 are not it', () => {
+    const bambu = { bambu: true, tray_uuid: UUID };
     expect(
       run([
         { state: 1, ...unread },
         { state: 21, reading: true, ...unread },
-        { state: 27, bambu: true, tray_uuid: UUID, remain: -1 },
-        { state: 11, bambu: true, tray_uuid: UUID, remain: -1 },
+        { state: 27, hall_out: true, in_use: true, ...bambu, remain: -1 },
+        // Ready for a moment between two turns of the spool: the AMS is not done.
+        { state: 11, ...bambu, remain: -1 },
+        { state: 27, hall_out: true, in_use: true, ...bambu, remain: -1 },
+        { state: 27, hall_out: true, in_use: true, ...bambu, remain: 73 },
+        { state: 11, ...bambu, remain: 73 },
       ]),
-    ).toEqual(['wait', 'wait', 'wait', 'ready']);
+    ).toEqual(['wait', 'wait', 'wait', 'wait', 'wait', 'wait', 'ready']);
+  });
+
+  it('gives the AMS 45 s to measure the spool, then takes the slot as last read', () => {
+    const turning = { state: 27, hall_out: true, in_use: true, bambu: true, tray_uuid: UUID, remain: -1 };
+    let watch: ReadWatch = READ_WATCH_AFTER_READ;
+    const at = (ms: number) => {
+      const step = advanceRead(watch, slot(0, 1, turning), ms);
+      watch = step.watch;
+      return step.outcome;
+    };
+
+    expect(at(1_000)).toBe('wait');
+    expect(watch.levelSinceMs).toBe(1_000);
+    expect(at(1_000 + LOAD_LEVEL_TIMEOUT_MS - 1)).toBe('wait');
+    expect(at(1_000 + LOAD_LEVEL_TIMEOUT_MS)).toBe('ready');
+    // Still marked as not measured: whoever goes on knows the slot is taken as last read.
+    expect(watch.levelSinceMs).toBe(1_000);
+    expect(LOAD_LEVEL_TIMEOUT_MS).toBe(45_000);
+    // A read that begins again starts everything anew.
+    expect(advanceRead(watch, slot(0, 1, { state: 5, reading: true, ...unread }), 50_000).watch).toEqual(
+      READ_WATCH_AFTER_READ,
+    );
+  });
+
+  it('does not wait for a fill level where the AMS read nothing or no Bambu spool', () => {
+    // No read state before (a print runs): the values of the Bambu spool before, `remain` -1 for good.
+    const stale = { state: 11, bambu: true, tray_uuid: UUID, remain: -1 };
+    expect(run([{ state: 3, ...unread }, stale, stale, stale, stale])).toEqual([
+      'wait',
+      'wait',
+      'wait',
+      'wait',
+      'ready',
+    ]);
+    // A third-party spool after its read: `remain` -1 is all it ever reports.
+    expect(
+      run([
+        { state: 5, reading: true, ...unread },
+        { state: 11, remain: -1 },
+      ]),
+    ).toEqual(['wait', 'ready']);
   });
 
   it('lets a slot that shows no read state settle first: 3 → 11 during a print', () => {
@@ -188,8 +238,8 @@ describe('when the AMS has read the slot', () => {
         { state: 10, present: false, ...unread },
       ]),
     ).toEqual(['wait', 'gone']);
-    expect(advanceRead({ sawRead: true, readySinceMs: null }, undefined, 0)).toEqual({
-      watch: { sawRead: true, readySinceMs: null },
+    expect(advanceRead(READ_WATCH_AFTER_READ, undefined, 0)).toEqual({
+      watch: { sawRead: true, readySinceMs: null, levelSinceMs: null },
       outcome: 'wait',
     });
   });
@@ -244,14 +294,16 @@ describe('the rules against what the real AMS reported (recording slot-insert)',
     expect(load.slot).toMatchObject({ state: 11, bambu: false, tray_uuid: null });
   });
 
-  it('an original Bambu spool pushed into slot 3: read with its spool ID after 19 s', () => {
+  it('an original Bambu spool pushed into slot 3: done only once the AMS has measured it, after 37 s', () => {
     const load = follow('23:50:40');
     expect(load.target).toEqual({ ams_id: 0, tray_id: 3 });
     expect(load.detectedAt).toBe('23:50:48');
-    expect(load.readyAt).toBe('23:51:07');
-    expect(load.slot).toMatchObject({ state: 11, bambu: true });
+    // Not at 23:51:07, the first `state` 11 with its spool ID: the AMS turns the spool until 23:51:25.
+    expect(load.readyAt).toBe('23:51:25');
+    expect(load.slot).toMatchObject({ state: 11, bambu: true, remain: 73, in_use: false });
     expect(load.slot?.tray_uuid).not.toBeNull();
     expect(load.slot?.tag_uid).not.toBeNull();
+    expect(load.watch).toEqual(READ_WATCH_AFTER_READ);
   });
 
   it('a spool pushed in while another slot is loaded: no read, ready once it has settled', () => {
@@ -273,6 +325,43 @@ describe('the rules against what the real AMS reported (recording slot-insert)',
       seen = result.seenEmpty;
       expect(result.inserted, t).toEqual([]);
     }
+  });
+});
+
+describe('a slot chosen by hand', () => {
+  const loaded = { state: 27, hall_out: true, in_use: true };
+
+  it('is set up at once when it stands ready, and read first when it was just filled or is being read', () => {
+    expect(manualChoice(slot(0, 1), false, false)).toBe('set_up');
+    expect(manualChoice(slot(255, 254), false, false)).toBe('set_up');
+    expect(manualChoice(slot(0, 1), true, false)).toBe('wait_for_read');
+    expect(manualChoice(slot(0, 1, { state: 5, reading: true }), false, false)).toBe('wait_for_read');
+    expect(manualChoice(slot(0, 1, { state: 3 }), true, false)).toBe('wait_for_read');
+  });
+
+  it('is refused when it is neither ready nor on its way there: the slot loaded in the extruder', () => {
+    expect(manualChoice(slot(0, 1, loaded), false, false)).toBe('in_use');
+    expect(
+      manualChoice(slot(0, 1, { ...loaded, bambu: true, tray_uuid: UUID, remain: 74 }), false, false),
+    ).toBe('in_use');
+    expect(manualChoice(slot(0, 1, { state: 27, hall_out: true }), false, false)).toBe('not_ready');
+    expect(manualChoice(slot(0, 1, { state: 3, bambu: null }), false, false)).toBe('not_ready');
+    expect(manualChoice(slot(0, 1, { bambu: null }), false, false)).toBe('not_ready');
+  });
+
+  it('waits for the AMS to measure an original Bambu spool it has read, unless it never read the slot', () => {
+    const turning = { ...loaded, bambu: true, tray_uuid: UUID, remain: -1 };
+    expect(manualChoice(slot(0, 1, turning), false, false)).toBe('wait_for_level');
+    expect(manualChoice(slot(0, 1, { ...turning, state: 11, in_use: false }), false, false)).toBe(
+      'wait_for_level',
+    );
+    expect(measuringLevel(slot(0, 1, turning), false)).toBe(true);
+    // Not read since it was seen empty: the values of the spool before, `remain` -1 for good – nothing to wait for.
+    expect(measuringLevel(slot(0, 1, turning), true)).toBe(false);
+    expect(manualChoice(slot(0, 1, { ...turning, state: 11, in_use: false }), false, true)).toBe('set_up');
+    expect(measuringLevel(slot(0, 1, { ...turning, remain: 73 }), false)).toBe(false);
+    expect(measuringLevel(slot(0, 1), false)).toBe(false);
+    expect(measuringLevel(slot(255, 254, { bambu: true, remain: -1 }), false)).toBe(false);
   });
 });
 
@@ -328,7 +417,7 @@ describe('what happens with a read slot', () => {
       action: 'bambu',
       spoolId: 1,
       trayUuid: UUID,
-      teachUid: null,
+      teach: 'none',
       verified: true,
     });
     expect(decide({ ...scan, slot: bambuSlot(OTHER_UUID) })).toEqual({
@@ -352,20 +441,31 @@ describe('what happens with a read slot', () => {
       action: 'bambu',
       spoolId: 1,
       trayUuid: UUID,
-      teachUid: 'A1B2C3D4',
+      teach: 'link',
       verified: true,
     });
-    // The AMS read the spool's other tag: learned on the strength of the scan followed by the insertion.
-    expect(decide({ ...learn, slot: bambuSlot(UUID, '1122334400000100'), spoolOfSlot: white })).toMatchObject(
-      {
-        action: 'bambu',
-        teachUid: 'A1B2C3D4',
-        verified: false,
-      },
-    );
+    // The AMS read another tag: the spool's other one, or another spool pushed in instead. Assigned by what the
+    // AMS read, but the scanned tag is not stored on it.
+    expect(decide({ ...learn, slot: bambuSlot(UUID, '1122334400000100'), spoolOfSlot: white })).toEqual({
+      action: 'bambu',
+      spoolId: 1,
+      trayUuid: UUID,
+      teach: 'not_verified',
+      verified: false,
+    });
+    expect(decide({ ...learn, slot: bambuSlot(UUID, null), spoolOfSlot: white })).toMatchObject({
+      teach: 'not_verified',
+      verified: false,
+    });
     expect(decide({ ...learn, slot: bambuSlot(OTHER_UUID), spoolOfSlot: null })).toEqual({
       action: 'unknown_spool',
       trayUuid: OTHER_UUID,
+      verified: true,
+    });
+    expect(decide({ ...learn, slot: bambuSlot(OTHER_UUID, '1122334400000100'), spoolOfSlot: null })).toEqual({
+      action: 'unknown_spool',
+      trayUuid: OTHER_UUID,
+      verified: false,
     });
     expect(decide({ ...learn, slot: slot(0, 1) })).toEqual({ action: 'fail', code: 'bambu_not_recognised' });
     expect(decide({ ...learn, slot: bambuSlot(), spoolOfSlot: white, unverified: true })).toEqual({

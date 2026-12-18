@@ -6,10 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeApp, FAKE_APP_SPOOLS } from '../../src/adapters/app/fake.ts';
+import { emulatedNtag } from '../../src/adapters/nfc/emulated-tag.ts';
+import { createMockNfcHardware } from '../../src/adapters/nfc/mock.ts';
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { AppError, conflict, gatewayTimeout } from '../../src/lib/errors.ts';
 import { silentLogger } from '../../src/lib/log.ts';
+import { fromHex } from '../../src/services/nfc/ndef.ts';
+import { createNfcService } from '../../src/services/nfc/service.ts';
 import {
   createReadOnlyPrinterControl,
   type PrinterControlService,
@@ -23,8 +27,10 @@ import {
   controlHeldByLoadWindow,
   createSpoolLoadService,
   offSpoolLoadState,
+  type SpoolLoadNfcSource,
 } from '../../src/services/spool-load/service.ts';
 import { createSpoolService } from '../../src/services/spools/service.ts';
+import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { NfcEvent, NfcTag } from '../../src/shared/nfc.ts';
 import type { SlotEvent } from '../../src/shared/slots.ts';
 import {
@@ -33,6 +39,7 @@ import {
   type SpoolLoadState,
 } from '../../src/shared/spool-load.ts';
 import { capturingLogger } from '../helpers.ts';
+import { replay } from '../printer/recordings.ts';
 import { slot } from '../slots/fixtures.ts';
 
 /** The fake app's spools: 1 PLA Basic White (original Bambu spool), 2 PETG Black (tag), 3 PLA Matte Grey. */
@@ -41,6 +48,21 @@ const PETG = 2;
 const GREY = 3;
 const WHITE_UUID = '0123456789ABCDEF0123456789ABCDEF';
 const OTHER_UUID = 'F0E1D2C3B4A5968778695A4B3C2D1E0F';
+/** With `secondBambu`: a second original Bambu spool, whose spool ID is `OTHER_UUID`. */
+const BLUE = 4;
+const BLUE_SPOOL = {
+  name: 'PETG Basic Blue',
+  quantity: 1000,
+  attributes: {
+    material: 'PETG',
+    hersteller: 'Bambu Lab',
+    farbe_name: 'Blue',
+    farbe_hex: '#0A2CA5',
+    nenngewicht_g: 1000,
+    bambu_tray_uuid: 'F0E1D2C3B4A5968778695A4B3C2D1E0F',
+    tray_info_idx: 'GFG00',
+  },
+};
 const PETG_TAG = '04A1B2C3D4E5F6';
 const BAMBU_TAG = 'A1B2C3D4';
 const START = '2026-12-18T12:00:00Z';
@@ -104,9 +126,19 @@ function fakeNfc() {
         return () => void listeners.delete(listener);
       },
     },
+    /** A person places a tag. */
     place(placed: NfcTag) {
       onReader = placed;
-      for (const listener of [...listeners]) listener({ kind: 'tag_placed', at: START, tag: placed });
+      for (const listener of [...listeners]) {
+        listener({ kind: 'tag_placed', at: START, tag: placed, already_on_reader: false });
+      }
+    },
+    /** The reader comes up with a tag lying on it: a start of the bridge, the reader plugged in again. */
+    comeUpWith(lying: NfcTag) {
+      onReader = lying;
+      for (const listener of [...listeners]) {
+        listener({ kind: 'tag_placed', at: START, tag: lying, already_on_reader: true });
+      }
     },
     remove(uid: string) {
       onReader = null;
@@ -140,13 +172,20 @@ type SetupOptions = {
   whiteTag?: string;
   /** `false`: the slot assignment does not watch the reports (it would recognise a Bambu spool first). */
   watcher?: boolean;
+  /** Adds a second original Bambu spool to the app: `BLUE`, with the spool ID `OTHER_UUID`. */
+  secondBambu?: boolean;
+  /** The reader the window listens to, in place of the one fed by hand. */
+  reader?: SpoolLoadNfcSource;
   log?: typeof silentLogger;
 };
 
 async function setup(options: SetupOptions = {}) {
   const db = options.db ?? openDatabase(':memory:');
   migrate(db);
-  const fake = createFakeApp({ now: () => new Date('2026-12-18T10:00:00Z') });
+  const fake = createFakeApp({
+    now: () => new Date('2026-12-18T10:00:00Z'),
+    items: options.secondBambu ? [...FAKE_APP_SPOOLS, BLUE_SPOOL] : undefined,
+  });
   if (options.whiteTag) {
     fake.controls.edit(WHITE, {
       attributes: { ...FAKE_APP_SPOOLS[0]?.attributes, nfc_uid: options.whiteTag },
@@ -184,7 +223,7 @@ async function setup(options: SetupOptions = {}) {
   /** While set, the link of a tag to its spool waits for it: the app answers late. */
   let appAnswers: Promise<void> | null = null;
   const load = createSpoolLoadService({
-    nfc: nfc.source,
+    nfc: options.reader ?? nfc.source,
     source: feed.source,
     slots,
     spools: {
@@ -420,6 +459,77 @@ describe('the tag that lies on the reader, taken as placed just now', () => {
     nfc.remove('04FFFFFFFFFFFF');
     expect((await rejection(() => load.rescan())).status).toBe(409);
   });
+
+  it('opens nothing while the slot of that very tag is being read or set up', async () => {
+    const { nfc, feed, load, win, kinds, printer, push } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+
+    expect(load.rescan()).toMatchObject({
+      opened: false,
+      reason: 'busy',
+      state: { window: { id: 1, status: 'reading' } },
+    });
+    printer.busy = true;
+    push(3);
+    expect(load.rescan()).toMatchObject({
+      opened: false,
+      reason: 'busy',
+      state: { window: { status: 'writing' } },
+    });
+    // The same tag: no event either, the window goes on as it was.
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing']);
+    printer.busy = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await load.idle();
+    expect(win().status).toBe('assigned');
+  });
+});
+
+describe('a tag that lay on the reader when the reader came up', () => {
+  it('opens no window: a start of the bridge or a reconnect of the reader is no scan', async () => {
+    const { nfc, load, events, push, writes, assignments } = await setup();
+
+    nfc.comeUpWith(tag(PETG_TAG));
+    nfc.comeUpWith(tag(PETG_TAG));
+
+    expect(load.state().window).toBeNull();
+    expect(events.map((e) => e.event)).toEqual([
+      { kind: 'no_window', at: START, window_id: null, uid: PETG_TAG, reason: 'already_on_reader' },
+      { kind: 'no_window', at: START, window_id: null, uid: PETG_TAG, reason: 'already_on_reader' },
+    ]);
+    // A spool pushed in now without a scan gets nothing of the parked one.
+    push(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await load.idle();
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([]);
+
+    // An unknown Bambu tag parked there teaches nothing either.
+    nfc.comeUpWith(bambuTag());
+    expect(load.state().window).toBeNull();
+  });
+
+  it('changes no window that is open, whichever tag it is', async () => {
+    const { nfc, win, kinds } = await setup({ whiteTag: BAMBU_TAG });
+    nfc.place(tag(PETG_TAG));
+    await vi.advanceTimersByTimeAsync(40_000);
+
+    // The reader reconnects during the window: the same tag is no second scan, another one no replacement.
+    nfc.comeUpWith(tag(PETG_TAG));
+    nfc.comeUpWith(bambuTag());
+
+    expect(kinds()).toEqual(['opened', 'no_window', 'no_window']);
+    expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: PETG_TAG, expires_in_seconds: 20 });
+  });
+
+  it('gets its window when the panel asks for it on purpose', async () => {
+    const { nfc, load, win } = await setup();
+    nfc.comeUpWith(tag(PETG_TAG));
+
+    expect(load.rescan()).toMatchObject({ opened: true, reason: null });
+    expect(win()).toMatchObject({ id: 1, mode: 'load', status: 'waiting', spool: { id: PETG } });
+  });
 });
 
 describe('cancelling', () => {
@@ -648,7 +758,7 @@ describe('which slot is taken', () => {
   });
 
   it('needs no choice for a scanned Bambu spool, which the AMS names in one of the candidates', async () => {
-    const { nfc, feed, win, assignments, kinds } = await setup({ whiteTag: BAMBU_TAG });
+    const { nfc, feed, load, win, assignments, kinds } = await setup({ whiteTag: BAMBU_TAG });
     nfc.place(bambuTag());
     feed.report(withSlots(slot(0, 1, { state: 1, ...unread }), slot(0, 3, { state: 1, ...unread })));
     expect(win().candidates).toHaveLength(2);
@@ -656,6 +766,7 @@ describe('which slot is taken', () => {
     const reading = { state: 5, reading: true, ...unread };
     feed.report(withSlots(slot(0, 1, reading), slot(0, 3, reading)));
     feed.report(withSlots(slot(0, 1), whiteSlot(3)));
+    await load.idle();
 
     expect(win()).toMatchObject({
       status: 'assigned',
@@ -666,7 +777,8 @@ describe('which slot is taken', () => {
       candidates: [],
     });
     expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
-    expect(kinds()).toEqual(['opened', 'ambiguous', 'assigned']);
+    // The slot assignment named the slot; the window went on there until the AMS was done with the spool.
+    expect(kinds()).toEqual(['opened', 'ambiguous', 'slot_detected', 'writing', 'assigned']);
   });
 
   it('drops a candidate that is pulled out again and expires without a choice', async () => {
@@ -706,7 +818,7 @@ describe('a slot the bridge must not write', () => {
     const { nfc, load, win, push, writes, assignments, kinds } = await setup();
     nfc.place(tag(PETG_TAG));
 
-    push(3, slot(0, 3, { bambu: true, tray_uuid: OTHER_UUID, tag_uid: '1122334400000100' }));
+    push(3, slot(0, 3, { bambu: true, tray_uuid: OTHER_UUID, tag_uid: '1122334400000100', remain: 90 }));
     await load.idle();
 
     expect(writes).toEqual([]);
@@ -865,6 +977,51 @@ describe('a slot chosen by hand', () => {
     expect(set.message).toContain('already set');
     push(3);
     await load.idle();
+  });
+
+  it('refuses at once a slot that is neither ready nor being read: the slot loaded in the extruder', async () => {
+    const { nfc, load, win, kinds, control } = await setup({
+      slots: withSlots(
+        slot(0, 0, { state: 27, hall_out: true, in_use: true }),
+        slot(0, 2, { state: 3, bambu: null }),
+      ),
+    });
+    nfc.place(tag(PETG_TAG));
+
+    const loaded = await rejection(() => load.chooseSlot({ ams_id: 0, tray_id: 0 }));
+    expect(loaded.status).toBe(409);
+    expect(loaded.message).toContain('feeding filament from this slot');
+    const between = await rejection(() => load.chooseSlot({ ams_id: 0, tray_id: 2 }));
+    expect(between.status).toBe(409);
+    expect(between.message).toContain('neither ready nor being read');
+    expect(between.text(API_MESSAGES.de)).toContain('weder bereit noch wird es vom AMS gelesen');
+
+    // Nothing was set and nothing is held: the window still waits.
+    expect(win()).toMatchObject({ status: 'waiting', slot: null });
+    expect(kinds()).toEqual(['opened']);
+    expect(load.inFlux()).toBe(false);
+    expect(controlHeldByLoadWindow(control, load).busy()).toBe(false);
+  });
+
+  it('waits for the AMS when the chosen slot holds a Bambu spool it still measures', async () => {
+    const turning = { bambu: true, tray_uuid: WHITE_UUID, tag_uid: `${BAMBU_TAG}00000100`, remain: -1 };
+    const { nfc, feed, load, win, assignments } = await setup({
+      whiteTag: BAMBU_TAG,
+      slots: withSlots(slot(0, 2, { state: 27, hall_out: true, in_use: true, ...turning })),
+    });
+    nfc.place(bambuTag());
+
+    expect(load.chooseSlot({ ams_id: 0, tray_id: 2 }).window).toMatchObject({
+      status: 'reading',
+      detection: 'manual',
+    });
+    feed.report(withSlots(slot(0, 2, { ...turning })));
+    expect(win().status).toBe('reading');
+    feed.report(withSlots(slot(0, 2, { ...turning, remain: 73 })));
+    await load.idle();
+
+    expect(win()).toMatchObject({ status: 'assigned', source: 'bambu' });
+    expect(assignments()).toEqual([[0, 2, WHITE, 'bambu']]);
   });
 
   it('waits for a slot that is being read when it is chosen', async () => {
@@ -1028,6 +1185,26 @@ describe('a busy printer control', () => {
     expect(win().status).toBe('assigned');
   });
 
+  it('fails at once when the slot was loaded into the extruder while the window waited for the control', async () => {
+    const { nfc, feed, load, win, printer, push, writes, assignments } = await setup();
+    nfc.place(tag(PETG_TAG));
+    printer.busy = true;
+    push(3);
+    expect(win().status).toBe('writing');
+
+    // A start went first and feeds from this very slot: it will not become ready, and must not be written.
+    feed.report(withSlots(slot(0, 3, { state: 27, hall_out: true, in_use: true })));
+    printer.busy = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await load.idle();
+
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'write_failed' } });
+    expect(win().failure?.message.en).toContain('feeding filament from this slot');
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([]);
+    expect(load.inFlux()).toBe(false);
+  });
+
   it('goes back to reading when the slot is read again meanwhile, and to waiting when it is pulled out', async () => {
     const reread = await setup();
     reread.nfc.place(tag(PETG_TAG));
@@ -1139,8 +1316,9 @@ describe('an original Bambu spool known by its tag', () => {
 
     expect(writes).toEqual([]);
     expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
-    // The slot assignment recognised it with the report that showed its spool ID.
-    expect(kinds()).toEqual(['opened', 'slot_detected', 'assigned']);
+    // The slot assignment recognised it with the report that showed its spool ID; the window ends once the AMS
+    // is done with the spool.
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
     expect(win()).toMatchObject({
       status: 'assigned',
       slot: { ams_id: 0, tray_id: 3 },
@@ -1148,6 +1326,7 @@ describe('an original Bambu spool known by its tag', () => {
       source: 'bambu',
       k_profile: null,
       tray_uuid: WHITE_UUID,
+      tag_verified: true,
       teach: null,
     });
   });
@@ -1171,7 +1350,7 @@ describe('an original Bambu spool known by its tag', () => {
   it('fails where the AMS read another Bambu spool or none', async () => {
     const other = await setup({ whiteTag: BAMBU_TAG });
     other.nfc.place(bambuTag());
-    other.push(3, slot(0, 3, { bambu: true, tray_uuid: OTHER_UUID }));
+    other.push(3, slot(0, 3, { bambu: true, tray_uuid: OTHER_UUID, remain: 90 }));
     await other.load.idle();
     expect(other.win().failure?.code).toBe('bambu_mismatch');
     expect(other.assignments()).toEqual([]);
@@ -1222,14 +1401,63 @@ describe('an unknown tag of an original Bambu spool', () => {
     expect(win()).toMatchObject({ id: 2, mode: 'load', spool: { id: WHITE } });
   });
 
-  it('learns the spool’s other tag too, marked as not verified by the AMS', async () => {
-    const { nfc, load, win, push } = await setup();
-    nfc.place(bambuTag('0A0B0C0D'));
+  it('stores only the tag the AMS itself read: the spool’s other side is assigned, but not learned', async () => {
+    // The side facing the AMS's reader: its UID is what the slot reports.
+    const facing = await setup();
+    facing.nfc.place(bambuTag());
+    facing.push(3, whiteSlot(3));
+    await facing.load.settled();
+    expect(facing.win()).toMatchObject({ tag_verified: true, teach: { status: 'linked', verified: true } });
+    expect(facing.spools.findByNfcUid(BAMBU_TAG)?.id).toBe(WHITE);
 
-    push(3, whiteSlot(3));
+    // The other side of the same spool: another UID than the AMS read.
+    const other = await setup();
+    other.nfc.place(bambuTag('0A0B0C0D'));
+    other.push(3, whiteSlot(3));
+    await other.load.settled();
+
+    expect(other.assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
+    expect(other.kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
+    expect(other.win()).toMatchObject({
+      status: 'assigned',
+      source: 'bambu',
+      spool: { id: WHITE, nfc_uid: null },
+      tag_verified: false,
+      teach: { status: 'not_verified', verified: false },
+      failure: null,
+    });
+    expect(other.win().teach?.message?.en).toContain('The AMS read another tag than the scanned one');
+    expect(other.win().teach?.message?.en).toContain('the scanned tag was not stored');
+    expect(other.win().teach?.message?.de).toContain('den zweiten Tag dieser Spule oder eine andere Spule');
+    // Nothing reached the app.
+    expect(other.fake.controls.items().find((item) => item.id === WHITE)?.attributes.nfc_uid).toBeUndefined();
+    expect(other.spools.findByNfcUid('0A0B0C0D')).toBeNull();
+  });
+
+  it('never puts the tag of one Bambu spool onto another one that was pushed in instead', async () => {
+    // Two original Bambu spools at hand: the White one is scanned, the Blue one pushed in first.
+    const { nfc, load, win, push, fake, spools, assignments } = await setup({ secondBambu: true });
+    nfc.place(bambuTag());
+    expect(win()).toMatchObject({ mode: 'learn', uid: BAMBU_TAG });
+
+    push(3, slot(0, 3, { bambu: true, tray_uuid: OTHER_UUID, tag_uid: '5566778800000100', remain: 90 }));
     await load.settled();
 
-    expect(win().teach).toEqual({ status: 'linked', verified: false, message: null });
+    // The Blue spool sits in the slot and is assigned by what the AMS read – without the White spool's tag.
+    expect(assignments()).toEqual([[0, 3, BLUE, 'bambu']]);
+    expect(win()).toMatchObject({
+      status: 'assigned',
+      spool: { id: BLUE, nfc_uid: null },
+      tag_verified: false,
+      teach: { status: 'not_verified', verified: false },
+    });
+    for (const id of [WHITE, BLUE]) {
+      expect(fake.controls.items().find((item) => item.id === id)?.attributes.nfc_uid).toBeUndefined();
+    }
+    expect(spools.findByNfcUid(BAMBU_TAG)).toBeNull();
+    // The tag is still unknown: scanned again and the right spool pushed in, it is learned.
+    nfc.place(bambuTag());
+    expect(win()).toMatchObject({ id: 2, mode: 'learn' });
   });
 
   it('keeps the tag the spool already has in the app', async () => {
@@ -1271,7 +1499,7 @@ describe('an unknown tag of an original Bambu spool', () => {
     const { nfc, load, win, push, assignments, kinds } = await setup();
     nfc.place(bambuTag());
 
-    push(3, slot(0, 3, { bambu: true, tray_uuid: OTHER_UUID, tag_uid: `${BAMBU_TAG}00000100` }));
+    push(3, slot(0, 3, { bambu: true, tray_uuid: OTHER_UUID, tag_uid: `${BAMBU_TAG}00000100`, remain: 90 }));
     await load.idle();
 
     expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'unknown_spool']);
@@ -1280,11 +1508,23 @@ describe('an unknown tag of an original Bambu spool', () => {
       uid: BAMBU_TAG,
       slot: { ams_id: 0, tray_id: 3 },
       tray_uuid: OTHER_UUID,
+      tag_verified: true,
       spool: null,
       teach: null,
       failure: null,
     });
     expect(assignments()).toEqual([]);
+  });
+
+  it('tells the panel when that unknown Bambu spool was read by another tag than the scanned one', async () => {
+    const { nfc, load, win, push } = await setup();
+    nfc.place(bambuTag());
+
+    push(3, slot(0, 3, { bambu: true, tray_uuid: OTHER_UUID, tag_uid: '5566778800000100', remain: 90 }));
+    await load.idle();
+
+    // The panel must not store the scanned tag on the spool it creates: it may be another spool's.
+    expect(win()).toMatchObject({ status: 'unknown_spool', uid: BAMBU_TAG, tag_verified: false });
   });
 
   it('fails where the AMS found no Bambu spool or did not read the slot', async () => {
@@ -1443,13 +1683,13 @@ describe('storing a learned tag in the app', () => {
     push(3, whiteSlot(3));
     await load.idle();
 
-    // The spool is pulled out, scanned on its other side and pushed in again, all before the app has answered.
+    // The spool is pulled out, scanned again with another tag the AMS then reads, all before the app has answered.
     feed.report(BASE);
     nfc.place(bambuTag('0A0B0C0D'));
     expect(win()).toMatchObject({ id: 2, mode: 'learn' });
-    push(3, whiteSlot(3));
+    push(3, whiteSlot(3, '0A0B0C0D00000100'));
     await load.idle();
-    expect(win()).toMatchObject({ id: 2, status: 'assigned', teach: { status: 'pending', verified: false } });
+    expect(win()).toMatchObject({ id: 2, status: 'assigned', teach: { status: 'pending', verified: true } });
 
     appAnswers();
     await load.settled();
@@ -1474,6 +1714,222 @@ describe('storing a learned tag in the app', () => {
     expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
     expect(win().teach?.status).toBe('pending');
     expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
+  });
+});
+
+describe('with the real NFC service on the mock reader', () => {
+  const petgNtag = () => emulatedNtag({ uid: fromHex(PETG_TAG) });
+
+  /** A start of the bridge: the load window listens, then the NFC service finds its reader and what lies on it. */
+  async function bridge(lying: ReturnType<typeof emulatedNtag> | null) {
+    const { hardware, controls } = createMockNfcHardware();
+    if (lying) controls.placeTag(lying);
+    const reader = createNfcService({ hardware, readerMatch: 'PICC', log: silentLogger });
+    const rig = await setup({ reader });
+    reader.start();
+    stops.push(() => void reader.close());
+    await reader.idle();
+    return { ...rig, reader, mock: controls };
+  }
+
+  it('opens no window for a tag found at a start or at a reconnect of the reader, one for a tag placed', async () => {
+    const { reader, mock, load, events, win, push, assignments } = await bridge(petgNtag());
+    expect(reader.state().tag?.uid).toBe(PETG_TAG);
+    expect(load.state().window).toBeNull();
+
+    // Ten minutes later the reader drops off the USB bus and comes back, twice; the spool never moved.
+    for (let i = 0; i < 2; i++) {
+      await vi.advanceTimersByTimeAsync(600_000);
+      mock.disconnectReader();
+      mock.connectReader();
+      await reader.idle();
+      expect(reader.state().tag?.uid).toBe(PETG_TAG);
+      expect(load.state().window).toBeNull();
+    }
+    expect(events.map((e) => [e.event.kind, e.event.uid, e.event.reason])).toEqual([
+      ['no_window', PETG_TAG, 'already_on_reader'],
+      ['no_window', PETG_TAG, 'already_on_reader'],
+      ['no_window', PETG_TAG, 'already_on_reader'],
+    ]);
+    // Whatever is pushed in now gets nothing of the spool parked on the reader.
+    push(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(assignments()).toEqual([]);
+
+    // A person takes the spool off the reader and holds it there again: that is a scan.
+    mock.removeTag();
+    mock.placeTag(petgNtag());
+    await reader.idle();
+    expect(win()).toMatchObject({ id: 1, mode: 'load', status: 'waiting', spool: { id: PETG } });
+  });
+
+  it('leaves an open window as it is when the reader reconnects with the tag still on it', async () => {
+    const { reader, mock, win, kinds } = await bridge(null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    mock.placeTag(petgNtag());
+    await reader.idle();
+    expect(win()).toMatchObject({ id: 1, status: 'waiting', expires_in_seconds: 60 });
+
+    await vi.advanceTimersByTimeAsync(40_000);
+    mock.disconnectReader();
+    mock.connectReader();
+    await reader.idle();
+
+    // No second scan: the 60 s did not start anew.
+    expect(win()).toMatchObject({ id: 1, status: 'waiting', expires_in_seconds: 20 });
+    expect(kinds()).toEqual(['opened', 'no_window']);
+  });
+
+  it('opens the window of a tag found at the start when the panel asks for it', async () => {
+    const { load, win } = await bridge(petgNtag());
+
+    expect(load.rescan()).toMatchObject({ opened: true, reason: null });
+    expect(win()).toMatchObject({ id: 1, mode: 'load', spool: { id: PETG } });
+  });
+});
+
+describe('an original Bambu spool the AMS still measures', () => {
+  const turning = slot(0, 3, {
+    state: 27,
+    hall_out: true,
+    in_use: true,
+    bambu: true,
+    tray_uuid: WHITE_UUID,
+    tag_uid: `${BAMBU_TAG}00000100`,
+    remain: -1,
+  });
+
+  it('holds the queue runner until the AMS is done with it (recording slot-insert, 23:50:48–23:51:25)', async () => {
+    // What the AMS reported when a Bambu spool was pulled out of slot 3 and pushed in again, with a spool ID and a
+    // tag UID in place of the scrubbed ones.
+    const time = (t: string) => t.slice(11, 19);
+    const steps = replay('slot-insert').filter(
+      (step) => time(step.t) >= '23:50:30' && time(step.t) <= '23:51:30',
+    );
+    const slotsOf = (step: (typeof steps)[number]): SlotDetail[] =>
+      (step.state.status?.slots ?? []).map((s) => ({
+        ...s,
+        tray_uuid: s.tray_uuid === null ? null : WHITE_UUID,
+        tag_uid: s.tag_uid === null ? null : `${BAMBU_TAG}00000100`,
+      }));
+    const [first, ...rest] = steps;
+    if (!first) throw new Error('the recording has no reports in that minute');
+    vi.setSystemTime(new Date(first.t));
+    const { nfc, feed, load, control, assignments, kinds } = await setup({
+      whiteTag: BAMBU_TAG,
+      slots: slotsOf(first),
+    });
+    const runnerSees = controlHeldByLoadWindow(control, load);
+
+    const seen: { t: string; status: string | null; held: boolean; assigned: boolean }[] = [];
+    let scanned = false;
+    for (const step of rest) {
+      await vi.advanceTimersByTimeAsync(Math.max(0, Date.parse(step.t) - Date.now()));
+      // Pulled out at 23:50:36, the spool is scanned at the reader and pushed in again at 23:50:48.
+      if (!scanned && time(step.t) >= '23:50:40') {
+        nfc.place(bambuTag());
+        scanned = true;
+      }
+      feed.report(slotsOf(step));
+      await load.idle();
+      seen.push({
+        t: time(step.t),
+        status: load.state().window?.status ?? null,
+        held: runnerSees.busy(),
+        assigned: assignments().length > 0,
+      });
+    }
+
+    const firstWhere = (check: (entry: (typeof seen)[number]) => boolean) => seen.find(check)?.t;
+    expect(firstWhere((e) => e.held)).toBe('23:50:48');
+    // The slot assignment knows the spool from the report that shows its spool ID …
+    expect(firstWhere((e) => e.assigned && e.t > '23:50:48')).toBe('23:51:05');
+    // … and the AMS goes on turning it: `state` 11 at 23:51:07 is not the end. Held until what is left is known.
+    const during = seen.filter((e) => e.t >= '23:50:48' && e.t < '23:51:25');
+    expect(during.length).toBeGreaterThan(20);
+    expect(during.every((e) => e.held && e.status === 'reading')).toBe(true);
+    expect(seen.find((e) => e.t === '23:51:08')).toMatchObject({
+      held: true,
+      status: 'reading',
+      assigned: true,
+    });
+    expect(firstWhere((e) => e.t > '23:50:48' && !e.held)).toBe('23:51:25');
+    expect(seen.at(-1)).toMatchObject({ status: 'assigned', held: false, assigned: true });
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
+  });
+
+  it('lets go 45 s after the read when the AMS never says what is left, also without any further report', async () => {
+    const { nfc, feed, load, win, control, assignments } = await setup({ whiteTag: BAMBU_TAG });
+    const runnerSees = controlHeldByLoadWindow(control, load);
+    nfc.place(bambuTag());
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    feed.report(withSlots(turning));
+
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(win().status).toBe('reading');
+    expect(runnerSees.busy()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await load.idle();
+
+    // The slot as last read: the spool the AMS named is assigned, whatever the AMS still does.
+    expect(win()).toMatchObject({ status: 'assigned', source: 'bambu', tray_uuid: WHITE_UUID });
+    expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
+    expect(runnerSees.busy()).toBe(false);
+  });
+
+  it('lets go at the same moment when the reports go on and never show what is left', async () => {
+    const { nfc, feed, load, win, control } = await setup({ whiteTag: BAMBU_TAG });
+    const runnerSees = controlHeldByLoadWindow(control, load);
+    nfc.place(bambuTag());
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    feed.report(withSlots(turning));
+
+    for (let second = 1; second < 45; second++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      feed.report(
+        withSlots(second % 2 === 0 ? turning : { ...turning, state: 11, hall_out: false, in_use: false }),
+      );
+      expect(runnerSees.busy(), `after ${second} s`).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    await load.idle();
+
+    expect(win().status).toBe('assigned');
+    expect(runnerSees.busy()).toBe(false);
+  });
+
+  it('holds no longer than both limits together when the AMS goes back to reading the slot', async () => {
+    const { nfc, feed, load, win, control } = await setup({ whiteTag: BAMBU_TAG });
+    const reading = slot(0, 3, { state: 5, reading: true, ...unread });
+    nfc.place(bambuTag());
+    feed.report(withSlots(reading));
+    await vi.advanceTimersByTimeAsync(20_000);
+    feed.report(withSlots(turning));
+    await vi.advanceTimersByTimeAsync(40_000);
+    // The AMS reads the slot again: what is left of the 90 s for the read counts, not 90 s anew.
+    feed.report(withSlots(reading));
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(win().status).toBe('reading');
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'read_timeout' } });
+    expect(controlHeldByLoadWindow(control, load).busy()).toBe(false);
+  });
+
+  it('ends as unreachable when the time is up and the printer has gone out of sight', async () => {
+    const { nfc, feed, load, win, control } = await setup({ whiteTag: BAMBU_TAG });
+    nfc.place(bambuTag());
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    feed.report(withSlots(turning));
+    feed.report(withSlots(turning), false);
+
+    await vi.advanceTimersByTimeAsync(45_000);
+    await load.idle();
+
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'printer_unreachable' } });
+    expect(controlHeldByLoadWindow(control, load).busy()).toBe(false);
   });
 });
 

@@ -43,18 +43,21 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
       description:
         'A tag placed on the NFC reader opens a window: for a tag a spool of the copy has (`mode` `load`, with ' +
         '`spool`), and for an unknown tag of an original Bambu spool (`mode` `learn`: ask to push it into the ' +
-        'AMS). It waits `window_seconds` (`expires_in_seconds` counts down) for the AMS to report filament pushed ' +
-        'into a slot that was empty – or for a slot chosen by hand – then until the AMS has read the slot ' +
-        '(`reading`), and sets the slot up (`writing`): a third-party spool’s slot is written and its K profile ' +
-        'selected, as `PUT /api/slots/{ams_id}/{tray_id}` does; an original Bambu spool is never written, only ' +
-        'assigned by the spool ID the AMS read, and with `learn` the scanned tag UID is then stored on the spool in ' +
-        'the app – after the window has ended `assigned`, so that a slow app holds nothing up: `teach` is ' +
-        '`pending` until the app has answered (event `taught`). It ends `assigned`, `unknown_spool` (`learn`: no ' +
-        'spool of the copy has that Bambu spool ' +
-        'ID – create or link one with `tray_uuid` and `uid`), `expired`, `cancelled` or `failed` (`failure.code` ' +
-        'and a text in English and German). Answers the open window or the last one; the live WebSocket ' +
-        '(`GET /api/printer/live`) sends the same state with every event as a `spool_load` message. Without the ' +
-        'NFC reader or the slot assignment `enabled` is `false`.',
+        'AMS). Only a tag a person placed does: one that lay on the reader when the reader came up (a start of ' +
+        'the bridge, the reader plugged in again) opens nothing by itself (`no_window`, `already_on_reader`). It ' +
+        'waits `window_seconds` (`expires_in_seconds` counts down) for the AMS to report filament pushed into a ' +
+        'slot that was empty – or for a slot chosen by hand – then until the AMS has read the slot and, with an ' +
+        'original Bambu spool, measured what is left on it (`reading`), and sets the slot up (`writing`): a ' +
+        'third-party spool’s slot is written and its K profile selected, as `PUT /api/slots/{ams_id}/{tray_id}` ' +
+        'does; an original Bambu spool is never written, only assigned by the spool ID the AMS read, and with ' +
+        '`learn` the scanned tag UID is then stored on the spool in the app – only when the AMS read that very ' +
+        'tag (otherwise `teach.status` `not_verified`: assigned, not stored), and after the window has ended ' +
+        '`assigned`, so that a slow app holds nothing up: `teach` is `pending` until the app has answered (event ' +
+        '`taught`). It ends `assigned`, `unknown_spool` (`learn`: no spool of the copy has that Bambu spool ID – ' +
+        'create or link one with `tray_uuid`, and with `uid` only when `tag_verified` is `true`), `expired`, ' +
+        '`cancelled` or `failed` (`failure.code` and a text in English and German). Answers the open window or ' +
+        'the last one; the live WebSocket (`GET /api/printer/live`) sends the same state with every event as a ' +
+        '`spool_load` message. Without the NFC reader or the slot assignment `enabled` is `false`.',
       responses: { 200: jsonContent(SpoolLoadStateSchema, 'The load window') },
     }),
     (c) => c.json(spoolLoad ? spoolLoad.state() : offSpoolLoadState(), 200),
@@ -71,8 +74,10 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         'Takes the tag that lies on the NFC reader as placed just now: opens its window, or starts the time of its ' +
         'waiting window anew. For the panel once it has created or linked a spool for a tag that opened no window ' +
         '(`no_window`, `unknown_tag`), so that the spool can be pushed in without lifting it off the reader first, ' +
-        'and to try again after a window expired. `opened` says whether a window is open for the tag now, `reason` ' +
-        'why not. 409 without a tag on the reader.',
+        'to try again after a window expired, and for a tag that lay on the reader when the reader came up ' +
+        '(`no_window`, `already_on_reader`). `opened` says whether a window waits for the tag now, `reason` why ' +
+        'not – `busy` while a slot is being read or set up, also for the tag of that very window. 409 without a ' +
+        'tag on the reader.',
       responses: {
         200: jsonContent(SpoolLoadScanResultSchema, 'Whether a window is open for the tag, and the state'),
         409: errorResponses[409],
@@ -111,11 +116,12 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
       description:
         'Sets the slot of the waiting window: an AMS slot that holds a spool, or the external holder (`ams_id` ' +
         '255, `tray_id` 254), which reports no insertion and so goes only this way. Answers at once with the ' +
-        'window (`reading` while the AMS still reads the slot, otherwise `writing`); how it ends comes with the ' +
-        'events and `GET /api/spool-load`. With `candidates` (several slots filled at once) choose one of them. ' +
-        'A window of mode `learn` takes only one of its candidates: an unknown tag is learned from what the AMS ' +
-        'reads after an insertion. Refused (409) without a waiting window, for an empty AMS slot and in mode ' +
-        '`learn` for any other slot.',
+        'window (`reading` while the AMS still reads the slot or measures its Bambu spool, otherwise `writing`); ' +
+        'how it ends comes with the events and `GET /api/spool-load`. With `candidates` (several slots filled at ' +
+        'once) choose one of them. A window of mode `learn` takes only one of its candidates: an unknown tag is ' +
+        'learned from what the AMS reads after an insertion. Refused at once (409) without a waiting window, for ' +
+        'an empty AMS slot, for the slot the printer feeds from, for a slot that is neither ready nor being read, ' +
+        'and in mode `learn` for any other slot than a candidate.',
       request: { body: jsonBody(SpoolLoadSlotSchema) },
       responses: {
         200: jsonContent(SpoolLoadStateSchema, 'The window with its slot'),

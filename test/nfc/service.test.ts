@@ -3,6 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  cardOf,
   emulatedMifareClassic,
   emulatedNtag,
   type EmulatedTag,
@@ -377,5 +378,118 @@ describe('a write request', () => {
     await nfc.close();
 
     expect(await writing).toMatchObject({ status: 503, path: 'nfc.stopping' });
+  });
+});
+
+describe('a tag a person placed, and one that lay on the reader already', () => {
+  /** The service on the mock reader with a clock of the test's; `found` collects `already_on_reader`. */
+  function clocked(options: { tag?: EmulatedTag } = {}) {
+    let now = Date.parse('2026-12-18T12:00:00Z');
+    const { hardware, controls } = createMockNfcHardware();
+    if (options.tag) controls.placeTag(options.tag);
+    const nfc = createNfcService({
+      hardware,
+      readerMatch: 'PICC',
+      log: silentLogger,
+      now: () => new Date(now),
+    });
+    services.push(nfc);
+    const found: boolean[] = [];
+    nfc.subscribe((event) => {
+      if (event?.kind === 'tag_placed') found.push(event.already_on_reader);
+    });
+    nfc.start();
+    return {
+      nfc,
+      mock: controls,
+      found,
+      advance: (ms: number) => {
+        now += ms;
+      },
+    };
+  }
+
+  it('marks the tag found at a start and at every reconnect of the reader, not one placed later', async () => {
+    const { nfc, mock, found, advance } = clocked({ tag: ntag() });
+    await nfc.idle();
+    expect(found).toEqual([true]);
+    expect(nfc.state().tag?.uid).toBe(UID);
+
+    // An hour later the reader loses its USB connection twice; the tag never moved.
+    advance(3_600_000);
+    for (let i = 0; i < 2; i++) {
+      mock.disconnectReader();
+      mock.connectReader();
+      await nfc.idle();
+    }
+    expect(found).toEqual([true, true, true]);
+
+    // Taken off and placed again by a person.
+    advance(60_000);
+    mock.removeTag();
+    mock.placeTag(ntag());
+    await nfc.idle();
+    expect(found).toEqual([true, true, true, false]);
+  });
+
+  it('takes a tag reported within 5 s of its reader coming up as one that lay there', async () => {
+    const { nfc, mock, found, advance } = clocked();
+
+    advance(4_999);
+    mock.placeTag(ntag());
+    await nfc.idle();
+    mock.removeTag();
+    advance(1);
+    mock.placeTag(ntag());
+    await nfc.idle();
+
+    expect(found).toEqual([true, false]);
+  });
+
+  it('marks a tag that was on a reader before that reader became the one in use', async () => {
+    let start: NfcHardwareStart | undefined;
+    let now = Date.parse('2026-12-18T12:00:00Z');
+    const hardware: NfcHardware = {
+      kind: 'pcsc',
+      start: (s) => void (start = s),
+      stop: async () => {},
+    };
+    const nfc = createNfcService({
+      hardware,
+      readerMatch: 'PICC',
+      log: silentLogger,
+      now: () => new Date(now),
+    });
+    services.push(nfc);
+    const found: boolean[] = [];
+    nfc.subscribe((event) => {
+      if (event?.kind === 'tag_placed') found.push(event.already_on_reader);
+    });
+    nfc.start();
+    const emit = (event: NfcHardwareEvent) => start?.onEvent(event);
+
+    // Two readers match, so none is in use; a tag is placed on one of them long after both came up.
+    emit({ type: 'available' });
+    emit({ type: 'reader_attached', reader: 'A PICC 00 00' });
+    emit({ type: 'reader_attached', reader: 'B PICC 00 00' });
+    now += 600_000;
+    emit({ type: 'card_inserted', reader: 'B PICC 00 00', card: cardOf(ntag()) });
+    await nfc.idle();
+    expect(found).toEqual([]);
+
+    // The other reader is unplugged: B is in use now, with the tag that has been lying on it.
+    now += 600_000;
+    emit({ type: 'reader_detached', reader: 'A PICC 00 00' });
+    await nfc.idle();
+    expect(found).toEqual([true]);
+
+    // PC/SC restarts and the reader comes back with the tag.
+    emit({ type: 'unavailable', reason: 'pcsc_unreachable', retrying: true });
+    emit({ type: 'available' });
+    emit({ type: 'reader_attached', reader: 'B PICC 00 00' });
+    now += 400;
+    emit({ type: 'card_inserted', reader: 'B PICC 00 00', card: cardOf(ntag()) });
+    await nfc.idle();
+    expect(found).toEqual([true, true]);
   });
 });

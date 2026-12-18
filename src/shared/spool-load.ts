@@ -39,7 +39,13 @@ export const SPOOL_LOAD_FAILURES = [
 export type SpoolLoadFailureCode = (typeof SPOOL_LOAD_FAILURES)[number];
 
 /** Why a tag that was placed opened no window. */
-export const SPOOL_LOAD_NO_WINDOW_REASONS = ['busy', 'unknown_tag', 'unsupported', 'unreadable'] as const;
+export const SPOOL_LOAD_NO_WINDOW_REASONS = [
+  'busy',
+  'unknown_tag',
+  'unsupported',
+  'unreadable',
+  'already_on_reader',
+] as const;
 export type SpoolLoadNoWindowReason = (typeof SPOOL_LOAD_NO_WINDOW_REASONS)[number];
 
 export const SPOOL_LOAD_EVENT_KINDS = [
@@ -85,20 +91,24 @@ export type SpoolLoadSlot = z.infer<typeof SpoolLoadSlotSchema>;
 
 export const SpoolLoadTeachSchema = z
   .object({
-    status: z.enum(['pending', 'linked', 'already_linked', 'failed']).meta({
+    status: z.enum(['pending', 'linked', 'already_linked', 'failed', 'not_verified']).meta({
       description:
         '`pending`: the spool is assigned and the bridge is storing the tag in the app; the event `taught` brings ' +
         'the outcome. `linked`: the app now keeps the scanned tag UID on the spool. `already_linked`: the spool ' +
         'has another tag UID in the app (an original Bambu spool has two tags, the app keeps one), which is not ' +
         'replaced. `failed`: the app could not be reached or refused it – nothing is queued, the next scan ' +
-        'followed by an insertion tries again. None of them undoes the assignment',
+        'followed by an insertion tries again. `not_verified`: the AMS read another tag than the scanned one – ' +
+        'the other tag of this spool, or another spool that was pushed in – so the scanned tag is not stored. ' +
+        'None of them undoes the assignment: the spool in the slot is assigned by what the AMS read',
     }),
     verified: z.boolean().meta({
       description:
-        'The AMS read the very tag that was scanned (`tag_uid` of the slot begins with the scanned UID). `false`: ' +
-        'the scanned tag is taken for the spool’s other one, on the strength of the scan followed by the insertion',
+        'The AMS read the very tag that was scanned (`tag_uid` of the slot begins with the scanned UID). Only ' +
+        'such a tag is stored; `false` goes with `not_verified`',
     }),
-    message: LocalisedTextSchema.nullable().meta({ description: 'With `already_linked` and `failed`' }),
+    message: LocalisedTextSchema.nullable().meta({
+      description: 'With `already_linked`, `failed` and `not_verified`',
+    }),
   })
   .meta({ id: 'SpoolLoadTeach' });
 export type SpoolLoadTeach = z.infer<typeof SpoolLoadTeachSchema>;
@@ -132,16 +142,17 @@ export const SpoolLoadWindowSchema = z
       description:
         '`load`: the scanned tag belongs to `spool`. `learn`: the tag of an original Bambu spool the copy does ' +
         'not know by this tag – ask to push the spool into the AMS; the bridge then knows it by its Bambu spool ' +
-        'ID and stores the tag',
+        'ID and stores the tag, if the AMS read that very tag (`teach`)',
     }),
     status: z.enum(SPOOL_LOAD_STATUSES).meta({
       description:
         '`waiting` for an insertion or a slot chosen by hand, until `expires_at`. `reading`: a slot is set and ' +
-        'the AMS still reads it. `writing`: the bridge writes the slot and selects its K profile, or assigns an ' +
+        'the AMS still reads it, or turns the original Bambu spool it has read to measure what is left (about ' +
+        '20 s more). `writing`: the bridge writes the slot and selects its K profile, or assigns an ' +
         'original Bambu spool and stores its tag. Ended: `assigned` (the spool sits in `slot`), `unknown_spool` ' +
         '(`learn`: the AMS read an original Bambu spool the copy does not know – create or link it with ' +
-        '`tray_uuid` and `uid`), `expired` (no insertion in time: the spool counts as put aside), `cancelled`, ' +
-        '`failed`',
+        '`tray_uuid`, and with `uid` only when `tag_verified` is `true`), `expired` (no insertion in time: the ' +
+        'spool counts as put aside), `cancelled`, `failed`',
     }),
     uid: z.string().meta({ description: 'UID of the scanned tag, uppercase hex', example: '04A1B2C3D4E5F6' }),
     spool: SpoolSchema.nullable().meta({
@@ -186,11 +197,21 @@ export const SpoolLoadWindowSchema = z
       .string()
       .nullable()
       .meta({ description: 'The Bambu spool ID the AMS read in `slot`, with an original Bambu spool' }),
+    tag_verified: z
+      .boolean()
+      .nullable()
+      .meta({
+        description:
+          'With an original Bambu spool in `slot` (`assigned` as `bambu`, `unknown_spool`): whether the AMS read ' +
+          'the very tag that was scanned (`tag_uid` of the slot begins with `uid`). `false`: `uid` may be the ' +
+          'other tag of this spool or the tag of another spool – never store it on the spool. `null` otherwise',
+      }),
     teach: SpoolLoadTeachSchema.nullable().meta({
       description:
-        'With `learn` and `assigned`: whether the scanned tag UID was stored on the spool in the app. The window ' +
-        'ends `assigned` with `pending` and is updated once the app has answered (event `taught`) – unless ' +
-        'another scan opened a new window meanwhile',
+        'With `learn` and `assigned`: whether the scanned tag UID was stored on the spool in the app. With a tag ' +
+        'the AMS itself read the window ends `assigned` with `pending` and is updated once the app has answered ' +
+        '(event `taught`) – unless another scan opened a new window meanwhile; with any other tag it ends ' +
+        '`assigned` with `not_verified`, and nothing is stored',
     }),
     failure: SpoolLoadFailureSchema.nullable().meta({ description: 'With `failed`' }),
     cancel_reason: z.enum(['user', 'replaced']).nullable().meta({
@@ -247,7 +268,9 @@ export const SpoolLoadEventSchema = z
         description:
           'With `no_window`: `busy` (a slot is being read or written for another spool – scan again afterwards), ' +
           '`unknown_tag` (an NTAG no spool of the copy has: offer to create or link a spool), `unsupported` ' +
-          '(another chip than an NTAG or the MIFARE Classic 1K of an original Bambu spool), `unreadable`',
+          '(another chip than an NTAG or the MIFARE Classic 1K of an original Bambu spool), `unreadable`, ' +
+          '`already_on_reader` (nobody placed the tag: it lay on the reader when the reader came up – a start of ' +
+          'the bridge, the reader plugged in again; `POST /api/spool-load` opens its window on purpose)',
       }),
   })
   .meta({ id: 'SpoolLoadEvent' });
@@ -265,7 +288,8 @@ export const SpoolLoadScanResultSchema = z
   .object({
     opened: z.boolean().meta({
       description:
-        'A window is open for the tag on the reader now: opened, its time started anew, or under way',
+        'A window waits for the tag on the reader now: opened, or its time started anew. `false` while a slot is ' +
+        'being read or set up, also for the tag of that very window (`busy`)',
     }),
     reason: z
       .enum(SPOOL_LOAD_NO_WINDOW_REASONS)

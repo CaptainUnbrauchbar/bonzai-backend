@@ -152,6 +152,8 @@ export const de = {
     noWindow: 'Gerade wartet keine gescannte Spule auf ein Fach. Scanne die Spule zuerst.',
     noTag: 'Auf dem NFC-Leser liegt kein Tag. Leg den Tag der Spule darauf.',
     slotAlreadySet: 'Das Fach dieser Spule steht schon fest. Warte, bis die Bridge damit fertig ist.',
+    slotNotReady:
+      'Dieses Fach ist gerade weder bereit noch wird es vom AMS gelesen, deshalb kann die Bridge es nicht einrichten. Wähl es noch einmal, sobald es bereit ist.',
     writingNow:
       'Das Fach wird gerade eingerichtet; das lässt sich nicht abbrechen. Es dauert nur einen Moment.',
     learnNeedsInsertion:
@@ -176,6 +178,8 @@ export const de = {
         `Die Spule „${name}“ hat in der App schon einen anderen Tag, deshalb wurde dieser nicht gespeichert. Eine Original-Bambu-Spule hat zwei Tags; die App merkt sich einen.`,
       failed: (reason: string) =>
         `Der Tag ließ sich nicht in der App speichern: ${reason} Die Spule ist trotzdem zugeordnet. Um den Tag zu speichern, scanne die Spule später noch einmal und schieb sie wieder ein.`,
+      notVerified:
+        'Das AMS hat einen anderen Tag gelesen als den gescannten: den zweiten Tag dieser Spule oder eine andere Spule. Deshalb wurde der gescannte Tag nicht gespeichert. Die Spule im Fach ist trotzdem zugeordnet, nach dem, was das AMS gelesen hat.',
     },
   },
   ftps: {

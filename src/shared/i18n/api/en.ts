@@ -144,6 +144,8 @@ export const en = {
     noWindow: 'No scanned spool is waiting for a slot right now. Scan the spool first.',
     noTag: 'No tag lies on the NFC reader. Place the tag of the spool on it.',
     slotAlreadySet: 'The slot of this spool is already set. Wait until the bridge is done with it.',
+    slotNotReady:
+      'This slot is neither ready nor being read by the AMS right now, so the bridge cannot set it up. Choose it again once it is ready.',
     writingNow: 'The slot is being set up right now; that cannot be cancelled. It takes a moment.',
     learnNeedsInsertion:
       'This tag belongs to no spool yet. Push the spool into an AMS slot: the bridge learns the tag from what the AMS reads, so a slot cannot be chosen by hand for it.',
@@ -167,6 +169,8 @@ export const en = {
         `The spool “${name}” already has another tag in the app, so this tag was not stored. An original Bambu spool has two tags; the app keeps one.`,
       failed: (reason: string) =>
         `The tag could not be stored in the app: ${reason} The spool is assigned all the same. To store the tag, scan the spool and push it in again later.`,
+      notVerified:
+        'The AMS read another tag than the scanned one: the other tag of this spool, or another spool. So the scanned tag was not stored. The spool in the slot is assigned all the same, by what the AMS read.',
     },
   },
   ftps: {
