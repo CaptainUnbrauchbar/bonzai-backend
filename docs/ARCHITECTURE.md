@@ -933,7 +933,12 @@ when they need it. Read the section of the area you change; keep it current in t
     (`SLOT_PARTS` in `model.ts`) – the AMS units with their trays (`ams.ams`), the bit fields beside them
     (`tray_exist_bits` for the presence, `tray_reading_bits`, `tray_hall_out_bits`), the feed
     (`device.extruder.info` with `snow`, and `ams.tray_now`), `gcode_state` (which decides whether a slot named
-    as the feed is only being read) and the external holder (`vir_slot`, or `vt_tray`). Each piece is one value of
+    as the feed is only being read) and the external holder (`vir_slot`, or `vt_tray`) – **and what else the
+    guards of the slot commands read:** `ams_status` (a filament change under way; no slot value, but the only
+    thing that keeps a write, a feed check or a re-read away from an AMS that loads or unloads while the printer
+    is idle, started at its screen) and the nozzle (`nozzle_diameter`, `device.nozzle.info`: the K profile of a
+    written slot is chosen for it, and with the nozzle of before an outage the wrong one would be selected
+    without a word). Each piece is one value of
     the merge: an array or a plain value, which a report replaces whole – so a report that carries the AMS units
     leaves no unit and no tray of before behind, and **a unit it does not name is gone from the slot list, not
     kept** – or, for `vt_tray`, an object, which counts only when the report leaves out none of the keys the
@@ -945,15 +950,60 @@ when they need it. Read the section of the area you change; keep it current in t
     slot values:** the slot source of the store (`slotSourceFromStore`) reports the list as not fresh – as it does
     without a connection – and calls no listener, so the watcher neither releases nor assigns, `PUT` answers 503
     and whoever else listens to the source hears nothing; and the control refuses `writeSlot`, `checkSlotFeed` and
-    `rereadSlot` with 503 (`slots.printerUnknown`; the log names the missing pieces). `GET /api/slots` and the
-    snapshot go on showing the last values, as during an outage. In practice the wait ends with the answer to
+    `rereadSlot` with 503 (the log names the missing pieces). `GET /api/slots` and the snapshot go on showing the
+    last values, as during an outage – marked as such, see "Visible" below. In practice the wait ends with the
+    answer to
     `pushall`, which the bridge asks for at every connect: **every one of the 5512 status reports in the 25
     recordings carries all pieces, the first one after each recorded connect included** (the test says so), so on
     firmware 01.03 nothing changes. The queue has the same rule for `gcode_state` (`namesGcodeState` in
-    `src/services/queue/wiring.ts`). **Limit:** should the printer stop sending a piece the merged report still
-    holds (a firmware that drops a field while the bridge runs), the slots stay not fresh until the bridge
-    restarts; the control's log line says which piece. **Not covered here:** the other commands and the start's
-    pre-flight read the merged status with the 10 s rule only (to-do `commands-stale-status-after-reconnect`).
+    `src/services/queue/wiring.ts`). **Not covered here:** the other commands and the start's pre-flight read the
+    merged status with the 10 s rule only (to-do `commands-stale-status-after-reconnect`).
+  - **When the slot values do not come** (to-do `slots-not-fresh-visible`; `src/services/printer/slot-resync.ts`,
+    wired for the real printer in `src/index.ts`): a piece the merged report holds and the printer never sends
+    again – a firmware that drops a field while the bridge runs, an answer to `pushall` that got lost – would
+    leave the slots not fresh for as long as the connection lasts, and nobody would know why. So, **while status
+    reports arrive**: 10 s after the connection was made (`SLOT_RESYNC.graceMs`) with a piece still missing, the
+    log gets **one warning that names the missing pieces – once per connection, not per report** – and the bridge
+    asks the printer for a full report again (`pushall`, as the connection does after every connect; scope
+    section 4 item 2). **Asked again only with a growing pause and a bound:** a second time no sooner than 60 s
+    after the first, a third no sooner than 5 minutes after the second, then no more (`pausesMs`). The count
+    starts anew only once the slot values were current – not at a reconnect, which brings its own `pushall` – so
+    a connection that comes and goes cannot make the bridge flood the printer: three extra requests at most per
+    time the slots stay not fresh, never sooner than 10 s after a connect. When the reports carry everything
+    again the log says so once. No timers: each step is taken when a status report arrives, and time is counted
+    on a monotonic clock. A printer that sends no status report at all is another matter (`printer_silent`
+    below, and the 10 s rule of every command). **What asking cannot cure:** a piece the printer has stopped
+    sending for good – then the warning stays, and a restart of the bridge, which forgets the merged report, is
+    the cure (after a firmware update of the printer, restart the bridge). On none of the 25 recordings does any
+    of this fire (the test replays them all).
+  - **Visible** (`fresh`, `stale_since`, `stale_reason`; additive, old clients read `slots` as before):
+    `GET /api/slots` and the live `slots` message say whether the reported values are the printer's right now.
+    `fresh` `false`: they are the last ones known, to be shown as such and not as fact, and a `PUT`, a feed check
+    and a re-read answer 503 until it is `true`; the assignments are the bridge's own and stay valid.
+    `stale_since` is the time of the last report that showed the slots as the printer's (`slots_as_of` of the
+    reducer: the list is as of then; `null` when there has been none since the bridge started). `stale_reason`:
+    `no_report` (nothing heard of the printer since the bridge started), `printer_unreachable`, `printer_silent`
+    (connected, but no status report since the connect or for more than 10 s), `awaiting_slots` (connected and
+    reporting, but the reports since the connect have not carried the slot values – the state this to-do is
+    about). The simulation's source does not say why: its slots are stale only while it plays an unreachable
+    printer. **Live:** freshness changes without any event of the slot assignment – a printer that goes quiet –
+    so every check of the live feed (250 ms) compares it with what each client was last told and sends the list
+    again with `event` `null` when it differs; a message of an assignment says it too. A change of what the
+    printer reports of a slot still sends no `slots` message: the snapshot shows the AMS.
+  - **The refusal while the slots are awaited** (`slotsAwaitedError` in `control.ts`): `PUT /api/slots/…`,
+    `…/check` and `…/reread` answer 503 `unavailable`, as for a printer out of reach, but with a text of their own
+    in English and German ("The printer is connected, but since the connection was made it has not yet reported
+    what is in the AMS and on the external holder …") and `details[0].path` `slots.awaiting_slots` – the way the
+    bridge names a reason below its ten error codes (`nfc.<reason>`, `preflight.<code>`), so that no client meets
+    an error code it does not know. A printer that is unreachable or silent keeps `slots.printerUnknown`,
+    without `details`.
+  - **For the panel and the app** (not built here): with `fresh` `false`, keep the slot view but mark it – greyed
+    values and a line "as of 19:42" from `stale_since` – and disable "assign", "check feed" and "read again". The
+    line by `stale_reason`: `awaiting_slots` → "Waiting for the AMS's state from the printer" (the printer page
+    beside it is live, so never "printer unreachable"; it resolves by itself within seconds, the bridge asks
+    again); `printer_unreachable` → "Printer not reachable"; `printer_silent` → "No report from the printer";
+    `no_report` → "Not yet heard from the printer". A 503 with `details[0].path` `slots.awaiting_slots` shows its
+    message as a passing hint, not as an error.
   - **Writing a slot** (`writeSlot`): only to a printer that may take commands (reachable, a fresh report) and
     whose slot values are of this connection (above).
     Refused (409) while another command waits for its confirmation (and a start or a plate scan is refused while a
@@ -1053,7 +1103,8 @@ when they need it. Read the section of the area you change; keep it current in t
       Every assignment and release is logged with the address, the spool's ID and the source or reason. Writing a
       slot while a print runs is allowed for any slot but the one feeding: the data does not change what
       the print feeds, and the AMS reads no spool during a print anyway.
-  - **API** (`allow('admin', 'panel')`, not the slicer): `GET /api/slots` – `{ slots }`, every reported slot (by
+  - **API** (`allow('admin', 'panel')`, not the slicer): `GET /api/slots` – `{ slots, fresh, stale_since,
+    stale_reason }` (the last three: "Visible" above), every reported slot (by
     `ams_id`, `tray_id`) and the external holder last, each with `external`, `present`, `state`, `in_use`,
     `reported` (what the printer reports: `tray_type`, `tray_info_idx`, `color_hex`, temperatures, `cali_idx`,
     `bambu`, `tray_uuid`), `assignment`, `spool` (from the copy), `unverified` (the AMS has not read the spool since

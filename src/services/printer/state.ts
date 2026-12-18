@@ -61,6 +61,11 @@ export type PrinterState = {
    * what `report` holds of them is the printer's of this connection. Emptied at every connect and disconnect.
    */
   slot_parts: SlotPart[];
+  /**
+   * The time of the last status report after which no slot part was missing: what `status.slots` shows is the
+   * printer's as of then. `null` before the first such report.
+   */
+  slots_as_of: string | null;
 };
 
 /** States in which a print is under way. */
@@ -75,6 +80,7 @@ export function initialPrinterState(at: string | null): PrinterState {
     firmware: null,
     job_started_at: null,
     slot_parts: [],
+    slots_as_of: null,
   };
 }
 
@@ -129,13 +135,16 @@ export function reducePrinterState(state: PrinterState, event: PrinterEvent): Pr
       const carried = slotPartsCarried(message.report, report).filter(
         (part) => !state.slot_parts.includes(part),
       );
+      const slotParts = carried.length === 0 ? state.slot_parts : [...state.slot_parts, ...carried];
+      const current = slotPartsHeld(report).every((part) => slotParts.includes(part));
       return {
         ...state,
         connection: { ...state.connection, last_report_at: event.at },
         report,
         status,
         job_started_at: jobStart(state.status, status, state.job_started_at, event.at),
-        slot_parts: carried.length === 0 ? state.slot_parts : [...state.slot_parts, ...carried],
+        slot_parts: slotParts,
+        slots_as_of: current && state.connection.reachable ? event.at : state.slots_as_of,
       };
     }
   }
