@@ -92,6 +92,12 @@ export type JobEdit = {
   printOptions?: Partial<JobPrintOptions>;
 };
 
+/** What a release sets beside releasing. */
+export type ReleaseOptions = {
+  /** Power off after the print; left out: unchanged. Kept only with the release. */
+  powerOffAfter?: boolean;
+};
+
 export type NewJob = {
   filename: string;
   filePath: string;
@@ -129,7 +135,7 @@ export type QueueService = {
    */
   release: {
     (id: number, check?: PreflightCheck): JobRecord;
-    (id: number, check: PreflightCheck, seen: string | undefined): JobRecord;
+    (id: number, check: PreflightCheck, seen: string | undefined, options?: ReleaseOptions): JobRecord;
   };
   /**
    * Runs the release pre-flight of a queued job again and keeps its result: status, mapping (by the rules of
@@ -145,6 +151,11 @@ export type QueueService = {
   edit(id: number, change: JobEdit, check: PreflightCheck): JobRecord;
   /** Links a job on hold to a print request of the app, or removes the link (`null`). Refused (409) otherwise. */
   linkRequest(id: number, requestId: number | null): JobRecord;
+  /**
+   * Sets a job's switch "power off after the print" (AP-44): for any job that has not ended, also while it prints.
+   * Refused (409) for an ended job.
+   */
+  setPowerOffAfter(id: number, value: boolean): JobRecord;
   /**
    * Runs the release pre-flight of queued jobs in one transaction and keeps each result by the same rules as
    * `checkPreflight`. With `onlyPending`, checks only queued jobs whose pre-flight is still `pending`. Notifies
@@ -560,7 +571,7 @@ export function createQueueService({
         ),
       ),
 
-    release: (id: number, check?: PreflightCheck, seen?: string) => {
+    release: (id: number, check?: PreflightCheck, seen?: string, options: ReleaseOptions = {}) => {
       if (seen !== undefined && check === undefined) {
         throw new Error('A release with what the person saw needs a fresh pre-flight to compare it with');
       }
@@ -589,7 +600,11 @@ export function createQueueService({
             changed = 'mapping_changed';
           }
           if (changed !== 'current') return { changed, job: checked };
-          return { released: store(checked, allowed(releaseRule(core(checked)))) };
+          const releasing =
+            options.powerOffAfter === undefined
+              ? checked
+              : { ...checked, powerOffAfter: options.powerOffAfter };
+          return { released: store(releasing, allowed(releaseRule(core(checked)))) };
         },
       );
       if ('blocked' in outcome) throw preflightNotPassed(outcome.blocked.preflightResult);
@@ -626,6 +641,15 @@ export function createQueueService({
       db.transaction(() => {
         const job = onHold(mustFind(id));
         return store({ ...job, requestId }, core(job));
+      }),
+
+    setPowerOffAfter: (id, value) =>
+      db.transaction(() => {
+        const job = mustFind(id);
+        if (isFinal(job.status)) throw conflict((m) => m.queue.powerOffAfterEnded);
+        if (job.powerOffAfter === value) return job;
+        log.info('Power off after the print changed', { job: job.id, value });
+        return store({ ...job, powerOffAfter: value }, core(job));
       }),
 
     recheckQueued: (check, options = {}) => {
@@ -804,6 +828,7 @@ export function createQueueService({
     'checkPreflight',
     'edit',
     'linkRequest',
+    'setPowerOffAfter',
     'hold',
     'move',
     'remove',

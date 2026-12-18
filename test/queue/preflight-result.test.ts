@@ -201,6 +201,7 @@ describe('preflight_result on jobs', () => {
       [13, 'print_record_usage'],
       [14, 'job_edit'],
       [15, 'print_record_energy'],
+      [16, 'job_power_off_after'],
     ]);
     openApp();
 

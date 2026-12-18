@@ -25,6 +25,7 @@ export const en = {
     jobNotFound: (id: number) => `There is no job ${id}.`,
     thumbnailNotFound: (id: number) => `Job ${id} has no thumbnail.`,
     notCancellable: 'Only a job that is being started or printed can be cancelled.',
+    powerOffAfterEnded: 'This job has ended: power off after the print can no longer be changed.',
     multipartRequired: 'The request must use Content-Type: multipart/form-data.',
     fileRequired: 'A .gcode.3mf file is required in the `file` form field.',
     fileTooLarge: (maxMb: number) => `The uploaded file exceeds the limit of ${maxMb} MiB.`,

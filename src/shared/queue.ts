@@ -137,6 +137,14 @@ export const JobSchema = z
       description:
         'How the printer prepares the print (`project_file`); set with `PATCH /api/jobs/{id}` on hold',
     }),
+    power_off_after: z.boolean().meta({
+      description:
+        "Power off after the print: when the job ends `COMPLETED`, the bridge switches the printer's smart plug " +
+        'off once the nozzle is below 50 °C (at most 15 min after the end) – not after `FAILED` or `CANCELLED`, and ' +
+        'not while another job is active or a released one waits. Set at the release (`power_off_after` in its ' +
+        'body) or with `PUT /api/jobs/{id}/power-off-after` until the job ends. Without a plug it does nothing: ' +
+        'clients show the switch only when `GET /api/plug` says `configured`',
+    }),
     has_file: z.boolean().meta({
       description:
         "True while the job's `.gcode.3mf` is stored on the bridge. The bridge keeps the files of queued and " +
@@ -219,6 +227,14 @@ export const ReleaseJobRequestSchema = z
           'the fresh pre-flight still stands for it; left out, the release behaves as before (only a mapping that ' +
           'changed with this very check is refused)',
       }),
+    power_off_after: z
+      .boolean()
+      .optional()
+      .meta({
+        description:
+          "Power off after the print (the job's `power_off_after`), set with the release; left out: unchanged. " +
+          'Kept only when the job is released',
+      }),
   })
   .meta({ id: 'ReleaseJobRequest' });
 export type ReleaseJobRequest = z.infer<typeof ReleaseJobRequestSchema>;
@@ -252,6 +268,14 @@ export const EditJobRequestSchema = z
   })
   .meta({ id: 'EditJobRequest' });
 export type EditJobRequest = z.infer<typeof EditJobRequestSchema>;
+
+/** `PUT /api/jobs/{id}/power-off-after`: the job's switch "power off after the print". */
+export const JobPowerOffAfterRequestSchema = z
+  .strictObject({
+    value: z.boolean().meta({ description: 'Power off after the print: on or off' }),
+  })
+  .meta({ id: 'JobPowerOffAfterRequest' });
+export type JobPowerOffAfterRequest = z.infer<typeof JobPowerOffAfterRequestSchema>;
 
 export const LinkJobRequestRequestSchema = z
   .strictObject({

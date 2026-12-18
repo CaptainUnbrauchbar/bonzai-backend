@@ -27,6 +27,7 @@ function job(id: number, status: JobStatus, file: string, ended: string | null =
     requestId: null,
     filamentOverrides: [],
     printOptions: DEFAULT_PRINT_OPTIONS,
+    powerOffAfter: false,
     filename: `${file}.gcode.3mf`,
     filePath: `files/${file}.gcode.3mf`,
     plate: 1,
