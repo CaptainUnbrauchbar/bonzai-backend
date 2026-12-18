@@ -187,7 +187,13 @@ describe('a scanned spool into the slot it is pushed into, with mock hardware', 
     expect((await load()).window).toMatchObject({ mode: 'learn', status: 'waiting', spool: null });
 
     await insert(3, { bambu: true, tray_uuid: WHITE_UUID, tag_uid: BAMBU_TAG });
-    const done = await until('assigned');
+    await until('assigned');
+    // The tag is stored in the app after the window has ended: `teach` is `pending` until then.
+    let done = (await load()).window;
+    for (let i = 0; i < 300 && done?.teach?.status === 'pending'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      done = (await load()).window;
+    }
 
     expect(done).toMatchObject({
       slot: { ams_id: 0, tray_id: 3 },

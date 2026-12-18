@@ -61,7 +61,8 @@ when they need it. Read the section of the area you change; keep it current in t
   long-lived resource gets a step there (the live connections and the camera connections have one before the HTTP server, which an open
   WebSocket would keep from closing, and so have the NFC reader, whose waiting write request holds its request open,
   and the app access, whose request to the app may hold a create or a link open; the load window after it, which
-  waits up to 3 s for a slot that is being set up, so that its assignment is kept before the database closes; the
+  waits up to 3 s for a slot that is being set up, so that its assignment is kept before the database closes (not
+  for a tag being stored in the app: that one is learned at the next scan); the
   printer connection one after it). An uncaught fault is logged and
   ends the process; systemd starts a fresh one.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
@@ -932,9 +933,9 @@ when they need it. Read the section of the area you change; keep it current in t
     re-read shows read states too), never on an unknown presence, never the external holder. The first such slot
     is the slot; one filled later is not looked at. Several in the same report are `candidates`: the detection
     stops, the 60 s start anew and a person chooses (a scanned Bambu spool needs no choice: the slot assignment
-    recognises it in its slot by its spool ID, which ends the window). Nothing is detected from reports that are not fresh; a slot
-    seen empty before an outage and filled after it counts. **Not detected:** a spool swapped faster than two
-    reports (about a second), which never shows the slot empty – the slot is chosen by hand then.
+    recognises it in its slot by its spool ID, which ends the window). Nothing is detected from reports that are
+    not fresh; a slot seen empty before an outage and filled after it counts. **Not detected:** a spool swapped
+    faster than two reports (about a second), which never shows the slot empty – the slot is chosen by hand then.
   - **By hand** (`PUT /api/spool-load/slot`): any AMS slot that holds a spool, or the external holder, which goes
     only this way. A slot that stands ready is set up at once, one that is being read (or a candidate) after its
     read; an empty AMS slot is refused (409). A window of mode `learn` takes only one of its candidates.
@@ -962,15 +963,26 @@ when they need it. Read the section of the area you change; keep it current in t
     the copy has it, the bridge assigns it and stores the scanned UID on it in the app through the existing link
     (`spools.link` with `nfc_uid`, never `replace`). `teach.verified` says whether the AMS read the very tag that
     was scanned (`tag_uid` of the slot begins with the scanned 4 bytes) or the spool's other one, which is learned
-    on the strength of the scan followed by the insertion. **The app keeps one tag UID per spool, a Bambu spool has
+    on the strength of the scan followed by the insertion. **The link runs after the window has ended:** the app
+    may be slow or away (its client tries for up to about a minute), and nothing may wait for it. As soon as the
+    spool is assigned the window ends `assigned` with `teach.status` `pending`, and from that moment it holds
+    neither the queue runner nor the re-check. When the app has answered, `teach` of that window becomes `linked`,
+    `already_linked` or `failed` and the event `taught` goes out (the window stays `assigned`, `finished_at` as it
+    was); a link never undoes the assignment and never fails the window. Links run one after the other, so two
+    tags learned for the same spool do not cross: the second one finds the first. **A new scan while a link is
+    under way** opens its window as any scan does; the old link finishes in the background and its result is only
+    logged – it changes no window, and no `taught` follows, because the state holds the new window. (Scanning the
+    very tag whose link is still under way opens another `learn` window: the copy does not know it yet.) **The
+    stop of the bridge does not wait for a link:** the app access is closed before, which ends the request; a tag
+    not stored is learned at the next scan. **The app keeps one tag UID per spool, a Bambu spool has
     two:** the second one is not stored (`already_linked`), so scanning that side always asks for the insertion –
     which still assigns the spool. A Bambu spool no spool of the copy knows ends the window as `unknown_spool`
     with `tray_uuid` and `uid`, for the panel to create or link it with both (`POST /api/spools`,
     `POST /api/spools/{id}/link`).
   - **Without the app** (decided with this step): the spool is assigned all the same – by its spool ID, which needs
-    no internet – and the tag is not stored (`teach.status` `failed`, with the reason in English and German).
-    Nothing is queued: the tag stays unknown, the next scan of it asks for the insertion again and teaches then.
-    The outbox of AP-27/AP-34 could carry such a link later.
+    no internet – and the tag is not stored (`teach.status` `failed` once the link has given up, with the reason in
+    English and German). Nothing is queued: the tag stays unknown, the next scan of it asks for the insertion again
+    and teaches then. The outbox of AP-27/AP-34 could carry such a link later.
   - **Other scans:** the same tag again while the window waits starts its 60 s anew (`extended`). Another tag ends
     the window (`cancelled`, `replaced`) – whatever is pushed in next is no longer its spool – and opens its own if
     it has one; an unreadable one changes nothing. While a slot is read or set up a scan changes nothing
@@ -983,13 +995,17 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Queue runner and pre-flight re-check:** from the moment a window has its slot until it ends (`inFlux()`),
     the automatic re-check waits (the trays change, `src/index.ts`) and the queue runner sees a busy control
     (`controlHeldByLoadWindow`): it takes no job and sends no start while the AMS reads that slot or the bridge sets
-    it up, and looks again as for a slot write. A window that only waits for an insertion holds nothing up.
-    `machine.ts`, `decide` and the start's own checks are untouched.
+    it up, and looks again as for a slot write. A window that only waits for an insertion holds nothing up, nor
+    does the link of a learned tag to the app, which runs after the window has ended. What ends the two states
+    without any further report: `reading` by its own timer (90 s), `writing` by the wait for a busy control (2
+    minutes), the check for a fresh report right after it, and the control's limits for a write that was sent (10 s
+    for the values, 5 s and 10 s for the K profile). `machine.ts`, `decide` and the start's own checks are
+    untouched.
   - **API** (`allow('admin', 'panel')`, not the slicer): `GET /api/spool-load` – `{ enabled, window_seconds,
     window }`, the open window or the last one: `id`, `mode`, `status`, `uid`, `spool`, `opened_at`, `expires_at` and
     `expires_in_seconds` (while `waiting`), `slot`, `detection` (`automatic`, `manual`, `elsewhere`), `candidates`,
-    and with the end `source` (`scan`, `bambu`, `manual`), `k_profile`, `tray_uuid`, `teach` (`status` `linked` /
-    `already_linked` / `failed`, `verified`, `message`), `failure` (`code`, `error_code`, `message`),
+    and with the end `source` (`scan`, `bambu`, `manual`), `k_profile`, `tray_uuid`, `teach` (`status` `pending` /
+    `linked` / `already_linked` / `failed`, `verified`, `message`), `failure` (`code`, `error_code`, `message`),
     `cancel_reason`, `finished_at`; `enabled` is `false` without the reader or the slot assignment.
     `POST /api/spool-load` – `{ opened, reason, state }` (409 without a tag on the reader).
     `DELETE /api/spool-load` – `{ cancelled, state }` (409 while `writing`: a slot half set up helps nobody).
@@ -1003,14 +1019,18 @@ when they need it. Read the section of the area you change; keep it current in t
     `state` as `GET /api/spool-load` answers it after the event; `event` `null` right after the connection opens
     (after the slots), otherwise `{ kind, at, window_id, uid, reason }` with `kind` `opened`, `extended`,
     `slot_detected` (`status` `reading`), `ambiguous`, `slot_lost`, `writing`, `assigned`, `unknown_spool`,
-    `expired`, `cancelled`, `failed`, or `no_window` (a tag opened none; `reason` `busy`, `unknown_tag`,
-    `unsupported`, `unreadable`; the state is unchanged). A reader counts the seconds down from
-    `expires_in_seconds` of the message.
+    `expired`, `cancelled`, `failed`, `taught` (after `assigned` of a `learn` window: the link to the app ended and
+    `window.teach` is no longer `pending`; not sent once another window took its place), or `no_window` (a tag
+    opened none; `reason` `busy`, `unknown_tag`, `unsupported`, `unreadable`; the state is unchanged). A reader
+    counts the seconds down from `expires_in_seconds` of the message.
   - **For the panel's dialog** (to-do `panel-spool-dialogs`): `opened` shows the spool (or, with `learn`, "push the
     spool into the AMS") and the countdown, a cancel button (`DELETE`), the slots to choose by hand (`PUT …/slot`;
     the external holder among them, `candidates` first when there are some); `slot_detected` → "the AMS reads slot
     …"; `writing` → "writing"; `assigned` → the slot, the K profile (`k_profile` as in the slot details) and, with
-    `learn`, whether the tag was stored (`teach`); `unknown_spool` → the dialog to create or link a spool with
+    `learn`, "storing the tag" while `teach.status` is `pending`, then with `taught` whether it was stored
+    (`linked`, or `teach.message` in its language) – the dialog may be closed before, the spool is assigned either
+    way, and `GET /api/spool-load` shows the outcome while the window is still the last one; `unknown_spool` → the
+    dialog to create or link a spool with
     `tray_uuid` and `uid`, prefilled from `GET /api/slots`; `expired`, `cancelled`; `failed` with `failure.message`
     in its language; `no_window` with `unknown_tag` → the dialog "new spool or link one" with the tag of
     `GET /api/nfc` (`POST /api/spools` or `…/link` with `nfc_uid`, `POST /api/nfc/write`, then

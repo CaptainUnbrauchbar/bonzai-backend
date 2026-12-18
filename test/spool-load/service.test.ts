@@ -181,14 +181,33 @@ async function setup(options: SetupOptions = {}) {
   slots.subscribe((event) => slotEvents.push(event));
   if (options.watcher !== false) slots.start();
   const nfc = fakeNfc();
+  /** While set, the link of a tag to its spool waits for it: the app answers late. */
+  let appAnswers: Promise<void> | null = null;
   const load = createSpoolLoadService({
     nfc: nfc.source,
     source: feed.source,
     slots,
-    spools,
+    spools: {
+      find: spools.find,
+      findByNfcUid: spools.findByNfcUid,
+      findByTrayUuid: spools.findByTrayUuid,
+      link: async (id, input, linkOptions) => {
+        if (appAnswers) await appAnswers;
+        return spools.link(id, input, linkOptions);
+      },
+    },
     control,
     log: options.log ?? silentLogger,
   });
+  /** Makes the app slow: every link waits until the returned function is called. */
+  const holdLinks = (): (() => void) => {
+    let release: () => void = () => undefined;
+    appAnswers = new Promise<void>((resolve) => (release = resolve));
+    return () => {
+      appAnswers = null;
+      release();
+    };
+  };
   const events: { event: SpoolLoadEvent; state: SpoolLoadState }[] = [];
   load.subscribe((event, state) => {
     if (event) events.push({ event, state: SpoolLoadStateSchema.parse(state) });
@@ -231,6 +250,8 @@ async function setup(options: SetupOptions = {}) {
     writes,
     printer,
     assignments,
+    control,
+    holdLinks,
   };
 }
 
@@ -1182,11 +1203,11 @@ describe('an unknown tag of an original Bambu spool', () => {
     expect(win()).toMatchObject({ mode: 'learn', status: 'waiting', uid: BAMBU_TAG, spool: null });
 
     push(3, whiteSlot(3));
-    await load.idle();
+    await load.settled();
 
     expect(writes).toEqual([]);
     expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
-    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned', 'taught']);
     expect(win()).toMatchObject({
       status: 'assigned',
       source: 'bambu',
@@ -1206,7 +1227,7 @@ describe('an unknown tag of an original Bambu spool', () => {
     nfc.place(bambuTag('0A0B0C0D'));
 
     push(3, whiteSlot(3));
-    await load.idle();
+    await load.settled();
 
     expect(win().teach).toEqual({ status: 'linked', verified: false, message: null });
   });
@@ -1216,7 +1237,7 @@ describe('an unknown tag of an original Bambu spool', () => {
     nfc.place(bambuTag());
 
     push(3, whiteSlot(3));
-    await load.idle();
+    await load.settled();
 
     expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
     expect(win()).toMatchObject({ status: 'assigned', teach: { status: 'already_linked', verified: true } });
@@ -1232,7 +1253,7 @@ describe('an unknown tag of an original Bambu spool', () => {
 
     push(3, whiteSlot(3));
     // The client of the fake does not wait; the real one gives up after its tries.
-    await load.idle();
+    await load.settled();
 
     expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
     expect(win()).toMatchObject({ status: 'assigned', source: 'bambu', teach: { status: 'failed' } });
@@ -1306,9 +1327,152 @@ describe('an unknown tag of an original Bambu spool', () => {
     );
     load.chooseSlot({ ams_id: 0, tray_id: 3 });
     feed.report(withSlots(slot(0, 1), whiteSlot(3)));
-    await load.idle();
+    await load.settled();
 
     expect(win()).toMatchObject({ status: 'assigned', detection: 'manual', teach: { status: 'linked' } });
+    expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
+  });
+});
+
+describe('storing a learned tag in the app', () => {
+  it('happens after the window has ended: assigned at once, nothing held up while the app is slow', async () => {
+    const { nfc, load, win, push, events, kinds, control, holdLinks, assignments, spools } = await setup();
+    const appAnswers = holdLinks();
+    nfc.place(bambuTag());
+
+    push(3, whiteSlot(3));
+    await load.idle();
+
+    // The spool is assigned and the window over, while the link still waits for the app.
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
+    expect(win()).toMatchObject({
+      status: 'assigned',
+      source: 'bambu',
+      finished_at: START,
+      spool: { id: WHITE, nfc_uid: null },
+      teach: { status: 'pending', verified: true, message: null },
+    });
+    expect(events.at(-1)?.state.window?.teach?.status).toBe('pending');
+    expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
+    expect(load.inFlux()).toBe(false);
+    expect(controlHeldByLoadWindow(control, load).busy()).toBe(false);
+    // However long the app takes.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(win().teach?.status).toBe('pending');
+    expect(load.inFlux()).toBe(false);
+
+    appAnswers();
+    await load.settled();
+
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned', 'taught']);
+    expect(events.at(-1)).toMatchObject({
+      event: { kind: 'taught', window_id: 1, uid: BAMBU_TAG, reason: null },
+      state: { window: { id: 1, status: 'assigned', teach: { status: 'linked', verified: true } } },
+    });
+    expect(win()).toMatchObject({
+      status: 'assigned',
+      finished_at: START,
+      spool: { id: WHITE, nfc_uid: BAMBU_TAG },
+      teach: { status: 'linked', verified: true, message: null },
+    });
+    expect(events.at(-1)?.state).toEqual(load.state());
+    expect(spools.findByNfcUid(BAMBU_TAG)?.id).toBe(WHITE);
+  });
+
+  it('never undoes the assignment or fails the window when it fails late', async () => {
+    const { nfc, load, win, push, kinds, fake, holdLinks, assignments, slotEvents } = await setup();
+    const appAnswers = holdLinks();
+    nfc.place(bambuTag());
+    push(3, whiteSlot(3));
+    await load.idle();
+    slotEvents.length = 0;
+
+    fake.controls.setFailure('timeout');
+    appAnswers();
+    await load.settled();
+
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned', 'taught']);
+    expect(win()).toMatchObject({ status: 'assigned', failure: null, teach: { status: 'failed' } });
+    expect(win().teach?.message?.en).toContain('The app did not answer in time.');
+    expect(win().teach?.message?.de).toContain('Die App hat nicht rechtzeitig geantwortet.');
+    expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
+    expect(slotEvents).toEqual([]);
+  });
+
+  it('finishes in the background after another scan and changes no window: only the log knows', async () => {
+    const { log, lines } = capturingLogger();
+    const { nfc, load, win, push, kinds, events, holdLinks, spools } = await setup({ log });
+    const appAnswers = holdLinks();
+    nfc.place(bambuTag());
+    push(3, whiteSlot(3));
+    await load.idle();
+    expect(win()).toMatchObject({ id: 1, teach: { status: 'pending' } });
+
+    // The next spool is scanned while the app still has not answered.
+    nfc.place(tag(PETG_TAG));
+    const second = structuredClone(win());
+    expect(second).toMatchObject({
+      id: 2,
+      mode: 'load',
+      status: 'waiting',
+      spool: { id: PETG },
+      teach: null,
+    });
+    appAnswers();
+    await load.settled();
+
+    // The tag is stored, but no window says so: the first one is gone, the second one is another spool's.
+    expect(spools.findByNfcUid(BAMBU_TAG)?.id).toBe(WHITE);
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned', 'opened']);
+    expect(win()).toEqual(second);
+    expect(events.every((e) => e.event.kind !== 'taught')).toBe(true);
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        msg: 'The link of a scanned tag ended after another scan took its window',
+        id: 1,
+        spool_id: WHITE,
+        teach: 'linked',
+      }),
+    );
+  });
+
+  it('runs one link after the other, so two tags learned for the same spool do not cross', async () => {
+    const { nfc, load, win, push, feed, fake, holdLinks } = await setup();
+    const appAnswers = holdLinks();
+    nfc.place(bambuTag());
+    push(3, whiteSlot(3));
+    await load.idle();
+
+    // The spool is pulled out, scanned on its other side and pushed in again, all before the app has answered.
+    feed.report(BASE);
+    nfc.place(bambuTag('0A0B0C0D'));
+    expect(win()).toMatchObject({ id: 2, mode: 'learn' });
+    push(3, whiteSlot(3));
+    await load.idle();
+    expect(win()).toMatchObject({ id: 2, status: 'assigned', teach: { status: 'pending', verified: false } });
+
+    appAnswers();
+    await load.settled();
+
+    // The first link stored its tag; the second one saw it and replaced nothing.
+    expect(fake.controls.items().find((item) => item.id === WHITE)?.attributes.nfc_uid).toBe(BAMBU_TAG);
+    expect(win()).toMatchObject({ id: 2, status: 'assigned', teach: { status: 'already_linked' } });
+  });
+
+  it('is not waited for at the stop, and its result is dropped then', async () => {
+    const { nfc, load, win, push, kinds, holdLinks, assignments } = await setup();
+    const appAnswers = holdLinks();
+    nfc.place(bambuTag());
+    push(3, whiteSlot(3));
+    await load.idle();
+
+    // Resolves at once, with the link still under way.
+    await load.close();
+    appAnswers();
+    await load.settled();
+
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
+    expect(win().teach?.status).toBe('pending');
     expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
   });
 });

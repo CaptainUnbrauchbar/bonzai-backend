@@ -47,8 +47,10 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         'into a slot that was empty – or for a slot chosen by hand – then until the AMS has read the slot ' +
         '(`reading`), and sets the slot up (`writing`): a third-party spool’s slot is written and its K profile ' +
         'selected, as `PUT /api/slots/{ams_id}/{tray_id}` does; an original Bambu spool is never written, only ' +
-        'assigned by the spool ID the AMS read, and with `learn` the scanned tag UID is stored on the spool in the ' +
-        'app (`teach`). It ends `assigned`, `unknown_spool` (`learn`: no spool of the copy has that Bambu spool ' +
+        'assigned by the spool ID the AMS read, and with `learn` the scanned tag UID is then stored on the spool in ' +
+        'the app – after the window has ended `assigned`, so that a slow app holds nothing up: `teach` is ' +
+        '`pending` until the app has answered (event `taught`). It ends `assigned`, `unknown_spool` (`learn`: no ' +
+        'spool of the copy has that Bambu spool ' +
         'ID – create or link one with `tray_uuid` and `uid`), `expired`, `cancelled` or `failed` (`failure.code` ' +
         'and a text in English and German). Answers the open window or the last one; the live WebSocket ' +
         '(`GET /api/printer/live`) sends the same state with every event as a `spool_load` message. Without the ' +

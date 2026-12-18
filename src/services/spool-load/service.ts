@@ -25,8 +25,13 @@
 //     assignment recognising an original Bambu spool by its spool ID) ends the window as `assigned`.
 //   - The set-up waits for a busy printer control (a re-read of another slot, a plate scan) up to `busyWaitMs`. While
 //     it runs the window cannot be cancelled: a slot half set up helps nobody.
-//   - Learning a tag needs the app. Without it the spool is assigned all the same (by its spool ID, which needs no
-//     internet), the tag is not stored and nothing is queued: the next scan followed by an insertion tries again.
+//   - Learning a tag needs the app, and the app may be slow or away: so the link runs after the window has ended.
+//     The window ends `assigned` as soon as the spool is assigned by its spool ID (which needs no internet), with
+//     `teach` `pending`; from then on it holds nothing up. The link's result is filled into `teach` of that window
+//     and goes out as the event `taught` – if the window is still the one in the state. After another scan opened a
+//     new window the result is only logged: it never changes another window. Links run one after the other, so two
+//     tags learned for the same spool do not cross. A link never undoes the assignment and never fails the window;
+//     one that fails stores nothing and nothing is queued: the next scan followed by an insertion tries again.
 //   - Nothing of a window is kept in the database: after a restart of the bridge there is none, and nothing was
 //     assigned that the slot assignment had not confirmed. A tag still on the reader is reported as placed again.
 //   - `rescan` takes the tag that lies on the reader as placed just now: for the panel once it has created or linked
@@ -95,11 +100,16 @@ export interface SpoolLoadService {
   inFlux(): boolean;
   /** Resolves once no slot is being set up. */
   idle(): Promise<void>;
+  /** Resolves once no slot is being set up and no scanned tag is being stored in the app. */
+  settled(): Promise<void>;
   /** Starts listening to the NFC reader, the printer's reports and the slot assignment. */
   start(): void;
-  /** Stops listening and drops an open window without a word. */
+  /** Stops listening and drops an open window without a word; the result of a link under way is dropped too. */
   stop(): void;
-  /** `stop`, then waits a moment for a slot that is being set up, so that its assignment is still kept. */
+  /**
+   * `stop`, then waits a moment for a slot that is being set up, so that its assignment is still kept. It does not
+   * wait for a link to the app: a tag not stored is learned at the next scan, as without the app.
+   */
   close(): Promise<void>;
 }
 
@@ -185,6 +195,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   let wake: (() => void) | null = null;
   /** The last report could not be handled: the next failure is not logged again. */
   let failing = false;
+  /** The links of scanned tags to their spools in the app, one after the other; never rejects. */
+  let linking: Promise<void> = Promise.resolve();
 
   const isOpen = (w: Window | null): w is Window => w !== null && OPEN.has(w.view.status);
 
@@ -458,6 +470,9 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     } catch (error) {
       if (error instanceof SpoolConflictError && error.reason === 'already_linked') {
         const name = error.spool?.name ?? spools.find(spoolId)?.name ?? `#${spoolId}`;
+        log.info('The scanned tag was not stored: the spool has another tag in the app', {
+          spool_id: spoolId,
+        });
         return {
           status: 'already_linked',
           verified,
@@ -472,6 +487,32 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       });
       return { status: 'failed', verified, message: both((m) => m.spoolLoad.teach.failed(reason(m))) };
     }
+  }
+
+  /**
+   * Stores the scanned tag of a window that has ended `assigned`, after the links before it. The result goes into
+   * that window's `teach` and out as `taught`, unless another window took its place meanwhile: then it is only
+   * logged. Holds nothing up: the window is over.
+   */
+  function learn(w: Window, spoolId: number, uid: string, verified: boolean): void {
+    linking = linking
+      .then(async () => {
+        if (stopped) return;
+        const result = await teach(spoolId, uid, verified);
+        if (stopped) return;
+        if (current !== w) {
+          log.info('The link of a scanned tag ended after another scan took its window', {
+            id: w.view.id,
+            spool_id: spoolId,
+            teach: result.status,
+          });
+          return;
+        }
+        w.view.teach = result;
+        w.view.spool = spools.find(spoolId) ?? w.view.spool;
+        emit('taught', w);
+      })
+      .catch((err: unknown) => log.error('Storing a scanned tag in the app failed', { err }));
   }
 
   /** Sets up the slot of the window, once the AMS has read it. */
@@ -529,17 +570,18 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
         // An original Bambu spool: nothing is written. The slot assignment may have recognised it already.
         if (listed?.assignment?.spool_id !== decision.spoolId) await slots.assign(slot, decision.spoolId);
         if (stopped) return;
-        const taught =
-          decision.teachUid === null
-            ? null
-            : await teach(decision.spoolId, decision.teachUid, decision.verified);
-        if (stopped) return;
-        return finish(w, 'assigned', {
+        // The spool is assigned: the window is over and holds nothing up. A tag to learn is stored afterwards.
+        finish(w, 'assigned', {
           source: 'bambu',
           tray_uuid: decision.trayUuid,
-          teach: taught,
+          teach:
+            decision.teachUid === null
+              ? null
+              : { status: 'pending', verified: decision.verified, message: null },
           spool: spools.find(decision.spoolId) ?? w.view.spool,
         });
+        if (decision.teachUid !== null) learn(w, decision.spoolId, decision.teachUid, decision.verified);
+        return;
       } catch (error) {
         if (stopped) return;
         // Another command took the control in the same moment: wait for it like for any busy control.
@@ -647,6 +689,15 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
 
     async idle() {
       while (running) await running;
+    },
+
+    async settled() {
+      let seen: Promise<void>;
+      do {
+        while (running) await running;
+        seen = linking;
+        await seen;
+      } while (running || seen !== linking);
     },
 
     start() {

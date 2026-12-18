@@ -54,6 +54,7 @@ export const SPOOL_LOAD_EVENT_KINDS = [
   'expired',
   'cancelled',
   'failed',
+  'taught',
   'no_window',
 ] as const;
 export type SpoolLoadEventKind = (typeof SPOOL_LOAD_EVENT_KINDS)[number];
@@ -84,12 +85,13 @@ export type SpoolLoadSlot = z.infer<typeof SpoolLoadSlotSchema>;
 
 export const SpoolLoadTeachSchema = z
   .object({
-    status: z.enum(['linked', 'already_linked', 'failed']).meta({
+    status: z.enum(['pending', 'linked', 'already_linked', 'failed']).meta({
       description:
-        '`linked`: the app now keeps the scanned tag UID on the spool. `already_linked`: the spool has another ' +
-        'tag UID in the app (an original Bambu spool has two tags, the app keeps one), which is not replaced. ' +
-        '`failed`: the app could not be reached or refused it – nothing is queued, the next scan followed by an ' +
-        'insertion tries again',
+        '`pending`: the spool is assigned and the bridge is storing the tag in the app; the event `taught` brings ' +
+        'the outcome. `linked`: the app now keeps the scanned tag UID on the spool. `already_linked`: the spool ' +
+        'has another tag UID in the app (an original Bambu spool has two tags, the app keeps one), which is not ' +
+        'replaced. `failed`: the app could not be reached or refused it – nothing is queued, the next scan ' +
+        'followed by an insertion tries again. None of them undoes the assignment',
     }),
     verified: z.boolean().meta({
       description:
@@ -186,7 +188,9 @@ export const SpoolLoadWindowSchema = z
       .meta({ description: 'The Bambu spool ID the AMS read in `slot`, with an original Bambu spool' }),
     teach: SpoolLoadTeachSchema.nullable().meta({
       description:
-        'With `learn` and `assigned`: whether the scanned tag UID was stored on the spool in the app',
+        'With `learn` and `assigned`: whether the scanned tag UID was stored on the spool in the app. The window ' +
+        'ends `assigned` with `pending` and is updated once the app has answered (event `taught`) – unless ' +
+        'another scan opened a new window meanwhile',
     }),
     failure: SpoolLoadFailureSchema.nullable().meta({ description: 'With `failed`' }),
     cancel_reason: z.enum(['user', 'replaced']).nullable().meta({
@@ -221,7 +225,9 @@ export const SpoolLoadEventSchema = z
         'several slots were filled at once (`window.candidates`). `slot_lost`: the spool was pulled out again ' +
         'before the slot was set up; the window waits again. `writing`: the AMS has read the slot, the bridge ' +
         'sets it up. `assigned`, `unknown_spool`, `expired`, `cancelled`, `failed`: the window ended that way. ' +
-        '`no_window`: a tag was placed and opened none (`reason`); the state is unchanged',
+        '`taught`: the link of a learned tag to its spool in the app ended, after `assigned`: `window.teach` is no ' +
+        'longer `pending` (the window is still `assigned`). `no_window`: a tag was placed and opened none ' +
+        '(`reason`); the state is unchanged',
     }),
     at: timestamp(),
     window_id: z

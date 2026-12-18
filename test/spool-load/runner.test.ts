@@ -6,8 +6,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createFakeApp } from '../../src/adapters/app/fake.ts';
-import { emulatedNtag } from '../../src/adapters/nfc/emulated-tag.ts';
+import { AppRequestError, type AppInventory } from '../../src/adapters/app/client.ts';
+import { createFakeApp, FAKE_APP_SPOOLS } from '../../src/adapters/app/fake.ts';
+import { emulatedMifareClassic, emulatedNtag } from '../../src/adapters/nfc/emulated-tag.ts';
 import { createSimulatedPrinterControl } from '../../src/adapters/printer/control-mock.ts';
 import { createMockFtpsUploader } from '../../src/adapters/printer/ftps-mock.ts';
 import { createPrinterSimulation } from '../../src/adapters/printer/simulation.ts';
@@ -44,7 +45,7 @@ const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 3000, interv
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** `MOCK_HARDWARE=true` with a released job of white PLA from slot 0; the clock of the mock printer is the test's. */
-async function mockHardware() {
+async function mockHardware(app: AppInventory = createFakeApp().inventory) {
   let now = Date.parse('2026-12-17T12:00:00Z');
   const clock = () => now;
   const dataDir = mkdtempSync(join(tmpdir(), 'bonzai-load-runner-'));
@@ -68,7 +69,7 @@ async function mockHardware() {
   });
   const spools = createSpoolService({
     db,
-    app: createFakeApp().inventory,
+    app,
     source: 'fake',
     syncIntervalMinutes: 10,
     log: silentLogger,
@@ -186,5 +187,76 @@ describe('the queue runner while a scanned spool is loaded', () => {
 
     await waitFor(() => expect(sim.queue.job(sim.job.id).status).toBe('PRINTING'));
     expect(sim.load.state().window?.status).toBe('waiting');
+  });
+
+  it('starts the job once a learned Bambu spool is assigned, long before a slow app gives up the link', async () => {
+    // A second original Bambu spool in the app, and an app that does not answer the link until the test says so.
+    const BLUE_UUID = 'B1B2B3B4B5B6B7B8B9B0B1B2B3B4B5B6';
+    const fake = createFakeApp({
+      items: [
+        ...FAKE_APP_SPOOLS,
+        {
+          name: 'PETG Basic Blue',
+          quantity: 1000,
+          attributes: {
+            material: 'PETG',
+            hersteller: 'Bambu Lab',
+            farbe_name: 'Blue',
+            farbe_hex: '#0A2CA5',
+            nenngewicht_g: 1000,
+            bambu_tray_uuid: BLUE_UUID,
+            tray_info_idx: 'GFG00',
+          },
+        },
+      ],
+    });
+    const BLUE = 4;
+    let giveUp: (error: AppRequestError) => void = () => undefined;
+    const answer = new Promise<never>((_resolve, reject) => (giveUp = reject));
+    const links: number[] = [];
+    const sim = await mockHardware({
+      ...fake.inventory,
+      getItem: (id) => {
+        links.push(id);
+        return answer;
+      },
+    });
+    sim.advance(1_000);
+    await waitFor(() => expect(sim.queue.printerView()?.activity).toBe('ready'));
+    sim.queue.setPlateType('textured_plate');
+
+    // The spool's unknown tag is scanned and the spool pushed into slot 3, where the AMS reads it.
+    sim.reader.placeTag(emulatedMifareClassic({ uid: fromHex('A1B2C3D4') }));
+    await sim.nfc.idle();
+    expect(sim.load.state().window).toMatchObject({ mode: 'learn', status: 'waiting' });
+    sim.simulated.slotControls.insert(
+      { amsId: 0, trayId: 3 },
+      { bambu: true, trayUuid: BLUE_UUID, tagUid: 'A1B2C3D4', material: 'PETG', colorHex: '#0A2CA5' },
+    );
+    await waitFor(() => expect(sim.load.state().window?.status).toBe('reading'));
+    sim.queue.confirmPlate();
+    await pause(100);
+    expect(sim.queue.job(sim.job.id).status).toBe('QUEUED');
+
+    // Read: the spool is assigned by its spool ID and the window over – the app has not answered the link.
+    sim.advance(20_000);
+    await waitFor(() => expect(sim.load.state().window?.status).toBe('assigned'));
+    await waitFor(() => expect(sim.queue.job(sim.job.id).status).toBe('PRINTING'));
+    expect(links).toEqual([BLUE]);
+    expect(sim.load.state().window).toMatchObject({
+      status: 'assigned',
+      source: 'bambu',
+      slot: { ams_id: 0, tray_id: 3 },
+      spool: { id: BLUE },
+      teach: { status: 'pending', verified: true },
+    });
+    expect(sim.load.inFlux()).toBe(false);
+
+    // Much later the app's client gives up: the assignment and the print stay as they are.
+    giveUp(new AppRequestError('timeout', null, null));
+    await waitFor(() => expect(sim.load.state().window?.teach?.status).toBe('failed'));
+    expect(sim.load.state().window).toMatchObject({ status: 'assigned', failure: null });
+    expect(sim.slots.list().slots[3]?.assignment).toMatchObject({ spool_id: BLUE, source: 'bambu' });
+    expect(sim.queue.job(sim.job.id).status).toBe('PRINTING');
   });
 });
