@@ -1949,17 +1949,28 @@ export function pageBuildFromHtml(html) {
  * - `none`: the same build, or one of them unknown (a page without the meta, a bridge without the field);
  * - `given_up`: the page reloaded for this build once already (`attempted`) and is still the old one – a cache or a
  *   proxy serves the old page: no second try, so it never loops;
- * - `wait`: not now – the bridge is not back (`bridgeHealthy`: the health answer and the snapshot), a sheet is
- *   open, an action or a hold is under way (`busy`), a finger is on the display, text is being entered, or the
- *   last touch is less than RELOAD_IDLE_MS ago; the page keeps working meanwhile;
+ * - `wait`: not now; the page keeps working meanwhile and looks again;
  * - `reload`.
+ * Never while the bridge is not back (`bridgeHealthy`: the health answer and the snapshot), an action or a hold is
+ * under way (`busy`), a finger is on the display or text is being entered. At the kiosk (`kiosk`: its helper has
+ * reported the display's state) only while nobody can be about to touch it (`asleep`): the display is in `standby`
+ * or `off`, or the standby shield covers the page after the helper's stream was lost – the first touch there only
+ * wakes or reveals, so it never lands on a fresh page whose view and scroll have reset. In a browser without the
+ * helper: no sheet open and RELOAD_IDLE_MS since the last touch.
  */
 export function reloadDecision(ctx) {
   const loaded = validBuild(ctx?.loaded);
   const current = validBuild(ctx?.current);
   if (loaded === null || current === null || loaded === current) return 'none';
   if (ctx.attempted === current) return 'given_up';
-  if (!ctx.bridgeHealthy || ctx.sheetOpen || ctx.busy || ctx.pointerDown || ctx.inputFocused) return 'wait';
+  if (!ctx.bridgeHealthy || ctx.busy || ctx.pointerDown || ctx.inputFocused) return 'wait';
+  if (ctx.kiosk) return ctx.asleep ? 'reload' : 'wait';
+  if (ctx.sheetOpen) return 'wait';
   if (!(Number.isFinite(ctx.idleMs) && ctx.idleMs >= RELOAD_IDLE_MS)) return 'wait';
   return 'reload';
+}
+
+/** A display state the page may reload in at the kiosk (`reloadDecision`), noted for the reloaded page, else `null`. */
+export function reloadAsleepState(value) {
+  return value === 'standby' || value === 'off' || value === 'shield' ? value : null;
 }

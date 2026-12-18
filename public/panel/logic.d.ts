@@ -370,4 +370,7 @@ export function reloadDecision(ctx: {
   pointerDown: boolean;
   inputFocused: boolean;
   idleMs: number;
+  kiosk?: boolean;
+  asleep?: boolean;
 }): 'none' | 'given_up' | 'wait' | 'reload';
+export function reloadAsleepState(value: unknown): 'standby' | 'off' | 'shield' | null;

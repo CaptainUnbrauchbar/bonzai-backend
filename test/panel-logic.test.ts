@@ -72,6 +72,7 @@ import {
   RELOAD_IDLE_MS,
   RELOAD_RECHECK_MS,
   reloadDecision,
+  reloadAsleepState,
   rereadOutcome,
   selectActiveJob,
   selectHistoryJobs,
@@ -1532,7 +1533,30 @@ describe('reloading the page after a deploy', () => {
     expect(reloadDecision({ ...safe, current: '../../etc' })).toBe('none');
   });
 
-  it('wait for a safe moment: the bridge back, no sheet, nothing under way, no finger, 30 s without a touch', () => {
+  it('at the kiosk reload only while the display sleeps, never while it is active or dimmed', () => {
+    const kiosk = { ...safe, kiosk: true, asleep: true, idleMs: 0 };
+    // Standby or off (or the shield after a lost stream): the first touch only wakes, whatever the clock says.
+    expect(reloadDecision(kiosk)).toBe('reload');
+    // A sheet left open counts for nothing there: whoever left it is gone, and the touch only wakes.
+    expect(reloadDecision({ ...kiosk, sheetOpen: true })).toBe('reload');
+    // Active or dimmed: someone may be about to touch it, however long ago the last touch was.
+    expect(reloadDecision({ ...kiosk, asleep: false, idleMs: 3_600_000 })).toBe('wait');
+    for (const [key, value] of [
+      ['bridgeHealthy', false],
+      ['busy', true],
+      ['pointerDown', true],
+      ['inputFocused', true],
+    ] as const) {
+      expect(reloadDecision({ ...kiosk, [key]: value }), `${key}=${String(value)}`).toBe('wait');
+    }
+    expect(reloadDecision({ ...kiosk, attempted: kiosk.current })).toBe('given_up');
+    expect(reloadAsleepState('standby')).toBe('standby');
+    expect(reloadAsleepState('off')).toBe('off');
+    expect(reloadAsleepState('shield')).toBe('shield');
+    for (const other of ['active', 'dimmed', null, '', 42]) expect(reloadAsleepState(other)).toBeNull();
+  });
+
+  it('in a browser without the kiosk helper wait for: the bridge back, no sheet, nothing under way, no finger, 30 s without a touch', () => {
     for (const [key, value] of [
       ['bridgeHealthy', false],
       ['sheetOpen', true],
