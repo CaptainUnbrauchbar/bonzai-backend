@@ -75,6 +75,8 @@ function record(values: Partial<PrintRecord> = {}): PrintRecord {
     filaments: [filament()],
     energy_wh: null,
     price_per_kwh: null,
+    energy_method: null,
+    energy_power_wh: null,
     usage: null,
     ...values,
   };

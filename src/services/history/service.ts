@@ -49,6 +49,12 @@ export type PrintHistoryDeps = {
    * end with it.
    */
   onRecordEnded?: (record: PrintRecord) => void;
+  /**
+   * Told inside the savepoint of a record's beginning – a job's start command, a print from the printer's screen, a
+   * timed-out start that the printer shows after all – with the record's id (the energy of the print, AP-44). It must
+   * not throw for a failure of its own: one that does undoes the beginning with it.
+   */
+  onRecordBegun?: (recordId: number, at: string) => void;
 };
 
 export type HistoryWatchOptions = {
@@ -93,6 +99,7 @@ export function createPrintHistory({
   now = isoNow,
   spoolInSlot,
   onRecordEnded,
+  onRecordBegun,
 }: PrintHistoryDeps): PrintHistory {
   const store = createRecordStore(db);
   const slots = createSlotAssignmentStore(db);
@@ -214,6 +221,7 @@ export function createPrintHistory({
       },
       at,
     );
+    onRecordBegun?.(record.id, at);
     log.info('Print record begun', { record: record.id, job: job.id });
   }
 
@@ -318,6 +326,7 @@ export function createPrintHistory({
     };
     store.update(record.id, change, at);
     progress({ ...record, ...change }, reading.job, at);
+    onRecordBegun?.(record.id, at);
     log.info('Print record goes on: the printer shows the print whose start timed out', {
       record: record.id,
       job: record.job_id,
@@ -380,6 +389,7 @@ export function createPrintHistory({
         at,
       );
       progress(record, reading.job, at);
+      onRecordBegun?.(record.id, at);
       log.info('Print record begun for a print from the printer', { record: record.id });
       return;
     }

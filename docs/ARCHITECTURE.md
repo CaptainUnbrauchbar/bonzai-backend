@@ -147,8 +147,8 @@ when they need it. Read the section of the area you change; keep it current in t
   "du"). Texts for people never stand in the code. A request is answered in the language of `Accept-Language`,
   otherwise in `DEFAULT_LANGUAGE` (`src/lib/language.ts`); the live WebSocket in the language of its ticket's request,
   with a header token in that of the handshake (the texts of the printer's codes, below).
-- Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
-  switched by `MOCK_HARDWARE=true`. Printer and NFC reader have theirs (below); the plug's arrives with AP-44.
+- Hardware access (printer, NFC reader, smart plug) goes behind interfaces with a mock implementation, switched by
+  `MOCK_HARDWARE=true`. Each has its own (below); the plug's is reached through an MQTT broker, never directly.
 - Printer state: `GET /api/printer` (admin, panel, slicer) answers the **printer snapshot**, whose zod schema in
   `src/shared/printer.ts` is the contract with the app: connection (reachable since / unreachable since), state,
   current job, temperatures, AMS units with their trays, the external spool, the plate, firmware, USB stick and
@@ -613,8 +613,8 @@ when they need it. Read the section of the area you change; keep it current in t
   the answer, then the outcome with the K profile (`kProfileOutcome`: name, `printer default` with the reason, or a
   warning that it could not be selected). The list is rebuilt only on opening, loading and a chip, so a live update
   keeps its scroll position. Creating a spool from the panel is the later to-do `panel-spool-dialogs`. Tried with
-  `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. Smart plug power control (AP-44)
-  attaches later.
+  `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. The smart plug (AP-44) has its own
+  routes and live message (below, "Smart plug").
 - Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
   wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
   snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`) or a new job arrives (the highest id in
@@ -2058,3 +2058,82 @@ when they need it. Read the section of the area you change; keep it current in t
     and answers bookings like the app: a spool it has loses the grams (never below 0) and the answer says what is
     left, no spool is `unassigned`, an unknown one `spool_missing`, a repeat gets the first answer with `duplicate`.
     The contract's example is `test/fixtures/channel/bookings.json`.
+- Smart plug (AP-44, to-do `smart-plug-sem6000`; built 2026-12-18 against a broker of the tests and the simulated
+  plug): the printer's Voltcraft SEM6000. **The owner's decision (2026-12-18):** an MQTT bridge on the server owns the
+  plug – Home Assistant uses it too, and the plug takes one Bluetooth connection at a time – so bruno never connects to
+  it itself; it is a client of the server's local broker (`PLUG_MQTT_URL`, the role sets `mqtt://127.0.0.1:1883`).
+  Without the variable there is no plug; with `MOCK_HARDWARE=true` a simulated one stands in.
+  - **Topics** (`src/adapters/plug/transport.ts`; prefix `PLUG_TOPIC_PREFIX`, default `sem6000/printer`):
+    `<prefix>/state` (retained, every 10 s and right after each switch:
+    `{"state":"ON","power_w":13.22,"voltage_v":230,"current_a":0.185,"freq_hz":49}`), `<prefix>/energy` (retained,
+    every 60 s: `{"today_kwh":0.483}`, the plug's counter of today, which starts again at midnight),
+    `<prefix>/availability` and `PLUG_BRIDGE_STATUS_TOPIC` (default `sem6000/bridge/status`; retained, `online` or
+    `offline`), and `<prefix>/set`, where the bridge publishes `ON` or `OFF` **not retained** (a retained switch
+    would switch the plug again whenever the MQTT bridge reconnects). QoS 0. A message that does not read is
+    ignored, logged once per topic for a run of them.
+  - **Adapter** (`src/adapters/plug/mqtt.ts`, MQTT.js): one client, reconnecting as the printer's does (a new client
+    per attempt, 1 s doubling to 60 s, back to 1 s once subscribed), keepalive 30 s, an optional login
+    (`PLUG_MQTT_USERNAME`, `PLUG_MQTT_PASSWORD`). Never logged: the address, the user name, the password, a network
+    error's message. The unit allows loopback TCP as it is (`RestrictAddressFamilies` has `AF_INET`, no
+    `IPAddressDeny`). **Simulated plug** (`src/adapters/plug/simulation.ts`): online at once, a switch takes a second,
+    about 13 W idle, 100 W while the simulated printer heats, 150 W while it prints, 0 W off; its counter integrates
+    that and starts again at local midnight. Switching it off does not switch the simulated printer off.
+  - **Service** (`src/services/plug/service.ts`): the model of `GET /api/plug` (`PlugStatus`, `src/shared/plug.ts`):
+    `configured`, `simulated`, `broker_connected`, `bridge_online` and `available` (`null` until said), `state`,
+    `power_w`, `voltage_v`, `current_a`, `freq_hz`, `state_at`, `today_kwh`, `energy_at`, and `state_stale` (older
+    than 60 s) and `energy_stale` (older than 5 min) on the monotonic clock – stale values are shown as they were and
+    never trusted for an `off`. `switch` says what a switch would do now: `can_on`, `can_off`, `unavailable` (why
+    nothing can be switched: `not_configured`, `broker_unreachable`, `unavailable` when the MQTT bridge or the plug is
+    offline), `off_refused` and `pending` (a published switch whose state has not followed, for at most 30 s).
+  - **Switching** (`POST /api/plug/switch`, `{"state":"on"|"off"}`, strict): refused with 503 `unavailable` when
+    nothing can be switched, an `off` with 409 `conflict` by the safety rule; otherwise published, and the route waits
+    up to 5 s for a state report after the publish that shows the state asked for: **200** when it came, **202** when
+    not yet (the switch is `pending`; the state follows on `GET /api/plug` and the live message). The plug's own reason
+    is in `details[0].path` (`plug.off_hot`, `plug.not_configured`, …), as the pre-flight's blockers are, so the
+    generic error codes stay as they are; the texts are in English and German. Every switch and refusal is logged with
+    who asked (`person`, `auto`).
+  - **Safety rule** (`src/services/plug/safety.ts`, the decision "switching off is never automatic while a print is
+    running or the nozzle is hot" – a person's `off` is refused then too; switching **on** is always allowed):
+    `off_job_active` while a queue job is UPLOADING, STARTING, PRINTING or PAUSED; with the printer in sight
+    (connected, a report at most 30 s old) `off_printing` while it prepares, prints or pauses (also a print from its
+    screen) and `off_hot` while the nozzle is above 50 °C or the bed above 45 °C. Out of sight (switched off at its own
+    switch, booting, the network gone): its last temperatures count for 20 min (a nozzle cools from printing heat below
+    50 °C within about ten minutes; trusted for twice that), then the plug decides – `off_power_high` above 60 W (the
+    P2S draws about 13 W idle and well over 100 W while it heats or prints; 60 W is far above idle, fans and lights,
+    and far below any heating), `off_unverified` when the plug reports no fresh power, so nothing shows that an off
+    is safe. A plug that is off already may be switched off again. A switch never touches the plate's state: a printer
+    switched on with a plate whose state is unknown stays unknown.
+  - **After an `on`** the printer needs about a minute to boot; the queue treats it as out of sight until its first
+    report, as after any outage (nothing else to do: the runner starts nothing without a fresh report).
+  - **Automatic off** (`PLUG_AUTO_OFF_MINUTES`, 5–1440, off unless set): looked at every 15 s and at every message;
+    when for that many minutes without a break the plug was on with a fresh state, the broker and the plug reachable,
+    no queue job active and none released and waiting, the printer in sight and at rest (`idle`, `finished`,
+    `failed`) with both temperatures known and cold, and the safety rule lets an `off` go, the plug goes off through
+    the same switch, logged with its reason ("The plug is switched off automatically"). A person's `on` starts the
+    time again. Out of sight the bridge never switches off by itself. `auto_off.due_at` says when it would.
+  - **Energy per print** (`src/services/plug/energy.ts`, migration 0015): from a print record's beginning (the
+    history's new `onRecordBegun`: a job's start command, a print from the screen, a timed-out start the printer shows
+    after all) to its end (`onRecordEnded`, in the same savepoint). The counter's rise is the energy; a counter lower
+    than the last one seen ends a day, whose part up to its last value is carried over (what the plug counted between
+    its last report of the old day and midnight, at most a minute, is lost). Beside it the power reports are summed
+    over time (trapezoids between reports at most 30 s apart) as a cross-check (`energy_power_wh`). The record gets
+    the counter's value (`energy_method` `counter`) when the counter was read and is fresh at the end, else the
+    power's (`power`) when its reports cover at least 80 % of the print, else none; with `PLUG_EUR_PER_KWH` the price
+    (`price_per_kwh`). What is measured while a print runs is kept in `print_energy`, written once a minute with the
+    counter, so that a restart loses nothing of the counter. A job's end event is written before its record ends: it
+    asks the meter for the energy as the record will end with it, so the event's `energy` (`wh`, `cost_eur`,
+    `eur_per_kwh`, contract 1) and the record agree; without a plug it is `null`. `GET /api/history` shows
+    `energy_wh`, `energy_method`, `energy_power_wh` and `price_per_kwh`. Writing it never stands in the way of the
+    record: a failure is logged and the record goes on without its energy.
+  - **Routes and live:** `GET /api/plug` and `POST /api/plug/switch` for admin and panel, never the slicer; the live
+    WebSocket sends admin and panel a `plug` message with the status right after the queue's revision and again
+    whenever it changed, read at most once a second for all clients (so a value going stale or a printer cooling down,
+    which changes `off_refused`, arrives too).
+  - **Practical checks for the owner** (on the server, after the deploy): (1) on the panel switch the plug on with the
+    printer off: the printer boots and connects within about a minute (`GET /api/printer` reachable), the plate stays
+    as it was. (2) During a print, switch off: refused with "The printer is printing or paused" (409
+    `plug.off_job_active` or `plug.off_printing`), the printer prints on. (3) After a print, compare its
+    `energy_wh` (`GET /api/history`) with the plug's own counter (`today_kwh` before and after, in Home Assistant or
+    `GET /api/plug`): they should agree to a few Wh, and `energy_power_wh` within a few percent. (4) Stop the MQTT
+    bridge for a moment: `GET /api/plug` shows `bridge_online: false` and a switch is refused with
+    `plug.unavailable`; Home Assistant keeps working.
