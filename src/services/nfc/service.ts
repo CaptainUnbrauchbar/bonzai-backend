@@ -15,6 +15,29 @@
 // window, ../spool-load/) must look at it. PC/SC gives no better sign: a contactless reader may report itself empty
 // for a moment before it finds the card that lies on it, so only the time since it came up tells.
 //
+// Placed, or back: a reader can also lose a card that lies on it for a moment and find it again – `card.off` and
+// `card` of nfc-pcsc a moment apart, a `card` without a `card.off` (which the adapter passes on as a removal and an
+// insertion at the same instant), a card that refused its connects and answers later. Nobody placed that one
+// either: `tag_placed` says so in `back_on_reader`, for a card reported within `returnSettleMs` (10 s) after a card
+// left the same reader:
+//   - both UIDs read and equal: the same tag, back on the reader
+//   - both UIDs read and different: another tag, placed by a person
+//   - a UID not read on either side (a tag that answers no command, a card gone before it was read): the same
+//     card – unless the one that left was a person's scan of the last minute (`scanFreshMs`). Then it is that scan
+//     going on: the tag placed again after a read that failed, which must work at once ("take it off and place it
+//     again" is what a person does with a tag that was not read), and it counts as placed. A card that lay there
+//     unread for longer, or was found when its reader came up, and answers later is no scan.
+// A person who lifts a tag and puts it back within the 10 s is not told from the reader losing it: the tag counts
+// as never taken off – the safe side, and why the time is no shorter. The absence is the same for a tag that lay
+// there for an hour and one placed a moment ago: no reader has been seen to lose a card for longer than moments,
+// and whatever takes a reader away for longer (unplugged, PC/SC restarted) brings it back as a reader coming up,
+// which the rule above covers whatever its length; two absences for one gesture would only make "lift it and put
+// it back" behave differently by something a person cannot see.
+//
+// Both rules count on a monotonic clock (`monotonicMs`), never the wall clock: a clock set by NTP after a power cut
+// jumps, and a jump forward would turn a tag that lay there into one placed, a jump backward every scan into a tag
+// that lay there.
+//
 // Write request: "write this record onto the tag on the reader, or onto the next one placed within N seconds",
 // optionally only onto the tag with a given UID. One at a time; it can be cancelled while it waits. The tag is
 // checked again right before writing, written page by page, read back and compared. Tags are never locked.
@@ -78,9 +101,16 @@ export type NfcServiceOptions = {
   /** Part of the name of the contactless reader (`NFC_READER_MATCH`). */
   readerMatch: string;
   log: Logger;
+  /** The wall clock, for the times in the state and the events only. */
   now?: () => Date;
+  /** A clock that never jumps, in milliseconds, for the two rules below. Default `performance.now()`. */
+  monotonicMs?: () => number;
   /** A card reported within this time of its reader coming up lay there already. Default `NFC_ATTACH_SETTLE_MS`. */
   attachSettleMs?: number;
+  /** A card reported within this time after a card left its reader is that card again (`NFC_RETURN_SETTLE_MS`). */
+  returnSettleMs?: number;
+  /** For how long a person's scan counts as going on when a tag was not read. Default `NFC_SCAN_FRESH_MS`. */
+  scanFreshMs?: number;
 };
 
 /**
@@ -90,6 +120,21 @@ export type NfcServiceOptions = {
  * the safe side.
  */
 export const NFC_ATTACH_SETTLE_MS = 5000;
+
+/**
+ * How long after a card left a reader a card reported on it counts as that card again – lost by the reader for a
+ * moment, or lifted only briefly – and not as placed by a person, unless the two are known to be different tags.
+ * The reader's own gaps are moments (a `card` right after a `card.off`; half a second for a refused connect); a
+ * person who means to scan a tag again takes it off for longer than this, or uses the panel.
+ */
+export const NFC_RETURN_SETTLE_MS = 10_000;
+
+/**
+ * For how long after a person placed a tag a card that comes back without a UID to compare – the tag was not read
+ * before or is not read now – still counts as that scan going on, and so as placed: the time a load window waits.
+ * After it, such a card is one that lies there.
+ */
+export const NFC_SCAN_FRESH_MS = 60_000;
 
 /** How long the stop waits for a write that is under way before it lets go of the reader anyway. */
 const CLOSE_WAIT_MS = 3000;
@@ -131,11 +176,23 @@ function failureOf(reason: TagErrorReason): NfcWriteFailure {
   return reason === 'invalid_record' ? 'io_error' : reason;
 }
 
+/**
+ * The card that left a reader last: when (monotonic ms), which tag it was (`null`: not known), and when a person
+ * placed it (`null`: nobody did – it was found when its reader came up).
+ */
+type Departure = { atMs: number; uid: string | null; scanAtMs: number | null };
+
 type Session = {
   reader: string;
   card: NfcCard;
+  /** When the card was reported (monotonic ms). */
+  insertedAtMs: number;
   /** The card lay on the reader when the reader came up or became the one in use: nobody placed it just now. */
   alreadyOnReader: boolean;
+  /** A card left this reader a moment before this one was reported: the same card unless the rule says otherwise. */
+  after: Departure | null;
+  /** When a person placed this card (monotonic ms): of the card before it, if it is that card again. */
+  scanAtMs: number | null;
   /** Set once the card was read; announced as `tag_placed` then. */
   tag: NfcTag | null;
   ended: boolean;
@@ -156,13 +213,18 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
   const { hardware, readerMatch, log } = options;
   const now = options.now ?? (() => new Date());
   const at = () => isoNow(now());
+  const monotonicMs = options.monotonicMs ?? (() => performance.now());
   const attachSettleMs = options.attachSettleMs ?? NFC_ATTACH_SETTLE_MS;
+  const returnSettleMs = options.returnSettleMs ?? NFC_RETURN_SETTLE_MS;
+  const scanFreshMs = options.scanFreshMs ?? NFC_SCAN_FRESH_MS;
 
   const listeners = new Set<NfcListener>();
   /** Watched readers PC/SC reports, by their full name. */
   const readers = new Set<string>();
-  /** When each of them came up (epoch ms). */
+  /** When each of them came up (monotonic ms). */
   const attachedAtMs = new Map<string, number>();
+  /** The card that left each of them last. */
+  const departures = new Map<string, Departure>();
   /** The card on each watched reader. */
   const cards = new Map<string, NfcCard>();
   let available = false;
@@ -210,12 +272,35 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
     }
   }
 
-  function beginSession(name: string, card: NfcCard, alreadyOnReader: boolean) {
+  /**
+   * A card left the reader: remembered with the tag it was and the scan it belonged to, if the reader in use had
+   * it. Called before the session of that card ends.
+   */
+  function noteDeparture(name: string) {
+    const s = session?.reader === name ? session : null;
+    departures.set(name, { atMs: monotonicMs(), uid: s?.tag?.uid ?? null, scanAtMs: s?.scanAtMs ?? null });
+  }
+
+  /** Whether the card of a session, now read, is the card that left its reader a moment before (see the header). */
+  function isBackOnReader(s: Session, tag: NfcTag): boolean {
+    if (s.alreadyOnReader || s.after === null) return false;
+    if (s.after.uid !== null && tag.uid !== null) return s.after.uid === tag.uid;
+    // No UID to compare: the same card, unless a person's scan of the last minute goes on with it.
+    const scanGoesOn = s.after.scanAtMs !== null && s.insertedAtMs - s.after.scanAtMs < scanFreshMs;
+    return !scanGoesOn;
+  }
+
+  function beginSession(name: string, card: NfcCard, alreadyOnReader: boolean, after: Departure | null) {
     endSession();
+    const insertedAtMs = monotonicMs();
     const s: Session = {
       reader: name,
       card,
+      insertedAtMs,
       alreadyOnReader,
+      after,
+      // Until the card is read it counts as the one before it, if there was one a moment ago.
+      scanAtMs: alreadyOnReader ? null : after ? after.scanAtMs : insertedAtMs,
       tag: null,
       ended: false,
       queue: Promise.resolve(),
@@ -225,17 +310,24 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
       const tag = await inspectTag(card, at());
       if (s.ended) return;
       s.tag = tag;
+      const backOnReader = isBackOnReader(s, tag);
+      // Another tag than the one that left: a person placed it, now.
+      if (s.after !== null && s.after.uid !== null && tag.uid !== null && !backOnReader) {
+        s.scanAtMs = s.insertedAtMs;
+      }
       log.info('NFC tag placed', {
         kind: tag.kind,
         chip: tag.chip,
         writable: tag.writable,
         already_on_reader: alreadyOnReader,
+        back_on_reader: backOnReader,
       });
       publish({
         kind: 'tag_placed',
         at: at(),
         tag: structuredClone(tag),
         already_on_reader: alreadyOnReader,
+        back_on_reader: backOnReader,
       });
       await writeIfWaiting(s);
     });
@@ -261,7 +353,7 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
     else publish(null);
     const card = activeName === null ? undefined : cards.get(activeName);
     // The card was on this reader before the reader became the one in use: nobody placed it just now.
-    if (changedReader && activeName !== null && card) beginSession(activeName, card, true);
+    if (changedReader && activeName !== null && card) beginSession(activeName, card, true, null);
   }
 
   function onEvent(event: NfcHardwareEvent) {
@@ -274,25 +366,37 @@ export function createNfcService(options: NfcServiceOptions): NfcService {
         readers.clear();
         cards.clear();
         attachedAtMs.clear();
+        departures.clear();
         break;
       case 'reader_attached':
         readers.add(event.reader);
-        attachedAtMs.set(event.reader, now().getTime());
+        attachedAtMs.set(event.reader, monotonicMs());
+        // A reader that comes up has its own rule; what left it before it went says nothing.
+        departures.delete(event.reader);
         break;
       case 'reader_detached':
         readers.delete(event.reader);
         cards.delete(event.reader);
         attachedAtMs.delete(event.reader);
+        departures.delete(event.reader);
         break;
       case 'card_inserted': {
+        // A card reported while the reader still holds one (an adapter that sends no removal first): the one
+        // before left at this very moment.
+        if (cards.has(event.reader)) noteDeparture(event.reader);
         cards.set(event.reader, event.card);
+        const nowMs = monotonicMs();
         // Reported right after its reader came up: the card lay there already (see the header).
         const cameUpAt = attachedAtMs.get(event.reader);
-        const found = cameUpAt !== undefined && now().getTime() - cameUpAt < attachSettleMs;
-        if (event.reader === activeName) beginSession(event.reader, event.card, found);
+        const found = cameUpAt !== undefined && nowMs - cameUpAt < attachSettleMs;
+        // Reported right after a card left the reader: that card again, unless the UIDs say otherwise.
+        const left = departures.get(event.reader);
+        const after = left !== undefined && nowMs - left.atMs < returnSettleMs ? left : null;
+        if (event.reader === activeName) beginSession(event.reader, event.card, found, after);
         return;
       }
       case 'card_removed':
+        if (cards.has(event.reader)) noteDeparture(event.reader);
         cards.delete(event.reader);
         if (session?.reader === event.reader) endSession();
         return;

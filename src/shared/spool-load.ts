@@ -45,6 +45,7 @@ export const SPOOL_LOAD_NO_WINDOW_REASONS = [
   'unsupported',
   'unreadable',
   'already_on_reader',
+  'back_on_reader',
 ] as const;
 export type SpoolLoadNoWindowReason = (typeof SPOOL_LOAD_NO_WINDOW_REASONS)[number];
 
@@ -270,7 +271,10 @@ export const SpoolLoadEventSchema = z
           '`unknown_tag` (an NTAG no spool of the copy has: offer to create or link a spool), `unsupported` ' +
           '(another chip than an NTAG or the MIFARE Classic 1K of an original Bambu spool), `unreadable`, ' +
           '`already_on_reader` (nobody placed the tag: it lay on the reader when the reader came up – a start of ' +
-          'the bridge, the reader plugged in again; `POST /api/spool-load` opens its window on purpose)',
+          'the bridge, the reader plugged in again; `POST /api/spool-load` opens its window on purpose), ' +
+          '`back_on_reader` (nobody placed the tag either: it is back within 10 s after it left the reader, which ' +
+          'lost it for a moment – or it was lifted only briefly; no error to show, `POST /api/spool-load` or ' +
+          'taking it off for longer opens its window)',
       }),
   })
   .meta({ id: 'SpoolLoadEvent' });

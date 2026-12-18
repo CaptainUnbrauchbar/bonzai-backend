@@ -44,10 +44,12 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         'A tag placed on the NFC reader opens a window: for a tag a spool of the copy has (`mode` `load`, with ' +
         '`spool`), and for an unknown tag of an original Bambu spool (`mode` `learn`: ask to push it into the ' +
         'AMS). Only a tag a person placed does: one that lay on the reader when the reader came up (a start of ' +
-        'the bridge, the reader plugged in again) opens nothing by itself (`no_window`, `already_on_reader`). It ' +
+        'the bridge, the reader plugged in again) opens nothing by itself (`no_window`, `already_on_reader`), nor ' +
+        'does one the reader lost for a moment or that was lifted for less than 10 s (`back_on_reader`). It ' +
         'waits `window_seconds` (`expires_in_seconds` counts down) for the AMS to report filament pushed into a ' +
         'slot that was empty – or for a slot chosen by hand – then until the AMS has read the slot and, with an ' +
-        'original Bambu spool, measured what is left on it (`reading`), and sets the slot up (`writing`): a ' +
+        'original Bambu spool, measured what is left on it (`reading`; 75 s at most together with the wait for a ' +
+        'busy printer), and sets the slot up (`writing`): a ' +
         'third-party spool’s slot is written and its K profile selected, as `PUT /api/slots/{ams_id}/{tray_id}` ' +
         'does; an original Bambu spool is never written, only assigned by the spool ID the AMS read, and with ' +
         '`learn` the scanned tag UID is then stored on the spool in the app – only when the AMS read that very ' +
@@ -74,10 +76,10 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         'Takes the tag that lies on the NFC reader as placed just now: opens its window, or starts the time of its ' +
         'waiting window anew. For the panel once it has created or linked a spool for a tag that opened no window ' +
         '(`no_window`, `unknown_tag`), so that the spool can be pushed in without lifting it off the reader first, ' +
-        'to try again after a window expired, and for a tag that lay on the reader when the reader came up ' +
-        '(`no_window`, `already_on_reader`). `opened` says whether a window waits for the tag now, `reason` why ' +
-        'not – `busy` while a slot is being read or set up, also for the tag of that very window. 409 without a ' +
-        'tag on the reader.',
+        'to try again after a window expired, and for a tag that lay on the reader when the reader came up or ' +
+        'came back onto it (`no_window`, `already_on_reader` or `back_on_reader`). `opened` says whether a window ' +
+        'waits for the tag now, `reason` why not – `busy` while a slot is being read or set up, also for the tag ' +
+        'of that very window. 409 without a tag on the reader.',
       responses: {
         200: jsonContent(SpoolLoadScanResultSchema, 'Whether a window is open for the tag, and the state'),
         409: errorResponses[409],

@@ -276,7 +276,14 @@ export const NfcEventSchema = z
         description:
           '`true`: nobody placed the tag just now – it lay on the reader when the reader came up (a start of the ' +
           'bridge, the reader plugged in again, PC/SC restarted) or became the one in use. A tag reported within ' +
-          '5 s of its reader coming up counts as such. `false`: a person placed it',
+          '5 s of its reader coming up counts as such. `false` otherwise',
+      }),
+      back_on_reader: z.boolean().meta({
+        description:
+          '`true`: nobody placed the tag just now either – it is back within 10 s after a card left the reader: ' +
+          'the reader lost it for a moment, or it was lifted only briefly. Counts for the same tag and for one ' +
+          'whose UID could not be read, not for another tag. Never `true` together with `already_on_reader`. ' +
+          'A person placed the tag when both are `false`',
       }),
     }),
     z.object({ kind: z.literal('tag_removed'), at: timestamp(), uid: uid().nullable() }),
@@ -288,7 +295,8 @@ export const NfcEventSchema = z
     description:
       '`reader_connected` / `reader_disconnected`: the reader status became or stopped being `connected`. ' +
       '`tag_placed`: a tag was put on the reader and read, once per placing – or found on a reader that came ' +
-      'up (`already_on_reader`). `tag_removed`: it was taken off. ' +
+      'up (`already_on_reader`), or found again after the reader lost it for a moment (`back_on_reader`). ' +
+      '`tag_removed`: it was taken off. ' +
       '`write_started` / `write_finished`: a write request began or ended (`write.status` says how)',
   });
 export type NfcEvent = z.infer<typeof NfcEventSchema>;

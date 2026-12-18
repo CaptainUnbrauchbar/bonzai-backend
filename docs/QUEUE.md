@@ -223,7 +223,8 @@ the rules of the queue and of the control in order; it has none of its own about
   busy control the job goes back on hold with `start_refused`. A load window after an NFC scan that has its slot –
   the AMS reads the slot a spool was pushed into and, with an original Bambu spool, turns it to measure what is
   left, or the bridge sets the slot up – counts as a busy control for the runner as well
-  (`controlHeldByLoadWindow`, wired in `src/index.ts`); the rules of the start are untouched.
+  (`controlHeldByLoadWindow`, wired in `src/index.ts`), for 100 s at most, so that a job waiting for it does not
+  run into the 2 minutes; the rules of the start are untouched.
 - **Before the send** anything else that fails puts the job back on hold with its reason (table above); a refused
   start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
 - **After the send** the reports decide: one that shows `preparing`/`printing` with the `task_id` makes the job

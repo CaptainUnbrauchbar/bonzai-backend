@@ -46,8 +46,15 @@ import { EXTERNAL_AMS_ID, TRAY_READ_STATES, TRAY_READY, type SlotDetail } from '
 
 /** How long a window waits for an insertion (scope module 3). */
 export const LOAD_WINDOW_MS = 60_000;
-/** From the detection of a slot until the AMS has read it (about 21 s third-party, 37 s Bambu; HARDWARE.md). */
-export const LOAD_READ_TIMEOUT_MS = 90_000;
+/**
+ * How long a window may hold its slot – and with it the queue runner – before the slot's set-up is sent: the AMS
+ * reading the slot (about 21 s for a third-party spool, 37 s with the fill level of a Bambu spool; HARDWARE.md) and
+ * the wait for a busy printer control, together. Once it is up the window waits for nothing more. A set-up that was
+ * sent has the control's limits (10 s for the values, 5 s and 10 s for the K profile), so the hold ends 100 s after
+ * the slot was set at the latest: 20 s short of the 120 s a job whose file is on the stick waits for a busy control
+ * before it goes back on hold (`RUNNER_BUSY_LIMIT_MS`). A test holds the two together.
+ */
+export const LOAD_HOLD_LIMIT_MS = 75_000;
 /**
  * How long a slot that showed no read state must stay ready before the bridge takes it as not read by the AMS (a
  * read starts about 2.5 s after the push).
@@ -55,11 +62,9 @@ export const LOAD_READ_TIMEOUT_MS = 90_000;
 export const LOAD_SETTLE_MS = 3_000;
 /**
  * How long the AMS may take to measure what is left on an original Bambu spool it has read (about 18 s) before the
- * bridge goes on with the slot as last read.
+ * bridge goes on with the slot as last read; never beyond the hold limit.
  */
 export const LOAD_LEVEL_TIMEOUT_MS = 45_000;
-/** How long a read slot waits for a busy printer control (a re-read of another slot, a plate scan): as the runner. */
-export const LOAD_BUSY_WAIT_MS = 120_000;
 /** How often the wait looks at the busy control again. */
 export const LOAD_BUSY_POLL_MS = 1_000;
 
@@ -71,7 +76,7 @@ export type ScanResult =
   | {
       opens: null;
       uid: string | null;
-      reason: Exclude<SpoolLoadNoWindowReason, 'busy' | 'already_on_reader'>;
+      reason: Exclude<SpoolLoadNoWindowReason, 'busy' | 'already_on_reader' | 'back_on_reader'>;
     };
 
 /** What a tag placed on the reader opens. `lookup` finds the spool of the copy with a tag UID. */

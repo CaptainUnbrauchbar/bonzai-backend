@@ -80,8 +80,9 @@ export function testPrinter(
 }
 
 /**
- * The NFC service on the mock reader, started: the reader is plugged in, no tag on it. Its clock stands still, so a
- * tag placed later counts as placed by a person only without the settle time after the reader came up.
+ * The NFC service on the mock reader, started: the reader is plugged in, no tag on it. Every tag placed counts as
+ * placed by a person: neither the settle time after the reader came up nor the one after a tag was taken off
+ * applies, which these tests would otherwise have to wait out.
  */
 export function testNfc(log: Logger = silentLogger): { nfc: NfcService; mock: MockNfcControls } {
   const { hardware, controls } = createMockNfcHardware();
@@ -91,6 +92,7 @@ export function testNfc(log: Logger = silentLogger): { nfc: NfcService; mock: Mo
     log,
     now: () => new Date('2026-12-18T12:00:00Z'),
     attachSettleMs: 0,
+    returnSettleMs: 0,
   });
   nfc.start();
   return { nfc, mock: controls };

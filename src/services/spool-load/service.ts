@@ -17,9 +17,9 @@
 // Rules besides those of ./rules.ts:
 //   - Only a tag a person placed opens a window. One that lay on the reader when the reader came up – a start of
 //     the bridge, the reader plugged in again, PC/SC restarted – is no scan (`already_on_reader` of the NFC
-//     service): it opens nothing and changes no window (`no_window`, `already_on_reader`). A spool parked on the
-//     reader must never give its values to whatever is pushed in next. `rescan` is the deliberate way for such a
-//     tag.
+//     service), nor is one the reader lost for a moment and found again (`back_on_reader`): it opens nothing and
+//     changes no window (`no_window` with the same reason). A spool parked on the reader must never give its
+//     values to whatever is pushed in next. `rescan` is the deliberate way for such a tag.
 //   - The same tag scanned again while the window waits starts its time anew. Another tag ends it (`cancelled`,
 //     `replaced`) and opens its own window if it has one. While a slot is being read or written, a scan changes
 //     nothing (`no_window`, `busy`): what was pushed in is finished first. That holds for the window's own tag
@@ -32,11 +32,16 @@
 //     `assigned`. The slot assignment recognising the scanned original Bambu spool by its spool ID does not end it
 //     yet: the AMS still turns that spool to measure what is left, so the window goes on – on that slot – until the
 //     AMS is done or `levelTimeoutMs` has passed, and holds the queue runner that long.
+//   - A window holds its slot – and the queue runner – for `holdLimitMs` (75 s) at most before the set-up is sent:
+//     the AMS reading the slot, measuring a Bambu spool and the wait for a busy control share that time. A set-up
+//     that was sent ends within the control's own limits (25 s), so the whole hold stays below the time the runner
+//     waits for a busy control with a job that is ready to start (120 s), and such a job never goes back on hold
+//     because of a window.
 //   - A slot chosen by hand must be ready, being read, or hold a Bambu spool the AMS still measures. Any other one
 //     is refused at once – the slot the printer feeds from would never become ready, and the window would hold the
 //     queue runner until the read's time is up for nothing.
-//   - The set-up waits for a busy printer control (a re-read of another slot, a plate scan) up to `busyWaitMs`. While
-//     it runs the window cannot be cancelled: a slot half set up helps nobody.
+//   - The set-up waits for a busy printer control (a re-read of another slot, a plate scan) for what is left of the
+//     hold limit. While it runs the window cannot be cancelled: a slot half set up helps nobody.
 //   - Only a tag the AMS itself read is learned (`tag_uid` of the slot begins with the scanned UID). With any other
 //     one the spool in the slot is assigned by its spool ID all the same, and `teach` says `not_verified`: it may be
 //     the spool's other tag, or another spool that was pushed in instead of the scanned one.
@@ -85,9 +90,8 @@ import {
   decideLoad,
   isReading,
   LOAD_BUSY_POLL_MS,
-  LOAD_BUSY_WAIT_MS,
+  LOAD_HOLD_LIMIT_MS,
   LOAD_LEVEL_TIMEOUT_MS,
-  LOAD_READ_TIMEOUT_MS,
   LOAD_SETTLE_MS,
   LOAD_WINDOW_MS,
   manualChoice,
@@ -156,10 +160,10 @@ export type SpoolLoadServiceOptions = {
   timers?: Timers;
   now?: () => Date;
   windowMs?: number;
-  readTimeoutMs?: number;
+  /** How long a window may hold its slot before the set-up is sent (`LOAD_HOLD_LIMIT_MS`). */
+  holdLimitMs?: number;
   settleMs?: number;
   levelTimeoutMs?: number;
-  busyWaitMs?: number;
   busyPollMs?: number;
 };
 
@@ -188,9 +192,12 @@ type Window = {
   view: Omit<SpoolLoadWindow, 'expires_at' | 'expires_in_seconds'>;
   /** When a waiting window expires (epoch ms); `null` otherwise. */
   deadlineMs: number | null;
-  /** Until when (epoch ms) the AMS may take to read the slot the window is set on; `null` before it has one. */
-  readUntilMs: number | null;
-  /** The expiry while waiting; while reading the limit of the read, or of the AMS measuring a Bambu spool. */
+  /**
+   * Until when (epoch ms) the window may hold its slot before the set-up is sent: the read, the AMS measuring a
+   * Bambu spool and the wait for the control, together. `null` while it has no slot.
+   */
+  holdUntilMs: number | null;
+  /** The expiry while waiting; while reading the hold limit, or the limit of the AMS measuring a Bambu spool. */
   timer: unknown;
   /** AMS slots a fresh report of this window showed empty. */
   seenEmpty: Set<string>;
@@ -205,10 +212,9 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   const now = options.now ?? (() => new Date());
   const nowMs = () => now().getTime();
   const windowMs = options.windowMs ?? LOAD_WINDOW_MS;
-  const readTimeoutMs = options.readTimeoutMs ?? LOAD_READ_TIMEOUT_MS;
+  const holdLimitMs = options.holdLimitMs ?? LOAD_HOLD_LIMIT_MS;
   const settleMs = options.settleMs ?? LOAD_SETTLE_MS;
   const levelTimeoutMs = options.levelTimeoutMs ?? LOAD_LEVEL_TIMEOUT_MS;
-  const busyWaitMs = options.busyWaitMs ?? LOAD_BUSY_WAIT_MS;
   const busyPollMs = options.busyPollMs ?? LOAD_BUSY_POLL_MS;
 
   const listeners = new Set<SpoolLoadListener>();
@@ -278,36 +284,39 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     }, windowMs);
   }
 
-  /**
-   * The window has a slot and waits for the AMS: the 60 s no longer count, the read has its own limit.
-   * `resume`: the AMS reads the slot again after it had begun to measure the spool – what is left of the limit
-   * counts, so that a slot going back and forth holds the window no longer than both limits together.
-   */
-  function armReadTimeout(w: Window, resume = false): void {
-    clearTimer(w);
-    w.deadlineMs = null;
-    if (!resume || w.readUntilMs === null) w.readUntilMs = nowMs() + readTimeoutMs;
-    w.timer = timers.setTimeout(
-      () => {
-        w.timer = null;
-        if (current !== w || w.view.status !== 'reading') return;
-        fail(w, source.current()?.fresh ? 'read_timeout' : 'printer_unreachable');
-      },
-      Math.max(0, w.readUntilMs - nowMs()),
-    );
-  }
+  /** What is left of the time the window may hold its slot before the set-up is sent. */
+  const holdLeftMs = (w: Window): number =>
+    w.holdUntilMs === null ? holdLimitMs : Math.max(0, w.holdUntilMs - nowMs());
 
   /**
-   * The AMS has read an original Bambu spool and measures what is left on it: that has a limit of its own, which
-   * needs no report. When it is up the slot is set up as last read.
+   * The window has a slot and waits for the AMS: the 60 s no longer count, the read has what is left of the hold
+   * limit – also when the AMS reads the slot again after it had begun to measure the spool, or after a wait for
+   * the control.
    */
-  function armLevelTimeout(w: Window): void {
+  function armReadTimeout(w: Window): void {
     clearTimer(w);
     w.deadlineMs = null;
     w.timer = timers.setTimeout(() => {
       w.timer = null;
-      if (current === w && w.view.status === 'reading') beginSetUp(w);
-    }, levelTimeoutMs);
+      if (current !== w || w.view.status !== 'reading') return;
+      fail(w, source.current()?.fresh ? 'read_timeout' : 'printer_unreachable');
+    }, holdLeftMs(w));
+  }
+
+  /**
+   * The AMS has read an original Bambu spool and measures what is left on it: that has a limit of its own within the
+   * hold limit, which needs no report. When it is up the slot is set up as last read.
+   */
+  function armLevelTimeout(w: Window): void {
+    clearTimer(w);
+    w.deadlineMs = null;
+    w.timer = timers.setTimeout(
+      () => {
+        w.timer = null;
+        if (current === w && w.view.status === 'reading') beginSetUp(w);
+      },
+      Math.min(levelTimeoutMs, holdLeftMs(w)),
+    );
   }
 
   function finish(
@@ -371,7 +380,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
         finished_at: null,
       },
       deadlineMs: null,
-      readUntilMs: null,
+      holdUntilMs: null,
       timer: null,
       seenEmpty: new Set(),
       watch: NEW_READ_WATCH,
@@ -387,6 +396,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
 
   function noWindow(uid: string | null, reason: SpoolLoadNoWindowReason): void {
     if (reason === 'already_on_reader') log.info('A tag that lay on the reader opened no load window');
+    else if (reason === 'back_on_reader') log.info('A tag back on the reader opened no load window');
     else log.debug('A tag opened no load window', { reason });
     publish({ kind: 'no_window', at: isoNow(now()), window_id: null, uid, reason });
   }
@@ -432,6 +442,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   ): void {
     Object.assign(w.view, { slot, detection, candidates: [], status: 'reading' });
     w.watch = watch;
+    // The hold begins with the first slot of the window; another slot in its place gets what is left.
+    if (w.holdUntilMs === null) w.holdUntilMs = nowMs() + holdLimitMs;
     armReadTimeout(w);
     log.info('Load window has its slot', {
       id: w.view.id,
@@ -446,6 +458,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   function unbind(w: Window, observation: SlotObservation): void {
     Object.assign(w.view, { slot: null, detection: null, status: 'waiting' });
     w.watch = NEW_READ_WATCH;
+    // Nothing is held any more: the next slot of this window begins a hold of its own.
+    w.holdUntilMs = null;
     w.seenEmpty = watchInsertion(w.seenEmpty, observation.slots).seenEmpty;
     armExpiry(w);
     emit('slot_lost', w);
@@ -471,7 +485,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     // The AMS went on to measure an original Bambu spool it has read (or began to read again): the other limit.
     const measuring = step.watch.levelSinceMs !== null;
     if (measuring && !measuringBefore) armLevelTimeout(w);
-    else if (!measuring && measuringBefore) armReadTimeout(w, true);
+    else if (!measuring && measuringBefore) armReadTimeout(w);
   }
 
   /** One fresh report while the window waits for an insertion. */
@@ -587,7 +601,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     const slot = w.view.slot;
     if (!slot) return fail(w, 'internal');
     const address = addressOf(slot);
-    const until = nowMs() + busyWaitMs;
+    // The wait for a busy control has what the read left of the hold limit.
+    const until = w.holdUntilMs ?? nowMs() + holdLimitMs;
     // The time for the AMS to measure an original Bambu spool is up: the slot counts as last read, whatever it does.
     const asLastRead = w.watch.levelSinceMs !== null;
     for (;;) {
@@ -809,8 +824,10 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
         nfc.subscribe((event) => {
           if (stopped || event?.kind !== 'tag_placed') return;
           try {
-            // Found on a reader that came up, not placed by a person: no scan, whatever lies there.
+            // Found on a reader that came up, or back after the reader lost it for a moment: not placed by a
+            // person, so no scan, whatever lies there.
             if (event.already_on_reader) noWindow(event.tag.uid, 'already_on_reader');
+            else if (event.back_on_reader) noWindow(event.tag.uid, 'back_on_reader');
             else scanned(event.tag);
           } catch (err) {
             log.error('The load window could not take a scan', { err });

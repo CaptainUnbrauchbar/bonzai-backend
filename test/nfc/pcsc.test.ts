@@ -416,3 +416,122 @@ describe('the PC/SC adapter', () => {
     await nfc.close();
   });
 });
+
+describe('a parked tag through the adapter and the NFC service', () => {
+  const uid = fromHex('04A1B2C3D4E5F6');
+
+  /** The bridge with its reader plugged in; `placings` says how each `tag_placed` came about. */
+  function bridge() {
+    const library = fakeLibrary();
+    const hardware = createPcscHardware({ log: silentLogger, load: () => library.module, socketPath: null });
+    // The fake timers move `Date`: it serves as the clock that never jumps.
+    const nfc = createNfcService({
+      hardware,
+      readerMatch: 'PICC',
+      log: silentLogger,
+      monotonicMs: () => Date.now(),
+    });
+    const placings: string[] = [];
+    nfc.subscribe((event) => {
+      if (event?.kind !== 'tag_placed') return;
+      const how = event.already_on_reader ? 'already' : event.back_on_reader ? 'back' : 'placed';
+      placings.push(`${how}:${event.tag.kind}`);
+    });
+    nfc.start();
+    const reader = library.last().plug(PICC);
+    return { nfc, reader, placings };
+  }
+
+  it('is no placement when nfc-pcsc reports `card.off` and `card` 200 ms apart, long after the start', async () => {
+    const { nfc, reader, placings } = bridge();
+    const tag = emulatedNtag({ uid });
+    await reader.insert(tag);
+    await nfc.idle();
+    expect(placings).toEqual(['already:empty']);
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    // The reader loses the card and finds it again; the tag itself never moved and answers as before.
+    reader.emit('card.off', {});
+    await vi.advanceTimersByTimeAsync(200);
+    reader.emit('card', { atr: Buffer.from(tag.atr) });
+    await nfc.idle();
+
+    expect(placings).toEqual(['already:empty', 'back:empty']);
+    expect(nfc.state().tag?.uid).toBe('04A1B2C3D4E5F6');
+    await nfc.close();
+  });
+
+  it('is no placement when nfc-pcsc reports a `card` without a `card.off`', async () => {
+    const { nfc, reader, placings } = bridge();
+    const tag = emulatedNtag({ uid });
+    await reader.insert(tag);
+    await nfc.idle();
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    reader.emit('card', { atr: Buffer.from(tag.atr) });
+    await nfc.idle();
+    await vi.advanceTimersByTimeAsync(600_000);
+    reader.emit('card', { atr: Buffer.from(tag.atr) });
+    await nfc.idle();
+
+    expect(placings).toEqual(['already:empty', 'back:empty', 'back:empty']);
+    await nfc.close();
+  });
+
+  it('is no placement when a card that refused both connects at the start is found again later', async () => {
+    const { nfc, reader, placings } = bridge();
+    const tag = emulatedMifareClassic({ uid: fromHex('A1B2C3D4') });
+    reader.failConnects = 2;
+    const refused = reader.insert(tag);
+    await vi.advanceTimersByTimeAsync(600);
+    await refused;
+    await nfc.idle();
+    expect(placings).toEqual(['already:unreadable']);
+
+    // Ten minutes later a connect works: nfc-pcsc reports the card, which lay there all along.
+    await vi.advanceTimersByTimeAsync(600_000);
+    await reader.insert(tag);
+    await nfc.idle();
+
+    expect(placings).toEqual(['already:unreadable', 'back:foreign']);
+    expect(nfc.state().tag).toMatchObject({ uid: 'A1B2C3D4', kind: 'foreign' });
+    await nfc.close();
+  });
+
+  it('is a placement when a person lifts the tag and puts it back after 15 s', async () => {
+    const { nfc, reader, placings } = bridge();
+    await reader.insert(emulatedNtag({ uid }));
+    await nfc.idle();
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    reader.takeOff();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await reader.insert(emulatedNtag({ uid }));
+    await nfc.idle();
+
+    expect(placings).toEqual(['already:empty', 'placed:empty']);
+    await nfc.close();
+  });
+
+  it('is a placement when a spool whose tag refused both connects is taken off and held there again', async () => {
+    const { nfc, reader, placings } = bridge();
+    await vi.advanceTimersByTimeAsync(600_000);
+    const classic = () => emulatedMifareClassic({ uid: fromHex('A1B2C3D4') });
+    // A person holds an original Bambu spool to the reader: "Card is unpowered", twice.
+    reader.failConnects = 2;
+    const refused = reader.insert(classic());
+    await vi.advanceTimersByTimeAsync(600);
+    await refused;
+    await nfc.idle();
+
+    // Two seconds later it is taken off and held there again: that is the scan.
+    await vi.advanceTimersByTimeAsync(2_000);
+    reader.takeOff();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await reader.insert(classic());
+    await nfc.idle();
+
+    expect(placings).toEqual(['placed:unreadable', 'placed:foreign']);
+    await nfc.close();
+  });
+});

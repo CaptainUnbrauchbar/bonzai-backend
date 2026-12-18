@@ -16,11 +16,15 @@ import { fromHex } from '../../src/services/nfc/ndef.ts';
 import { createNfcService } from '../../src/services/nfc/service.ts';
 import {
   createReadOnlyPrinterControl,
+  DEFAULT_K_PROFILE_REPLY_TIMEOUT_MS,
+  DEFAULT_K_PROFILE_SELECT_TIMEOUT_MS,
+  DEFAULT_SLOT_WRITE_TIMEOUT_MS,
   type PrinterControlService,
   type SlotWriteResult,
   type WriteSlotInput,
 } from '../../src/services/printer/control.ts';
 import type { SlotDetail } from '../../src/services/printer/model.ts';
+import { RUNNER_BUSY_LIMIT_MS } from '../../src/services/queue/runner.ts';
 import { createSlotService } from '../../src/services/slots/service.ts';
 import type { SlotObservation, SlotSource } from '../../src/services/slots/source.ts';
 import {
@@ -29,6 +33,7 @@ import {
   offSpoolLoadState,
   type SpoolLoadNfcSource,
 } from '../../src/services/spool-load/service.ts';
+import { LOAD_HOLD_LIMIT_MS, LOAD_LEVEL_TIMEOUT_MS } from '../../src/services/spool-load/rules.ts';
 import { createSpoolService } from '../../src/services/spools/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { NfcEvent, NfcTag } from '../../src/shared/nfc.ts';
@@ -130,14 +135,39 @@ function fakeNfc() {
     place(placed: NfcTag) {
       onReader = placed;
       for (const listener of [...listeners]) {
-        listener({ kind: 'tag_placed', at: START, tag: placed, already_on_reader: false });
+        listener({
+          kind: 'tag_placed',
+          at: START,
+          tag: placed,
+          already_on_reader: false,
+          back_on_reader: false,
+        });
       }
     },
     /** The reader comes up with a tag lying on it: a start of the bridge, the reader plugged in again. */
     comeUpWith(lying: NfcTag) {
       onReader = lying;
       for (const listener of [...listeners]) {
-        listener({ kind: 'tag_placed', at: START, tag: lying, already_on_reader: true });
+        listener({
+          kind: 'tag_placed',
+          at: START,
+          tag: lying,
+          already_on_reader: true,
+          back_on_reader: false,
+        });
+      }
+    },
+    /** The reader lost the tag for a moment and found it again. */
+    comeBackWith(back: NfcTag) {
+      onReader = back;
+      for (const listener of [...listeners]) {
+        listener({
+          kind: 'tag_placed',
+          at: START,
+          tag: back,
+          already_on_reader: false,
+          back_on_reader: true,
+        });
       }
     },
     remove(uid: string) {
@@ -521,6 +551,27 @@ describe('a tag that lay on the reader when the reader came up', () => {
 
     expect(kinds()).toEqual(['opened', 'no_window', 'no_window']);
     expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: PETG_TAG, expires_in_seconds: 20 });
+  });
+
+  it('is the same for a tag the reader lost for a moment and found again', async () => {
+    const { nfc, load, events, win } = await setup();
+
+    nfc.comeBackWith(tag(PETG_TAG));
+    expect(load.state().window).toBeNull();
+    expect(events.map((e) => e.event)).toEqual([
+      { kind: 'no_window', at: START, window_id: null, uid: PETG_TAG, reason: 'back_on_reader' },
+    ]);
+
+    // An open window stays as it is, whichever tag comes back.
+    nfc.place(tag(PETG_TAG));
+    await vi.advanceTimersByTimeAsync(40_000);
+    nfc.comeBackWith(tag(PETG_TAG));
+    nfc.comeBackWith(bambuTag());
+    expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: PETG_TAG, expires_in_seconds: 20 });
+    // And the panel can still ask for it.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(win().status).toBe('expired');
+    expect(load.rescan()).toMatchObject({ opened: true, reason: null });
   });
 
   it('gets its window when the panel asks for it on purpose', async () => {
@@ -1067,7 +1118,7 @@ describe('the read that does not end', () => {
     const stuck = await setup();
     stuck.nfc.place(tag(PETG_TAG));
     stuck.feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
-    await vi.advanceTimersByTimeAsync(89_999);
+    await vi.advanceTimersByTimeAsync(74_999);
     expect(stuck.win().status).toBe('reading');
     await vi.advanceTimersByTimeAsync(1);
     expect(stuck.win()).toMatchObject({ status: 'failed', failure: { code: 'read_timeout' } });
@@ -1078,7 +1129,7 @@ describe('the read that does not end', () => {
     const reading = withSlots(slot(0, 3, { state: 1, ...unread }));
     gone.feed.report(reading);
     gone.feed.report(reading, false);
-    await vi.advanceTimersByTimeAsync(90_000);
+    await vi.advanceTimersByTimeAsync(75_000);
     expect(gone.win()).toMatchObject({ status: 'failed', failure: { code: 'printer_unreachable' } });
     expect(gone.win().failure?.message.de).toContain('aus dem Blick verloren');
     expect(gone.writes).toEqual([]);
@@ -1150,18 +1201,87 @@ describe('a busy printer control', () => {
     expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
   });
 
-  it('that stays busy fails the window after two minutes, with nothing written', async () => {
+  it('that stays busy fails the window when its 75 s are up, with nothing written', async () => {
     const { nfc, load, win, push, printer, writes, assignments } = await setup();
     nfc.place(tag(PETG_TAG));
     printer.busy = true;
 
     push(3);
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(74_000);
+    expect(win().status).toBe('writing');
+    await vi.advanceTimersByTimeAsync(1_000);
     await load.idle();
 
     expect(win()).toMatchObject({ status: 'failed', failure: { code: 'control_busy' } });
     expect(writes).toEqual([]);
     expect(assignments()).toEqual([]);
+  });
+
+  it('shares the 75 s with the read before it: a slow read leaves the wait for the control less', async () => {
+    const { nfc, feed, load, win, printer, control, writes } = await setup();
+    const runnerSees = controlHeldByLoadWindow(control, load);
+    nfc.place(tag(PETG_TAG));
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    // The AMS takes 50 s over the read, and then another command holds the control.
+    await vi.advanceTimersByTimeAsync(50_000);
+    printer.busy = true;
+    feed.report(withSlots(slot(0, 3)));
+    expect(win().status).toBe('writing');
+
+    await vi.advanceTimersByTimeAsync(24_000);
+    expect(runnerSees.busy()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await load.idle();
+
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'control_busy' } });
+    expect(writes).toEqual([]);
+    printer.busy = false;
+    expect(runnerSees.busy()).toBe(false);
+  });
+
+  it('holds the queue runner for 100 s at the very most: a set-up sent as the 75 s end, with its limits', async () => {
+    // The slot assignment's write takes as long as the control lets it: 10 s for the values, 5 s and 10 s for the
+    // K profile.
+    const { nfc, feed, load, win, printer, control } = await setup();
+    let confirm: () => void = () => undefined;
+    printer.write = () =>
+      new Promise((resolve) => {
+        confirm = () => resolve(written);
+        setTimeout(confirm, 25_000);
+      });
+    const runnerSees = controlHeldByLoadWindow(control, load);
+    nfc.place(tag(PETG_TAG));
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    const boundAt = Date.now();
+    await vi.advanceTimersByTimeAsync(74_999);
+    expect(win().status).toBe('reading');
+    feed.report(withSlots(slot(0, 3)));
+    expect(win().status).toBe('writing');
+
+    let heldUntil = 0;
+    for (let second = 0; second < 60 && runnerSees.busy(); second++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      heldUntil = Date.now();
+    }
+
+    expect(win().status).toBe('assigned');
+    expect(heldUntil - boundAt).toBeLessThanOrEqual(100_000);
+    expect(heldUntil - boundAt).toBeGreaterThan(99_000);
+  });
+
+  it('keeps the whole hold 20 s below the time the runner waits with a job that is ready to start', () => {
+    const setUp =
+      DEFAULT_SLOT_WRITE_TIMEOUT_MS +
+      DEFAULT_K_PROFILE_REPLY_TIMEOUT_MS +
+      DEFAULT_K_PROFILE_SELECT_TIMEOUT_MS;
+
+    expect(LOAD_HOLD_LIMIT_MS).toBe(75_000);
+    expect(setUp).toBe(25_000);
+    expect(LOAD_HOLD_LIMIT_MS + setUp).toBeLessThanOrEqual(RUNNER_BUSY_LIMIT_MS - 20_000);
+    // The AMS measuring a Bambu spool fits into the hold after the longest read seen (21 s).
+    expect(21_000 + LOAD_LEVEL_TIMEOUT_MS).toBeLessThan(LOAD_HOLD_LIMIT_MS);
   });
 
   it('that takes the control in the same moment is waited for too', async () => {
@@ -1724,7 +1844,13 @@ describe('with the real NFC service on the mock reader', () => {
   async function bridge(lying: ReturnType<typeof emulatedNtag> | null) {
     const { hardware, controls } = createMockNfcHardware();
     if (lying) controls.placeTag(lying);
-    const reader = createNfcService({ hardware, readerMatch: 'PICC', log: silentLogger });
+    // The fake timers move `Date`: it serves as the clock that never jumps.
+    const reader = createNfcService({
+      hardware,
+      readerMatch: 'PICC',
+      log: silentLogger,
+      monotonicMs: () => Date.now(),
+    });
     const rig = await setup({ reader });
     reader.start();
     stops.push(() => void reader.close());
@@ -1756,11 +1882,87 @@ describe('with the real NFC service on the mock reader', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(assignments()).toEqual([]);
 
-    // A person takes the spool off the reader and holds it there again: that is a scan.
+    // A person takes the spool off the reader and holds it there again after 15 s: that is a scan.
     mock.removeTag();
+    await vi.advanceTimersByTimeAsync(15_000);
     mock.placeTag(petgNtag());
     await reader.idle();
     expect(win()).toMatchObject({ id: 1, mode: 'load', status: 'waiting', spool: { id: PETG } });
+  });
+
+  it('opens no window when the reader loses a parked tag for a moment, in each of the three ways seen', async () => {
+    const { reader, mock, load, events, push, assignments } = await bridge(petgNtag());
+
+    // Ten minutes after the start the reader reports the card off and, 200 ms later, on again.
+    await vi.advanceTimersByTimeAsync(600_000);
+    mock.removeTag();
+    await vi.advanceTimersByTimeAsync(200);
+    mock.placeTag(petgNtag());
+    await reader.idle();
+    // Later it reports the card it holds once more, without a removal that anyone could see.
+    await vi.advanceTimersByTimeAsync(600_000);
+    mock.placeTag(petgNtag());
+    await reader.idle();
+
+    expect(load.state().window).toBeNull();
+    expect(events.map((e) => [e.event.kind, e.event.uid, e.event.reason])).toEqual([
+      ['no_window', PETG_TAG, 'already_on_reader'],
+      ['no_window', PETG_TAG, 'back_on_reader'],
+      ['no_window', PETG_TAG, 'back_on_reader'],
+    ]);
+    push(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(assignments()).toEqual([]);
+
+    // A card that answered nothing at the start and is found readable later.
+    const silent = petgNtag();
+    silent.remove();
+    const later = await bridge(silent);
+    expect(later.reader.state().tag).toMatchObject({ kind: 'unreadable', uid: null });
+    await vi.advanceTimersByTimeAsync(600_000);
+    later.mock.placeTag(petgNtag());
+    await later.reader.idle();
+
+    expect(later.reader.state().tag?.uid).toBe(PETG_TAG);
+    expect(later.load.state().window).toBeNull();
+    expect(later.events.map((e) => [e.event.kind, e.event.uid, e.event.reason])).toEqual([
+      ['no_window', null, 'already_on_reader'],
+      ['no_window', PETG_TAG, 'back_on_reader'],
+    ]);
+  });
+
+  it('opens the window at once for a spool held to the reader again after a read that failed', async () => {
+    const { reader, mock, win, kinds } = await bridge(null);
+    await vi.advanceTimersByTimeAsync(600_000);
+    const silent = petgNtag();
+    silent.remove();
+    mock.placeTag(silent);
+    await reader.idle();
+    expect(kinds()).toEqual(['no_window']);
+
+    mock.removeTag();
+    await vi.advanceTimersByTimeAsync(2_000);
+    mock.placeTag(petgNtag());
+    await reader.idle();
+
+    expect(win()).toMatchObject({ id: 1, mode: 'load', status: 'waiting', spool: { id: PETG } });
+  });
+
+  it('does not start the time of an open window anew when the reader loses its tag for a moment', async () => {
+    const { reader, mock, win, kinds } = await bridge(null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    mock.placeTag(petgNtag());
+    await reader.idle();
+    await vi.advanceTimersByTimeAsync(40_000);
+
+    mock.removeTag();
+    await vi.advanceTimersByTimeAsync(200);
+    mock.placeTag(petgNtag());
+    await reader.idle();
+
+    expect(win()).toMatchObject({ id: 1, status: 'waiting' });
+    expect(win().expires_in_seconds).toBe(20);
+    expect(kinds()).toEqual(['opened', 'no_window']);
   });
 
   it('leaves an open window as it is when the reader reconnects with the tag still on it', async () => {
@@ -1899,7 +2101,7 @@ describe('an original Bambu spool the AMS still measures', () => {
     expect(runnerSees.busy()).toBe(false);
   });
 
-  it('holds no longer than both limits together when the AMS goes back to reading the slot', async () => {
+  it('holds no longer than its 75 s when the AMS goes back to reading the slot', async () => {
     const { nfc, feed, load, win, control } = await setup({ whiteTag: BAMBU_TAG });
     const reading = slot(0, 3, { state: 5, reading: true, ...unread });
     nfc.place(bambuTag());
@@ -1907,15 +2109,75 @@ describe('an original Bambu spool the AMS still measures', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     feed.report(withSlots(turning));
     await vi.advanceTimersByTimeAsync(40_000);
-    // The AMS reads the slot again: what is left of the 90 s for the read counts, not 90 s anew.
+    // The AMS reads the slot again: what is left of the 75 s counts, no time anew.
     feed.report(withSlots(reading));
 
-    await vi.advanceTimersByTimeAsync(29_999);
+    await vi.advanceTimersByTimeAsync(14_999);
     expect(win().status).toBe('reading');
     await vi.advanceTimersByTimeAsync(1);
 
     expect(win()).toMatchObject({ status: 'failed', failure: { code: 'read_timeout' } });
     expect(controlHeldByLoadWindow(control, load).busy()).toBe(false);
+  });
+
+  it('gives the AMS what is left of the 75 s when it measures late, then takes the slot as last read', async () => {
+    const { nfc, feed, load, win, control, assignments } = await setup({ whiteTag: BAMBU_TAG });
+    nfc.place(bambuTag());
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    // A read of 50 s leaves the AMS 25 s to measure, not its 45 s.
+    await vi.advanceTimersByTimeAsync(50_000);
+    feed.report(withSlots(turning));
+
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(win().status).toBe('reading');
+    await vi.advanceTimersByTimeAsync(1);
+    await load.idle();
+
+    expect(win()).toMatchObject({ status: 'assigned', source: 'bambu' });
+    expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
+    expect(controlHeldByLoadWindow(control, load).busy()).toBe(false);
+  });
+
+  it('keeps its 75 s when the scanned Bambu spool turns up in another slot than the one first filled', async () => {
+    const { nfc, feed, load, win, control, assignments } = await setup({ whiteTag: BAMBU_TAG });
+    nfc.place(bambuTag());
+    // Something is pushed into slot 1 first, and the window takes that slot.
+    const other = slot(0, 1, { state: 5, reading: true, ...unread });
+    feed.report(withSlots(slot(0, 1, { state: 1, ...unread })));
+    feed.report(withSlots(other));
+    expect(win()).toMatchObject({ status: 'reading', slot: { ams_id: 0, tray_id: 1 } });
+
+    // 40 s later the AMS has read the scanned spool in slot 3: the window follows it there, with the time it has.
+    await vi.advanceTimersByTimeAsync(40_000);
+    feed.report(withSlots(other, slot(0, 3, { state: 5, reading: true, ...unread })));
+    feed.report(withSlots(other, turning));
+    expect(win()).toMatchObject({ status: 'reading', slot: { ams_id: 0, tray_id: 3 } });
+
+    await vi.advanceTimersByTimeAsync(34_999);
+    expect(win().status).toBe('reading');
+    await vi.advanceTimersByTimeAsync(1);
+    await load.idle();
+
+    expect(win()).toMatchObject({ status: 'assigned', source: 'bambu' });
+    expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
+    expect(controlHeldByLoadWindow(control, load).busy()).toBe(false);
+  });
+
+  it('begins a hold of its own after the spool was pulled out and pushed in again', async () => {
+    const { nfc, feed, win } = await setup();
+    nfc.place(tag(PETG_TAG));
+    const inserted = withSlots(slot(0, 3, { state: 1, ...unread }));
+    feed.report(inserted);
+    await vi.advanceTimersByTimeAsync(70_000);
+    // Pulled out: the window waits again and holds nothing. Pushed in again: 75 s anew.
+    feed.report(BASE);
+    expect(win().status).toBe('waiting');
+    feed.report(inserted);
+
+    await vi.advanceTimersByTimeAsync(74_999);
+    expect(win().status).toBe('reading');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'read_timeout' } });
   });
 
   it('ends as unreachable when the time is up and the printer has gone out of sight', async () => {
