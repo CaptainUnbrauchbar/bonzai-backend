@@ -162,6 +162,86 @@ describe('the revision of the queue', () => {
   });
 });
 
+describe('the cost of a read', () => {
+  const OLD = '2026-12-01T10:00:00Z';
+  /** `count` ended jobs straight into the table, as months of printing leave them. */
+  function endedJobs(count: number): void {
+    db.run(
+      `INSERT INTO jobs (filename, file_path, plate, status, created_at, updated_at, finished_at)
+       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+       SELECT 'old.gcode.3mf', 'files/old.gcode.3mf', 1, 'COMPLETED', ?, ?, ? FROM n`,
+      count,
+      OLD,
+      OLD,
+      OLD,
+    );
+  }
+
+  it('3,000 ended jobs keep a read at a status report under a few milliseconds: no ended row is fetched', () => {
+    endedJobs(3000);
+    look('IDLE');
+    addJob();
+    expect(revision.current().summary).toMatchObject({ ended_total: 3000, queued: 1, highest_job_id: 3001 });
+    // What a read fetches does not grow with the ended jobs: the one queued job, the plate, the aggregates.
+    const all = vi.spyOn(db, 'all');
+    look('IDLE');
+    all.mockClear();
+    revision.current();
+    const fetched = all.mock.results.reduce(
+      (rows, result) => rows + (Array.isArray(result.value) ? result.value.length : 0),
+      0,
+    );
+    expect(fetched).toBeLessThanOrEqual(5);
+    all.mockRestore();
+    // And the time: the fastest of fifteen reads, so that a busy machine does not decide it.
+    const times: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      // A status report: the queue notifies, the next read looks again.
+      look('IDLE');
+      const begin = performance.now();
+      revision.current();
+      times.push(performance.now() - begin);
+    }
+    expect(Math.min(...times)).toBeLessThan(5);
+  });
+
+  it('a change of an ended job still counts: its outcome, also within the same second, and a write of it', () => {
+    endedJobs(3);
+    const before = revision.current().revision;
+    // A rating at the plate, written as the store does (updated_at set).
+    db.run("UPDATE jobs SET outcome = 'good', updated_at = ? WHERE id = 2", '2026-12-18T12:00:00Z');
+    look('IDLE');
+    const rated = revision.current().revision;
+    expect(rated).not.toBe(before);
+    // Changed again within the same second: the counts of the outcomes tell it.
+    db.run("UPDATE jobs SET outcome = 'bad' WHERE id = 2");
+    look('IDLE');
+    const changed = revision.current().revision;
+    expect(changed).not.toBe(rated);
+    // Another ended job written in that second: how many share the latest time tells it.
+    db.run('UPDATE jobs SET updated_at = ? WHERE id = 3', '2026-12-18T12:00:00Z');
+    look('IDLE');
+    expect(revision.current().revision).not.toBe(changed);
+  });
+
+  it('a requeue of an ended job and the removal of a queued one count', () => {
+    look('IDLE');
+    const job = addJob();
+    queue.setPreflight(job.id, 'passed');
+    queue.release(job.id);
+    queue.confirmPlate();
+    queue.beginStart();
+    queue.startSent(job.id, 'ref');
+    look('RUNNING', 'ref');
+    look('FAILED', 'ref');
+    look('IDLE');
+    queue.confirmPlate();
+    expect(changes(() => queue.requeue(job.id))).toBe(true);
+    const again = queue.jobs().find((candidate) => candidate.status === 'QUEUED');
+    expect(changes(() => queue.remove(again?.id ?? 0))).toBe(true);
+  });
+});
+
 describe('the queue messages on the live WebSocket', () => {
   type Running = { live: PrinterLive; server: ServerType };
   const running: Running[] = [];

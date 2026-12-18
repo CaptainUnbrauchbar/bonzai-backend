@@ -5,11 +5,14 @@
 // When it changes: every change of the queue goes through the queue service, which tells its subscribers once the
 // change's transaction is over – also a change that was refused half-way and rolled back, and every look at the
 // printer. So a notification only marks the revision as possibly stale; the next `current()` reads the state the
-// answer is made of – the job rows, the plate row and the decision – and counts a new revision only when that differs
-// from the state it saw last. A rolled-back change leaves the state as it was and counts nothing; a committed one
-// always shows in the rows. Reading costs one query of the jobs (raw rows, nothing parsed) and the decision, and
-// happens only after a notification and only when the feed asks – at most once per second while a client of the
-// queue is connected.
+// answer is made of – the plate row, the decision, the jobs that have not ended in full, and the ended ones by a few
+// aggregates – and counts a new revision only when that differs from the state it saw last. A rolled-back change
+// leaves the state as it was and counts nothing; a committed one always shows. The queue notifies at every status
+// report (about once a second) and ended jobs are never deleted, so the ended ones are not read row by row: their
+// count, highest id, latest `updated_at` (every write of a job sets it) with how many share it, and how many carry
+// each outcome (the only field that changes on an ended job, at the plate) – a requeue or a delete changes the count.
+// Reading happens only after a notification and only when the feed asks – at most once per second while a client of
+// the queue is connected – and stays well below a millisecond with thousands of ended jobs.
 //
 // What the rows do not hold: whether a job's file is still stored (`has_file`; the retention of the files of ended
 // jobs removes old ones without a change of the queue). The retention calls `touch()` after a removal, which counts a
@@ -22,6 +25,7 @@ import type { Database, SqlValue } from '../../db/database.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { PrinterLiveQueueMessage } from '../../shared/live.ts';
 import { ACTIVE_STATUSES, FINAL_STATUSES, type JobStatus, type PlateState } from './machine.ts';
+import { PRINT_OUTCOMES } from './store.ts';
 import { serializeDecision } from './serialize.ts';
 import type { QueueService } from './service.ts';
 
@@ -47,6 +51,17 @@ export type QueueRevisionDeps = {
 
 type JobRow = Record<string, SqlValue> & { id: number; status: JobStatus };
 type PlateRow = Record<string, SqlValue> & { state: PlateState };
+type EndedRow = Record<string, SqlValue> & { n: number; max_id: number | null };
+
+const FINAL_MARKS = FINAL_STATUSES.map(() => '?').join(', ');
+/** The jobs that have not ended, row by row. */
+const LIVE_SQL = `SELECT * FROM jobs WHERE status NOT IN (${FINAL_MARKS}) ORDER BY id`;
+/** The ended jobs by aggregates that change with every write of one, a requeue and a delete. */
+const ENDED_SQL = `
+  SELECT COUNT(*) AS n, MAX(id) AS max_id, MAX(updated_at) AS max_updated,
+         SUM(updated_at = (SELECT MAX(updated_at) FROM jobs WHERE status IN (${FINAL_MARKS}))) AS at_max,
+         ${PRINT_OUTCOMES.map((_outcome, i) => `SUM(outcome = ?) AS outcome_${i}`).join(', ')}
+  FROM jobs WHERE status IN (${FINAL_MARKS})`;
 
 export function createQueueRevision({
   db,
@@ -68,27 +83,26 @@ export function createQueueRevision({
   });
 
   function read(): { key: string; summary: QueueMark['summary'] } {
-    const jobs = db.all<JobRow>('SELECT * FROM jobs ORDER BY id');
+    const live = db.all<JobRow>(LIVE_SQL, ...FINAL_STATUSES);
+    const ended = db.get<EndedRow>(ENDED_SQL, ...FINAL_STATUSES, ...PRINT_OUTCOMES, ...FINAL_STATUSES);
     const plate = db.get<PlateRow>('SELECT * FROM plate WHERE id = 1');
     const decision = serializeDecision(queue.decision());
     let active: number | null = null;
     let queued = 0;
-    let ended = 0;
-    let highest: number | null = null;
-    for (const job of jobs) {
+    let highest: number | null = ended?.max_id ?? null;
+    for (const job of live) {
       if (ACTIVE_STATUSES.includes(job.status)) active = job.id;
-      else if (FINAL_STATUSES.includes(job.status)) ended += 1;
       else queued += 1;
       if (highest === null || job.id > highest) highest = job.id;
     }
     return {
-      key: JSON.stringify([plate ?? null, decision, jobs]),
+      key: JSON.stringify([plate ?? null, decision, live, ended ?? null]),
       summary: {
         plate: plate?.state ?? 'unknown',
         active_job_id: active,
         queued,
         highest_job_id: highest,
-        ended_total: ended,
+        ended_total: ended?.n ?? 0,
       },
     };
   }

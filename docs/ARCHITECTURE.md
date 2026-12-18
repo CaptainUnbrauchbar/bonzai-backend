@@ -268,8 +268,13 @@ when they need it. Read the section of the area you change; keep it current in t
   the counts of queued and ended jobs and the highest job id (a new upload shows without a fetch).
   `src/services/queue/revision.ts` counts the revision: a change of the queue (every mutation, also one refused and
   rolled back, every look at the printer, a re-check that checked something) marks it stale, and the next read takes
-  a fingerprint of the job and plate rows and the decision and counts a new revision only when that differs – so a
-  rolled-back change sends nothing and a committed one is never missed, without work in the queue's transaction. A
+  a fingerprint of the plate row, the decision and the jobs that have not ended, and counts a new revision only when
+  that differs – so a rolled-back change sends nothing and a committed one is never missed, without work in the
+  queue's transaction. The queue notifies at every status report and ended jobs are never deleted, so the ended ones
+  go into the fingerprint only by aggregates: their count, highest id, latest `updated_at` (every write of a job sets
+  it) with how many share it, and how many carry each outcome (the only field that changes on an ended job). A read
+  stays below a millisecond with thousands of ended jobs (the test: 3,000 under 5 ms); the queue's decision reads
+  only the jobs that have not ended as well. A
   removed file of an ended job (`has_file`) is no change of a row: the retention calls `touch()` after a run that
   removed one. The feed reads the revision at most once per second for all clients and only while a client of the
   queue is connected; the client's poll stays as the fallback while the feed is down. The feed
