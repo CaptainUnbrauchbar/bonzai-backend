@@ -29,7 +29,9 @@ export const ErrorResponseSchema = z
         .meta({
           description:
             'With `validation_error`: the fields concerned. With a 409 `conflict` of a pre-flight (a release or ' +
-            'a start it blocks): one entry per blocker, `path` `preflight.<code>`',
+            'a start it blocks): one entry per blocker, `path` `preflight.<code>`. With an error of the smart plug ' +
+            '(409 `conflict` for a refused off, 503 `unavailable`): one entry, `path` `plug.<code>`, its text as ' +
+            "`message` (the same as the error's)",
         }),
     }),
   })

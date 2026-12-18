@@ -71,8 +71,12 @@ roles in this order, each checked before the next:
 
 `/etc/bruno-bridge/bridge.env` (owner root, group `bruno`, mode 0640). The `bridge` role creates it once from the
 release's `.env.example` with three random tokens (43 letters and digits each) and never overwrites it. It keeps
-three lines in it: `HOST`, `PORT` and `DATA_DIR` (from `group_vars/all.yml`), because Tailscale Serve, the backup
-and the unit's write permissions depend on them. systemd reads the file (`EnvironmentFile=`): one `KEY=value` per
+four lines in it: `HOST`, `PORT` and `DATA_DIR` (from `group_vars/all.yml`), because Tailscale Serve, the backup
+and the unit's write permissions depend on them, and `PLUG_MQTT_URL` (`bridge_plug_mqtt_url`, default
+`mqtt://127.0.0.1:1883`): the server's local MQTT broker, through which the MQTT bridge that owns the printer's smart
+plug reports it and takes a switch (AP-44; bruno never connects to the plug itself, Home Assistant shares it). The
+plug's other settings (`PLUG_AUTO_OFF_MINUTES`, `PLUG_EUR_PER_KWH`, a broker login) are the owner's, in the file.
+systemd reads the file (`EnvironmentFile=`): one `KEY=value` per
 line, no `export`, no spaces around `=`; `#` starts a comment.
 
 The owner enters, on the server:

@@ -4,6 +4,7 @@
 import type { Database, SqlValue } from '../../db/database.ts';
 import {
   RecordUsageSchema,
+  type EnergyMethod,
   type PrintRecord,
   type PrintResult,
   type RecordFilament,
@@ -35,6 +36,8 @@ export type RecordRow = {
   filaments_json: string | null;
   energy_wh: number | null;
   price_per_kwh: number | null;
+  energy_method: EnergyMethod | null;
+  energy_power_wh: number | null;
   usage_json: string | null;
   created_at: string;
   updated_at: string;
@@ -143,6 +146,8 @@ export function recordOf(row: RecordRow): PrintRecord {
     weight_grams: row.weight_grams,
     filaments: filamentsOf(row.filaments_json),
     energy_wh: row.energy_wh,
+    energy_method: row.energy_method,
+    energy_power_wh: row.energy_power_wh,
     price_per_kwh: row.price_per_kwh,
     usage: usageOf(row.usage_json),
   };

@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { PLATE_STATES } from '../services/queue/machine.ts';
 import { NfcEventSchema, NfcStateSchema } from './nfc.ts';
+import { PlugStatusSchema } from './plug.ts';
 import { PrinterSnapshotSchema } from './printer.ts';
 import { SlotEventSchema, SlotFreshnessSchema, SlotSchema } from './slots.ts';
 import { SpoolLoadEventSchema, SpoolLoadStateSchema } from './spool-load.ts';
@@ -154,6 +155,19 @@ export const PrinterLiveSpoolLoadMessageSchema = z
       'and how it ended. Count the seconds down from `state.window.expires_in_seconds` of the message',
   });
 
+export const PrinterLivePlugMessageSchema = z
+  .object({
+    type: z.literal('plug'),
+    plug: PlugStatusSchema.meta({ description: 'The plug, as `GET /api/plug` answers' }),
+  })
+  .meta({
+    id: 'PrinterLivePlugMessage',
+    description:
+      "The printer's smart plug (admin and panel only, AP-44): its status right after the queue's revision when " +
+      'the connection opens, then whenever it changed – a switch, a report of the plug (every 10 s), its ' +
+      'connection, what a switch would do now –, at most one per second. Only on a bridge with a plug',
+  });
+
 export const PrinterLiveMessageSchema = z
   .discriminatedUnion('type', [
     PrinterLiveSnapshotMessageSchema,
@@ -162,6 +176,7 @@ export const PrinterLiveMessageSchema = z
     PrinterLiveSlotsMessageSchema,
     PrinterLiveQueueMessageSchema,
     PrinterLiveSpoolLoadMessageSchema,
+    PrinterLivePlugMessageSchema,
   ])
   .meta({ id: 'PrinterLiveMessage' });
 export type PrinterLiveMessage = z.infer<typeof PrinterLiveMessageSchema>;
