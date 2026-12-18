@@ -22,7 +22,9 @@ fi
 
 read -r -p 'Address of the app (https://..., without a path): ' url
 url="${url%/}"
-if [[ ! "$url" =~ ^https://[^/[:space:]]+$ ]]; then
+# A host name and an optional port only: no user, query, quotes, `$` or backslash, which the bridge would refuse at
+# its start or systemd would read differently in the env file.
+if [[ ! "$url" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$ ]]; then
   echo 'That is not an address such as https://app.example (https, no path). Nothing was changed.' >&2
   exit 1
 fi
@@ -37,7 +39,9 @@ fi
 
 tmp="$(mktemp "$ENV_FILE.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
-grep -v -E '^(APP_URL|APP_API_TOKEN)=' "$ENV_FILE" >"$tmp" || true
+# grep ends with 1 when no line is left (fine) and with 2 when it cannot read the file: then stop, so that a
+# half-read copy never replaces the file.
+grep -v -E '^(APP_URL|APP_API_TOKEN)=' "$ENV_FILE" >"$tmp" || [ "$?" -eq 1 ]
 printf 'APP_URL=%s\nAPP_API_TOKEN=%s\n' "$url" "$token" >>"$tmp"
 unset token
 chown "root:$GROUP" "$tmp"
