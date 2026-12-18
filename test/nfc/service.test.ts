@@ -615,16 +615,17 @@ describe('a tag the reader loses for a moment', () => {
     expect(placings).toEqual(['placed', 'back', 'placed', 'placed']);
   });
 
-  it('takes another tag for placed at once', async () => {
+  it('takes another tag for placed at once, and the first one for back when it shows again', async () => {
     const { nfc, mock, placings, advance, liftAndPlace } = clocked();
     advance(60_000);
     mock.placeTag(ntag());
     await nfc.idle();
 
     await liftAndPlace(500, emulatedNtag({ uid: fromHex(OTHER_UID) }));
+    // The reader was never empty for 10 s: the first tag may have lain under the other one all along.
     await liftAndPlace(500, ntag());
 
-    expect(placings).toEqual(['placed', 'placed', 'placed']);
+    expect(placings).toEqual(['placed', 'placed', 'back']);
   });
 
   it('takes a tag placed again after a read that failed for the same scan: placed, at once', async () => {
@@ -730,5 +731,151 @@ describe('the clock of the two rules', () => {
     expect(placings).toEqual(['placed', 'placed', 'placed']);
     // The times it reports are the wall clock's.
     expect(nfc.state().tag?.placed_at).toBe('2026-12-18T10:01:30Z');
+  });
+});
+
+describe('a tag that lies on the reader under a scanned one', () => {
+  const other = () => emulatedNtag({ uid: fromHex(OTHER_UID) });
+  const third = () => emulatedNtag({ uid: fromHex('04AABBCCDDEEFF') });
+
+  it('is back, not placed, when the scanned tag is taken away – however long that one stayed', async () => {
+    // P lies parked since the start. Ten minutes later a person holds X on the reader, which reads X.
+    const { nfc, mock, placings, advance, liftAndPlace } = clocked({ tag: ntag() });
+    await nfc.idle();
+    advance(600_000);
+    mock.placeTag(other());
+    await nfc.idle();
+    expect(placings).toEqual(['already', 'placed']);
+
+    // Five minutes later X is taken away, and the reader finds P again.
+    advance(300_000);
+    await liftAndPlace(300, ntag());
+
+    expect(placings).toEqual(['already', 'placed', 'back']);
+    expect(nfc.state().tag?.uid).toBe(UID);
+  });
+
+  it('is back all the same when it was not read at first, and then nothing counts as placed on top of it', async () => {
+    const { nfc, mock, placings, kindsPlaced, advance, liftAndPlace } = clocked({ tag: silentTag() });
+    await nfc.idle();
+    advance(600_000);
+    // Nobody knows which tag lies there: X may be that card, read at last.
+    mock.placeTag(other());
+    await nfc.idle();
+    advance(30_000);
+    await liftAndPlace(300, ntag());
+
+    expect(placings).toEqual(['already', 'back', 'back']);
+    expect(kindsPlaced).toEqual(['unreadable', 'empty', 'empty']);
+
+    // Once the reader was empty for 10 s, a tag held to it is a scan again.
+    await liftAndPlace(10_000, other());
+    expect(placings.at(-1)).toBe('placed');
+  });
+
+  it('counts once as placed when it is a second parked tag the reader shows for the first time', async () => {
+    // PC/SC shows one card per reader: Q lay there unseen, and looks like a tag held on top of P.
+    const { nfc, mock, placings, advance } = clocked({ tag: ntag() });
+    await nfc.idle();
+    advance(600_000);
+    mock.placeTag(other());
+    await nfc.idle();
+    // From then on the reader has held both, and going back and forth between them is no scan.
+    for (const tag of [ntag(), other(), ntag()]) {
+      advance(60_000);
+      mock.placeTag(tag);
+      await nfc.idle();
+    }
+
+    expect(placings).toEqual(['already', 'placed', 'back', 'back', 'back']);
+  });
+
+  it('stays back when the scanned tag and then the parked one are lifted within the 10 s', async () => {
+    const { nfc, mock, placings, advance, liftAndPlace } = clocked({ tag: ntag() });
+    await nfc.idle();
+    advance(600_000);
+    mock.placeTag(other());
+    await nfc.idle();
+
+    // X is lifted, the reader shows P; three seconds later P is lifted too, and five seconds later X is back.
+    await liftAndPlace(300, ntag());
+    await liftAndPlace(3_000, other());
+    await liftAndPlace(5_000, ntag());
+    expect(placings).toEqual(['already', 'placed', 'back', 'back', 'back']);
+
+    // Everything removed for 10 s, then a person scans P itself.
+    await liftAndPlace(10_000, ntag());
+    expect(placings.at(-1)).toBe('placed');
+  });
+
+  it('holds for three tags: each new one is placed once, and none of them again without an empty reader', async () => {
+    const { nfc, mock, placings, advance, liftAndPlace } = clocked({ tag: ntag() });
+    await nfc.idle();
+    advance(600_000);
+    mock.placeTag(other());
+    await nfc.idle();
+    advance(20_000);
+    await liftAndPlace(2_000, third());
+    // Y leaves and the reader finds P; X is held to it once more.
+    await liftAndPlace(300, ntag());
+    mock.placeTag(other());
+    await nfc.idle();
+
+    expect(placings).toEqual(['already', 'placed', 'placed', 'back', 'back']);
+  });
+
+  it('is placed when a person lifts the parked tag itself, waits and holds it there again', async () => {
+    const { nfc, placings, advance, liftAndPlace } = clocked({ tag: ntag() });
+    await nfc.idle();
+    advance(600_000);
+
+    await liftAndPlace(10_000, ntag());
+
+    expect(placings).toEqual(['already', 'placed']);
+  });
+
+  it('lets a tag not read on top of it change nothing: the next tag the reader has not held is a scan', async () => {
+    const { nfc, mock, placings, kindsPlaced, advance, liftAndPlace } = clocked({ tag: ntag() });
+    await nfc.idle();
+    advance(600_000);
+    // A spool is held on top and answers nothing; held there again, it is read.
+    mock.placeTag(silentTag());
+    await nfc.idle();
+    await liftAndPlace(2_000, other());
+
+    expect(placings).toEqual(['already', 'back', 'placed']);
+    expect(kindsPlaced).toEqual(['empty', 'unreadable', 'empty']);
+  });
+
+  it('remembers a card that was gone before it was read', async () => {
+    let start: NfcHardwareStart | undefined;
+    let mono = 0;
+    const nfc = createNfcService({
+      hardware: { kind: 'pcsc', start: (s) => void (start = s), stop: async () => {} },
+      readerMatch: 'PICC',
+      log: silentLogger,
+      monotonicMs: () => mono,
+    });
+    services.push(nfc);
+    const flags: [boolean, boolean][] = [];
+    nfc.subscribe((event) => {
+      if (event?.kind === 'tag_placed') flags.push([event.already_on_reader, event.back_on_reader]);
+    });
+    nfc.start();
+    const emit = (event: NfcHardwareEvent) => start?.onEvent(event);
+    const reader = 'A PICC 00 00';
+    emit({ type: 'available' });
+    emit({ type: 'reader_attached', reader });
+    // Found when the reader came up, and gone again before the bridge could read it.
+    mono += 100;
+    emit({ type: 'card_inserted', reader, card: cardOf(ntag()) });
+    emit({ type: 'card_removed', reader });
+    await nfc.idle();
+    // Six seconds later the reader shows it once more: it lay there, whichever tag it is.
+    mono += 6_000;
+    emit({ type: 'card_inserted', reader, card: cardOf(ntag()) });
+    await nfc.idle();
+
+    expect(flags).toEqual([[false, true]]);
   });
 });

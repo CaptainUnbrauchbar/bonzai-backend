@@ -535,3 +535,137 @@ describe('a parked tag through the adapter and the NFC service', () => {
     await nfc.close();
   });
 });
+
+describe('a parked tag under a scanned one, through the adapter and the NFC service', () => {
+  const parked = () => emulatedNtag({ uid: fromHex('04A1B2C3D4E5F6') });
+  const scanned = () => emulatedNtag({ uid: fromHex('04112233445566') });
+
+  function bridge() {
+    const library = fakeLibrary();
+    const hardware = createPcscHardware({ log: silentLogger, load: () => library.module, socketPath: null });
+    const nfc = createNfcService({
+      hardware,
+      readerMatch: 'PICC',
+      log: silentLogger,
+      monotonicMs: () => Date.now(),
+    });
+    const placings: string[] = [];
+    nfc.subscribe((event) => {
+      if (event?.kind !== 'tag_placed') return;
+      const how = event.already_on_reader ? 'already' : event.back_on_reader ? 'back' : 'placed';
+      placings.push(`${how}:${event.tag.uid ?? event.tag.kind}`);
+    });
+    nfc.start();
+    const reader = library.last().plug(PICC);
+    /** The reader shows `tag` in place of the card it holds, with no `card.off` in between. */
+    const show = async (tag: EmulatedTag) => {
+      reader.place(tag);
+      await nfc.idle();
+    };
+    /** The card the reader holds is taken away; a moment later it reports the tag that lay under it. */
+    const takeAwayAndFind = async (under: EmulatedTag, afterMs = 300) => {
+      reader.emit('card.off', {});
+      await vi.advanceTimersByTimeAsync(afterMs);
+      await show(under);
+    };
+    return { nfc, reader, placings, show, takeAwayAndFind };
+  }
+
+  const P = '04A1B2C3D4E5F6';
+  const X = '04112233445566';
+
+  it('scans the tag held on top, and does not take the parked one for placed when that tag is taken away', async () => {
+    const { nfc, reader, placings, show, takeAwayAndFind } = bridge();
+    const p = parked();
+    await reader.insert(p);
+    await nfc.idle();
+
+    // Ten minutes later a person holds spool X on the reader: the reader reads X.
+    await vi.advanceTimersByTimeAsync(600_000);
+    await show(scanned());
+    expect(placings).toEqual([`already:${P}`, `placed:${X}`]);
+
+    // Half a minute later X is taken away, and the reader finds P again.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await takeAwayAndFind(p);
+
+    expect(placings).toEqual([`already:${P}`, `placed:${X}`, `back:${P}`]);
+    expect(nfc.state().tag?.uid).toBe(P);
+    await nfc.close();
+  });
+
+  it('takes neither for placed when the parked tag refused both connects at the start', async () => {
+    const { nfc, reader, placings, show, takeAwayAndFind } = bridge();
+    const p = parked();
+    reader.failConnects = 2;
+    const refused = reader.insert(p);
+    await vi.advanceTimersByTimeAsync(600);
+    await refused;
+    await nfc.idle();
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    await show(scanned());
+    await vi.advanceTimersByTimeAsync(30_000);
+    await takeAwayAndFind(p);
+
+    // Nobody knows which tag lies there, so X may be that card read at last: nothing is a scan.
+    expect(placings).toEqual(['already:unreadable', `back:${X}`, `back:${P}`]);
+    await nfc.close();
+  });
+
+  it('cannot tell a second parked tag from a scan the first time the reader shows it, and can afterwards', async () => {
+    const { nfc, reader, placings, show } = bridge();
+    const p = parked();
+    const q = scanned();
+    await reader.insert(p);
+    await nfc.idle();
+
+    // The reader reports one card at a time: Q lay there unseen and shows ten minutes later.
+    await vi.advanceTimersByTimeAsync(600_000);
+    await show(q);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await show(p);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await show(q);
+
+    expect(placings).toEqual([`already:${P}`, `placed:${X}`, `back:${P}`, `back:${X}`]);
+    await nfc.close();
+  });
+
+  it('takes nothing for placed when the scanned tag and then the parked one are lifted within the 10 s', async () => {
+    const { nfc, reader, placings, show, takeAwayAndFind } = bridge();
+    const p = parked();
+    await reader.insert(p);
+    await nfc.idle();
+    await vi.advanceTimersByTimeAsync(600_000);
+    await show(scanned());
+
+    await takeAwayAndFind(p);
+    // Three seconds later the parked tag is lifted as well; five seconds after that X is held there again.
+    await vi.advanceTimersByTimeAsync(3_000);
+    reader.takeOff();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await reader.insert(scanned());
+    await nfc.idle();
+
+    expect(placings).toEqual([`already:${P}`, `placed:${X}`, `back:${P}`, `back:${X}`]);
+    await nfc.close();
+  });
+
+  it('scans the parked tag itself once a person has removed everything, waited and held it there', async () => {
+    const { nfc, reader, placings, show, takeAwayAndFind } = bridge();
+    await reader.insert(parked());
+    await nfc.idle();
+    await vi.advanceTimersByTimeAsync(600_000);
+    await show(scanned());
+    await takeAwayAndFind(parked());
+
+    reader.takeOff();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await reader.insert(parked());
+    await nfc.idle();
+
+    expect(placings).toEqual([`already:${P}`, `placed:${X}`, `back:${P}`, `placed:${P}`]);
+    await nfc.close();
+  });
+});

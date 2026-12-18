@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeApp, FAKE_APP_SPOOLS } from '../../src/adapters/app/fake.ts';
-import { emulatedNtag } from '../../src/adapters/nfc/emulated-tag.ts';
+import { emulatedMifareClassic, emulatedNtag } from '../../src/adapters/nfc/emulated-tag.ts';
 import { createMockNfcHardware } from '../../src/adapters/nfc/mock.ts';
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
@@ -206,6 +206,8 @@ type SetupOptions = {
   secondBambu?: boolean;
   /** The reader the window listens to, in place of the one fed by hand. */
   reader?: SpoolLoadNfcSource;
+  /** The clock the window counts its waits on, in place of the fake timers' `Date`. */
+  monotonicMs?: () => number;
   log?: typeof silentLogger;
 };
 
@@ -267,6 +269,8 @@ async function setup(options: SetupOptions = {}) {
     },
     control,
     log: options.log ?? silentLogger,
+    // The fake timers move `Date`: it serves as the clock that never jumps, unless a test brings its own.
+    monotonicMs: options.monotonicMs ?? (() => Date.now()),
   });
   /** Makes the app slow: every link waits until the returned function is called. */
   const holdLinks = (): (() => void) => {
@@ -1841,7 +1845,7 @@ describe('with the real NFC service on the mock reader', () => {
   const petgNtag = () => emulatedNtag({ uid: fromHex(PETG_TAG) });
 
   /** A start of the bridge: the load window listens, then the NFC service finds its reader and what lies on it. */
-  async function bridge(lying: ReturnType<typeof emulatedNtag> | null) {
+  async function bridge(lying: ReturnType<typeof emulatedNtag> | null, options: SetupOptions = {}) {
     const { hardware, controls } = createMockNfcHardware();
     if (lying) controls.placeTag(lying);
     // The fake timers move `Date`: it serves as the clock that never jumps.
@@ -1851,7 +1855,7 @@ describe('with the real NFC service on the mock reader', () => {
       log: silentLogger,
       monotonicMs: () => Date.now(),
     });
-    const rig = await setup({ reader });
+    const rig = await setup({ ...options, reader });
     reader.start();
     stops.push(() => void reader.close());
     await reader.idle();
@@ -1929,6 +1933,46 @@ describe('with the real NFC service on the mock reader', () => {
       ['no_window', null, 'already_on_reader'],
       ['no_window', PETG_TAG, 'back_on_reader'],
     ]);
+  });
+
+  it('keeps the window of a scanned spool when it is taken away and the reader finds a tag under it', async () => {
+    // The White Bambu spool's tag lies parked on the reader since the start: no window.
+    const parked = () => emulatedMifareClassic({ uid: fromHex(BAMBU_TAG) });
+    const { reader, mock, load, win, kinds, events, push, writes, assignments } = await bridge(parked(), {
+      whiteTag: BAMBU_TAG,
+    });
+    expect(load.state().window).toBeNull();
+
+    // Ten minutes later a person holds the PETG spool on the reader, on top of it: that is a scan.
+    await vi.advanceTimersByTimeAsync(600_000);
+    mock.placeTag(petgNtag());
+    await reader.idle();
+    expect(win()).toMatchObject({ id: 1, mode: 'load', status: 'waiting', spool: { id: PETG } });
+
+    // Twenty seconds later the PETG spool is taken away, and the reader finds the parked tag again.
+    await vi.advanceTimersByTimeAsync(20_000);
+    mock.removeTag();
+    await vi.advanceTimersByTimeAsync(300);
+    mock.placeTag(parked());
+    await reader.idle();
+
+    // The window is still the PETG spool's, with the time it had.
+    expect(reader.state().tag?.uid).toBe(BAMBU_TAG);
+    expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: PETG_TAG, spool: { id: PETG } });
+    expect(win().expires_in_seconds).toBe(40);
+    expect(kinds()).toEqual(['no_window', 'opened', 'no_window']);
+    expect(events.at(-1)?.event).toMatchObject({
+      kind: 'no_window',
+      uid: BAMBU_TAG,
+      reason: 'back_on_reader',
+    });
+
+    // Pushed into slot 3, the spool gets its own values and assignment, not the parked spool's.
+    push(3);
+    await load.idle();
+    expect(win()).toMatchObject({ id: 1, status: 'assigned', spool: { id: PETG }, source: 'scan' });
+    expect(writes.map((write) => write.setting.tray_type)).toEqual(['PETG']);
+    expect(assignments()).toEqual([[0, 3, PETG, 'scan']]);
   });
 
   it('opens the window at once for a spool held to the reader again after a read that failed', async () => {
@@ -2161,6 +2205,53 @@ describe('an original Bambu spool the AMS still measures', () => {
     expect(win()).toMatchObject({ status: 'assigned', source: 'bambu' });
     expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
     expect(controlHeldByLoadWindow(control, load).busy()).toBe(false);
+  });
+
+  it('counts its limits on the monotonic clock: a wall clock set forward or back changes neither', async () => {
+    let mono = 1_000_000;
+    const { nfc, feed, load, win } = await setup({ monotonicMs: () => mono });
+    /** Time passes on both clocks. */
+    const pass = async (ms: number) => {
+      mono += ms;
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+    nfc.place(tag(PETG_TAG));
+    // A push during a print: no read state, so the slot must stay ready for 3 s before it is taken as not read.
+    feed.report(withSlots(slot(0, 3, { state: 3, ...unread })));
+    feed.report(withSlots(slot(0, 3)));
+    // NTP sets the wall clock an hour ahead: the 3 s have not passed.
+    vi.setSystemTime(Date.now() + 3_600_000);
+    await pass(1_000);
+    feed.report(withSlots(slot(0, 3)));
+    expect(win().status).toBe('reading');
+    await pass(2_000);
+    feed.report(withSlots(slot(0, 3)));
+    await load.idle();
+    expect(win().status).toBe('assigned');
+
+    // And the hold limit: with the wall clock set an hour back, the read still ends after its 75 s.
+    nfc.place(tag(PETG_TAG));
+    feed.report(BASE);
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+    expect(win()).toMatchObject({ id: 2, status: 'reading' });
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await pass(74_999);
+    expect(win().status).toBe('reading');
+    await pass(1);
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'read_timeout' } });
+  });
+
+  it('shows the time a waiting window has left from the monotonic clock, as a time of the wall clock', async () => {
+    let mono = 0;
+    const { nfc, win } = await setup({ monotonicMs: () => mono });
+    nfc.place(tag(PETG_TAG));
+    mono += 20_000;
+    await vi.advanceTimersByTimeAsync(20_000);
+    // The wall clock jumps; the window still has its 40 s, and says when that is by the clock people see.
+    vi.setSystemTime(new Date('2027-01-01T00:00:00Z'));
+
+    expect(win().expires_in_seconds).toBe(40);
+    expect(win().expires_at).toBe('2027-01-01T00:00:40Z');
   });
 
   it('begins a hold of its own after the spool was pulled out and pushed in again', async () => {

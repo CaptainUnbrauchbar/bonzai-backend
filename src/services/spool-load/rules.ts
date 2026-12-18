@@ -130,11 +130,11 @@ const isMeasured = (slot: SlotDetail): boolean => slot.remain !== null && slot.r
 export type ReadWatch = {
   /** A report showed a read state since the slot was set. */
   sawRead: boolean;
-  /** Since when (epoch ms) the slot has been ready without a read state before; `null` while it is not. */
+  /** Since when (ms of the caller's clock) the slot has been ready without a read state before; `null` while not. */
   readySinceMs: number | null;
   /**
-   * Since when (epoch ms) the AMS has read an original Bambu spool in the slot and still measures what is left on
-   * it; `null` while it does not.
+   * Since when (ms of the caller's clock) the AMS has read an original Bambu spool in the slot and still measures
+   * what is left on it; `null` while it does not.
    */
   levelSinceMs: number | null;
 };

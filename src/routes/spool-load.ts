@@ -45,7 +45,8 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         '`spool`), and for an unknown tag of an original Bambu spool (`mode` `learn`: ask to push it into the ' +
         'AMS). Only a tag a person placed does: one that lay on the reader when the reader came up (a start of ' +
         'the bridge, the reader plugged in again) opens nothing by itself (`no_window`, `already_on_reader`), nor ' +
-        'does one the reader lost for a moment or that was lifted for less than 10 s (`back_on_reader`). It ' +
+        'does one the reader lost for a moment, that was lifted for less than 10 s or that lay under the ' +
+        'scanned tag (`back_on_reader`). It ' +
         'waits `window_seconds` (`expires_in_seconds` counts down) for the AMS to report filament pushed into a ' +
         'slot that was empty – or for a slot chosen by hand – then until the AMS has read the slot and, with an ' +
         'original Bambu spool, measured what is left on it (`reading`; 75 s at most together with the wait for a ' +

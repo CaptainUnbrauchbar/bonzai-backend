@@ -86,8 +86,8 @@ A scanned spool goes into the slot it is pushed into: the scan of a tag a spool 
 (`GET /api/spool-load`, `spool_load` events on the live WebSocket); once the AMS reports the insertion and has read
 the slot, the bridge writes the slot and selects its K profile, or assigns an original Bambu spool by its spool ID.
 Only a tag a person places is a scan: one that lies on the reader when the bridge starts or the reader is plugged in
-again opens nothing by itself, nor does one the reader lost for a moment or that was lifted for less than 10 s
-(`POST /api/spool-load` opens its window on purpose).
+again opens nothing by itself, nor does one the reader lost for a moment, that was lifted for less than 10 s or that
+lay under the scanned one (`POST /api/spool-load` opens its window on purpose). Leave nothing lying on the reader.
 With mock hardware `POST /api/slots/mock/0/3/insert` (admin, body `{}`) pushes a spool into the simulated AMS after
 `POST /api/nfc/mock/tag` with `{"uid":"04A1B2C3D4E5F6"}` (later than 5 s after the start: before that the tag counts
 as one that lay on the reader; and the same tag again only 10 s after `DELETE /api/nfc/mock/tag` took it off).

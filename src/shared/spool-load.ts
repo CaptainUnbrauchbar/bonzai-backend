@@ -272,9 +272,10 @@ export const SpoolLoadEventSchema = z
           '(another chip than an NTAG or the MIFARE Classic 1K of an original Bambu spool), `unreadable`, ' +
           '`already_on_reader` (nobody placed the tag: it lay on the reader when the reader came up – a start of ' +
           'the bridge, the reader plugged in again; `POST /api/spool-load` opens its window on purpose), ' +
-          '`back_on_reader` (nobody placed the tag either: it is back within 10 s after it left the reader, which ' +
-          'lost it for a moment – or it was lifted only briefly; no error to show, `POST /api/spool-load` or ' +
-          'taking it off for longer opens its window)',
+          '`back_on_reader` (nobody placed the tag either: the reader lost it for a moment, it was lifted for ' +
+          'less than 10 s, or it lay under a scanned tag that was taken away; no error to show, the window of ' +
+          'the scanned tag stays; `POST /api/spool-load`, or taking everything off the reader for 10 s, opens ' +
+          'its window)',
       }),
   })
   .meta({ id: 'SpoolLoadEvent' });

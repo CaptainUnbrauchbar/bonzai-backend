@@ -280,10 +280,10 @@ export const NfcEventSchema = z
       }),
       back_on_reader: z.boolean().meta({
         description:
-          '`true`: nobody placed the tag just now either – it is back within 10 s after a card left the reader: ' +
-          'the reader lost it for a moment, or it was lifted only briefly. Counts for the same tag and for one ' +
-          'whose UID could not be read, not for another tag. Never `true` together with `already_on_reader`. ' +
-          'A person placed the tag when both are `false`',
+          '`true`: nobody placed the tag just now either – the reader has held it since it was last empty for ' +
+          '10 s: it lost the tag for a moment, the tag was lifted only briefly, or it lay under another tag that ' +
+          'was taken away. A tag the reader has not held in that time is placed, also on top of one that lies ' +
+          'there. Never `true` together with `already_on_reader`. A person placed the tag when both are `false`',
       }),
     }),
     z.object({ kind: z.literal('tag_removed'), at: timestamp(), uid: uid().nullable() }),

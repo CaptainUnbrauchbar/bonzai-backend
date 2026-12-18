@@ -158,7 +158,10 @@ export type SpoolLoadServiceOptions = {
   control: Pick<PrinterControlService, 'busy'>;
   log: Logger;
   timers?: Timers;
+  /** The wall clock, for the times the window shows only. */
   now?: () => Date;
+  /** A clock that never jumps, in milliseconds, for every wait and limit. Default `performance.now()`. */
+  monotonicMs?: () => number;
   windowMs?: number;
   /** How long a window may hold its slot before the set-up is sent (`LOAD_HOLD_LIMIT_MS`). */
   holdLimitMs?: number;
@@ -190,10 +193,10 @@ const both = (text: Msg): LocalisedText => ({ en: text(API_MESSAGES.en), de: tex
 /** A window as the service keeps it: what the API answers, and what only the service needs. */
 type Window = {
   view: Omit<SpoolLoadWindow, 'expires_at' | 'expires_in_seconds'>;
-  /** When a waiting window expires (epoch ms); `null` otherwise. */
+  /** When a waiting window expires (monotonic ms); `null` otherwise. */
   deadlineMs: number | null;
   /**
-   * Until when (epoch ms) the window may hold its slot before the set-up is sent: the read, the AMS measuring a
+   * Until when (monotonic ms) the window may hold its slot before the set-up is sent: the read, the AMS measuring a
    * Bambu spool and the wait for the control, together. `null` while it has no slot.
    */
   holdUntilMs: number | null;
@@ -210,7 +213,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   const { nfc, source, slots, spools, control, log } = options;
   const timers = options.timers ?? nodeTimers;
   const now = options.now ?? (() => new Date());
-  const nowMs = () => now().getTime();
+  // Every wait is counted on a clock that never jumps; the wall clock only names times for people.
+  const nowMs = options.monotonicMs ?? (() => performance.now());
   const windowMs = options.windowMs ?? LOAD_WINDOW_MS;
   const holdLimitMs = options.holdLimitMs ?? LOAD_HOLD_LIMIT_MS;
   const settleMs = options.settleMs ?? LOAD_SETTLE_MS;
@@ -238,7 +242,9 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     const waiting = w.view.status === 'waiting' && w.deadlineMs !== null;
     return {
       ...structuredClone(w.view),
-      expires_at: waiting ? isoNow(new Date(w.deadlineMs as number)) : null,
+      expires_at: waiting
+        ? isoNow(new Date(now().getTime() + Math.max(0, (w.deadlineMs as number) - nowMs())))
+        : null,
       expires_in_seconds: waiting
         ? Math.max(0, Math.ceil(((w.deadlineMs as number) - nowMs()) / 1000))
         : null,

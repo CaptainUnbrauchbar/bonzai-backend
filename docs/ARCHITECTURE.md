@@ -723,29 +723,45 @@ when they need it. Read the section of the area you change; keep it current in t
     placing. A tag really placed within those 5 s is taken for one that lay there – the safe side: whoever takes a
     placement for a person's doing (the load window) does nothing by itself then.
   - **Placed, or back** (`back_on_reader` of `tag_placed`): a reader can also lose a card that lies on it for a
-    moment and find it again, without anybody touching it. Reproduced through the adapter with a fake nfc-pcsc,
-    not yet seen at the reader: `card.off` and `card` 200 ms apart; a `card` without a `card.off`, which the
-    adapter passes on as a removal and an insertion at the same instant (`placed` in `pcsc.ts`); a card that
-    refused both connects (`unreadable`) and answers a later one. The rule, on the last card that left the same
-    reader: a card reported **within 10 s** of it (`NFC_RETURN_SETTLE_MS`) is that card again, and
-    `back_on_reader` is `true`, when both UIDs were read and are equal. With both read and different it is
-    another tag, placed. **With a UID not read on either side** (a tag that answers no command, a card gone before
-    it was read) it is the same card – unless the one that left was a person's scan of the last minute
-    (`NFC_SCAN_FRESH_MS`, the time a load window waits): then that scan goes on, read on another try, and the tag
-    counts as placed. That keeps "take it off and place it again" working at once for a tag that was not read
-    (seen with the tags of Bambu spools, see "Failed connect"), while a card that lay there unread – found when
-    its reader came up, or left for more than a minute – and answers later is no scan. The time of the person's
-    placing is kept through such tries, so the minute does not start anew. A card the service still holds when
-    another is reported (an adapter that sends no removal) left at that moment. `already_on_reader` wins where
-    both would hold; a person placed the tag when both are `false`. **A person who lifts a tag and puts it back
-    within the 10 s is not told from the reader losing it:** the tag counts as never taken off – the safe side,
-    and the reason the time is not shorter; taking it off for longer, or the panel, scans it again. **One absence
-    for every tag:** a tag that lay there for an hour needs no longer one than a tag placed a moment ago – no
-    reader has been seen to lose a card for longer than moments, whatever takes a reader away for longer
-    (unplugged, PC/SC restarted) brings it back as a reader coming up, which the rule above covers whatever its
-    length, and two absences for one gesture would make "lift it and put it back" behave differently by something
-    a person cannot see. **Limit:** a tag at the edge of the field that drops out for more than 10 s at a time
-    would count as placed again (not seen; to be watched at the printer, where the reader stands).
+    moment and find it again, without anybody touching it, and a tag that lies under another shows again when the
+    upper one is taken away. Reproduced through the adapter with a fake nfc-pcsc, not yet seen at the reader:
+    `card.off` and `card` 200 ms apart; a `card` without a `card.off`, which the adapter passes on as a removal and
+    an insertion at the same instant (`placed` in `pcsc.ts`); a card that refused both connects (`unreadable`) and
+    answers a later one; and **a parked tag P under a scanned tag X** – the reader reads X when it is held on top,
+    and finds P again when X is taken away, which must not take X's scan back (X pushed in would get P's values).
+    The rule looks at **everything the reader has held since it was last empty** – no card at all – for 10 s
+    (`NFC_RETURN_SETTLE_MS`), or since it came up:
+    - A tag the reader has **not held** in that time is placed by a person: a scan, also on top of a tag that lies
+      there.
+    - A tag it **has held** is back on it (`back_on_reader`): found again after a moment, lifted only briefly, or
+      the tag underneath shown again after the scanned one left – however long that one stayed, since the reader
+      was never empty. So with three tags each new one is placed once, and none of them again.
+    - A tag counts as placed again only once **the reader was empty for the 10 s** before it: lift it, wait, hold
+      it there – that also scans the parked tag itself.
+    - **A card whose UID was not read** (a tag that answers no command, a card gone before it was read) that lay
+      first on the empty reader: if a person placed it, that scan goes on for a minute (`NFC_SCAN_FRESH_MS`, the
+      time a load window waits) and the next card counts as placed – "take it off and place it again" works at
+      once for a tag that was not read (seen with the tags of Bambu spools, see "Failed connect"), and the time of
+      the person's placing is kept through such tries, so the minute does not start anew. After that minute, or
+      if the card was found when the reader came up, nobody knows which tag lies there: **nothing counts as
+      placed** – the next tag read may be that card – until the reader was empty for the 10 s. A card not read on
+      top of tags the reader has shown is back and changes nothing: the next tag the reader has not held is a
+      scan.
+    `already_on_reader` wins where both would hold; a person placed the tag when both are `false`. **A person who
+    lifts a tag and puts it back within the 10 s is not told from the reader losing it:** the tag counts as never
+    taken off – the safe side, and the reason the time is not shorter; taking it off for longer, or the panel,
+    scans it again. So does a person who scans X, then Y, then X again without 10 s of an empty reader in
+    between: the second X is back. **One absence for every tag:** a tag that lay there for an hour needs no longer
+    one than a tag placed a moment ago – no reader has been seen to lose a card for longer than moments, whatever
+    takes a reader away for longer (unplugged, PC/SC restarted) brings it back as a reader coming up, which the
+    rule above covers whatever its length, and two absences for one gesture would make "lift it and put it back"
+    behave differently by something a person cannot see. **Limits:** (1) PC/SC shows one card per reader, so a
+    **second parked tag** that lies there unseen and shows for the first time looks exactly like a tag a person
+    holds on top: it counts as placed, once; from then on the reader has held both. One tag resting on the reader
+    is covered, two are not – nothing should rest on it. (2) A tag at the edge of the field that drops out for
+    more than 10 s at a time, or a parked tag the reader takes more than 10 s to find again after the upper one
+    left, would count as placed (not seen; to be watched at the printer, where the reader stands; whether the
+    real reader switches to an upper tag at all is not known either).
   - **The clock of both rules** is a monotonic one (`monotonicMs`, `performance.now()`), never the wall clock:
     after a power cut NTP sets the clock, and a jump forward between a reader's attach and its card would turn a
     tag that lay there into one placed, a jump backward every scan into a tag that lay there until the clock had
@@ -1036,16 +1052,20 @@ when they need it. Read the section of the area you change; keep it current in t
     when the reader came up – a start of the bridge, the reader plugged in again, PC/SC restarted
     (`already_on_reader` of `tag_placed`, see NFC, "Placed, or found") – opens nothing and changes no open window
     (`no_window`, `already_on_reader`), whichever tag it is, and neither does one the reader lost for a moment and
-    found again, or that was lifted for less than 10 s (`back_on_reader`, see NFC, "Placed, or back"; `no_window`,
-    `back_on_reader`). A spool parked on the reader must never give its values to whatever is pushed in next
-    after a restart, a loose USB plug or a flicker of the reader. `POST /api/spool-load` is the deliberate way to
-    open the window of such a tag.
+    found again, that was lifted for less than 10 s, or that lay under a scanned tag and shows again when that one
+    is taken away (`back_on_reader`, see NFC, "Placed, or back"; `no_window`, `back_on_reader`) – the scanned
+    tag's window stays as it is. A spool parked on the reader must never give its values to whatever is pushed in
+    next after a restart, a loose USB plug, a flicker of the reader or the scan of another spool on top of it.
+    `POST /api/spool-load` is the deliberate way to open the window of such a tag.
   - **States:** `waiting` (60 s, `LOAD_WINDOW_MS`; fixed by the scope, no variable) → `reading` (a slot is set, the
     AMS reads it; the 60 s no longer count, the window may hold its slot for 75 s before the set-up is sent,
     `LOAD_HOLD_LIMIT_MS`, see "Hold limit") → `writing` (the bridge sets
     the slot up) → `assigned`, `unknown_spool` or `failed`; from `waiting` also `expired` (the spool counts as put
     aside) and `cancelled` (`user`, or `replaced` by another scan); from `reading` and `writing` back to `waiting`
-    with a fresh 60 s when the spool is pulled out again (`slot_lost`).
+    with a fresh 60 s when the spool is pulled out again (`slot_lost`). Every wait and limit of the window – the
+    60 s, the hold limit, the 3 s a slot must stay ready, the 45 s for a fill level – counts on a monotonic clock
+    (`monotonicMs`, `performance.now()`), so that a wall clock set by NTP neither cuts one short nor stretches
+    it; `expires_at` is the wall clock's time for what is left.
   - **Which slot** (`watchInsertion`): only one order exists, scan first and insert afterwards. A slot counts as
     filled during the window only when a fresh report of this window – or the latest fresh one when it opened –
     showed it empty (`present === false`) and a later one shows it present; never a slot that was full all along (a
@@ -1207,8 +1227,10 @@ when they need it. Read the section of the area you change; keep it current in t
     `POST /api/spool-load` for the window without lifting the tag); `no_window` with `already_on_reader` – or, when
     the panel loads, a `tag` in `GET /api/nfc` without an open window – → no dialog by itself, at most a quiet hint
     "a spool lies on the reader" with a button "load this spool" (`POST /api/spool-load`); `no_window` with
-    `back_on_reader` → nothing new to show and never an error: the reader lost the tag for a moment, or the spool
-    was lifted for less than 10 s (an open dialog stays as it is; without one, the same quiet hint); `PUT …/slot`
+    `back_on_reader` → nothing new to show and never an error: the reader lost the tag for a moment, the spool
+    was lifted for less than 10 s, or it is a tag that lay under the scanned one (an open dialog stays as it is;
+    without one, the same quiet hint – and where a tag keeps coming `back`, the advice to leave nothing lying on
+    the reader); `PUT …/slot`
     answering 409 → its message under the slot, the window stays open. **Still missing for those dialogs:** the page
     itself with its keyboard, and in `Slot.reported` the spool weight and the product name the AMS reports
     (`tray_weight`, `tray_sub_brands`) to prefill a new Bambu spool.
@@ -1245,7 +1267,11 @@ when they need it. Read the section of the area you change; keep it current in t
     loses a tag that lies on it, and for how long – leave a tagged spool on the reader through a print and look
     for "NFC tag removed" followed by "NFC tag placed" with `back_on_reader` in the log: gaps near or above 10 s
     would call for a longer `NFC_RETURN_SETTLE_MS`; (11) that a Bambu spool whose tag was not read at the first
-    try opens its window when it is held to the reader again a moment later.
+    try opens its window when it is held to the reader again a moment later; (12) what the real reader does with
+    two tags in its field – leave a tagged spool on it and hold another one on top: whether it switches to the
+    upper tag at all (then the log shows "NFC tag placed" with neither flag and the window of the upper spool),
+    and how soon it finds the lower one again when the upper one is taken away (`back_on_reader`, no new window;
+    more than 10 s would open one).
 - Print records (AP-27, to-do `bridge-print-records-outbox`; built 2026-12-18): the print history of the scope's
   `PrintRecord`, one record per print, in SQLite (`print_records`, migration `0008_print_records.sql`), so it survives
   a restart of the bridge and the deletion of its job (no foreign key; job ids are never reused).
