@@ -493,7 +493,10 @@ when they need it. Read the section of the area you change; keep it current in t
     `preparing`/`printing` that names its `task_id` (20 s). After a 503 or 504 the command may have reached the
     printer: the queue keeps the plate occupied and the job follows the reports (`docs/QUEUE.md`). Its only
     caller is the queue runner (`src/services/queue/runner.ts`: release → FTPS upload → start; `docs/QUEUE.md`,
-    "The queue runner"), which also sends the stop after a cancel. `QUEUE_AUTOSTART=false` keeps it from starting
+    "The queue runner"), which also sends the stop after a cancel. The read-only `busy()` tells whether a command
+    sequence is under way (the refusal `commandInProgress` of `startPrint`, `detectPlate` and `writeSlot`): the
+    runner takes no job while it is true and, with the file on the stick, waits for it (up to 2 minutes) instead
+    of putting the job on hold. `QUEUE_AUTOSTART=false` keeps it from starting
     anything.
 
   HTTP routes in `src/routes/printer.ts`: `POST /api/printer/pause`, `resume`, `ignore`, `stop`, `light`

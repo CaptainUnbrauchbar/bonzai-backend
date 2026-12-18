@@ -6,6 +6,7 @@ import { createFtpsUploader, type PrinterFileUploader } from '../../src/adapters
 import { createMqttPrinterConnection, type MqttPrinterConnection } from '../../src/adapters/printer/mqtt.ts';
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
+import { conflict } from '../../src/lib/errors.ts';
 import {
   createPrinterControlService,
   type PrinterControlService,
@@ -79,7 +80,7 @@ afterEach(async () => {
   cleanups = [];
 });
 
-async function harness(options: { autostart?: boolean } = {}) {
+async function harness(options: { autostart?: boolean; busyLimitMs?: number } = {}) {
   const fake: FakePrinter = await startFakePrinter();
   const ftps: FakeFtpsServer = await startFakeFtpsServer();
   const dataDir = mkdtempSync(join(tmpdir(), 'bonzai-runner-'));
@@ -117,6 +118,19 @@ async function harness(options: { autostart?: boolean } = {}) {
     port: ftps.port,
     timeoutMs: 5000,
   });
+  // The control as the runner sees it: the real one, and busy whenever the test says so (a slot write or a plate scan
+  // under way), with the refusal the real control gives then.
+  let forcedBusy = false;
+  const starts: string[] = [];
+  const runnerControl: PrinterControlService = {
+    ...control,
+    busy: () => forcedBusy || control.busy(),
+    startPrint: (input, beforeSend) => {
+      starts.push(input.taskId);
+      if (forcedBusy) return Promise.reject(conflict((m) => m.control.commandInProgress));
+      return control.startPrint(input, beforeSend);
+    },
+  };
   const uploads: string[] = [];
   let uploadGate: Promise<void> | null = null;
   const uploader: PrinterFileUploader = {
@@ -131,7 +145,7 @@ async function harness(options: { autostart?: boolean } = {}) {
   const newRunner = () =>
     createQueueRunner({
       queue,
-      control,
+      control: runnerControl,
       uploader,
       files,
       printer: () => ({ reading: store.current(), stickReportedAt: null }),
@@ -140,6 +154,8 @@ async function harness(options: { autostart?: boolean } = {}) {
       nowMs,
       debounceMs: 5,
       startTimeoutMs: START_TIMEOUT_MS,
+      busyPollMs: 20,
+      busyLimitMs: options.busyLimitMs ?? 5000,
     });
   let runner: QueueRunner = newRunner();
 
@@ -210,6 +226,11 @@ async function harness(options: { autostart?: boolean } = {}) {
       return runner;
     },
     uploads,
+    /** Every call of `control.startPrint` by the runner, refused or not. */
+    starts,
+    setBusy: (busy: boolean) => {
+      forcedBusy = busy;
+    },
     projectFiles,
     stops,
     stors,
@@ -497,6 +518,101 @@ describe('a start that fails before the send', () => {
 
     expect(h.uploads).toEqual(['bonzai-1-a.gcode.3mf']);
     expect(h.ftps.files.has('bonzai-1-a.gcode.3mf')).toBe(true);
+  });
+});
+
+describe('a busy printer control (a slot write, a plate scan)', () => {
+  it('leaves the job as it is while the control is busy, and starts it once the control is free', async () => {
+    const h = await harness();
+    h.setBusy(true);
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await h.quiet();
+    await pause(100);
+    expect(h.uploads).toEqual([]);
+    expect(h.starts).toEqual([]);
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'QUEUED', onHold: false, holdReason: null });
+
+    // Nothing pokes the runner when the busy command ends: it looks again by itself.
+    h.setBusy(false);
+    await sentTaskId(h);
+    expect(h.queue.job(job.id).status).toBe('STARTING');
+    expect(h.uploads).toHaveLength(1);
+  });
+
+  it('waits after the upload while the control is busy and starts without a second upload', async () => {
+    const h = await harness();
+    const release = h.holdUploads();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await waitFor(() => expect(h.uploads).toHaveLength(1));
+    // A slot write begins during the upload.
+    h.setBusy(true);
+    release();
+    await waitFor(() => expect(h.stors()).toHaveLength(1));
+    await pause(150);
+    expect(h.queue.job(job.id).status).toBe('UPLOADING');
+    expect(h.starts).toEqual([]);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.queue.plate().state).toBe('clear');
+
+    h.setBusy(false);
+    await sentTaskId(h);
+    expect(h.queue.job(job.id).status).toBe('STARTING');
+    expect(h.uploads).toHaveLength(1);
+    expect(h.stors()).toHaveLength(1);
+    expect(h.starts).toHaveLength(1);
+  });
+
+  it('sends nothing when the job is cancelled while it waits for the control', async () => {
+    const h = await harness();
+    const release = h.holdUploads();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await waitFor(() => expect(h.uploads).toHaveLength(1));
+    h.setBusy(true);
+    release();
+    await waitFor(() => expect(h.stors()).toHaveLength(1));
+    await pause(60);
+
+    expect(await h.runner.cancel(job.id)).toMatchObject({ status: 'CANCELLED' });
+    await h.quiet();
+    h.setBusy(false);
+    await h.quiet();
+    await pause(100);
+    expect(h.starts).toEqual([]);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.queue.job(job.id).status).toBe('CANCELLED');
+    expect(h.queue.plate().state).toBe('clear');
+  });
+
+  it('gives up after the limit when the control stays busy: back on hold, the plate stays clear', async () => {
+    const h = await harness({ busyLimitMs: 150 });
+    const release = h.holdUploads();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await waitFor(() => expect(h.uploads).toHaveLength(1));
+    h.setBusy(true);
+    release();
+
+    await waitFor(() => expect(h.queue.job(job.id).holdReason).toBe('start_refused'));
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'QUEUED', onHold: true, queuePosition: 1 });
+    expect(h.queue.plate().state).toBe('clear');
+    expect(h.starts).toEqual([]);
+    expect(h.lines).toContainEqual(expect.objectContaining({ cause: 'control_busy', job: job.id }));
+    expect(h.lines).toContainEqual(
+      expect.objectContaining({
+        msg: expect.stringContaining('back on hold') as unknown,
+        code: 'conflict',
+      }),
+    );
+
+    // On hold means on hold: a free control starts nothing until a person releases the job again.
+    h.setBusy(false);
+    await h.quiet();
+    await pause(100);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.uploads).toHaveLength(1);
   });
 });
 

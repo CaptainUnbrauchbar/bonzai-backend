@@ -411,6 +411,9 @@ export function createSimulatedPrinterControl({
       });
       return { confirmed_at: now(), k_profile: kProfile };
     },
+
+    // Every simulated command is confirmed at once: nothing is ever under way.
+    busy: () => false,
   };
 
   const slots = (): SlotObservation | null => {

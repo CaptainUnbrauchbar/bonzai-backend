@@ -506,12 +506,16 @@ describe('writeSlot: refusals', () => {
     // Reports merge: the field must be reported anew.
     h.setExtra({ ams_status: 0 });
     h.report();
+    expect(h.control.busy()).toBe(false);
     const first = control(h);
     await flush();
+    // The queue runner waits on this before a start.
+    expect(h.control.busy()).toBe(true);
     expect(text(await rejection(control(h)))).toContain('still waiting for its confirmation');
     expect((await rejection(h.control.detectPlate())).status).toBe(409);
     h.clock.fireNext();
     await first.catch(() => undefined);
+    expect(h.control.busy()).toBe(false);
   });
 
   it('refuses a printer that has not reported for too long', async () => {
@@ -552,6 +556,7 @@ describe('writeSlot: refusals', () => {
       createReadOnlyPrinterControl(silentLogger).writeSlot({ amsId: 0, trayId: 0, setting: PETG }),
     );
     expect(error.status).toBe(503);
+    expect(createReadOnlyPrinterControl(silentLogger).busy()).toBe(false);
   });
 });
 

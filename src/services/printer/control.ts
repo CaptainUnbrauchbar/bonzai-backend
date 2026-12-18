@@ -216,6 +216,12 @@ export interface PrinterControlService {
    * filament change and while another command waits.
    */
   writeSlot(input: WriteSlotInput): Promise<SlotWriteResult>;
+  /**
+   * Whether a command sequence is under way (a command waiting for its confirmation, a plate scan, a slot write):
+   * then `startPrint`, `detectPlate` and `writeSlot` refuse with `commandInProgress`. Read-only; the queue runner
+   * waits on it before a start.
+   */
+  busy(): boolean;
 }
 
 export type ObservablePrinterState = {
@@ -781,6 +787,8 @@ export function createPrinterControlService({
         writingSlot = false;
       }
     },
+
+    busy,
   };
 }
 
@@ -800,5 +808,6 @@ export function createReadOnlyPrinterControl(log: Logger): PrinterControlService
     detectPlate: () => refuse('detect_plate'),
     startPrint: () => refuse('start'),
     writeSlot: () => refuse('write_slot'),
+    busy: () => false,
   };
 }
