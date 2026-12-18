@@ -73,6 +73,8 @@ export type OutboxEntryInput = {
 export type OutboxStatus = {
   worker: OutboxWorkerState;
   pending: number;
+  /** Of the pending entries, those of a kind held back (`held`): they wait and are not sent. */
+  held: number;
   parked: number;
   expired: number;
   oldestPendingAt: string | null;
@@ -92,6 +94,11 @@ export type OutboxStatus = {
     contracts: number[] | null;
   };
   lastError: { code: AppFailure; status: number | null; at: string } | null;
+  /**
+   * Entries that could not be written since the start of the bridge, so that their change was kept without them
+   * (`lost`): how many, when the last one was, and its kind. Kept in memory only; the log has a line for each run.
+   */
+  lost: { count: number; lastAt: string | null; lastKind: string | null };
 };
 
 export type OutboxEntryView = Pick<
@@ -125,10 +132,23 @@ export interface Outbox {
   /** Stops cleanly: cuts off the delivery under way, whose entry stays waiting. */
   stop(): Promise<void>;
   /**
+   * A sender outside the outbox wants the gate (the progress snapshots, which are never queued): with nothing
+   * waiting, `hello` is asked once as if an entry waited – at once while unchecked or when the time of the next ask
+   * has passed, otherwise not now. It never opens the gate itself.
+   */
+  askGate(): void;
+  /**
    * Another request of the bridge reached the app: waiting entries go now (through an open gate), and a gate closed
    * because the app could not be reached or refused the token asks `hello` again. It never opens the gate itself.
    */
   appReachable(): void;
+  /**
+   * A sender could not write its entry (the job events: a change kept without its event). Counted for `status()`;
+   * the sender logs it.
+   */
+  lost(kind: string): void;
+  /** Tells `listener` whenever the gate opens after it was unchecked or closed; returns the unsubscribe. */
+  onGateOpened(listener: () => void): () => void;
   status(): OutboxStatus;
   /**
    * Sends a parked entry again: it waits at its old place in the order, due at once, with its same id as the
@@ -157,6 +177,17 @@ export type OutboxOptions = {
    * it is asked again. Default 1 h.
    */
   helloRecheckMs?: number;
+  /**
+   * Told after an entry was delivered, with the app's answer (`null` for a 2xx without a body the bridge can read):
+   * the usage bookings read the result per booking. It never changes the entry's fate; one that throws is logged.
+   */
+  onDelivered?: (entry: { id: string; kind: string; path: string }, answer: unknown) => void;
+  /**
+   * Kinds of entries held back: they stay waiting – neither sent nor parked nor dropped – and the others go past
+   * them; they go once a start no longer holds them. The bookings while `APP_SEND_BOOKINGS` is off: the switch is the
+   * brake against a double deduction, also for the bookings that waited from before.
+   */
+  held?: readonly string[];
 };
 
 /** Delivered entries are kept this long, parked and expired ones this long, for a look afterwards. */
@@ -253,6 +284,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
   const retryMaxMs = options.retryMaxMs ?? 300_000;
   const pauseRetryMs = options.pauseRetryMs ?? 900_000;
   const helloRecheckMs = options.helloRecheckMs ?? 3_600_000;
+  const held = options.held ?? [];
   const store = createOutboxStore(db);
   const abort = new AbortController();
 
@@ -265,6 +297,8 @@ export function createOutbox(options: OutboxOptions): Outbox {
   let again = false;
   /** `hello` is under way. */
   let checking = false;
+  /** `askGate` was called: the next round asks `hello` even with nothing waiting. */
+  let gateAsked = false;
   /** The gate; `nextCheckAt` `null`: ask `hello` at the next round. Times in milliseconds. */
   let gate = {
     state: 'unchecked' as OutboxGateState,
@@ -284,6 +318,9 @@ export function createOutbox(options: OutboxOptions): Outbox {
    */
   let streak = 0;
   let prunedAt = -Infinity;
+  /** Entries a sender could not write since the start (`lost`). */
+  let lost: OutboxStatus['lost'] = { count: 0, lastAt: null, lastKind: null };
+  const gateListeners = new Set<() => void>();
 
   const clearTimer = () => {
     if (timer) clearTimeout(timer);
@@ -361,6 +398,13 @@ export function createOutbox(options: OutboxOptions): Outbox {
         contract: APP_CHANNEL_CONTRACT,
         app_version: gate.appVersion,
       });
+      for (const listener of [...gateListeners]) {
+        try {
+          listener();
+        } catch (error) {
+          log.error('A listener of the outbox’s gate failed', { err: error });
+        }
+      }
     }
     const appNow = hello.now === undefined ? NaN : Date.parse(hello.now);
     if (Number.isFinite(appNow) && Math.abs(appNow - at) > CLOCK_SKEW_MS)
@@ -414,9 +458,12 @@ export function createOutbox(options: OutboxOptions): Outbox {
       prune(at);
       const expired = store.expire(isoNow(new Date(at)));
       if (expired > 0) log.info('Outbox entries expired before they could be delivered', { expired });
-      // Nothing waits: no `hello` and no timer; the gate stays as it is, and the next entry wakes the worker.
-      const head = store.head();
-      if (!head) return;
+      // Nothing waits and nobody asked for the gate: no `hello` and no timer; the gate stays as it is, and the next
+      // entry wakes the worker.
+      const head = store.head(held);
+      const asked = gateAsked && !gateOpen();
+      gateAsked = false;
+      if (!head && !asked) return;
       /** Looks again at `due`, or earlier when a time to live runs out before. */
       const wakeAt = (due: number): void => {
         const expiry = store.nextExpiry();
@@ -424,13 +471,15 @@ export function createOutbox(options: OutboxOptions): Outbox {
       };
       if (!gateOpen()) {
         // A closed gate keeps the time of its next ask; one that has passed is asked at once.
-        if (gate.nextCheckAt !== null && at < gate.nextCheckAt) return wakeAt(gate.nextCheckAt);
+        if (gate.nextCheckAt !== null && at < gate.nextCheckAt)
+          return head ? wakeAt(gate.nextCheckAt) : undefined;
         await checkGate();
         // Cut off by the stop: nothing more this round.
         if (!gateOpen() && (gate.nextCheckAt === null || stopped)) return;
         continue;
       }
 
+      if (!head) return;
       const due = Date.parse(head.next_attempt_at);
       if (due > at) return wakeAt(due);
       await deliverOne(head);
@@ -440,9 +489,10 @@ export function createOutbox(options: OutboxOptions): Outbox {
   async function deliverOne(entry: OutboxRow): Promise<void> {
     let outcome: Outcome;
     let appError: OutboxAppError | null = null;
+    let answer: unknown = null;
     delivering = true;
     try {
-      await (delivery as AppDelivery).deliver(
+      answer = await (delivery as AppDelivery).deliver(
         {
           method: entry.method,
           path: entry.path,
@@ -470,6 +520,11 @@ export function createOutbox(options: OutboxOptions): Outbox {
         if (failingWith) log.info('The outbox reaches the app again', { ...fields, after: failingWith });
         failingWith = null;
         log.debug('Outbox entry delivered', { ...fields, attempts: entry.attempts + 1 });
+        try {
+          options.onDelivered?.({ id: entry.id, kind: entry.kind, path: entry.path }, answer);
+        } catch (error) {
+          log.error('The answer to a delivered outbox entry could not be taken', { ...fields, err: error });
+        }
         return;
       case 'park':
         streak = 0;
@@ -556,6 +611,12 @@ export function createOutbox(options: OutboxOptions): Outbox {
       wake();
     },
 
+    askGate() {
+      if (!started || stopped || !delivery || gateOpen()) return;
+      gateAsked = true;
+      wake();
+    },
+
     async stop() {
       stopped = true;
       clearTimer();
@@ -578,26 +639,41 @@ export function createOutbox(options: OutboxOptions): Outbox {
       wake();
     },
 
+    lost(kind) {
+      lost = { count: lost.count + 1, lastAt: isoNow(now()), lastKind: kind };
+    },
+
+    onGateOpened(listener) {
+      gateListeners.add(listener);
+      return () => {
+        gateListeners.delete(listener);
+      };
+    },
+
     status() {
       const counts = store.counts();
-      const head = store.head();
+      const head = store.head(held);
+      const heldBack = store.heldCount(held);
+      // What waits to be sent: the held entries do not.
+      const waiting = counts.pending - heldBack;
       const worker: OutboxWorkerState = !delivery
         ? 'off'
         : stopped
           ? 'stopped'
-          : checking || (gate.state === 'unchecked' && counts.pending > 0)
+          : checking || (gate.state === 'unchecked' && waiting > 0)
             ? 'checking'
             : delivering
               ? 'delivering'
               : gate.state === 'closed'
                 ? 'paused'
-                : counts.pending > 0
+                : waiting > 0
                   ? 'waiting'
                   : 'idle';
       const iso = (ms: number | null) => (ms === null ? null : isoNow(new Date(ms)));
       return {
         worker,
         pending: counts.pending,
+        held: heldBack,
         parked: counts.parked,
         expired: counts.expired,
         oldestPendingAt: store.oldestPendingAt(),
@@ -610,7 +686,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
           since: isoNow(new Date(gate.since)),
           checkedAt: iso(gate.checkedAt),
           // Asked only while entries wait.
-          nextCheckAt: gate.state === 'open' || counts.pending === 0 ? null : iso(gate.nextCheckAt),
+          nextCheckAt: gate.state === 'open' || waiting === 0 ? null : iso(gate.nextCheckAt),
           appVersion: gate.appVersion,
           contracts: gate.contracts,
         },
@@ -618,6 +694,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
           head?.last_error && head.last_attempt_at
             ? { code: head.last_error, status: head.last_status, at: head.last_attempt_at }
             : null,
+        lost: { ...lost },
       };
     },
 

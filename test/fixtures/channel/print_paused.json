@@ -1,0 +1,12 @@
+{
+  "events": [
+    {
+      "id": "0193e3a2-7c1e-7b3a-9d5e-2f1d3b4c5a72",
+      "type": "print_paused",
+      "occurred_at": "2026-12-18T14:47:05Z",
+      "expires_at": "2026-12-18T15:47:05Z",
+      "job": { "id": 41, "request_id": 7, "filename": "bracket.gcode.3mf", "plate": 1 },
+      "data": { "cause": "filament_runout", "print_error": 117473297 }
+    }
+  ]
+}

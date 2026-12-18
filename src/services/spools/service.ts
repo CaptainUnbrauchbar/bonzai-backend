@@ -167,6 +167,8 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
     const appInventory = client();
     const attemptAt = isoNow(now());
     writesDuringRefresh = [];
+    // A booking answered while the list is on its way is newer than the list: the copy keeps it.
+    store.beginRefresh();
     try {
       const { items, skipped } = await appInventory.listFilaments(callOptions());
       noteOutcome(null);

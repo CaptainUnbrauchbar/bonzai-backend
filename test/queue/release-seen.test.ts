@@ -162,9 +162,12 @@ describe('preflight_fingerprint on every job', () => {
   it('stays the same through a re-check that changes nothing, and through grams that drift', async () => {
     spool.remain = 1;
     const uploaded = await slicerUpload();
-    expect(uploaded.preflight_result?.warnings.map((w) => [w.code, w.remaining_grams])).toEqual([
-      ['low_filament', 10],
-    ]);
+    expect(
+      uploaded.preflight_result?.warnings.map((w) => [
+        w.code,
+        'remaining_grams' in w ? w.remaining_grams : null,
+      ]),
+    ).toEqual([['low_filament', 10]]);
 
     clock = '2026-12-18T10:05:00Z';
     recheck();
@@ -175,9 +178,12 @@ describe('preflight_fingerprint on every job', () => {
     spool.remain = 0;
     recheck();
     const drifted = await getJob(uploaded.id);
-    expect(drifted.preflight_result?.warnings.map((w) => [w.code, w.remaining_grams])).toEqual([
-      ['low_filament', 0],
-    ]);
+    expect(
+      drifted.preflight_result?.warnings.map((w) => [
+        w.code,
+        'remaining_grams' in w ? w.remaining_grams : null,
+      ]),
+    ).toEqual([['low_filament', 0]]);
     expect(drifted.preflight_fingerprint).toBe(uploaded.preflight_fingerprint);
   });
 });

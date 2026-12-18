@@ -43,6 +43,24 @@ function appWithOutbox(start = true) {
   return { app: testApp({}, silentLogger, undefined, { spools, outbox }), fake, outbox };
 }
 
+describe('the entries that could not be written (lost)', () => {
+  it('are counted since the start, with the time and kind of the last, in both summaries', async () => {
+    const { app, outbox } = appWithOutbox();
+    const none = OutboxListSchema.parse(await (await app.request('/api/outbox', { headers: as() })).json());
+    expect(none.summary.lost).toEqual({ count: 0, last_at: null, last_kind: null });
+
+    outbox.lost('job_started');
+    outbox.lost('job_completed');
+
+    const list = OutboxListSchema.parse(await (await app.request('/api/outbox', { headers: as() })).json());
+    expect(list.summary.lost).toEqual({ count: 2, last_at: expect.any(String), last_kind: 'job_completed' });
+    const access = AppAccessStatusSchema.parse(
+      await (await app.request('/api/app-access', { headers: as('panel') })).json(),
+    );
+    expect(access.outbox?.lost).toMatchObject({ count: 2, last_kind: 'job_completed' });
+  });
+});
+
 describe('GET /api/outbox', () => {
   it('lists the entries newest first with their state and last error, never the payload', async () => {
     const { app, fake, outbox } = appWithOutbox();

@@ -73,7 +73,7 @@ starts with `[bruno-filament-sync]`. It never writes the key there.
 
 | You see | Meaning |
 | --- | --- |
-| `loaded, version 0.3.0, Python 3.x.y` | the plug-in is loaded (note the Python version) |
+| `loaded, version 0.3.1, Python 3.x.y` | the plug-in is loaded (note the Python version) |
 | `printer agent: connect_printer for device … (print host https://…, API key passed)` | OrcaSlicer handed the agent the preset's print host and key |
 | `bridge at https://… (address from …, key from …)` | where the plug-in talks to, and where it took the address and the key from |
 | `printer agent: device … connected (bridge reachable)`, then `status to …: A1 PLA/…` | the bridge answered; the AMS reaches OrcaSlicer |
@@ -133,7 +133,10 @@ The *Config* tab of *bruno filament sync* (a JSON editor; it saves only a comple
 Per spool, in this order, among the presets the slot's dropdown offers (compatible with the printer, visible):
 
 1. the preset the bridge names (`slicer_preset`): its exact name, else its alias, else its name without
-   OrcaSlicer's printer suffix (`Generic PCTG` finds `Generic PCTG @BBL P2S`), not case-sensitive;
+   OrcaSlicer's printer suffix (`Generic PCTG` finds `Generic PCTG @BBL P2S`), not case-sensitive – and only if
+   that preset's filament type is the material the slot reports (`TPU-AMS` fits a TPU preset; unknown on either
+   side does not fit). Otherwise rule 2 decides, and the reason in the log and in *Run* says which preset was refused
+   for which material;
 2. a preset with the spool's filament ID (Bambu's `tray_info_idx`, e.g. `GFG97`, or OrcaSlicer's own `OF…` id for
    it from `bambu_filament_ids.json`), your own presets first – a preset you saved from a system preset inherits
    its filament ID;
@@ -168,23 +171,28 @@ and port 443 means `https`.
   `material`, `name`, `color_hex`, `remain_percent`, `filament_id`, `slicer_preset`; per unit `humidity_percent`
   and `temperature`; `state`, `temperatures.nozzle`/`bed`, `firmware.printer`.
 
-### `slicer_preset`: the field the bridge still has to send
+### `slicer_preset`: what the bridge sends
 
-For the to-do `bridge-orca-preset-per-slot` (the bridge) with `inventory-orca-preset-name` (the app):
+The bridge sends it since its pull request 91 (after v0.4.0, to-do `bridge-orca-preset-per-slot`); the names come
+from the app (to-do `inventory-orca-preset-name`), whose release v1.9.0 and older have no such field. Until the
+app's next release is installed, every name is `null` and rule 2 decides as before.
 
 | | |
 | --- | --- |
 | Name | `slicer_preset` |
 | Where | on every tray of `ams[].trays[]` and on `external_spool` – next to `filament_id` (`filamentFields` in `src/shared/printer.ts`) |
 | Type | `string`, nullable, optional: added without raising `schema_version`, like `filament_id` |
-| Value | the name of the OrcaSlicer filament preset that the filament type of the spool assigned to this position carries in the app's inventory, as the owner typed it there (trimmed) |
-| `null` or absent | the position is empty, no spool is assigned to it, or its filament type names no preset |
+| Value | the name of the OrcaSlicer filament preset that the filament type of the spool assigned to this position carries in the app's inventory, as the owner typed it there (trimmed, one line, at most 120 characters – the bridge drops a name that breaks this) |
+| `null` or absent | the position is empty or not reported occupied, no spool is assigned to it, its filament type names no preset, the spool's material is not the one the position reports (unknown on either side counts as different), or the slot values are not the printer's right now |
 | Access | as the rest of the snapshot: admin, panel, slicer |
 
-The plug-in matches it as described above (exact, alias, without the printer suffix) and falls back to
-`filament_id` when it is `null` or names no preset the slot offers, so the bridge needs no knowledge of
-OrcaSlicer's preset list. Once the field is in, refresh `fixtures/bridge-mock-snapshot.json` from a bridge with
-`MOCK_HARDWARE=true`.
+The plug-in matches it as described above (exact, alias, without the printer suffix), checks the preset's filament
+type against the slot's material itself (a check on both sides: a stale assignment in the bridge must not put a PLA
+preset on a PETG slot), and falls back to `filament_id` when it is `null`, names no preset the slot offers or names
+one for another material, so the bridge needs no knowledge of OrcaSlicer's preset list.
+`fixtures/bridge-mock-snapshot.json` is the answer of a bridge with `MOCK_HARDWARE=true` and the fake app's spools
+assigned (A1 by its Bambu spool ID, A2 by hand); refresh it the same way when the snapshot gains a field the
+plug-in reads.
 
 ## Live checks for the owner (about twenty minutes)
 
@@ -192,7 +200,7 @@ These need OrcaSlicer; the tests cannot prove them. Watch the sidebar, OrcaSlice
 any project you care about before you start; keep *If OrcaSlicer hangs* (above) at hand.
 
 1. **Load (harmless):** with the project saved, install (or switch from the spike). The log shows `loaded, version
-   0.3.0, Python 3.x.y` and `printer agent 'bruno-bridge' loaded`. Note the Python version.
+   0.3.1, Python 3.x.y` and `printer agent 'bruno-bridge' loaded`. Note the Python version.
 2. **The preset's address and key:** select *Bambu Lab P2S Bridge*. Expected: `connect_printer for device …`, `bridge
    at https://… (address from the printer preset, key from the printer preset)`, then `connected` and `status to …`;
    the AMS sync icon is next to + and −. If a line shows `http://…:443`: stop here and tell the agent (the plug-in
