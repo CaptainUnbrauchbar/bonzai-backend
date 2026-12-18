@@ -50,15 +50,22 @@ export const FAILURE_REASONS = [
 export type FailureReason = (typeof FAILURE_REASONS)[number];
 
 /**
- * Why the bridge put a job back on hold: its start failed before the start command was sent, so nothing was started
- * and the plate is still clear. A person releases it again; nothing is tried by itself.
+ * Why the bridge put a job back on hold: its start failed before the start command was sent, or a pre-flight took its
+ * release back (`setPreflight`). Nothing was started and the plate is still clear. A person releases it again;
+ * nothing is tried by itself.
  */
 export const HOLD_REASONS = [
   /** The file did not reach the printer's USB stick. */
   'upload_failed',
-  /** The pre-flight right before the start (phase `start`) is blocked; its result is kept with the job. */
+  /**
+   * A pre-flight did not pass: the one right before the start (phase `start`), or a release pre-flight that took
+   * the release back. Its result is kept with the job.
+   */
   'preflight_blocked',
-  /** The pre-flight right before the start maps the filaments differently from the released mapping. */
+  /**
+   * A pre-flight maps the filaments differently from the released mapping: the one right before the start, or a
+   * release pre-flight that took the release back.
+   */
   'mapping_changed',
   /** The bridge refused the start for another reason before sending it (for example the printer went quiet). */
   'start_refused',
@@ -256,6 +263,10 @@ export function hold(job: QueueJob): Outcome<QueueJob> {
  * Takes the result of a pre-flight check. A job that is blocked goes back on hold, so that the queue passes it
  * over instead of stopping at it; passing never releases a job by itself. A pass that maps the filaments
  * differently from before (`mappingChanged`) also goes back on hold: the person released the mapping they saw.
+ *
+ * A released job that goes back on hold so gets the reason: `preflight_blocked` for a result that did not pass,
+ * `mapping_changed` for a pass with another mapping. A job that was on hold already keeps its reason, or none: the
+ * check did not take a release back.
  */
 export function setPreflight(
   job: QueueJob,
@@ -263,7 +274,10 @@ export function setPreflight(
   { mappingChanged = false }: { mappingChanged?: boolean } = {},
 ): Outcome<QueueJob> {
   if (job.status !== 'QUEUED') return refuse('job_not_queued');
-  return ok({ ...job, preflight, onHold: preflight === 'passed' && !mappingChanged ? job.onHold : true });
+  if (preflight === 'passed' && !mappingChanged) return ok({ ...job, preflight });
+  if (job.onHold) return ok({ ...job, preflight });
+  const holdReason: HoldReason = preflight === 'passed' ? 'mapping_changed' : 'preflight_blocked';
+  return ok({ ...job, preflight, onHold: true, holdReason });
 }
 
 /** A queued job can be moved in the queue; the others are not in it. */
