@@ -38,6 +38,7 @@ import {
   type PrinterControlService,
 } from './services/printer/control.ts';
 import { createPrinterLive } from './services/printer/live.ts';
+import { createQueueRevision } from './services/queue/revision.ts';
 import { watchSlotValues } from './services/printer/slot-resync.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
@@ -323,7 +324,10 @@ const stopHistory = history.watch({
   foreignPrints: !slotsReadOnly,
 });
 // Changes of the snapshot, the NFC events and the changes of the slot assignment over a WebSocket (step 1.10).
-const live = createPrinterLive({ printer, log, nfc, slots });
+// The queue's revision for the live feed's `queue` messages (to-do live-queue-message): read only after the queue
+// told of a change, and only while a client of the queue is connected.
+const queueRevision = createQueueRevision({ db, queue });
+const live = createPrinterLive({ printer, log, nfc, slots, queue: queueRevision });
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
 const preflightRechecker = createPreflightRechecker({
   queue,
@@ -354,7 +358,15 @@ const runner = runnerPrinter
   : null;
 if (!runner) log.info('The queue runner is off: the replay of a recording is read-only');
 // The files of ended jobs beyond ENDED_JOB_FILES_KEEP and ENDED_JOB_FILES_MAX_GIB go: now and every hour.
-const retention = createJobFileRetention({ queue, db, files: jobFiles, limits: config.endedJobFiles, log });
+const retention = createJobFileRetention({
+  queue,
+  db,
+  files: jobFiles,
+  limits: config.endedJobFiles,
+  log,
+  // A removed file shows as `has_file: false`, which no change of the queue tells the live feed.
+  onRemoved: () => queueRevision.touch(),
+});
 retention.start();
 const app = createApp(config, {
   log,
@@ -392,6 +404,7 @@ const shutdown = createShutdown({
   steps: [
     // First: an open WebSocket would keep the HTTP server from closing.
     { name: 'live connections', run: () => live.close() },
+    { name: 'queue revision', run: () => queueRevision.stop() },
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
     // Before the HTTP server: a write request that waits for a tag holds its request open.
     ...(nfc ? [{ name: 'nfc reader', run: () => nfc.close() }] : []),

@@ -182,6 +182,11 @@ export type JobFileRetentionDeps = {
   log: Logger;
   /** Default: every hour. */
   intervalMs?: number;
+  /**
+   * Told after a run that removed a file: the jobs show `has_file: false` from then on, which no change of the queue
+   * tells (the live feed's queue revision, to-do `live-queue-message`).
+   */
+  onRemoved?: () => void;
 };
 
 export type JobFileRetention = {
@@ -199,6 +204,7 @@ export function createJobFileRetention({
   limits,
   log,
   intervalMs = RETENTION_INTERVAL_MS,
+  onRemoved,
 }: JobFileRetentionDeps): JobFileRetention {
   let timer: ReturnType<typeof setInterval> | null = null;
   /** Ended jobs with a path that is never touched, logged once each. */
@@ -261,6 +267,7 @@ export function createJobFileRetention({
         });
       }
     }
+    if (removed > 0) onRemoved?.();
     if (removed > 0 || failed > 0) {
       log.info('Cleaned up the files of ended jobs', {
         removed,
