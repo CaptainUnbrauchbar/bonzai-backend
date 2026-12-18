@@ -6,12 +6,14 @@ import {
   LIVE_DEFAULTS,
   type LiveClient,
   type LiveSession,
+  type LiveSlotSource,
   type PrinterLiveOptions,
 } from '../../src/services/printer/live.ts';
 import type { PrinterService } from '../../src/services/printer/snapshot.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
 import { PrinterLiveMessageSchema, type PrinterLiveMessage } from '../../src/shared/live.ts';
 import { PRINTER_SNAPSHOT_VERSION, type PrinterSnapshot } from '../../src/shared/printer.ts';
+import type { SlotEvent, SlotFreshness, SlotList } from '../../src/shared/slots.ts';
 
 /**
  * A printer whose snapshot the test changes; `generated_at` follows the (fake) clock. The text of an HMS entry is its
@@ -33,6 +35,8 @@ function fakePrinter() {
           ...entry,
           message: `${entry.code} ${language ?? 'default'}`,
         })),
+        stage: null,
+        airduct_mode: null,
       };
     },
   };
@@ -317,5 +321,155 @@ describe('the live printer feed', () => {
     await live.close();
 
     expect(live.accepting()).toBe(false);
+  });
+});
+
+describe('the slots in the live feed', () => {
+  const FRESH: SlotFreshness = { fresh: true, stale_since: null, stale_reason: null };
+  const AWAITING: SlotFreshness = {
+    fresh: false,
+    stale_since: '2026-12-17T11:59:00Z',
+    stale_reason: 'awaiting_slots',
+  };
+
+  /** A slot assignment whose freshness the test sets; `lists` counts how often the list was read. */
+  function fakeSlots(options: { freshness?: boolean } = {}) {
+    let freshness = FRESH;
+    let lists = 0;
+    const listeners = new Set<(event: SlotEvent, list: SlotList) => void>();
+    const list = (): SlotList => {
+      lists += 1;
+      return { slots: [], ...freshness };
+    };
+    const source: LiveSlotSource = {
+      list,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+      ...(options.freshness === false ? {} : { freshness: () => freshness }),
+    };
+    return {
+      source,
+      lists: () => lists,
+      set: (next: SlotFreshness) => {
+        freshness = next;
+      },
+      assigned() {
+        const event: SlotEvent = {
+          kind: 'assigned',
+          ams_id: 0,
+          tray_id: 1,
+          spool_id: 2,
+          source: 'manual',
+          reason: null,
+        };
+        for (const listener of listeners) listener(event, { slots: [], ...freshness });
+      },
+    };
+  }
+  const slotsOf = (client: ReturnType<typeof fakeClient>) =>
+    client.sent.flatMap((m) => (m.type === 'slots' ? [m] : []));
+
+  it('say with the list whether it is the printer’s right now', () => {
+    const slots = fakeSlots();
+    slots.set(AWAITING);
+    const { live } = setup({ slots: slots.source });
+    const panel = fakeClient();
+    const slicer = fakeClient();
+
+    live.open(panel.client, { slots: true });
+    live.open(slicer.client);
+
+    expect(slotsOf(panel)).toEqual([{ type: 'slots', event: null, slots: [], ...AWAITING }]);
+    expect(slotsOf(slicer)).toEqual([]);
+  });
+
+  it('send the list again within one check when it stops or starts being the printer’s, and only then', () => {
+    const slots = fakeSlots();
+    const { live } = setup({ slots: slots.source });
+    const panel = fakeClient();
+    const slicer = fakeClient();
+    live.open(panel.client, { slots: true });
+    live.open(slicer.client);
+    vi.advanceTimersByTime(10_000);
+    expect(slotsOf(panel)).toHaveLength(1);
+    const read = slots.lists();
+
+    // The printer reconnects and has not said what is in the slots: no event of the slot assignment tells that.
+    slots.set(AWAITING);
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+    expect(slotsOf(panel).at(-1)).toEqual({ type: 'slots', event: null, slots: [], ...AWAITING });
+    // Eighty more checks, short of the time a client that answers no ping is cut off.
+    vi.advanceTimersByTime(20_000);
+    expect(slotsOf(panel)).toHaveLength(2);
+    // The list was read once for the message, not at every check.
+    expect(slots.lists()).toBe(read + 1);
+
+    slots.set(FRESH);
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+    expect(slotsOf(panel)).toHaveLength(3);
+    expect(slotsOf(panel).at(-1)).toMatchObject({ event: null, fresh: true, stale_reason: null });
+    expect(slotsOf(slicer)).toEqual([]);
+  });
+
+  it('tell a change of the reason as well', () => {
+    const slots = fakeSlots();
+    const { live } = setup({ slots: slots.source });
+    const panel = fakeClient();
+    live.open(panel.client, { slots: true });
+
+    slots.set({ fresh: false, stale_since: '2026-12-17T11:59:00Z', stale_reason: 'printer_unreachable' });
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+    slots.set(AWAITING);
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+
+    expect(slotsOf(panel).map((m) => m.stale_reason)).toEqual([
+      null,
+      'printer_unreachable',
+      'awaiting_slots',
+    ]);
+  });
+
+  it('do not repeat what a message of an assignment has already said', () => {
+    const slots = fakeSlots();
+    const { live } = setup({ slots: slots.source });
+    const panel = fakeClient();
+    live.open(panel.client, { slots: true });
+
+    slots.set(AWAITING);
+    slots.assigned();
+    vi.advanceTimersByTime(10_000);
+
+    expect(slotsOf(panel)).toHaveLength(2);
+    expect(slotsOf(panel).at(-1)).toMatchObject({ event: { kind: 'assigned' }, ...AWAITING });
+  });
+
+  it('send only the events where the slot assignment cannot say how fresh its list is', () => {
+    const slots = fakeSlots({ freshness: false });
+    const { live } = setup({ slots: slots.source });
+    const panel = fakeClient();
+    live.open(panel.client, { slots: true });
+
+    slots.set(AWAITING);
+    vi.advanceTimersByTime(10_000);
+
+    expect(slotsOf(panel)).toHaveLength(1);
+  });
+
+  it('tell a client that connects later what the others were told before', () => {
+    const slots = fakeSlots();
+    const { live } = setup({ slots: slots.source });
+    const first = fakeClient();
+    live.open(first.client, { slots: true });
+    slots.set(AWAITING);
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+
+    const late = fakeClient();
+    live.open(late.client, { slots: true });
+    vi.advanceTimersByTime(10_000);
+
+    expect(slotsOf(first)).toHaveLength(2);
+    expect(slotsOf(late)).toEqual([{ type: 'slots', event: null, slots: [], ...AWAITING }]);
   });
 });

@@ -73,6 +73,98 @@ export const SpeedLevelSchema = z.enum(SPEED_LEVELS).meta({
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-16T14:03:00Z' });
 const unknownNote = '`null` when the printer does not say or the bridge cannot read it yet.';
 
+/**
+ * What the printer is doing within a print (`print.stg_cur`), as named stages: every stage number the P2S sent in the
+ * recordings of spike B (test/fixtures/printer; `src/services/printer/model.ts` says which recording shows each one),
+ * named as ha-bambulab (MIT) names that number. `none` is the printer's -1 (no stage: between prints and in the
+ * first seconds of one); any other number is `unknown`, with its number kept.
+ */
+export const PRINTER_STAGES = [
+  'none',
+  'printing',
+  'auto_bed_leveling',
+  'heatbed_preheating',
+  'sweeping_xy_mech_mode',
+  'changing_filament',
+  'heating_hotend',
+  'calibrating_extrusion',
+  'identifying_build_plate_type',
+  'homing_toolhead',
+  'cleaning_nozzle_tip',
+  'print_calibration_lines',
+  'waiting_for_heatbed_temperature',
+  'purifying_chamber_air',
+  'unknown',
+] as const;
+export type PrinterStageName = (typeof PRINTER_STAGES)[number];
+
+/**
+ * The air duct's mode (`print.device.airduct.modeCur`). The names are ha-bambulab's (0 cooling, 1 heating) and stay
+ * unused until someone compares them with the printer's screen: the P2S sent 1 in every recorded report, idle and
+ * printing alike. Until then every mode is `unknown`, with its number.
+ */
+export const AIRDUCT_MODES = ['cooling', 'heating', 'unknown'] as const;
+export type AirductModeName = (typeof AIRDUCT_MODES)[number];
+
+/** Whether the printer runs the firmware the bridge was tested with (`src/services/printer/firmware.ts`). */
+export const FIRMWARE_STATUSES = ['tested', 'older', 'newer', 'unknown'] as const;
+export type FirmwareStatus = (typeof FIRMWARE_STATUSES)[number];
+
+const codeField = (what: string) =>
+  z
+    .number()
+    .int()
+    .meta({ description: `The printer's own number for the ${what}, also for an \`unknown\` one` });
+
+export const PrinterStageSchema = z.object({
+  code: codeField('stage'),
+  name: z.enum(PRINTER_STAGES).meta({
+    description:
+      '`none` between prints and in the first seconds of one (the printer sends -1); `unknown` for a number the ' +
+      'bridge has not seen the P2S send – show it with its `code`',
+  }),
+});
+export type PrinterStage = z.infer<typeof PrinterStageSchema>;
+
+export const AirductModeSchema = z.object({ code: codeField('air duct mode'), name: z.enum(AIRDUCT_MODES) });
+export type AirductMode = z.infer<typeof AirductModeSchema>;
+
+const fanPercent = (which: string) =>
+  z
+    .number()
+    .int()
+    .min(0)
+    .max(100)
+    .nullable()
+    .meta({ description: `The ${which} in percent; 0 is off. ${unknownNote}` });
+
+export const PrinterFansSchema = z
+  .object({
+    part_cooling_percent: fanPercent('part cooling fan (at the toolhead)'),
+    chamber_percent: fanPercent(
+      'chamber fan: 50 % while the P2S prepares a print, off while it prints, 100 % while it purifies the air at ' +
+        'the end',
+    ),
+    heatbreak_percent: fanPercent('heat break fan of the hotend: runs whenever the nozzle is warm'),
+  })
+  .meta({ id: 'PrinterFans' });
+export type PrinterFans = z.infer<typeof PrinterFansSchema>;
+
+export const FirmwareCheckSchema = z
+  .object({
+    status: z.enum(FIRMWARE_STATUSES).meta({
+      description:
+        "`tested`: the printer's firmware is the one the bridge was tested with; `older` or `newer`: another one – " +
+        'the bridge works on but may misread what changed; `unknown`: the printer has not named its version yet',
+    }),
+    tested: z
+      .string()
+      .meta({ description: 'The printer firmware the bridge was tested with', example: '01.03.00.00' }),
+    tested_on: z.string().meta({ description: 'When it was confirmed, `YYYY-MM-DD`', example: '2026-12-16' }),
+  })
+  .meta({ id: 'FirmwareCheck' });
+export type FirmwareCheck = z.infer<typeof FirmwareCheckSchema>;
+
 export const TemperatureSchema = z
   .object({
     current: z
@@ -325,6 +417,11 @@ export const PrinterReadingSchema = z.object({
           'Every module the printer names when asked for its versions: printer, AMS units, filament buffer and ' +
           `inner boards. Added after schema_version 1. ${unknownNote}`,
       }),
+    check: FirmwareCheckSchema.optional().meta({
+      description:
+        "Whether the printer's firmware is the one the bridge was tested with (scope, section 4 item 1). It informs " +
+        'and refuses nothing. Added after schema_version 1.',
+    }),
   }),
   usb_stick: z
     .boolean()
@@ -412,6 +509,28 @@ export const PrinterReadingSchema = z.object({
         'Canonical build plate type decoded from `detected_plate_id`; `null` when unknown or unread (`"00000"`). ' +
         'Added after schema_version 1.',
     }),
+  stage: PrinterStageSchema.nullable()
+    .optional()
+    .meta({
+      description:
+        'What the printer is doing within a print (`stg_cur`), finer than `state`: heating, levelling, changing ' +
+        `filament and so on. While paused it keeps the stage it paused in. Added after schema_version 1. ${unknownNote}`,
+    }),
+  fans: PrinterFansSchema.nullable()
+    .optional()
+    .meta({
+      description:
+        'The fans the P2S reports. It reports no auxiliary fan (`aux_part_fan` is false). Added after ' +
+        `schema_version 1. ${unknownNote}`,
+    }),
+  airduct_mode: AirductModeSchema.nullable()
+    .optional()
+    .meta({
+      description:
+        "The air duct's mode (`device.airduct.modeCur`): `unknown` with its `code` for every mode until the names " +
+        "are compared with the printer's screen (the P2S sends 1 idle and printing alike). Added after " +
+        `schema_version 1. ${unknownNote}`,
+    }),
 });
 export type PrinterReading = z.infer<typeof PrinterReadingSchema>;
 
@@ -465,6 +584,34 @@ export const PrinterSnapshotSchema = PrinterReadingSchema.extend({
         'ticket request), English when the catalogue has no German text. `null` without a `print_error` or when ' +
         'the bridge has no text for it: show the code alone then (`XXXX-XXXX`). Added after schema_version 1 (AP-43).',
       example: 'The build plate on the bed is not the one the file was sliced for.',
+    }),
+  stage: PrinterStageSchema.extend({
+    label: z.string().meta({
+      description:
+        'The stage in words, in the language of the request (on the live WebSocket the language of the ticket ' +
+        'request); for an `unknown` stage with its number, e.g. "Unknown stage (99)"',
+      example: 'Heating the nozzle',
+    }),
+  })
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'What the printer is doing within a print (`stg_cur`), finer than `state`: heating, levelling, changing ' +
+        `filament and so on. While paused it keeps the stage it paused in. Added after schema_version 1. ${unknownNote}`,
+    }),
+  airduct_mode: AirductModeSchema.extend({
+    label: z
+      .string()
+      .meta({ description: 'The mode in words, in the language of the request', example: 'Heating' }),
+  })
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        "The air duct's mode (`device.airduct.modeCur`): `unknown` with its `code` for every mode until the names " +
+        "are compared with the printer's screen (the P2S sends 1 idle and printing alike). Added after " +
+        `schema_version 1. ${unknownNote}`,
     }),
 }).meta({ id: 'PrinterSnapshot' });
 export type PrinterSnapshot = z.infer<typeof PrinterSnapshotSchema>;
