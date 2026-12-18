@@ -27,7 +27,8 @@ import type {
 } from '../../shared/preflight.ts';
 import type { ParsedFilament } from '../../shared/threemf.ts';
 import type { PlateState } from '../queue/machine.ts';
-import { mapFilaments, type SpoolRemainingInfo } from './mapping.ts';
+import { EXTERNAL_AMS_ID, type SlotDetail } from '../printer/model.ts';
+import { mapFilaments, spoolIdKey, type SpoolIds, type SpoolRemainingInfo } from './mapping.ts';
 import { canonicalPrinterModel } from './models.ts';
 import { countsIn, scopeBlocker, type UnscopedBlocker } from './scope.ts';
 
@@ -53,6 +54,8 @@ export type PreflightPrinterInfo = {
   nozzle_diameter: number | null;
   ams: readonly AmsUnit[];
   external_spool: ExternalSpool | null;
+  /** The spools' tag ids per slot (`spoolIdsOfSlots`), for the job's `preflight_fingerprint`; none without. */
+  spool_ids?: SpoolIds;
 };
 
 export type PreflightInput = {
@@ -92,6 +95,26 @@ export function preflightPrinterFromSnapshot(
   };
 }
 
+/** What `spoolIdsOfSlots` reads of a slot. */
+export type SpoolIdSlot = Pick<SlotDetail, 'ams_id' | 'tray_id' | 'present' | 'tray_uuid'>;
+
+/**
+ * The tag id of the spool in each slot from the slot details of the printer's reports (the state store, the
+ * simulation): a slot known to be empty has none. The ids stay inside the bridge (`SpoolIds`).
+ */
+export function spoolIdsOfSlots(slots: readonly SpoolIdSlot[] | null | undefined): SpoolIds {
+  const ids = new Map<string, string>();
+  for (const slot of slots ?? []) {
+    if (slot.tray_uuid === null || slot.present === false) continue;
+    const target =
+      slot.ams_id === EXTERNAL_AMS_ID
+        ? ({ kind: 'external' } as const)
+        : ({ kind: 'ams', unit: slot.ams_id, slot: slot.tray_id } as const);
+    ids.set(spoolIdKey(target), slot.tray_uuid);
+  }
+  return ids;
+}
+
 /** Whether the snapshot names a printer model the pre-flight can resolve (the answer to `get_version`). */
 export function preflightKnowsPrinterModel(snapshot: PreflightSnapshot): boolean {
   const printer = preflightPrinterFromSnapshot(snapshot);
@@ -100,11 +123,12 @@ export function preflightKnowsPrinterModel(snapshot: PreflightSnapshot): boolean
 
 /**
  * Stable fingerprint of the inputs that affect release pre-flight (phase `release`): plate type, printer model,
- * nozzle diameter, AMS trays and external spool (present, material, colour, filament id). Unrelated fields
- * (temperatures, progress, `in_use`, `remain_percent`, `plate.state`, `usb_stick`, `gcode_state`) are excluded so
- * routine status reports do not trigger re-checks.
+ * nozzle diameter, AMS trays and external spool (present, material, colour, filament id), and the spools' tag ids
+ * (`spoolIds`: the result keeps them for the job's `preflight_fingerprint`, so a tag that arrives a report after
+ * the contents must bring a re-check too). Unrelated fields (temperatures, progress, `in_use`, `remain_percent`,
+ * `plate.state`, `usb_stick`, `gcode_state`) are excluded so routine status reports do not trigger re-checks.
  */
-export function preflightInputFingerprint(snapshot: PreflightSnapshot): string {
+export function preflightInputFingerprint(snapshot: PreflightSnapshot, spoolIds: SpoolIds): string {
   const printerModel = snapshot.firmware.modules?.find((m) => m.name === 'ota')?.product ?? null;
   const ams = [...snapshot.ams]
     .sort((a, b) => a.id - b.id)
@@ -135,6 +159,7 @@ export function preflightInputFingerprint(snapshot: PreflightSnapshot): string {
     nozzle_diameter: snapshot.nozzle_diameter ?? null,
     ams,
     external_spool: externalSpool,
+    spool_ids: [...spoolIds].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   });
 }
 
@@ -220,6 +245,7 @@ export function runPreflight(
     external_spool: printer.external_spool,
     overrides,
     spools,
+    spool_ids: printer.spool_ids,
   });
 
   const scoped = [...blockers.map(scopeBlocker), ...mapping.blockers].filter((b) => countsIn(phase, b));

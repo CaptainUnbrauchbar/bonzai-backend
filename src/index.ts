@@ -331,6 +331,8 @@ const printer = createPrinterService({
   defaultLanguage: config.defaultLanguage,
   // The OrcaSlicer preset of the spool in each slot (AP-37), for the plug-in.
   slicerPresets: () => slots.slicerPresets(),
+  // The spools' tag ids for the release pre-flight: from the slot details, never in the snapshot.
+  slots: () => slotSource.current()?.slots,
 });
 // Running prints and prints from the printer's screen for the print records. The replay's prints are no printer's now.
 const stopHistory = history.watch({
