@@ -26,6 +26,12 @@
 // Load window (AP-33, step 2): the same again – a `spool_load` message with its state after the slots, and one at
 // every event of the window (opened, slot detected, set up, ended), for admin and panel.
 //
+// Queue (to-do `live-queue-message`): for admin and panel, a `queue` message with the queue's revision right after the
+// load window, and again whenever the revision changed – a change marker, the client fetches `GET /api/queue` itself
+// (with its own `ended` and language). The revision is read at most once per `minIntervalMs` for all clients, and only
+// reads the queue after it notified (`src/services/queue/revision.ts`), so a quiet queue costs nothing and a burst of
+// changes is one message per second, the last state always arriving.
+//
 // Language (AP-43): the snapshot carries the texts of the printer's codes, so each client has a language (the route
 // takes the ticket's, else the handshake's `Accept-Language`). A tick reads the snapshot once per language that a
 // due client has, and once more for due clients opened without a language (the snapshot service's default; the
@@ -40,6 +46,7 @@ import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
 import type { SlotEvent, SlotFreshness, SlotList } from '../../shared/slots.ts';
 import type { SpoolLoadEvent, SpoolLoadState } from '../../shared/spool-load.ts';
+import type { QueueMark } from '../queue/revision.ts';
 import type { PrinterService } from './snapshot.ts';
 
 export const LIVE_DEFAULTS = {
@@ -104,6 +111,11 @@ export interface LiveSpoolLoadSource {
   subscribe(listener: (event: SpoolLoadEvent | null, state: SpoolLoadState) => void): () => void;
 }
 
+/** What the feed needs of the queue: its revision, read when the feed looks (to-do `live-queue-message`). */
+export interface LiveQueueSource {
+  current(): QueueMark;
+}
+
 export type LiveOpenOptions = {
   /** Whether this client gets the NFC messages (admin and panel). */
   nfc?: boolean;
@@ -111,6 +123,8 @@ export type LiveOpenOptions = {
   slots?: boolean;
   /** Whether this client gets the `spool_load` messages (admin and panel). */
   spoolLoad?: boolean;
+  /** Whether this client gets the `queue` messages (admin and panel). */
+  queue?: boolean;
   /** The language of the snapshot's texts for this client; the snapshot service's default unless given. */
   language?: Language;
 };
@@ -134,6 +148,8 @@ export type PrinterLiveOptions = Partial<typeof LIVE_DEFAULTS> & {
   slots?: LiveSlotSource | null;
   /** The load window; without one no client gets `spool_load` messages. */
   spoolLoad?: LiveSpoolLoadSource | null;
+  /** The queue's revision; without one no client gets `queue` messages. */
+  queue?: LiveQueueSource | null;
   log: Logger;
   now?: () => number;
 };
@@ -154,6 +170,10 @@ type Entry = {
   slots: boolean;
   /** Gets the `spool_load` messages. */
   spoolLoad: boolean;
+  /** Gets the `queue` messages. */
+  queue: boolean;
+  /** The queue's revision the last `queue` message told this client; `null` before the first one. */
+  queueRevision: string | null;
   /** The language of its snapshots; `undefined` the snapshot service's default. */
   language: Language | undefined;
   onGone?: () => void;
@@ -169,7 +189,7 @@ function keyOf(snapshot: PrinterSnapshot): string {
 }
 
 export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
-  const { printer, log, now = Date.now, nfc = null, slots = null, spoolLoad = null } = options;
+  const { printer, log, now = Date.now, nfc = null, slots = null, spoolLoad = null, queue = null } = options;
   // A limit given as `undefined` keeps its default.
   const given = Object.entries(options).filter(([key, value]) => key in LIVE_DEFAULTS && value !== undefined);
   const o: typeof LIVE_DEFAULTS = { ...LIVE_DEFAULTS, ...Object.fromEntries(given) };
@@ -257,6 +277,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       sendSnapshot(entry, view.snapshot, view.key, view.text);
     }
     checkSlots();
+    checkQueue();
   }
 
   function nfcText(event: NfcEvent | null, state: NfcState): string {
@@ -331,6 +352,53 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     }
   });
 
+  // --- The queue ---------------------------------------------------------------------------------------------------
+
+  /** When the queue's revision was last read for the clients; at most once per `minIntervalMs`. */
+  let queueLookAt = Number.NEGATIVE_INFINITY;
+  /** Reading the revision failed last time: the next failure is not logged again. */
+  let queueFailing = false;
+
+  function queueText(mark: QueueMark): string {
+    return JSON.stringify({ type: 'queue', ...mark } satisfies PrinterLiveMessage);
+  }
+
+  /** Sends the revision to one client and notes it. */
+  function sendQueue(entry: Entry, mark: QueueMark, text: string) {
+    if (deliver(entry, text)) entry.queueRevision = mark.revision;
+  }
+
+  /** The revision now, or `null` when it cannot be read (logged once for a run of failures). */
+  function readQueue(): QueueMark | null {
+    if (!queue) return null;
+    try {
+      const mark = queue.current();
+      queueFailing = false;
+      return mark;
+    } catch (err) {
+      if (!queueFailing) log.error('The live feed could not read the queue', { err });
+      queueFailing = true;
+      return null;
+    }
+  }
+
+  /** The revision again for every client of the queue whose last `queue` message named another one. */
+  function checkQueue() {
+    if (!queue) return;
+    const at = now();
+    if (at - queueLookAt < o.minIntervalMs) return;
+    if (![...entries].some((entry) => entry.queue)) return;
+    queueLookAt = at;
+    const mark = readQueue();
+    if (!mark) return;
+    let text: string | undefined;
+    for (const entry of entries) {
+      if (!entry.queue || entry.queueRevision === mark.revision) continue;
+      text ??= queueText(mark);
+      sendQueue(entry, mark, text);
+    }
+  }
+
   function heartbeat() {
     const at = now();
     const message: PrinterLiveMessage = { type: 'heartbeat', sent_at: isoNow(new Date(at)) };
@@ -363,6 +431,8 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         nfc: nfc !== null && openOptions.nfc === true,
         slots: slots !== null && openOptions.slots === true,
         spoolLoad: spoolLoad !== null && openOptions.spoolLoad === true,
+        queue: queue !== null && openOptions.queue === true,
+        queueRevision: null,
         language: openOptions.language,
       };
       entries.add(entry);
@@ -377,6 +447,10 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       }
       if (entry.spoolLoad && spoolLoad && entries.has(entry)) {
         deliver(entry, spoolLoadText(null, spoolLoad.state()));
+      }
+      if (entry.queue && entries.has(entry)) {
+        const mark = readQueue();
+        if (mark) sendQueue(entry, mark, queueText(mark));
       }
       return {
         pong: () => {

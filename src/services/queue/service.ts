@@ -440,7 +440,8 @@ export function createQueueService({
 
   const currentDecision = (): Decision<number> =>
     decide({
-      jobs: listJobs(db, corrupt)
+      // The jobs that have not ended, in the same order; no ended one is read (there are thousands in time).
+      jobs: listJobs(db, corrupt, 0)
         .filter((job) => !isFinal(job.status))
         .map((job) => ({ id: job.id, job: core(job) })),
       plate: readPlate(db).state,
