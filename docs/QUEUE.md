@@ -324,20 +324,22 @@ with its one row. The service changes them in transactions: a step that fails ha
   - `admin` and `panel`: `GET /api/queue` (plate, decision, jobs), `GET /api/jobs`, `GET /api/jobs/{id}`,
     `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel` (sends `stop` for a printing job, see "The
     queue runner"; 503/504 when the stop fails), `POST /api/jobs/{id}/preflight` (runs the
-    release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases).
+    release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases), and the
+    queue management: `POST /api/jobs/{id}/release` (runs the release pre-flight first and keeps its result; 409
+    `conflict` with the blockers in `details` as `preflight.<code>` when it is blocked, 409 when it passes with
+    another mapping than the one kept before – the job stays on hold so that a person sees the new mapping, and
+    a second release releases it – and 409 for a job that is not `QUEUED`), `POST /api/jobs/{id}/hold`,
+    `POST /api/jobs/{id}/move` (`{ to: top | up | down | bottom }`), `POST /api/jobs/{id}/requeue`,
+    `DELETE /api/jobs/{id}`. The touch panel runs the queue at the printer (owner, 2026-12-18: that is where the
+    queue is used most), by the same rules as the app: a release from the panel is the same `queue.release` with
+    the same pre-flight, never confirms the plate, and a released job starts only once the plate is `clear`.
   - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
     print_mapping }`, each blocker and warning with `code`, `scope`, its parameters and `message` in the language
     of the request; and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
     before the send, or a release pre-flight took its release back).
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
     plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
-    queued on hold), `POST /api/jobs/{id}/release` (runs the release pre-flight first and keeps its result; 409
-    `conflict` with the blockers in `details` as `preflight.<code>` when it is blocked, 409 when it passes with
-    another mapping than the one kept before – the job stays on hold so that a person sees the new mapping, and
-    a second release releases it – and 409 for a job that is not `QUEUED`), `POST /api/jobs/{id}/hold`,
-    `POST /api/jobs/{id}/move`,
-    `POST /api/jobs/{id}/requeue`, `DELETE /api/jobs/{id}`. The panel never gets file upload or queue management,
-    and the slicer gets no queue access here.
+    queued on hold). The panel never uploads a file, and the slicer gets no queue access here.
 - **OrcaSlicer upload (`src/routes/slicer.ts`, AP-25):** `GET /api/version` and `POST /api/files/local`
   (`slicer` and `admin`; never `panel`). Streams `.gcode.3mf` uploads straight to disk via `busboy` up to 256 MiB
   (413 on overflow, also chunked), parses with AP-20 using `plateindex`, queues on hold and runs initial
@@ -370,6 +372,10 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 - **A confirmation can come from afar** (the owner, 2026-12-15). The admin may confirm in the app wherever they
   are; the app's dialog shows the live camera image. Nothing in this file changes: the bridge refuses the
   confirmation while it cannot see the printer.
+- **At the touch panel a hold of 2 s confirms** (the owner, 2026-12-18). The panel stands at the printer, so the
+  person who holds the button sees the plate; it has no second step, while the app keeps its confirmation sheet.
+  A press on the dimmed display holds; a touch on the standby image or the black screen only wakes the display.
+  The rules here do not change: it is the same `POST /api/plate/confirm`, refused in the same cases.
 
 ## Settled at the hardware and still open
 

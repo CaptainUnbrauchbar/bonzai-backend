@@ -561,6 +561,99 @@ describe('Queue actions and file cleanup', () => {
     expect(countStoredFiles('thumbnails')).toBe(2);
   });
 
+  it('lets the panel token run the queue by the same rules, and its release never touches the plate', async () => {
+    const a = await createJob('a');
+    const b = await createJob('b');
+    const post = (path: string, body?: unknown) =>
+      app.request(path, {
+        method: 'POST',
+        headers: as('panel', body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+
+    // A release is refused with the blockers of the fresh pre-flight, as for the admin.
+    const refused = await post(`/api/jobs/${b.id}/release`);
+    expect(refused.status).toBe(409);
+    const refusal = (await refused.json()) as ErrorResponse;
+    expect(refusal.error.details?.some((d) => d.path.startsWith('preflight.'))).toBe(true);
+
+    // Move b up → [b, a], then down again → [a, b].
+    expect(
+      JobSchema.parse(await (await post(`/api/jobs/${b.id}/move`, { to: 'up' })).json()).queue_position,
+    ).toBe(1);
+    expect(
+      JobSchema.parse(await (await post(`/api/jobs/${b.id}/move`, { to: 'down' })).json()).queue_position,
+    ).toBe(2);
+
+    // Released and held again; the plate stays `unknown` all along: only a person's confirmation clears it.
+    queue.setPlateType('textured_plate');
+    const released = await post(`/api/jobs/${a.id}/release`);
+    expect(released.status).toBe(200);
+    expect(JobSchema.parse(await released.json()).on_hold).toBe(false);
+    expect(queue.plate().state).toBe('unknown');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+    expect(JobSchema.parse(await (await post(`/api/jobs/${a.id}/hold`)).json()).on_hold).toBe(true);
+
+    // An ended job is queued again as a new job on hold; queued and ended jobs can be deleted.
+    queue.release(a.id);
+    queue.printerObserved({ at: 1000, connected: true, gcodeState: 'IDLE', printRef: null });
+    queue.confirmPlate();
+    queue.beginStart();
+    queue.startSent(a.id, 'task-a');
+    queue.printerObserved({ at: 2000, connected: true, gcodeState: 'RUNNING', printRef: 'task-a' });
+    queue.printerObserved({ at: 3000, connected: true, gcodeState: 'FINISH', printRef: 'task-a' });
+    expect(queue.job(a.id).status).toBe('COMPLETED');
+
+    const requeued = await post(`/api/jobs/${a.id}/requeue`);
+    expect(requeued.status).toBe(201);
+    const again = JobSchema.parse(await requeued.json());
+    expect(again).toMatchObject({
+      status: 'QUEUED',
+      on_hold: true,
+      preflight: 'pending',
+      requeued_from: a.id,
+    });
+
+    for (const id of [a.id, b.id, again.id]) {
+      expect((await app.request(`/api/jobs/${id}`, { method: 'DELETE', headers: as('panel') })).status).toBe(
+        204,
+      );
+    }
+    expect(queue.jobs()).toEqual([]);
+  });
+
+  it('refuses the panel token with 409 where the job’s state does not allow the action', async () => {
+    const a = await createJob('a');
+    const b = await createJob('b');
+    const asPanel = (method: string, path: string) => app.request(path, { method, headers: as('panel') });
+
+    // Queue again a job that has not ended.
+    expect((await asPanel('POST', `/api/jobs/${b.id}/requeue`)).status).toBe(409);
+
+    // a is released (its pre-flight runs again and passes), starts and prints.
+    queue.setPlateType('textured_plate');
+    expect((await asPanel('POST', `/api/jobs/${a.id}/release`)).status).toBe(200);
+    queue.printerObserved({ at: 1000, connected: true, gcodeState: 'IDLE', printRef: null });
+    queue.confirmPlate();
+    queue.beginStart();
+    queue.startSent(a.id, 'task-a');
+    queue.printerObserved({ at: 2000, connected: true, gcodeState: 'RUNNING', printRef: 'task-a' });
+    expect(queue.job(a.id).status).toBe('PRINTING');
+
+    // Delete the active job, hold or release a job that is not queued.
+    expect((await asPanel('DELETE', `/api/jobs/${a.id}`)).status).toBe(409);
+    expect((await asPanel('POST', `/api/jobs/${a.id}/hold`)).status).toBe(409);
+    expect((await asPanel('POST', `/api/jobs/${a.id}/release`)).status).toBe(409);
+    expect((await asPanel('POST', `/api/jobs/${a.id}/requeue`)).status).toBe(409);
+    expect(queue.job(a.id).status).toBe('PRINTING');
+
+    // Ended: still nothing to hold.
+    queue.printerObserved({ at: 3000, connected: true, gcodeState: 'FINISH', printRef: 'task-a' });
+    expect(queue.job(a.id).status).toBe('COMPLETED');
+    expect((await asPanel('POST', `/api/jobs/${a.id}/hold`)).status).toBe(409);
+    expect(queue.job(b.id).status).toBe('QUEUED');
+  });
+
   it('documents all queue and plate schemas in GET /api/openapi.json', async () => {
     const doc = (await (await app.request('/api/openapi.json', { headers: as('admin') })).json()) as {
       components: { schemas: Record<string, unknown> };
