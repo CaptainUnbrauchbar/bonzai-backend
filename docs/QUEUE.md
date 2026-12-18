@@ -72,7 +72,7 @@ itself, and a stale `passed` is never trusted: the release still decides on a fr
 **A release applies to what the person saw** (to-do `release-seen-mapping`, 2026-12-18): the re-check may rewrite the
 result of a job on hold at any time – after a spool swap, or when a job that was ambiguous gets a mapping – while the
 panel or the app still shows the old chips. So every job carries `preflight_fingerprint`, a short value for the
-filament mapping, what each mapped slot held and the warnings of its `preflight_result`
+filament mapping, what each mapped slot held, the job's print options and the warnings of its `preflight_result`
 (`src/services/preflight/fingerprint.ts`), and a release names it (`{ "preflight_fingerprint": "…" }`). The bridge
 releases only while the fresh result of the release's own pre-flight still stands for it: the same mapping (the
 notion of `samePrintMapping`: `use_ams`, `ams_mapping` and `ams_mapping2` in order), the same spool in every mapped
@@ -80,7 +80,8 @@ slot – the material and colour the pre-flight read there (an opaque `#RRGGBB` 
 for a spool with a Bambu tag, its `tray_uuid`, which the bridge reads from the slot details of the reports and never
 shows (not in the snapshot, which the slicer's key reads, nor in a job answer); with
 colours matched by family a light green swapped for a dark green keeps the mapping and brings no warning, yet it is
-not what the person saw – and no warning the person did not see – a warning that went away does not count, and a
+not what the person saw – the same print options (another person may have changed them on hold meanwhile) –
+and no warning the person did not see – a warning that went away does not count, and a
 warning counts by its code, filament, slot and colours, not by its grams; only the pre-flight's warnings count, not
 one a start wrote onto the result after the release. The AMS reports the same values for one
 spool, so a re-check or a re-read of the same spool's tag keeps the value; a spool without a tag counts by material
@@ -96,6 +97,34 @@ transaction, so no re-check comes between them. A release without the value beha
 changed with the release's own check is refused); it becomes required once the panel and the app send it. For a job
 that is released already nothing changes: a re-check that passes with another mapping puts it back on hold
 (`mapping_changed`), by the same notion of another mapping; a new warning alone does not.
+
+**Editing a job on hold** (to-do `bridge-job-edit-api`, 2026-12-18): a person may change three things on a job that
+is `QUEUED` and on hold – a released job is put on hold first, an active or ended one cannot be changed (409, with a
+text that says so). `PATCH /api/jobs/{id}` (admin and panel):
+
+- **Slots chosen by hand** (`filament_overrides`: per filament of the file an AMS slot or the external spool): when
+  the automatic mapping finds no slot or several (`filament_ambiguous`), or picks another than the person wants.
+  The choice is kept with the job (`jobs.filament_overrides_json`) and passed as overrides to every pre-flight of
+  the job – the release, the automatic re-check and the start's own (`startInputForJob`) – until the person sets
+  it back to automatic (`null` or `[]`). The pre-flight still judges the chosen slot: another material blocks
+  (`filament_material_mismatch`), an empty slot blocks (`filament_target_empty`), a slot being read blocks
+  (`ams_reading`; a read of another slot does not hold a hand choice up), a colour of another family only warns
+  (`color_mismatch`), a similar one (a darker green for a green) gives no warning, a slot without a colour gives
+  `color_unknown`, and two filaments on one slot are allowed only by hand, as before: a hand choice is a person's
+  decision and never ambiguous. A slot given to a filament the print does not use (not in the file, or 0 g), or
+  two slots to one filament, is refused (400). When the spool in a chosen slot changes, the choice stays and the
+  next pre-flight judges the new spool: another material blocks the job, and what the slot holds is part of `preflight_fingerprint`, so a
+  release with the value seen before the swap is refused (`spool_changed`).
+- **Print options** (`print_options`): bed levelling and flow calibration (`auto`, `on`, `off`; default `auto`)
+  and timelapse (default off), sent with the start's `project_file`. Layer inspection on, vibration calibration
+  off and the nozzle offset calibration stay fixed. A key left out keeps its value.
+
+The release pre-flight runs right after the change, in the same transaction, and its result is kept: the answer
+shows the new `preflight_result` and `preflight_fingerprint`. An edit never releases or starts a job. The start
+compares its mapping with the released one as before; since its pre-flight maps with the same hand choice, a
+hand-mapped job meets its released mapping unless the printer changed. `PUT /api/jobs/{id}/request` (admin only:
+the link is the app's bookkeeping) sets `request_id`, a positive whole number, or removes it (`null`), by the same
+rule of "on hold".
 
 **Automatic re-check (`src/services/queue/preflight-recheck.ts`):** watches the queue and the printer state store
 and re-checks every `QUEUED` job (debounced, 500 ms) once after the first fresh report after a start of the bridge,
@@ -147,11 +176,12 @@ again (the release runs the pre-flight again), and a start that timed out and a 
 | --- | --- |
 | Release | The job is `QUEUED` and the pre-flight that the release runs first passes – with the value the person saw (`preflight_fingerprint`): the same mapping and no new warning; without it: the mapping kept before (or the job had none) |
 | Run the pre-flight again | The job is `QUEUED` |
+| Choose slots by hand, change the print options, link a print request | The job is `QUEUED` and on hold ("Editing a job on hold" above); a released job is put on hold first |
 | Put on hold | The job is `QUEUED` |
 | Move in the queue | The job is `QUEUED` |
 | Cancel | The job is active |
 | Delete | The job is `QUEUED` or has ended – not while it is active |
-| Queue again | The job has ended and its file is still stored (`has_file`, next section). The result is a **new** job: on hold, with a fresh pre-flight. The ended job stays as it is |
+| Queue again | The job has ended and its file is still stored (`has_file`, next section). The result is a **new** job: on hold, with a fresh pre-flight; it keeps the link to the print request but not the slots chosen by hand or the print options (all automatic, the defaults: the AMS may hold other spools by now). The ended job stays as it is |
 
 ### The files of ended jobs
 
@@ -296,13 +326,14 @@ the rules of the queue and of the control in order; it has none of its own about
   Then `beginStart` takes the job (`UPLOADING`), the FTPS adapter puts its file on the stick as
   `bonzai-<id>-<stem>.gcode.3mf` (the file of the printing job and those of queued jobs are never deleted to make
   room; a free-space value is used only while it is fresh), and `control.startPrint` runs the pre-flight of phase
-  `start`, compares the mapping with the released one, chooses the K profiles of the used slots again where a slot
-  shows another one than the bridge chose (at most 30 s, the control busy meanwhile), waits until no other command
-  is in flight, runs the pre-flight once more whenever it had to wait for anything, and sends `project_file` with a
-  fresh 9-digit `task_id`. `startSent(id, taskId, remoteName, warnings)` is the hook right before the send: the
-  plate is `occupied` from then on, and a K profile that could not be selected again is kept as a warning
-  `k_profile_not_selected` in the job's `preflight_result` (`docs/ARCHITECTURE.md`, "AMS slots and spool
-  assignment"). Such a warning never stops the start.
+  `start` (with the job's slots chosen by hand), compares the mapping with the released one, chooses the K profiles
+  of the used slots again where a slot shows another one than the bridge chose (at most 30 s, the control busy
+  meanwhile), waits until no other command is in flight, runs the pre-flight once more whenever it had to wait for
+  anything, and sends `project_file` with the job's print options and a fresh 9-digit `task_id`.
+  `startSent(id, taskId, remoteName, warnings)` is the hook right before the send: the plate is `occupied` from then
+  on, and a K profile that could not be selected again is kept as a warning `k_profile_not_selected` in the job's
+  `preflight_result` (`docs/ARCHITECTURE.md`, "AMS slots and spool assignment"). Such a warning never stops the
+  start.
 - **A busy control is no failure:** while the control has a command sequence under way (a command waiting for its
   confirmation, a plate scan, a slot write: `control.busy()`), the runner takes no job and looks again every second.
   When the control turns busy during the upload, the job waits in `UPLOADING` with its file on the stick (nothing is
@@ -333,7 +364,8 @@ the rules of the queue and of the control in order; it has none of its own about
 ## How it is stored
 
 Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql` and
-`migrations/0003_job_print_mapping.sql` and `migrations/0004_job_preflight_result.sql`): `jobs`, and `plate`
+`migrations/0003_job_print_mapping.sql`, `migrations/0004_job_preflight_result.sql`, `0005_job_start.sql` and
+`0014_job_edit.sql` – the slots chosen by hand and the print options): `jobs`, and `plate`
 with its one row. The service changes them in transactions: a step that fails half-way leaves nothing behind.
 
 - **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate
@@ -379,18 +411,23 @@ with its one row. The service changes them in transactions: a step that fails ha
     mapping, another spool in a mapped slot, a new warning, or a job not checked when it was shown – or, without a
     value, with another mapping than the one kept before: the job stays on hold, the answer carries it as `job`
     with the new result and value, and a release with that value releases it; 409 for a job that is not
-    `QUEUED`), `POST /api/jobs/{id}/hold`,
+    `QUEUED`), `PATCH /api/jobs/{id}` (`{ filament_overrides?, print_options? }`, strict; for a job on hold
+    only, 409 otherwise; runs the release pre-flight and keeps the result, never releases; see "Editing a job on
+    hold"), `POST /api/jobs/{id}/hold`,
     `POST /api/jobs/{id}/move` (`{ to: top | up | down | bottom }`), `POST /api/jobs/{id}/requeue`,
     `DELETE /api/jobs/{id}`. The touch panel runs the queue at the printer (owner, 2026-12-18: that is where the
     queue is used most), by the same rules as the app: a release from the panel is the same `queue.release` with
     the same pre-flight, never confirms the plate, and a released job starts only once the plate is `clear`.
   - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
     print_mapping, filaments }` (`filaments` with what each mapped slot held; absent in a result stored before), each blocker and warning with `code`, `scope`, its parameters and `message` in the language
-    of the request; `preflight_fingerprint` (what a release would start, see above); and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
+    of the request; `preflight_fingerprint` (what a release would start, see above); `filament_overrides` (the
+    slots chosen by hand, `[]` when all are automatic) and `print_options` (`{ bed_leveling, flow_cali,
+    timelapse }`); and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
     before the send, or a release pre-flight took its release back).
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
     plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
-    queued on hold). The panel never uploads a file, and the slicer gets no queue access here.
+    queued on hold) and `PUT /api/jobs/{id}/request` (`{ request_id: number | null }`, for a job on hold). The
+    panel never uploads a file, and the slicer gets no queue access here.
 - **OrcaSlicer upload (`src/routes/slicer.ts`, AP-25):** `GET /api/version` and `POST /api/files/local`
   (`slicer` and `admin`; never `panel`). Streams `.gcode.3mf` uploads straight to disk via `busboy` up to 256 MiB
   (413 on overflow, also chunked), parses with AP-20 using `plateindex`, queues on hold and runs initial

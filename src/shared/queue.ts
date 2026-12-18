@@ -12,8 +12,9 @@ import {
 } from '../services/queue/machine.ts';
 import { MOVES } from '../services/queue/service.ts';
 import { PRINT_OUTCOMES } from '../services/queue/store.ts';
+import { JobPrintOptionsSchema } from './control.ts';
 import { PlateTypeSchema } from './plate.ts';
-import { JobPreflightResultSchema } from './preflight.ts';
+import { JobPreflightResultSchema, ManualFilamentMappingSchema } from './preflight.ts';
 import { ErrorResponseSchema } from './schemas.ts';
 import { ParsedFilamentSchema, ParsedObjectSchema } from './threemf.ts';
 
@@ -126,6 +127,16 @@ export const JobSchema = z
     has_thumbnail: z.boolean().meta({
       description: 'True when `GET /api/jobs/{id}/thumbnail` serves a PNG preview for this job',
     }),
+    filament_overrides: z.array(ManualFilamentMappingSchema).meta({
+      description:
+        'The slots a person chose by hand, per filament of the file; every pre-flight of the job (release, start, ' +
+        'the automatic re-check) maps those filaments there and the others automatically. Empty: all automatic. ' +
+        'Set with `PATCH /api/jobs/{id}` while the job is on hold',
+    }),
+    print_options: JobPrintOptionsSchema.meta({
+      description:
+        'How the printer prepares the print (`project_file`); set with `PATCH /api/jobs/{id}` on hold',
+    }),
     has_file: z.boolean().meta({
       description:
         "True while the job's `.gcode.3mf` is stored on the bridge. The bridge keeps the files of queued and " +
@@ -221,6 +232,35 @@ export const ReleaseConflictSchema = ErrorResponseSchema.extend({
   }),
 }).meta({ id: 'ReleaseConflict' });
 export type ReleaseConflict = z.infer<typeof ReleaseConflictSchema>;
+
+// Strict: a misspelt key is refused, never read as "leave it as it is".
+export const EditJobRequestSchema = z
+  .strictObject({
+    filament_overrides: z
+      .array(ManualFilamentMappingSchema)
+      .max(32)
+      .nullable()
+      .optional()
+      .meta({
+        description:
+          'The slots chosen by hand, replacing the ones there were: each a used filament of the file at most once. ' +
+          '`null` or `[]`: every filament automatic again. Left out: unchanged',
+      }),
+    print_options: JobPrintOptionsSchema.partial().optional().meta({
+      description: 'Print options to change; a key left out keeps its value',
+    }),
+  })
+  .meta({ id: 'EditJobRequest' });
+export type EditJobRequest = z.infer<typeof EditJobRequestSchema>;
+
+export const LinkJobRequestRequestSchema = z
+  .strictObject({
+    request_id: z.number().int().min(1).max(2_147_483_647).nullable().meta({
+      description: 'The print request in `bruno-workshop` this job belongs to; `null` removes the link',
+    }),
+  })
+  .meta({ id: 'LinkJobRequestRequest' });
+export type LinkJobRequestRequest = z.infer<typeof LinkJobRequestRequestSchema>;
 
 export const MoveJobRequestSchema = z
   .object({

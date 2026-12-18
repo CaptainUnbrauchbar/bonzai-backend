@@ -112,6 +112,22 @@ describe('the revision of the queue', () => {
     expect(revision.current().summary).toMatchObject({ plate: 'clear', active_job_id: null, ended_total: 1 });
   });
 
+  it('is new for a job edit and a request link on hold: they notify like every other change', () => {
+    const job = addJob();
+    const check = () => ({
+      phase: 'release' as const,
+      status: 'passed' as const,
+      blockers: [],
+      warnings: [],
+      print_mapping: null,
+      filaments: [],
+    });
+    expect(changes(() => queue.edit(job.id, { printOptions: { timelapse: true } }, check))).toBe(true);
+    expect(changes(() => queue.edit(job.id, { printOptions: { bed_leveling: 'on' } }, check))).toBe(true);
+    expect(changes(() => queue.linkRequest(job.id, 42))).toBe(true);
+    expect(changes(() => queue.linkRequest(job.id, null))).toBe(true);
+  });
+
   it('stays for a change that was refused and rolled back, and for a look at the printer that changed nothing', () => {
     look('IDLE');
     const job = addJob();

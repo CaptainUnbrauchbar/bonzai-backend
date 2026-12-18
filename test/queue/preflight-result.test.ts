@@ -199,6 +199,7 @@ describe('preflight_result on jobs', () => {
       [11, 'spool_copy_slicer_preset'],
       [12, 'notice_memory'],
       [13, 'print_record_usage'],
+      [14, 'job_edit'],
     ]);
     openApp();
 

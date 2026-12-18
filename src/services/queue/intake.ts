@@ -122,6 +122,8 @@ export function evaluateJobReleasePreflight(
         filaments: job.filaments,
       },
       printer: { ...preflightPrinterFromSnapshot(snapshot), spool_ids: spoolIds },
+      // The slots a person chose by hand: every pre-flight of the job maps those filaments there.
+      overrides: job.filamentOverrides,
     },
     { phase: 'release' },
   );
