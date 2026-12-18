@@ -496,7 +496,10 @@ function currentLayout() {
   const slotOpen = !$('modal-slot').hidden;
   return layoutKey({
     top: TOP_VIEWS.find((id) => !$(id).hidden) ?? null,
-    sheets: [...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
+    sheets: [
+      ...[...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
+      ...($('hms-strip').hidden ? [] : ['hms-strip']),
+    ],
     jobId: jobOpen ? inspectedJobId : null,
     jobView: jobOpen ? (jobWork?.kind ?? 'details') : null,
     slotView: slotOpen ? (slotWork?.kind ?? 'facts') : null,
@@ -690,7 +693,10 @@ function renderPrinterMessages(snapshot) {
   const strip = $('hms-strip');
   const first = latestMessages[0] ?? null;
   if (first && strip.disabled) messageShownAt = performance.now();
-  strip.className = first ? `hms-strip is-${first.tone}` : 'hms-strip is-empty';
+  strip.className = first ? `hms-strip hms-banner is-${first.tone}` : 'hms-strip hms-banner is-empty';
+  // It covers the top of the cards: shown and taken away through `hidden`, so the layout guard swallows the taps of
+  // that moment (`currentLayout`).
+  strip.hidden = first === null;
   strip.disabled = first === null;
   strip.tabIndex = first ? 0 : -1;
   strip.setAttribute('aria-hidden', first ? 'false' : 'true');

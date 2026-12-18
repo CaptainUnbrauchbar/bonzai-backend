@@ -29,24 +29,6 @@
           <span class="led" id="meta-state"></span>
         </div>
 
-        <!-- The printer's messages (HMS, print errors, AP-43): the most severe one in the free middle of the top bar, all
-             of them in a sheet. The place is always kept, so nothing moves when a message comes or goes. -->
-        <button
-          class="hms-strip is-empty"
-          id="hms-strip"
-          type="button"
-          tabindex="-1"
-          aria-hidden="true"
-          disabled
-        >
-          <span class="led" id="hms-strip-led"></span>
-          <span class="hms-strip-text">
-            <span id="hms-strip-msg"></span>
-            <span class="mono hms-code" id="hms-strip-code"></span>
-          </span>
-          <span class="mono hms-strip-more" id="hms-strip-more"></span>
-        </button>
-
         <div class="topbar-actions">
           <button class="btn btn-secondary plate-btn" id="btn-plate-type" type="button">
             <span class="lbl" data-t="plateButtonLabel">Plate</span>
@@ -65,6 +47,26 @@
           </button>
         </div>
       </header>
+
+      <!-- The printer's messages (HMS, print errors, AP-43), variant B: the most severe one in a banner that floats
+           over the top of the cards, all of them in a sheet. It overlays, so nothing moves when a message comes or
+           goes; taps are swallowed for a moment when it appears or clears. -->
+      <button
+        class="hms-strip hms-banner"
+        id="hms-strip"
+        type="button"
+        tabindex="-1"
+        aria-hidden="true"
+        disabled
+        hidden
+      >
+        <span class="led" id="hms-strip-led"></span>
+        <span class="hms-strip-text">
+          <span id="hms-strip-msg"></span>
+          <span class="mono hms-code" id="hms-strip-code"></span>
+        </span>
+        <span class="mono hms-strip-more" id="hms-strip-more"></span>
+      </button>
 
       <div class="banner" id="banner" role="alert" hidden>
         <span class="banner-text" id="banner-text"></span>
