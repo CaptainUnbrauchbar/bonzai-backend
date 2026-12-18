@@ -344,7 +344,9 @@ the main repository.
   the idle timers then run as usual. The events, each with its switch (all `true`): a print that turns `finished`
   (`kiosk_wake_on_print_finished`) or `failed` (`kiosk_wake_on_print_failed`), so the plate gets cleared, or
   `paused` (`kiosk_wake_on_print_paused`: filament change, plate warning, HMS pause), all from the live WebSocket's
-  snapshots; a tag placed on the NFC reader (`kiosk_wake_on_nfc_tag`, its `nfc` messages); a new job in the queue
+  snapshots; a tag a person placed on the NFC reader (`kiosk_wake_on_nfc_tag`, its `nfc` messages with
+  `already_on_reader` and `back_on_reader` both `false`: a tag that lay there when the reader came up or one the
+  reader lost for a moment wakes nothing); a new job in the queue
   (`kiosk_wake_on_new_job`: the WebSocket says nothing about the queue, so the daemon asks `GET /api/queue` through
   the proxy every `kiosk_wake_queue_poll_seconds`, `15`, at least `10` – `/panel`'s own rate – and only while the
   printer is reachable). Transitions only, never levels: the daemon compares with the last printer state it knew
@@ -353,16 +355,22 @@ the main repository.
   that brings back the same state wakes nothing (a print that ended during such a gap wakes once). A print event
   proves the printer reachable; an NFC tag means someone stands at the panel, so it wakes the display even while
   the printer is off (then dimmed and `off` again, no standby image); the queue is not asked while the printer is
-  off, and a job that came meanwhile wakes the display at the first check after the printer is back. Each wake logs
-  one line (`wake on <event> (display was <state>)`). **What `/panel` hears:** a step down (`dimmed`, `standby`,
-  `off`) at once, so the page covers itself before the display goes dark; a wake out of `standby` or `off` (by an
-  event or a touch), and `off` → `standby`, only once the daemon's call to switch the display has ended (also when
-  it failed, so a broken I²C bus never keeps the page black). Until then the page stays black or behind its standby
-  shield: a touch on a display that is still dark – at the moment an event wakes it, or a second touch while it
-  lights up – only wakes it, and a touch that coincides with the page appearing falls into its 0.32 s window of
-  swallowed taps. **At night** nothing is different: each event wakes the display fully, it dims after 30 s, shows
-  the standby image after another 60 s while the printer is reachable and is off again after the standby limit; a
-  state that stays never wakes it again. Quiet hours are not built.
+  off, and a job that came meanwhile wakes the display at the first check after the printer is back. **One wake per
+  kind in 10 minutes:** an event of a kind that woke the display less long ago neither wakes it nor restarts its dim
+  timer, so a flapping printer state, a queue that keeps growing or a flaky source cannot keep the display on. **An
+  event never clears the standby limit:** it counts from the first standby after the last touch (or after the
+  printer came back), so events never extend the standby image, and after the limit an event wakes the display, it
+  dims and goes `off` again; only a touch clears the limit. Each wake logs one line
+  (`wake on <event> (display was <state>)`). **What `/panel` hears:** a step down (`dimmed`, `standby`, `off`) at
+  once, so the page covers itself before the display goes dark; a wake out of `standby` or `off` (by an event or a
+  touch), and `off` → `standby`, only once the daemon's call to switch the display has ended – out of `off` another
+  `kiosk_hdmi_settle_ms` (`1500`) later, because `wlr-randr --on` returns before the HDMI sync – also when the call
+  failed, so a broken I²C bus never keeps the page black. Until then the page stays black or behind its standby
+  shield, so a touch on a display that is still dark only wakes it. When the page comes out of `standby` or `off`
+  without a touch on its own shield, it swallows taps for 1.5 s (`SELF_WAKE_ABSORB_MS` in `public/panel/`) instead of
+  0.32 s: a finger on its way to wake the display only wakes it. **At night** nothing else is different: each event
+  wakes the display fully for 90 s (30 s bright, 60 s dimmed). Whether print and queue events should not wake it
+  at night is the owner's open question; nothing is built for it.
 - `/etc/chromium/policies/managed/bruno-kiosk.json`: no translation offer (Chromium offered to translate the
   German page), no password manager, no address autofill.
 - `/etc/pam.d/bruno-kiosk` and `bruno-kiosk.service`, enabled and started: a login session of `kiosk` on tty1
@@ -375,7 +383,7 @@ Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_output_
 `kiosk_brightness_dim` (24), `kiosk_brightness_standby` (10), `kiosk_off_mode` (`wlr-randr`),
 `kiosk_standby_image`, `kiosk_idle_input_match` (`Waveshare`), `kiosk_wake_on_events`,
 `kiosk_wake_on_print_finished`, `kiosk_wake_on_print_failed`, `kiosk_wake_on_print_paused`, `kiosk_wake_on_nfc_tag`,
-`kiosk_wake_on_new_job` (all `true`), `kiosk_wake_queue_poll_seconds` (15), `kiosk_user`,
+`kiosk_wake_on_new_job` (all `true`), `kiosk_wake_queue_poll_seconds` (15), `kiosk_hdmi_settle_ms` (1500), `kiosk_user`,
 `kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives
 about 853x533 CSS pixels ("like a tablet"). Change it with `ansible-playbook site.yml --tags kiosk -e kiosk_scale=1.25`
 (or in the defaults), which restarts Chromium. It is Chromium's page zoom, which `session.sh` writes into the kiosk

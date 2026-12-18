@@ -604,8 +604,11 @@ when they need it. Read the section of the area you change; keep it current in t
   A display that wakes by itself must never turn a resting hand or a blind touch into an action: the helper tells
   `/panel` (state file, `/kiosk/events`) of a step down at once and of a wake out of `standby` or `off` only once it
   has switched the display on, so the page stays black or behind its standby shield while the display may still be
-  dark, and a touch there only wakes it; a finger already down when the page appears is swallowed
-  (`createTapGuard`), and so is a tap in the 0.32 s after it appears. No quiet hours at night yet.
+  dark (out of `off` 1.5 s longer, for the HDMI sync), and a touch there only wakes it; a finger already down when
+  the page appears is swallowed (`createTapGuard`), and the page swallows taps for 1.5 s after it came out of
+  standby or off without a touch on its own shield (0.32 s after such a touch). One event wake per kind in 10
+  minutes, only a tag a person placed (not `already_on_reader` or `back_on_reader`), and an event never clears the
+  standby limit. No quiet hours at night (an open question for the owner).
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,

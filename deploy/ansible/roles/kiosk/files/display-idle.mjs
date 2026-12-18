@@ -45,6 +45,7 @@
 //   KIOSK_WAKE_ON_PRINT_FINISHED, KIOSK_WAKE_ON_PRINT_FAILED, KIOSK_WAKE_ON_PRINT_PAUSED, KIOSK_WAKE_ON_NFC_TAG,
 //   KIOSK_WAKE_ON_NEW_JOB     true | false: one kind of wake event each (default true)
 //   KIOSK_WAKE_QUEUE_POLL_SECONDS  seconds between two queue checks for a new job (default 15, at least 10)
+//   KIOSK_HDMI_SETTLE_MS      after a switch out of `off`, ms until /panel hears of it (HDMI sync; default 1500)
 
 import { execFile, spawn } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -88,6 +89,9 @@ const stateFile = (process.env.KIOSK_STATE_FILE ?? '/run/bruno-kiosk-idle/state.
 const wakeSwitches = parseWakeSwitches(process.env);
 // Not faster than /panel's own queue refresh (10 s).
 const queuePollSeconds = intEnv('KIOSK_WAKE_QUEUE_POLL_SECONDS', 15, 10, 3600);
+// After the output comes back on, the picture needs the HDMI sync (about 1 s on the Waveshare): until then /panel
+// stays dark, so that a touch on the still black screen only wakes it.
+const hdmiSettleMs = intEnv('KIOSK_HDMI_SETTLE_MS', 1500, 0, 10000);
 
 if (!['ddc-dpms', 'ddc-zero', 'wlr-randr'].includes(offMode)) {
   console.error(`kiosk-idle: unknown KIOSK_OFF_MODE "${offMode}" (expected wlr-randr, ddc-dpms or ddc-zero)`);
@@ -350,6 +354,7 @@ const controller = createIdleController({
   dimSeconds,
   offSeconds,
   standbyMaxSeconds,
+  offSettleMs: hdmiSettleMs,
   applyState: applyHardwareState,
   onStateChange: (state) => {
     writeStateFile(state);
@@ -376,8 +381,9 @@ const printerFeed = {
 // A wake event (see createWakeEventDetector): the same wake as a touch, so waking from `off` goes the touch's way
 // (brightness first, then the output on with its scale, then the scale check).
 function wakeOnEvent(kind) {
-  console.log(`kiosk-idle: wake on ${kind} (display was ${controller.state})`);
-  controller.wake();
+  const state = controller.state;
+  // One wake per kind in 10 minutes: an event inside that time does nothing, and is not logged either.
+  if (controller.wake(kind)) console.log(`kiosk-idle: wake on ${kind} (display was ${state})`);
 }
 
 function updatePrinterReachable(reachable) {

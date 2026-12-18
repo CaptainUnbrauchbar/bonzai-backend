@@ -26,6 +26,7 @@ Environment=KIOSK_WAKE_ON_PRINT_PAUSED={{ kiosk_wake_on_print_paused | bool | lo
 Environment=KIOSK_WAKE_ON_NFC_TAG={{ kiosk_wake_on_nfc_tag | bool | lower }}
 Environment=KIOSK_WAKE_ON_NEW_JOB={{ kiosk_wake_on_new_job | bool | lower }}
 Environment=KIOSK_WAKE_QUEUE_POLL_SECONDS={{ kiosk_wake_queue_poll_seconds }}
+Environment=KIOSK_HDMI_SETTLE_MS={{ kiosk_hdmi_settle_ms }}
 # Preserved across restarts so proxy.mjs's fs.watch on the directory inode keeps receiving updates.
 RuntimeDirectory={{ kiosk_idle_service }}
 RuntimeDirectoryMode=0755

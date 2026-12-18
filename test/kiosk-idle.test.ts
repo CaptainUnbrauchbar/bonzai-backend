@@ -508,9 +508,15 @@ const snapshot = (state: string, reachable = true) => ({
   type: 'snapshot',
   snapshot: { state, connection: { reachable } },
 });
-const nfc = (kind: string | null) => ({
+/** An `nfc` message; a `tag_placed` one carries the bridge's flags (placed by a person unless given). */
+const nfc = (kind: string | null, flags: { already_on_reader?: boolean; back_on_reader?: boolean } = {}) => ({
   type: 'nfc',
-  event: kind === null ? null : { kind, at: '2026-12-18T10:00:00Z' },
+  event:
+    kind === null
+      ? null
+      : kind === 'tag_placed'
+        ? { kind, at: '2026-12-18T10:00:00Z', already_on_reader: false, back_on_reader: false, ...flags }
+        : { kind, at: '2026-12-18T10:00:00Z' },
   state: {},
 });
 const slots = { type: 'slots', event: null, slots: [] };
@@ -640,6 +646,15 @@ describe('kiosk wake events: the detector (transitions, never levels)', () => {
         nfc('tag_placed'),
       ]),
     ).toEqual([[], [], ['nfc_tag'], [], [], [], [], ['nfc_tag'], ['nfc_tag']]);
+    // Only a tag a person placed: not one that lay on the reader when it came up, nor one the reader found again
+    // (a flaky tag at the edge of the field), nor a message of a bridge that does not set the flags.
+    expect(
+      feed(detector, [
+        nfc('tag_placed', { already_on_reader: true }),
+        nfc('tag_placed', { back_on_reader: true }),
+        { type: 'nfc', event: { kind: 'tag_placed', at: '2026-12-18T10:00:00Z' }, state: {} },
+      ]),
+    ).toEqual([[], [], []]);
     for (const message of [
       null,
       undefined,
@@ -769,9 +784,10 @@ describe('kiosk wake events: the controller wakes like a touch', () => {
       });
       await controller.start();
 
-      // Active: an event restarts the dim timer, as a touch does, and applies nothing.
+      // Active: an event restarts the dim timer, as a touch does, and applies nothing. (Each wake here is of another
+      // kind: one kind wakes once in 10 minutes.)
       vi.advanceTimersByTime(20_000);
-      controller.wake();
+      controller.wake('print_finished');
       vi.advanceTimersByTime(20_000);
       await controller.flush();
       expect(controller.state).toBe('active');
@@ -781,7 +797,7 @@ describe('kiosk wake events: the controller wakes like a touch', () => {
       expect(controller.state).toBe('dimmed');
 
       // Dimmed.
-      controller.wake();
+      controller.wake('print_paused');
       await controller.flush();
       expect(applied.at(-1)).toEqual({ target: 'active', prev: 'dimmed' });
 
@@ -789,7 +805,7 @@ describe('kiosk wake events: the controller wakes like a touch', () => {
       vi.advanceTimersByTime(90_000);
       await controller.flush();
       expect(controller.state).toBe('standby');
-      controller.wake();
+      controller.wake('new_job');
       await controller.flush();
       expect(applied.at(-1)).toEqual({ target: 'active', prev: 'standby' });
       vi.advanceTimersByTime(30_000);
@@ -799,22 +815,35 @@ describe('kiosk wake events: the controller wakes like a touch', () => {
       await controller.flush();
       expect(controller.state).toBe('standby');
 
-      // Off after the standby limit: the event wakes it and clears the limit.
+      // Off after the standby limit (it counts from the first standby since the last touch, not from the event's):
+      // the event wakes it but does not clear the limit – dimmed, then `off` again, not the standby image.
       vi.advanceTimersByTime(3_600_000);
       await controller.flush();
       expect(controller.state).toBe('off');
       expect(controller.standbyExpired).toBe(true);
-      controller.wake();
+      controller.wake('nfc_tag');
       await controller.flush();
       expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
+      expect(controller.standbyExpired).toBe(true);
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(applied.slice(-2)).toEqual([
+        { target: 'dimmed', prev: 'active' },
+        { target: 'off', prev: 'dimmed' },
+      ]);
+      // A touch clears it: the next idle time shows the standby image again.
+      controller.activity();
       expect(controller.standbyExpired).toBe(false);
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
 
       // Off while the printer is unreachable: awake, then dimmed and off again (no standby image without printer).
       controller.setPrinterReachable(false);
       vi.advanceTimersByTime(90_000);
       await controller.flush();
       expect(controller.state).toBe('off');
-      controller.wake();
+      controller.wake('print_failed');
       await controller.flush();
       expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
       vi.advanceTimersByTime(30_000);
@@ -862,7 +891,7 @@ describe('kiosk wake events: the controller wakes like a touch', () => {
       expect(calls).toEqual(['active', 'dimmed', 'off']);
 
       // Five events while the display is still switching off: one wake after the off has finished.
-      for (let i = 0; i < 5; i += 1) controller.wake();
+      for (let i = 0; i < 5; i += 1) controller.wake('print_paused');
       expect(controller.state).toBe('active');
       releaseOff!();
       await controller.flush();
@@ -870,22 +899,36 @@ describe('kiosk wake events: the controller wakes like a touch', () => {
       expect(maxConcurrent).toBe(1);
       expect(notified).toEqual(['active', 'dimmed', 'off', 'active']);
 
-      // A burst while settled: one transition, and the dim timer counts from the last event.
+      // The same kind again within 10 minutes does nothing: no wake, and no restart of the dim timer.
       vi.advanceTimersByTime(30_000);
       await controller.flush();
       expect(controller.state).toBe('dimmed');
-      controller.wake();
+      expect(controller.wake('print_paused')).toBe(false);
+      await controller.flush();
+      expect(calls).toEqual(['active', 'dimmed', 'off', 'active', 'dimmed']);
+
+      // Another kind wakes; its own repeats inside its 10 minutes do not extend the time: the dim timer counts from
+      // its first event.
+      expect(controller.wake('new_job')).toBe(true);
       vi.advanceTimersByTime(10_000);
-      controller.wake();
-      controller.wake();
+      expect(controller.wake('new_job')).toBe(false);
       await controller.flush();
       expect(calls).toEqual(['active', 'dimmed', 'off', 'active', 'dimmed', 'active']);
-      vi.advanceTimersByTime(29_000);
+      vi.advanceTimersByTime(19_999);
       await controller.flush();
       expect(controller.state).toBe('active');
-      vi.advanceTimersByTime(1_000);
+      vi.advanceTimersByTime(1);
       await controller.flush();
       expect(controller.state).toBe('dimmed');
+
+      // Ten minutes after its wake the kind wakes again.
+      vi.advanceTimersByTime(600_000 - 30_000 - 1);
+      expect(controller.wake('new_job')).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(controller.wake('new_job')).toBe(true);
+      releaseOff!();
+      await controller.flush();
+      expect(controller.state).toBe('active');
 
       await controller.stop();
     } finally {
@@ -912,11 +955,13 @@ describe('kiosk wake events: the controller wakes like a touch', () => {
       expect(controller.state).toBe('off');
 
       failWake = true;
-      controller.wake();
+      controller.wake('print_finished');
       await controller.flush();
       expect(controller.appliedState).toBe('off');
+      // The next event of another kind tries again (one of the same kind within 10 minutes would do nothing).
       failWake = false;
-      controller.wake();
+      expect(controller.wake('print_finished')).toBe(false);
+      controller.wake('nfc_tag');
       await controller.flush();
       expect(calls.at(-1)).toEqual({ target: 'active', prev: 'off' });
       expect(controller.appliedState).toBe('active');
@@ -932,10 +977,10 @@ describe('kiosk wake events: detector and controller together', () => {
   const wire = (controller: ReturnType<typeof createIdleController>, detector: Detector) => ({
     deliver: (message: unknown) =>
       dispatchLiveMessage(message, detector, {
-        wake: () => controller.wake(),
+        wake: (kind: string) => controller.wake(kind),
         reachable: (reachable: boolean) => controller.setPrinterReachable(reachable),
       }),
-    checkQueue: (body: unknown) => detector.queue(body).forEach(() => controller.wake()),
+    checkQueue: (body: unknown) => detector.queue(body).forEach((kind) => controller.wake(kind)),
   });
 
   it('a long print ends after the standby limit: the display wakes once, a state that stays never keeps it on', async () => {
@@ -976,27 +1021,28 @@ describe('kiosk wake events: detector and controller together', () => {
       expect(controller.state).toBe('off');
       expect(applied).toHaveLength(count);
 
-      // The print finishes: awake from `off`, then dimmed and back to the standby image as usual.
+      // The print finishes: awake from `off`, then dimmed and `off` again – past the standby limit an event brings
+      // no standby image back.
       deliver(snapshot('finished'));
       await controller.flush();
       expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
       vi.advanceTimersByTime(90_000);
       await controller.flush();
-      expect(controller.state).toBe('standby');
+      expect(controller.state).toBe('off');
 
-      // Still finished, also across a reconnect: it stays in standby.
+      // Still finished, also across a reconnect: it stays off.
       for (const message of [snapshot('finished'), snapshot('finished'), nfc(null), slots]) deliver(message);
       await controller.flush();
-      expect(controller.state).toBe('standby');
+      expect(controller.state).toBe('off');
 
       // A job sent from the slicer: awake once, the next check of the same queue changes nothing.
       checkQueue(queueOf(5, 4, 3));
       await controller.flush();
-      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'standby' });
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
       vi.advanceTimersByTime(90_000);
       checkQueue(queueOf(5, 4, 3));
       await controller.flush();
-      expect(controller.state).toBe('standby');
+      expect(controller.state).toBe('off');
 
       await controller.stop();
     } finally {
@@ -1139,7 +1185,7 @@ describe('kiosk wake events: what the page hears, and when', () => {
       // An event wakes the display out of `off`: while it is being switched on the page stays black, and a touch
       // on the dark screen meanwhile does not tell it either.
       gate.hold = true;
-      controller.wake();
+      controller.wake('print_finished');
       expect(controller.state).toBe('active');
       expect(notified.at(-1)).toBe('off');
       controller.activity();
@@ -1153,7 +1199,7 @@ describe('kiosk wake events: what the page hears, and when', () => {
       vi.advanceTimersByTime(30_000);
       await controller.flush();
       gate.hold = true;
-      controller.wake();
+      controller.wake('print_paused');
       expect(notified.at(-1)).toBe('active');
       await release();
 
@@ -1163,7 +1209,7 @@ describe('kiosk wake events: what the page hears, and when', () => {
       await controller.flush();
       expect(notified.at(-1)).toBe('standby');
       gate.hold = true;
-      controller.wake();
+      controller.wake('new_job');
       expect(notified.at(-1)).toBe('standby');
       await release();
       expect(notified.at(-1)).toBe('active');
@@ -1204,6 +1250,62 @@ describe('kiosk wake events: what the page hears, and when', () => {
         'off',
         'standby',
       ]);
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('out of off, tells the page only after the HDMI settle time: the picture comes after the switch call returns', async () => {
+    vi.useFakeTimers();
+    try {
+      const notified: string[] = [];
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        offSettleMs: 1_500,
+        applyState: async (target: string, prev: string | null) => {
+          applied.push({ target, prev });
+        },
+        onStateChange: (state: string) => notified.push(state),
+      });
+      await controller.start();
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(notified.at(-1)).toBe('off');
+
+      // An event: the output is switched on at once, the page hears of it 1.5 s later; a touch meanwhile (on the
+      // still black screen) neither tells it earlier nor switches again.
+      controller.wake('print_finished');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
+      vi.advanceTimersByTime(1_000);
+      controller.activity();
+      await Promise.resolve();
+      expect(notified.at(-1)).toBe('off');
+      vi.advanceTimersByTime(499);
+      await Promise.resolve();
+      expect(notified.at(-1)).toBe('off');
+      vi.advanceTimersByTime(1);
+      await controller.flush();
+      expect(notified.at(-1)).toBe('active');
+      expect(applied.filter((step) => step.target === 'active')).toHaveLength(2);
+
+      // A touch wake out of off waits the same; from dimmed nothing waits.
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      controller.activity();
+      await Promise.resolve();
+      expect(notified.at(-1)).toBe('off');
+      vi.advanceTimersByTime(1_500);
+      await controller.flush();
+      expect(notified.at(-1)).toBe('active');
+      vi.advanceTimersByTime(30_000);
+      await controller.flush();
+      controller.activity();
+      expect(notified.at(-1)).toBe('active');
       await controller.stop();
     } finally {
       vi.useRealTimers();
@@ -1356,63 +1458,110 @@ describe('kiosk wake events: which event wakes from which state', () => {
       vi.useRealTimers();
     }
   });
+});
 
-  it('a printer that reports the same paused state every second all night wakes the display once', async () => {
-    vi.useFakeTimers();
-    try {
-      const applied: Array<{ target: string; prev: string | null }> = [];
-      const notified: string[] = [];
-      const controller = createIdleController({
-        dimSeconds: 30,
-        offSeconds: 60,
-        standbyMaxSeconds: 3600,
-        applyState: async (target: string, prev: string | null) => {
-          applied.push({ target, prev });
-        },
-        onStateChange: (state: string) => notified.push(state),
-      });
-      const detector = createWakeEventDetector();
-      const deliver = (message: unknown) =>
+describe('kiosk wake events: a display that sleeps at night although its sources keep changing', () => {
+  const NIGHT_S = 10 * 3600;
+
+  /**
+   * Ten hours of `at(second)`: its live messages each second, the helper's queue check every 15 s (`queue`: the
+   * highest job id). `at(-1)` is the baseline the helper learns first. `asleep`: the night begins with the display
+   * `off` by the standby limit (idle since a touch 90 s + 1 h before); otherwise it begins at a touch, and the limit
+   * runs out an hour after the first standby. Returns how often an event woke the display, the seconds it was awake
+   * (active or dimmed), whether it showed the standby image after the limit, and the state at the end.
+   */
+  async function night(at: (second: number) => { live?: unknown[]; queue?: number }, asleep = true) {
+    const controller = createIdleController({
+      dimSeconds: 30,
+      offSeconds: 60,
+      standbyMaxSeconds: 3600,
+      initialPrinterReachable: true,
+      applyState: async () => {},
+    });
+    let wakes = 0;
+    const wake = (kind: string) => {
+      if (controller.wake(kind)) wakes += 1;
+    };
+    const detector = createWakeEventDetector();
+    const look = (second: number) => {
+      const { live = [], queue } = at(second);
+      for (const message of live) {
         dispatchLiveMessage(message, detector, {
-          wake: () => controller.wake(),
+          wake,
           reachable: (reachable: boolean) => controller.setPrinterReachable(reachable),
         });
-      await controller.start();
-      deliver(snapshot('printing'));
+      }
+      if (queue !== undefined && (second < 0 || second % 15 === 0)) {
+        detector.queue(queueOf(...Array.from({ length: queue }, (_, i) => queue - i))).forEach(wake);
+      }
+    };
+    await controller.start();
+    look(-1);
+    if (asleep) {
       vi.advanceTimersByTime(90_000 + 3_600_000);
       await controller.flush();
       expect(controller.state).toBe('off');
-
-      // At night the print pauses (a filament runout) and nobody comes: one wake, then the usual way down.
-      const appliedBefore = applied.length;
-      const heardBefore = notified.length;
-      const states = new Map<number, string>();
-      for (let second = 0; second <= 10 * 3600; second += 1) {
-        deliver(snapshot('paused'));
-        if (second % 15 === 0) {
-          await controller.flush();
-          states.set(second, controller.state);
-        }
-        vi.advanceTimersByTime(1_000);
-      }
+    }
+    const limitPassedAt = asleep ? -1 : 90 + 3600 + 1;
+    let awake = 0;
+    let standbyAfterLimit = false;
+    for (let second = 0; second < NIGHT_S; second += 1) {
+      look(second);
       await controller.flush();
+      if (controller.state === 'active' || controller.state === 'dimmed') awake += 1;
+      if (second > limitPassedAt && controller.state === 'standby') standbyAfterLimit = true;
+      vi.advanceTimersByTime(1_000);
+    }
+    await controller.flush();
+    const end = controller.state;
+    await controller.stop();
+    return { wakes, awake, standbyAfterLimit, end };
+  }
 
-      expect(states.get(0)).toBe('active');
-      expect(states.get(15)).toBe('active');
-      expect(states.get(30)).toBe('dimmed');
-      expect(states.get(75)).toBe('dimmed');
-      expect(states.get(90)).toBe('standby');
-      expect(states.get(90 + 3585)).toBe('standby');
-      expect(states.get(90 + 3600)).toBe('off');
-      expect(states.get(10 * 3600)).toBe('off');
-      expect(applied.slice(appliedBefore)).toEqual([
-        { target: 'active', prev: 'off' },
-        { target: 'dimmed', prev: 'active' },
-        { target: 'standby', prev: 'dimmed' },
-        { target: 'off', prev: 'standby' },
-      ]);
-      expect(notified.slice(heardBefore)).toEqual(['active', 'dimmed', 'standby', 'off']);
-      await controller.stop();
+  const at10min = Math.ceil(NIGHT_S / 600);
+
+  it('a pause reported every second for ten hours: one wake', async () => {
+    vi.useFakeTimers();
+    try {
+      const result = await night((second) => ({ live: [snapshot(second < 0 ? 'printing' : 'paused')] }));
+      expect(result).toEqual({ wakes: 1, awake: 90, standbyAfterLimit: false, end: 'off' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('printing and paused in turn every 5 s, finished and idle every 10 s, a queue id rising every 15 s: once per kind in 10 minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      const flapping = [
+        (second: number) => ({ live: [snapshot(Math.floor(second / 5) % 2 === 0 ? 'printing' : 'paused')] }),
+        (second: number) => ({ live: [snapshot(Math.floor(second / 10) % 2 === 0 ? 'idle' : 'finished')] }),
+        (second: number) => ({ queue: 3 + Math.floor(second / 15) }),
+      ];
+      for (const at of flapping) {
+        const result = await night(at);
+        expect(result.wakes).toBeLessThanOrEqual(at10min);
+        expect(result.wakes).toBeGreaterThanOrEqual(at10min - 1);
+        // Each wake keeps the display awake for 90 s at most (30 s bright, 60 s dimmed): about 15 % of the night.
+        expect(result.awake).toBeLessThanOrEqual(result.wakes * 91);
+        // After the standby limit it is off between the wakes, never the standby image again.
+        expect(result.standbyAfterLimit).toBe(false);
+        expect(result.end).toBe('off');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a new job every 20 minutes all night: one wake each, and off in between once the standby limit has passed', async () => {
+    vi.useFakeTimers();
+    try {
+      // From a touch: the standby image after 90 s, and the jobs at 20, 40 and 60 minutes do not extend its hour.
+      const result = await night((second) => ({ queue: 3 + Math.floor(Math.max(0, second) / 1200) }), false);
+      expect(result.wakes).toBe(Math.ceil(NIGHT_S / 1200) - 1);
+      expect(result.awake).toBeLessThanOrEqual(90 + result.wakes * 91);
+      expect(result.standbyAfterLimit).toBe(false);
+      expect(result.end).toBe('off');
     } finally {
       vi.useRealTimers();
     }

@@ -162,6 +162,8 @@ export function plateHoldBlock(
   phase?: 'start' | 'keep',
 ): PlateHoldBlock | null;
 export function streamLossView(lastState: unknown): 'shield' | 'awake';
+export const SELF_WAKE_ABSORB_MS: number;
+export function wokeByItself(previous: unknown): boolean;
 export function plateConfirmOutcome(
   lastJob: { status?: string } | null | undefined,
   button: 'clear' | 'failed',

@@ -10,6 +10,11 @@ export interface IdleControllerOptions {
   onError?: (error: unknown, target: DisplayPowerState) => void;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
+  /** How long after a switch out of `off` the page hears of it (HDMI sync); 0 by default. */
+  offSettleMs?: number;
+  /** One event wake per kind in this time (default 10 min). */
+  eventWindowMs?: number;
+  nowMs?: () => number;
 }
 
 export interface IdleController {
@@ -19,7 +24,8 @@ export interface IdleController {
   readonly standbyExpired: boolean;
   start(): Promise<void>;
   activity(): void;
-  wake(): void;
+  /** A wake event of `kind`; false when an event of that kind woke the display less than `eventWindowMs` ago. */
+  wake(kind?: string): boolean;
   setPrinterReachable(reachable: boolean): void;
   flush(): Promise<void>;
   stop(): Promise<void>;
