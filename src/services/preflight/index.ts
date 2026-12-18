@@ -1,6 +1,7 @@
 export {
   formatPreflightBlocker,
   formatPreflightWarning,
+  preflightInputFingerprint,
   preflightPrinterFromSnapshot,
   runPreflight,
   type PreflightFileInfo,

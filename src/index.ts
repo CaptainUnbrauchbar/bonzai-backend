@@ -36,8 +36,9 @@ import {
 import { createPrinterLive } from './services/printer/live.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
-import { createPrinterStateStore } from './services/printer/state.ts';
+import { createPrinterStateStore, type PrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
+import { createPreflightRechecker } from './services/queue/preflight-recheck.ts';
 import { createSpoolService, type SpoolService } from './services/spools/service.ts';
 import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
@@ -127,6 +128,7 @@ type RunnerPrinter = { uploader: PrinterFileUploader; look: () => PrinterLook } 
 
 function openPrinter(): {
   source: PrinterStateSource;
+  store: PrinterStateStore | null;
   connection: PrinterConnection | null;
   control: PrinterControlService;
   watcher: { stop(): void } | null;
@@ -147,7 +149,7 @@ function openPrinter(): {
     });
     const uploader = createFtpsUploader({ printer: config.printer, log });
     const look = () => ({ reading: store.current(), stickReportedAt: stickReportedAt() });
-    return { source: store, connection, control, watcher: null, runnerPrinter: { uploader, look } };
+    return { source: store, store, connection, control, watcher: null, runnerPrinter: { uploader, look } };
   }
   if (config.mockPrinter?.kind === 'replay') {
     const { recording, speed } = config.mockPrinter;
@@ -159,6 +161,7 @@ function openPrinter(): {
     connection.start();
     return {
       source: store,
+      store,
       connection,
       control: createReadOnlyPrinterControl(log),
       watcher: null,
@@ -177,6 +180,7 @@ function openPrinter(): {
   const look = () => ({ reading: simulated.source.current(), stickReportedAt: null });
   return {
     source: simulated.source,
+    store: null,
     connection: null,
     control: simulated.control,
     watcher,
@@ -185,6 +189,7 @@ function openPrinter(): {
 }
 const {
   source: printerSource,
+  store: printerStore,
   connection: printerConnection,
   control: printerControl,
   watcher: queueWatcher,
@@ -245,6 +250,8 @@ function openSpools(): SpoolService {
 }
 const spools = openSpools();
 const jobFiles = createJobFileStore(config.dataDir);
+// Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
+const preflightRechecker = createPreflightRechecker({ queue, printer, store: printerStore, log });
 // The queue runner starts released jobs (AP-24). The replay is read-only: it starts nothing there.
 const runner = runnerPrinter
   ? createQueueRunner({
@@ -298,6 +305,7 @@ const shutdown = createShutdown({
     { name: 'app access', run: () => spools.close() },
     { name: 'http server', run: () => closeServer(server) },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
+    { name: 'preflight re-check', run: () => preflightRechecker.close() },
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),
     { name: 'database', run: () => db.close() },

@@ -74,9 +74,14 @@ when they need it. Read the section of the area you change; keep it current in t
   from migration `0001_queue.sql`, extended with `plate.plate_type` (B16) and parsed `.gcode.3mf` metadata columns
   in `0002_queue_metadata.sql`, the release mapping in `0003_job_print_mapping.sql` and the whole release
   pre-flight result in `0004_job_preflight_result.sql`, read tolerantly like the stored lists) – one transaction per
-  change. `checkPreflight` and a release run the release pre-flight inside that transaction, over the live snapshot
-  (`docs/QUEUE.md`, "When the release pre-flight runs"); the texts of `preflight_result` are built per request in
-  `serialize.ts`. Creating the service *is* a start of the bridge: the
+  change. `checkPreflight`, `recheckQueued` and a release run the release pre-flight inside that transaction, over
+  the live snapshot (`docs/QUEUE.md`, "When the release pre-flight runs"); `preflight-recheck.ts` (stopped on
+  shutdown) watches the queue and printer state store and debounces (`RECHECK_DEBOUNCE_MS`, 500 ms) an automatic
+  re-check of all `QUEUED` jobs on the first fresh report after start, when the printer returns to sight (reconnect
+  or silent gap > `REPORT_STALE_MS`), or when `preflightInputFingerprint` changes (plate type, AMS and
+  external-spool trays, nozzle, printer model), plus any newly queued `pending` jobs while the printer is in sight –
+  never running while the printer is out of sight so a switched-off printer never revokes releases. The texts of
+  `preflight_result` are built per request in `serialize.ts`. Creating the service *is* a start of the bridge: the
   plate becomes `unknown` (keeping `plate_type`) and a cut-off upload has failed. Setting `plate_type`
   (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
   a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
