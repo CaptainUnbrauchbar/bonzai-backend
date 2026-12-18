@@ -149,7 +149,7 @@ export function jobRoutes({
                     '1-based plate number; required if the file contains more than one sliced plate',
                 }),
                 request_id: z.string().optional().meta({
-                  description: 'Linked print request id in `printing-queue-app`',
+                  description: 'Linked print request id in `bruno-workshop`',
                 }),
               }),
             },

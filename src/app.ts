@@ -155,7 +155,7 @@ export function createApp(
   app.doc31('/api/openapi.json', {
     openapi: '3.1.0',
     info: {
-      title: 'Bonzai Backend API',
+      title: 'bruno-bridge API',
       version: VERSION,
       description:
         'Bridge to a Bambu Lab printer in the home network. Every request needs `Authorization: Bearer <token>` ' +

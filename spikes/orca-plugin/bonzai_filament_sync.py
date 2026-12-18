@@ -5,7 +5,7 @@
 # id = "bonzai-filament-sync"
 # name = "Bonzai Filament Sync"
 # description = "Sets the filament list of the bridge printer preset from the AMS slots the bridge reports."
-# author = "bye-bye-bambu"
+# author = "bruno"
 # version = "0.2.0"
 # type = "script"
 # ///

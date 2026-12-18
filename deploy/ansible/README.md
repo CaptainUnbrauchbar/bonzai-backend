@@ -16,17 +16,17 @@ The repository is private and the server has no GitHub credentials, and gets non
 On the development machine, in the main repository:
 
 ```sh
-git -C bonzai-backend fetch origin
-git -C bonzai-backend bundle create bb.bundle origin/main
-scp bonzai-backend/bb.bundle <user>@<server>:/tmp/
+git -C bridge fetch origin
+git -C bridge bundle create bb.bundle origin/main
+scp bridge/bb.bundle <user>@<server>:/tmp/
 ```
 
 On the server, the first time (later only the last two commands):
 
 ```sh
-git init -b main ~/bonzai-backend
-git -C ~/bonzai-backend fetch --update-head-ok /tmp/bb.bundle refs/remotes/origin/main:refs/heads/main
-git -C ~/bonzai-backend reset --hard main
+git init -b main ~/bruno-bridge
+git -C ~/bruno-bridge fetch --update-head-ok /tmp/bb.bundle refs/remotes/origin/main:refs/heads/main
+git -C ~/bruno-bridge reset --hard main
 ```
 
 `git` and `ansible-core` are installed by the answer file of the Debian installer (main repository, `server/`);
@@ -35,7 +35,7 @@ otherwise `sudo apt install git ansible-core`. The roles use built-in modules on
 ## Run it
 
 ```sh
-cd ~/bonzai-backend/deploy/ansible
+cd ~/bruno-bridge/deploy/ansible
 ansible-playbook site.yml --check --diff   # look first, change nothing
 ansible-playbook site.yml                  # all roles
 ansible-playbook site.yml --tags bridge    # one role by its tag
@@ -107,7 +107,7 @@ not appear on the screen, in the shell history, on a command line or in a reposi
 3. On the server:
 
    ```sh
-   cd ~/bonzai-backend/deploy/ansible
+   cd ~/bruno-bridge/deploy/ansible
    sudo bash set-app-access.sh
    ```
 

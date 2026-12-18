@@ -71,7 +71,7 @@ export const JobSchema = z
       .int()
       .min(1)
       .nullable()
-      .meta({ description: 'Linked print request id in `printing-queue-app`, if any' }),
+      .meta({ description: 'Linked print request id in `bruno-workshop`, if any' }),
     filename: z.string().meta({ description: 'Original file name', example: 'bracket.gcode.3mf' }),
     plate: z.number().int().min(1).meta({ description: '1-based plate number inside the file', example: 1 }),
     status: z.enum(JOB_STATUSES),

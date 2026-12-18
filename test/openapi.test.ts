@@ -19,7 +19,7 @@ describe('GET /api/openapi.json', () => {
 
     expect(res.status).toBe(200);
     expect(doc.openapi).toBe('3.1.0');
-    expect(doc.info).toMatchObject({ title: 'Bonzai Backend API', version: VERSION });
+    expect(doc.info).toMatchObject({ title: 'bruno-bridge API', version: VERSION });
     expect(doc.paths['/api/health']?.get).toMatchObject({ summary: 'Health check', tags: ['Bridge'] });
     expect(doc.components?.schemas).toHaveProperty('Health');
   });

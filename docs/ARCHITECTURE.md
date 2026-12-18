@@ -317,7 +317,7 @@ when they need it. Read the section of the area you change; keep it current in t
   and touch only: `cage` has no on-screen keyboard, so the one text input will be the spool form with a keyboard
   inside the page (decided 2026-12-18, to-do `panel-spool-dialogs`, not built yet); today the page has no
   `<input>`/`<textarea>`/`<select>`. Styled in the dark OrcaSlicer look of
-  `../docs/DESIGN.md` variant A (matching `printing-queue-app` v1.5+/v1.6: `#242428` / `#2D2D31` greys, `#00675B` /
+  `../docs/DESIGN.md` variant A (matching `bruno-workshop` v1.5+/v1.6: `#242428` / `#2D2D31` greys, `#00675B` /
   `#4DB6AC` teal accent, `4/6/8/12 px` radii, Inter for UI and JetBrains Mono for figures, codes and `[state]` tags);
   bilingual English and German (`?lang=de|en`, browser fallback; every API request sends `Accept-Language`).
   Because the printer's own screen stands right beside the display, the layout focuses on what only the bridge knows:

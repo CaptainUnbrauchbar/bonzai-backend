@@ -3,7 +3,7 @@
 As of 2026-12-18. How the bridge gets built: the target, the decisions that bind it, the planned structure, the
 order of work, and the way of working in this repository.
 
-The project scope and the decisions are kept in the main repository [bye-bye-bambu][main] and stay the authority:
+The project scope and the decisions are kept in the main repository [bruno][main] and stay the authority:
 [PROJECT_SCOPE.md][scope], [DECISIONS.md][decisions], [ARCHITECTURE.md][architecture] and
 [OPEN_SOURCE.md][opensource]. This plan repeats from them only what someone working here needs at hand. Where the
 two disagree, the main repository is right and this file gets corrected. The work packages (AP-xx) are the
@@ -31,7 +31,7 @@ Update this table at the end of every step of section 6.
 
 ## 1. Target
 
-Together with [printing-queue-app][app], the bridge reaches a feature level comparable to
+Together with [bruno-workshop][app], the bridge reaches a feature level comparable to
 [Bambuddy](https://github.com/maziggy/bambuddy) for one Bambu Lab P2S with AMS – cut to what the owner needs, not
 a copy of it. Section 3 says what "comparable" means, feature by feature.
 
@@ -261,7 +261,7 @@ files. Details: [DECISIONS.md][decisions], "Slicing on the server", and scope mo
         ├──► adapters/nfc       PC/SC reader                               mock
         ├──► adapters/power     Bluetooth plug                             mock
         ├──► adapters/slicer    OrcaSlicer command line (own process)      mock
-        ├──► adapters/app       HTTPS client for printing-queue-app        mock
+        ├──► adapters/app       HTTPS client for bruno-workshop            mock
         └──► db/                SQLite: jobs, plate state, AMS assignment, print records, spool copy, outbox
 ```
 
@@ -533,7 +533,7 @@ Until 2026-12-14 this repository was committed to directly on `main`. Since then
 - One branch per step: `feat/…`, `fix/…`, `docs/…`, `chore/…`, `spike/…`. `main` always passes the checks.
 - [Conventional Commits](https://www.conventionalcommits.org), as the history already does (`docs:`, `chore:`,
   `chore(deps):`). The body says why; a footer names the work package:
-  `Refs CaptainUnbrauchbar/bye-bye-bambu#7`.
+  `Refs CaptainUnbrauchbar/bruno#7`.
 - One pull request per step, small enough to read in one sitting. Its description lists the checks that were run,
   because CI does not run while the repository is private.
 - The agents push, open the pull requests and, once reviewed and the checks pass, merge them with the owner's
@@ -631,10 +631,10 @@ repository; one pull request per step, opened without merging; the plate on the 
 (addition 20), and the slot detection keeps its one order; after another plate was set, a plate that was
 `clear` does not have to be confirmed again.
 
-[main]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu
-[scope]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md
-[decisions]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/DECISIONS.md
-[architecture]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/ARCHITECTURE.md
-[opensource]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/OPEN_SOURCE.md
-[issues]: https://github.com/CaptainUnbrauchbar/bye-bye-bambu/issues
-[app]: https://github.com/CaptainUnbrauchbar/printing-queue-app
+[main]: https://github.com/CaptainUnbrauchbar/bruno
+[scope]: https://github.com/CaptainUnbrauchbar/bruno/blob/main/docs/PROJECT_SCOPE.md
+[decisions]: https://github.com/CaptainUnbrauchbar/bruno/blob/main/docs/DECISIONS.md
+[architecture]: https://github.com/CaptainUnbrauchbar/bruno/blob/main/docs/ARCHITECTURE.md
+[opensource]: https://github.com/CaptainUnbrauchbar/bruno/blob/main/docs/OPEN_SOURCE.md
+[issues]: https://github.com/CaptainUnbrauchbar/bruno/issues
+[app]: https://github.com/CaptainUnbrauchbar/bruno-workshop

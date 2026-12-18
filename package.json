@@ -1,10 +1,10 @@
 {
-  "name": "bonzai-backend",
+  "name": "bruno-bridge",
   "version": "0.3.1",
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Printer bridge for bye-bye-bambu: local control of a Bambu Lab P2S with AMS (MQTT, FTPS, NFC) on a small home server",
+  "description": "Printer bridge for bruno: local control of a Bambu Lab P2S with AMS (MQTT, FTPS, NFC) on a small home server",
   "engines": {
     "node": ">=24"
   },
