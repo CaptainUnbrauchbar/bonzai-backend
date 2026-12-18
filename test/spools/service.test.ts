@@ -15,6 +15,7 @@ import { capturingLogger } from '../helpers.ts';
 const UID = '04A1B2C3D4E5F6'; // the PETG Black of the fake app
 const NEW_UID = '04C0FFEE123456';
 const TRAY = '0123456789ABCDEF0123456789ABCDEF'; // the PLA Basic White
+const NEW_TRAY = 'FEDCBA9876543210FEDCBA9876543210';
 
 function setup(options: { app?: AppInventory | null; log?: Logger } = {}) {
   const db = openDatabase(':memory:');
@@ -370,9 +371,9 @@ describe('link', () => {
     const { fake } = setup();
     const { spools } = setup({
       app: wrapped(fake.inventory, {
-        updateItem: async (...args) => {
+        setSpoolFields: async (...args) => {
           patches += 1;
-          return fake.inventory.updateItem(...args);
+          return fake.inventory.setSpoolFields(...args);
         },
       }),
     });
@@ -390,5 +391,114 @@ describe('link', () => {
 
     expect(error.status).toBe(404);
     expect(text(error)).toBe('There is no spool #99 in the app.');
+  });
+
+  it('sends only the keys that change through the key-only route, for a tag and for a Bambu spool', async () => {
+    const sent: { id: number; fields: unknown }[] = [];
+    const { fake } = setup();
+    const { spools } = setup({
+      app: wrapped(fake.inventory, {
+        setSpoolFields: async (id, fields, options) => {
+          sent.push({ id, fields: { ...fields } });
+          return fake.inventory.setSpoolFields(id, fields, options);
+        },
+      }),
+    });
+
+    await spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID.toLowerCase() }));
+    await spools.link(
+      3,
+      SpoolLinkSchema.parse({ bambu_tray_uuid: NEW_TRAY.toLowerCase(), tray_info_idx: 'GFA05' }),
+    );
+    // A Bambu spool whose filament ID is set already: only its spool ID goes.
+    await spools.link(
+      2,
+      SpoolLinkSchema.parse({ bambu_tray_uuid: TRAY.replace('0', 'A'), tray_info_idx: 'GFG99' }),
+    );
+
+    expect(sent).toEqual([
+      { id: 3, fields: { nfc_uid: NEW_UID } },
+      { id: 3, fields: { bambu_tray_uuid: NEW_TRAY, tray_info_idx: 'GFA05' } },
+      { id: 2, fields: { bambu_tray_uuid: TRAY.replace('0', 'A') } },
+    ]);
+  });
+
+  it('keeps a weight the app took between the bridge’s read of the spool and its link', async () => {
+    const { fake } = setup();
+    const { spools } = setup({
+      app: wrapped(fake.inventory, {
+        getItem: async (id, options) => {
+          const read = await fake.inventory.getItem(id, options);
+          // A weighing (or a booking the outbox sends) reaches the app right after the bridge read the spool.
+          fake.controls.edit(id, {
+            quantity: 500,
+            attributes: { ...read.attributes, leergewicht_g: 200, bruttogewicht_g: 700 },
+          });
+          return read;
+        },
+      }),
+    });
+
+    const spool = await spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID }));
+
+    expect(fake.controls.items().find((item) => item.id === 3)).toMatchObject({
+      quantity: 500,
+      attributes: { leergewicht_g: 200, bruttogewicht_g: 700, nfc_uid: NEW_UID },
+    });
+    expect(spool).toMatchObject({ id: 3, nfc_uid: NEW_UID, quantity_g: 500 });
+  });
+
+  it('names the spool that has the tag after the route’s 409 when the copy did not know it yet', async () => {
+    const { spools, fake } = setup();
+    await spools.refresh();
+    const first = fake.controls.items().find((item) => item.id === 1);
+    fake.controls.edit(1, { attributes: { ...first?.attributes, nfc_uid: NEW_UID } });
+
+    const error = await rejection(spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID })));
+
+    expect(error.status).toBe(409);
+    expect((error as SpoolConflictError).reason).toBe('nfc_uid_taken');
+    expect((error as SpoolConflictError).spool?.id).toBe(1);
+    expect(fake.controls.items().find((item) => item.id === 3)?.attributes.nfc_uid).toBeUndefined();
+  });
+
+  it('refuses a link to an app older than v1.8.1 clearly, without falling back to a whole-item write', async () => {
+    const { log, lines } = capturingLogger();
+    const { spools, fake } = setup({ log });
+    fake.controls.setSpoolFieldsRoute(false);
+    await spools.refresh();
+    const before = fake.controls.items().find((item) => item.id === 3);
+
+    const error = await rejection(spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID })));
+
+    expect(error.status).toBe(503);
+    expect(text(error)).toBe(
+      'The app is too old to link spools: it needs version 1.8.1 or newer. Update the app; nothing was changed.',
+    );
+    expect(error.text(API_MESSAGES.de)).toBe(
+      'Die App ist zu alt, um Spulen zu verknüpfen: Sie braucht Version 1.8.1 oder neuer. Aktualisiere die App; es wurde nichts geändert.',
+    );
+    expect(fake.controls.items().find((item) => item.id === 3)).toEqual(before);
+    expect(spools.find(3)?.nfc_uid).toBeNull();
+    expect(lines.map((line) => line.msg)).toContain(
+      'The app has no key-only route for spool fields; a link needs app version 1.8.1 or newer',
+    );
+  });
+
+  it('answers 404 when the spool is removed in the app between the read and the link', async () => {
+    const { fake } = setup();
+    const { spools } = setup({
+      app: wrapped(fake.inventory, {
+        setSpoolFields: async (id, fields, options) => {
+          fake.controls.remove(id);
+          return fake.inventory.setSpoolFields(id, fields, options);
+        },
+      }),
+    });
+
+    const error = await rejection(spools.link(3, SpoolLinkSchema.parse({ nfc_uid: NEW_UID })));
+
+    expect(error.status).toBe(404);
+    expect(text(error)).toBe('There is no spool #3 in the app.');
   });
 });

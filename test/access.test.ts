@@ -450,6 +450,16 @@ describe('slot routes', () => {
   });
 });
 
+describe('history and outbox routes', () => {
+  it('give the history to the admin and the panel, the outbox to the admin only, and neither to the slicer', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/history']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/outbox']?.get?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/outbox/{id}/retry']?.post?.['x-roles']).toEqual(['admin']);
+  });
+});
+
 describe('routes outside the OpenAPI document', () => {
   it('do not exist, apart from the document itself, the device page and the touch panel', async () => {
     const app = testApp();
