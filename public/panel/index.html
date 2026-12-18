@@ -26,6 +26,7 @@
           <span class="printer-name" id="printer-name">bruno</span>
           <span class="led" id="printer-state"></span>
           <span class="led" id="printer-alert"></span>
+          <span class="led" id="printer-firmware"></span>
           <span class="led" id="meta-state"></span>
         </div>
 
@@ -62,7 +63,10 @@
             <div class="ams-tabs" id="ams-tabs">
               <h2 class="h card-title" id="h-ams" data-t="ams">AMS</h2>
             </div>
-            <span class="mono muted card-env" id="ams-env"></span>
+            <span class="card-head-end">
+              <span class="led" id="ams-stale"></span>
+              <span class="mono muted card-env" id="ams-env"></span>
+            </span>
           </div>
 
           <div class="ams-list" id="ams-list"></div>
