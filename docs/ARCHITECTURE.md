@@ -345,9 +345,19 @@ when they need it. Read the section of the area you change; keep it current in t
   metadata, remaining fill bars, multi-AMS/AMS-HT tabs, tap-for-details sheet, and external spool); the right column
   is dedicated to the **print queue and plate clearance** (compact active-print bar with pause/resume, warning
   banner + "Ignore issue" action on ignorable build-plate warnings `0500-8051` / `0500-8062` via
-  `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent two-step plate clearance gate with
-  warm-bed alert and optional outcome when needed, which names the job the confirmation starts – the first
-  released one – or says that none is released yet, and the scrollable list of all queued jobs with thumbnails,
+  `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent plate clearance gate that names
+  the job the confirmation starts – the first released one – or says that none is released yet, shows a warm bed
+  (≥ 45 °C) as an alert line, and confirms on a **hold of 2 s** (to-do `panel-plate-hold-confirm`, owner
+  2026-12-18: the panel stands at the printer, so there is no confirmation sheet; the app keeps its sheet, as it
+  may confirm from afar): **Plate is clear** and, after a print of the queue, **Print failed**, each with the hint
+  `hold 2 s`; a teal fill grows over the button (`--hold` through the CSSOM, on animation frames only while held),
+  runs back when the finger lets go early or leaves the button, and the one `POST /api/plate/confirm` goes out
+  when the hold completes (`holdProgress`, `PLATE_HOLD_MS`). **Plate is clear** records the outcome `good` after a
+  completed print and none after a failed or cancelled one, **Print failed** records `bad`
+  (`plateConfirmOutcome`). A touch on the dimmed or sleeping display only wakes it and starts no hold, and a hold
+  stops when the gate closes – the printer out of sight, a job active – or a confirmation is under way
+  (`plateHoldBlock`); live updates change the buttons' texts in place, so a hold survives them. Then the
+  scrollable list of all queued jobs with thumbnails,
   released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details).
   **The panel runs the queue** (to-do `panel-queue-control`, owner 2026-12-18; the panel token may release, hold,
   move, queue again and delete, never upload): a queued job on hold whose pre-flight passed without warnings carries

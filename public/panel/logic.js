@@ -14,6 +14,12 @@ export const SILENCE_MS = 60_000;
 /** How long a person has to hold the Cancel button before the stop/cancel request is sent. */
 export const HOLD_CANCEL_MS = 1_500;
 
+/**
+ * How long a button of the plate gate is held to confirm the plate: the panel stands at the printer, so a hold
+ * replaces the second step of a confirmation sheet (owner, 2026-12-18; the app keeps its confirmation sheet).
+ */
+export const PLATE_HOLD_MS = 2_000;
+
 /** Bed temperature at or above which plate clearance warns that the bed is still warm. */
 export const WARM_BED_C = 45;
 
@@ -178,7 +184,6 @@ export const TEXTS = {
       delete: 'Deleting',
     },
     noJobReleased: 'No job released yet.',
-    plateConfirmNothingStarts: 'No job released: nothing starts.',
     historyEmpty: 'No ended jobs yet.',
     historyLatest: (n) => `latest ${n}`,
     jobEndedLabel: 'Ended',
@@ -222,18 +227,13 @@ export const TEXTS = {
     plateGuideFailed: (name) => `${name}: remove debris. Plate empty and clean?`,
     plateGuideOccupied: 'Remove the print. Plate empty and clean?',
     plateGuideUnknown: 'Plate unknown after bridge restart. Check the bed.',
-    bedWarmShort: (temp) => `Bed ${temp} °C`,
     plateClearBtn: 'Plate is clear',
     plateFailedBtn: 'Print failed',
-    plateConfirmTitle: 'Confirm plate is empty',
-    plateConfirmBody: 'Only confirm after checking that the build plate is empty and clean.',
-    plateConfirmBedWarm: (temp) => `Bed is still ${temp} °C.`,
-    plateConfirmOutcomeLabel: 'Print outcome',
+    plateBedWarm: (temp) => `Bed is still ${temp} °C.`,
+    plateHoldHint: 'hold 2 s',
     plateConfirmOutcomeGood: 'Good',
     plateConfirmOutcomeBad: 'Failed',
-    plateConfirmOutcomeNone: 'Skip',
     plateConfirmStartsNext: (name) => `Starts right away: ${name}`,
-    plateConfirmSubmit: 'Yes, plate is clear',
     plateConfirmBusy: 'Confirming',
     platePickerTitle: 'Plate on the bed',
     platePickerHint: 'Only records the plate type. Never confirms the plate clear.',
@@ -512,7 +512,6 @@ export const TEXTS = {
       delete: 'Löscht',
     },
     noJobReleased: 'Noch kein Auftrag freigegeben.',
-    plateConfirmNothingStarts: 'Kein Auftrag freigegeben: Es startet nichts.',
     historyEmpty: 'Noch keine beendeten Aufträge.',
     historyLatest: (n) => `letzte ${n}`,
     jobEndedLabel: 'Beendet',
@@ -556,18 +555,13 @@ export const TEXTS = {
     plateGuideFailed: (name) => `${name}: Reste entfernen. Platte leer und sauber?`,
     plateGuideOccupied: 'Druck abnehmen. Platte leer und sauber?',
     plateGuideUnknown: 'Platte nach Bridge-Neustart unbekannt. Bett prüfen.',
-    bedWarmShort: (temp) => `Bett ${temp} °C`,
     plateClearBtn: 'Platte ist frei',
     plateFailedBtn: 'Druck misslungen',
-    plateConfirmTitle: 'Platte wirklich leer?',
-    plateConfirmBody: 'Erst bestätigen, wenn das Druckbett leer und sauber ist.',
-    plateConfirmBedWarm: (temp) => `Bett noch ${temp} °C.`,
-    plateConfirmOutcomeLabel: 'Ergebnis',
+    plateBedWarm: (temp) => `Bett noch ${temp} °C.`,
+    plateHoldHint: '2 s halten',
     plateConfirmOutcomeGood: 'Gelungen',
     plateConfirmOutcomeBad: 'Misslungen',
-    plateConfirmOutcomeNone: 'Ohne',
     plateConfirmStartsNext: (name) => `Startet sofort danach: ${name}`,
-    plateConfirmSubmit: 'Ja, Platte ist frei',
     plateConfirmBusy: 'Bestätige',
     platePickerTitle: 'Platte auf dem Bett',
     platePickerHint: 'Ändert nur den Plattentyp. Bestätigt die Platte nicht als frei.',
@@ -1137,6 +1131,43 @@ export function derivePanelMode(snapshot, queue) {
   }
   const plateState = queue?.plate?.state ?? snapshot.plate?.state ?? 'unknown';
   return plateState === 'clear' ? 'idle' : 'plate_clearance';
+}
+
+// --- confirming the plate on a hold ------------------------------------------------------------------------------
+
+/** The share of a hold done at `nowMs`, from 0 to 1, for a hold of `holdMs`; 0 for one that has not started. */
+export function holdProgress(startMs, nowMs, holdMs = PLATE_HOLD_MS) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(nowMs) || !(holdMs > 0)) return 0;
+  return Math.max(0, Math.min(1, (nowMs - startMs) / holdMs));
+}
+
+/** Power states of the kiosk display in which a touch only wakes it. */
+const WAKING_POWER_STATES = new Set(['dimmed', 'standby', 'off']);
+
+/**
+ * Why a hold on a button of the plate gate may not start (`phase` `start`) or must stop (`keep`), or `null` when it
+ * may: `stopped` (no panel token), `busy` (a confirmation is under way), `waking` (the touch wakes the dimmed or
+ * sleeping display: only at the start), `gate_closed` (the gate is not shown: the printer is out of sight, a job is
+ * active or printing, or the plate is clear already – the cases in which the bridge refuses the confirmation).
+ * `ctx`: `{ mode, stopped, busy, powerState }` (`mode` of `derivePanelMode`, `powerState` of the kiosk display).
+ */
+export function plateHoldBlock(ctx, phase = 'start') {
+  if (ctx?.stopped) return 'stopped';
+  if (ctx?.busy) return 'busy';
+  if (phase === 'start' && WAKING_POWER_STATES.has(ctx?.powerState)) return 'waking';
+  if (ctx?.mode !== 'plate_clearance') return 'gate_closed';
+  return null;
+}
+
+/**
+ * The outcome a confirmation from the gate records for the print on the plate: **Print failed** (`failed`) records
+ * `bad`; **Plate is clear** (`clear`) records `good` for a print that completed and nothing for one that failed or
+ * was cancelled (its status says so already). `null` without a print of the queue on the plate.
+ */
+export function plateConfirmOutcome(lastJob, button) {
+  if (!lastJob || typeof lastJob !== 'object') return null;
+  if (button === 'failed') return 'bad';
+  return lastJob.status === 'COMPLETED' ? 'good' : null;
 }
 
 /** Finds the currently active filament (AMS tray or external spool with `in_use === true`), or `null`. */

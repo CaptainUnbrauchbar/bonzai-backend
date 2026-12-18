@@ -119,26 +119,33 @@
               </div>
             </div>
 
-            <!-- Plate clearance gate -->
+            <!-- Plate clearance gate: the panel stands at the printer, so each button confirms on a hold of 2 s (no
+                 second step); what a person needs before confirming stands in the gate itself -->
             <div class="top-stack" id="top-plate" hidden>
               <div class="top-row">
                 <span class="led" id="plate-gate-led"></span>
                 <strong class="top-heading" data-t="plateClearTitle">Clear build plate</strong>
-                <span class="pill-warn mono" id="plate-bed-warm" hidden></span>
               </div>
               <p class="top-sub" id="plate-gate-guide"></p>
+              <p class="top-warn" id="plate-bed-warm" hidden></p>
               <p class="top-next-hint" id="plate-starts-next" hidden></p>
               <div class="top-actions">
-                <button class="btn btn-primary top-btn plate-clear-btn" id="btn-plate-clear" type="button">
-                  Plate is clear
+                <button
+                  class="btn btn-primary top-btn plate-clear-btn plate-hold"
+                  id="btn-plate-clear"
+                  type="button"
+                >
+                  <span class="plate-hold-label" id="plate-clear-label">Plate is clear</span>
+                  <span class="hold-hint" id="plate-clear-hint">hold 2 s</span>
                 </button>
                 <button
-                  class="btn btn-secondary top-btn plate-fail-btn"
+                  class="btn btn-secondary top-btn plate-fail-btn plate-hold"
                   id="btn-plate-failed"
                   type="button"
                   hidden
                 >
-                  Print failed
+                  <span class="plate-hold-label" id="plate-failed-label">Print failed</span>
+                  <span class="hold-hint" id="plate-failed-hint">hold 2 s</span>
                 </button>
               </div>
             </div>
@@ -223,69 +230,6 @@
             data-t="close"
           >
             Close
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Modal: Deliberate plate clearance confirmation -->
-    <div
-      class="modal-backdrop"
-      id="modal-plate-confirm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="mc-title"
-      hidden
-    >
-      <div class="card modal-box">
-        <div class="modal-head">
-          <h2 class="h modal-title" id="mc-title" data-t="plateConfirmTitle">Confirm plate is empty</h2>
-          <p class="modal-copy" id="mc-body" data-t="plateConfirmBody">
-            Only confirm after checking that the build plate is empty and clean.
-          </p>
-        </div>
-
-        <p class="modal-alert warn" id="mc-bed-warm" hidden></p>
-        <p class="modal-alert next" id="mc-starts-next" hidden></p>
-
-        <div class="outcome-group" id="mc-outcome-group" hidden>
-          <span class="lbl" id="mc-outcome-label" data-t="plateConfirmOutcomeLabel">Print outcome</span>
-          <div class="seg" role="group" aria-labelledby="mc-outcome-label">
-            <button
-              class="seg-btn"
-              id="mc-out-good"
-              type="button"
-              data-outcome="good"
-              aria-pressed="false"
-            ></button>
-            <button
-              class="seg-btn"
-              id="mc-out-bad"
-              type="button"
-              data-outcome="bad"
-              aria-pressed="false"
-            ></button>
-            <button
-              class="seg-btn"
-              id="mc-out-none"
-              type="button"
-              data-outcome="none"
-              aria-pressed="false"
-            ></button>
-          </div>
-        </div>
-
-        <div class="modal-actions">
-          <button
-            class="btn btn-secondary modal-btn"
-            id="btn-confirm-cancel"
-            type="button"
-            data-t="cancelAction"
-          >
-            Cancel
-          </button>
-          <button class="btn btn-primary modal-btn modal-btn-primary" id="btn-confirm-submit" type="button">
-            Yes, plate is clear
           </button>
         </div>
       </div>

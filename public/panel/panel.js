@@ -47,6 +47,7 @@ import {
   formatSeconds,
   HISTORY_LIMIT,
   HOLD_CANCEL_MS,
+  holdProgress,
   holdReasonText,
   isDarkColor,
   jobDisplayName,
@@ -58,7 +59,10 @@ import {
   parseLiveMessage,
   pickIdleTimeouts,
   pickLanguage,
+  PLATE_HOLD_MS,
   PLATE_TYPES,
+  plateConfirmOutcome,
+  plateHoldBlock,
   plateTypeName,
   preflightWarnings,
   printActive,
@@ -109,9 +113,10 @@ for (const element of document.querySelectorAll('[data-t]')) {
 const $ = (id) => document.getElementById(id);
 $('btn-light').setAttribute('aria-label', t.lightLabel);
 $('wake-shield').setAttribute('aria-label', t.wakeShieldLabel);
-$('mc-out-good').textContent = t.plateConfirmOutcomeGood;
-$('mc-out-bad').textContent = t.plateConfirmOutcomeBad;
-$('mc-out-none').textContent = t.plateConfirmOutcomeNone;
+$('plate-clear-label').textContent = t.plateClearBtn;
+$('plate-failed-label').textContent = t.plateFailedBtn;
+$('plate-clear-hint').textContent = t.plateHoldHint;
+$('plate-failed-hint').textContent = t.plateHoldHint;
 
 /**
  * A refused or failed HTTP request; `status` 0 when the bridge could not be reached. `details` are the error's
@@ -215,6 +220,8 @@ const busy = {
   plateType: false,
   plateDetect: false,
   plateConfirm: false,
+  /** Which gate button confirms: `clear` or `failed`. */
+  plateConfirmKind: null,
   recheckJobId: null,
   slot: false,
   /** The job action under way: `{ id, action }` (`start`, `release`, `hold`, `up`, `down`, `requeue`, `delete`). */
@@ -222,8 +229,6 @@ const busy = {
 };
 
 let platePickerOpen = false;
-let confirmModalOpen = false;
-let confirmOutcome = 'good';
 /** The slot whose details are open: `{ amsId, trayId }` (the external holder 255/254), or `null`. */
 let inspectedSlot = null;
 
@@ -266,6 +271,8 @@ let offTimer = 0;
 let wakeReleaseTimer = 0;
 let shieldActive = false;
 let kioskIdleManaged = false;
+/** The kiosk display's power state from `bruno-kiosk-idle` (`active`, `dimmed`, `standby`, `off`). */
+let kioskPowerState = 'active';
 const isSleeping = () => document.body.classList.contains('is-sleeping');
 
 // Preload optional standby image from the kiosk proxy (404 when not installed -> image stays hidden cleanly).
@@ -291,6 +298,7 @@ function applyKioskPowerState(nextState) {
     return;
   }
   kioskIdleManaged = true;
+  kioskPowerState = nextState;
   clearTimeout(offTimer);
   const shield = $('wake-shield');
 
@@ -858,13 +866,14 @@ function renderPlateGateStrip(box, snapshot, queue) {
     setLed(led, doneClock ? t.plateFinishedAt(doneClock) : t.plates.occupied, 's-ready');
   }
 
+  // What the confirmation sheet showed before the hold replaced it: the warm bed, and the job that starts next.
   const bedTemp = snapshot.temperatures?.bed?.current;
-  const bedWarmPill = $('plate-bed-warm');
+  const bedWarm = $('plate-bed-warm');
   if (typeof bedTemp === 'number' && bedTemp >= WARM_BED_C) {
-    bedWarmPill.hidden = false;
-    bedWarmPill.textContent = t.bedWarmShort(Math.round(bedTemp));
+    bedWarm.hidden = false;
+    bedWarm.textContent = t.plateBedWarm(Math.round(bedTemp));
   } else {
-    bedWarmPill.hidden = true;
+    bedWarm.hidden = true;
   }
 
   const lastName = lastJob ? jobDisplayName(lastJob, t) : snapshot.job?.name || null;
@@ -882,13 +891,19 @@ function renderPlateGateStrip(box, snapshot, queue) {
     ? t.plateConfirmStartsNext(jobDisplayName(startsNext, t))
     : t.noJobReleased;
 
+  // The buttons are updated in place, never rebuilt, so a hold under the finger survives a live update.
   const clearBtn = $('btn-plate-clear');
   const failBtn = $('btn-plate-failed');
-  clearBtn.textContent = t.plateClearBtn;
-  clearBtn.disabled = stopped || busy.plateConfirm;
-  failBtn.textContent = t.plateFailedBtn;
+  const confirming = busy.plateConfirm;
+  $('plate-clear-label').textContent =
+    confirming && busy.plateConfirmKind === 'clear' ? t.plateConfirmBusy : t.plateClearBtn;
+  $('plate-failed-label').textContent =
+    confirming && busy.plateConfirmKind === 'failed' ? t.plateConfirmBusy : t.plateFailedBtn;
+  $('plate-clear-hint').hidden = confirming;
+  $('plate-failed-hint').hidden = confirming;
+  clearBtn.disabled = stopped || confirming;
   failBtn.hidden = lastJob === null;
-  failBtn.disabled = stopped || busy.plateConfirm;
+  failBtn.disabled = stopped || confirming;
 }
 
 function renderQueueList(snapshot, queue) {
@@ -1255,44 +1270,6 @@ function renderPlatePickerModal() {
   detectBtn.disabled = stopped || pickerBusy || !canDetect;
   $('btn-plate-clear-type').disabled = stopped || pickerBusy || currentType === null;
   $('btn-plate-picker-close').disabled = pickerBusy;
-}
-
-function renderConfirmModal() {
-  const modal = $('modal-plate-confirm');
-  modal.hidden = !confirmModalOpen;
-  if (!confirmModalOpen) return;
-
-  const bedTemp = latestSnapshot?.temperatures?.bed?.current;
-  const bedWarmEl = $('mc-bed-warm');
-  if (typeof bedTemp === 'number' && bedTemp >= WARM_BED_C) {
-    bedWarmEl.hidden = false;
-    bedWarmEl.textContent = t.plateConfirmBedWarm(Math.round(bedTemp));
-  } else {
-    bedWarmEl.hidden = true;
-  }
-
-  const nextToStart = willStartAfterConfirm(latestQueue);
-  const startsNextEl = $('mc-starts-next');
-  startsNextEl.hidden = false;
-  startsNextEl.className = nextToStart ? 'modal-alert next' : 'modal-alert';
-  startsNextEl.textContent = nextToStart
-    ? t.plateConfirmStartsNext(jobDisplayName(nextToStart, t))
-    : t.plateConfirmNothingStarts;
-
-  const lastJob = selectLastJob(latestQueue);
-  const outcomeGroup = $('mc-outcome-group');
-  outcomeGroup.hidden = !lastJob;
-  if (lastJob) {
-    for (const btn of outcomeGroup.querySelectorAll('.seg-btn')) {
-      btn.setAttribute('aria-pressed', btn.dataset.outcome === confirmOutcome ? 'true' : 'false');
-      btn.disabled = busy.plateConfirm;
-    }
-  }
-
-  const submitBtn = $('btn-confirm-submit');
-  submitBtn.textContent = busy.plateConfirm ? t.plateConfirmBusy : t.plateConfirmSubmit;
-  submitBtn.disabled = stopped || busy.plateConfirm;
-  $('btn-confirm-cancel').disabled = busy.plateConfirm;
 }
 
 function slotContext() {
@@ -2022,7 +1999,6 @@ function renderJobWork(job, name) {
 
 function closeModals() {
   platePickerOpen = false;
-  confirmModalOpen = false;
   inspectedSlot = null;
   slotWork = null;
   slotNote = null;
@@ -2031,7 +2007,6 @@ function closeModals() {
   jobWork = null;
   jobNotice = null;
   $('modal-plate-type').hidden = true;
-  $('modal-plate-confirm').hidden = true;
   $('modal-slot').hidden = true;
   $('modal-picker').hidden = true;
   $('modal-job').hidden = true;
@@ -2040,14 +2015,12 @@ function closeModals() {
 function renderAll() {
   if (isSleeping()) return;
   const mode = derivePanelMode(latestSnapshot, latestQueue);
-  if (confirmModalOpen && mode !== 'plate_clearance') confirmModalOpen = false;
 
   renderTopbar(latestSnapshot, latestQueue);
   renderAmsPanel(latestSnapshot);
   renderQueueTop(mode, latestSnapshot, latestQueue);
   renderQueueList(latestSnapshot, latestQueue);
   renderPlatePickerModal();
-  renderConfirmModal();
   renderSlotModal();
   renderPickerActions();
   renderJobModal();
@@ -2206,17 +2179,18 @@ async function applyPlateType(type) {
   }
 }
 
-async function submitPlateConfirm() {
+/**
+ * Confirms the plate after a completed hold of a gate button: **Plate is clear** (`clear`) or **Print failed**
+ * (`failed`, records the outcome `bad`). One request; the bridge refuses it while it cannot confirm.
+ */
+async function submitPlateConfirm(kind) {
   if (stopped || busy.plateConfirm) return;
   busy.plateConfirm = true;
-  renderConfirmModal();
+  busy.plateConfirmKind = kind;
+  renderAll();
   try {
-    const hasLastJob = selectLastJob(latestQueue) !== null;
-    const body =
-      hasLastJob && (confirmOutcome === 'good' || confirmOutcome === 'bad')
-        ? { outcome: confirmOutcome }
-        : undefined;
-    const plate = await apiPost('/api/plate/confirm', body);
+    const outcome = plateConfirmOutcome(selectLastJob(latestQueue), kind);
+    const plate = await apiPost('/api/plate/confirm', outcome ? { outcome } : undefined);
     if (latestQueue) latestQueue = { ...latestQueue, plate };
     if (latestSnapshot?.plate) {
       latestSnapshot = {
@@ -2224,14 +2198,13 @@ async function submitPlateConfirm() {
         plate: { ...latestSnapshot.plate, state: plate.state, since: plate.since },
       };
     }
-    confirmModalOpen = false;
     clearNotice('action');
     await refreshQueue();
   } catch (error) {
-    confirmModalOpen = false;
     showActionError(error);
   } finally {
     busy.plateConfirm = false;
+    busy.plateConfirmKind = null;
     renderAll();
   }
 }
@@ -2503,6 +2476,97 @@ cancelBtn.addEventListener('pointercancel', resetHoldCancel);
 cancelBtn.addEventListener('lostpointercapture', resetHoldCancel);
 cancelBtn.addEventListener('contextmenu', (event) => event.preventDefault());
 
+// --- hold to confirm the plate -----------------------------------------------------------------------------------
+//
+// The panel stands at the printer: a hold of PLATE_HOLD_MS on a button of the plate gate confirms the plate, without
+// a confirmation sheet (the app keeps its sheet, as it may confirm from afar). A fill grows over the button while it
+// is held; released early, moved off the button, or stopped by the state (the gate closes because the printer is out
+// of sight or a job is active, a confirmation is under way), it runs back and nothing is sent. A touch that only
+// wakes the dimmed or sleeping display starts no hold. Animation frames run only while a finger holds the button.
+
+function plateHoldContext() {
+  return {
+    mode: derivePanelMode(latestSnapshot, latestQueue),
+    stopped,
+    busy: busy.plateConfirm,
+    powerState: kioskPowerState,
+  };
+}
+
+function attachPlateHold(button, kind) {
+  let pointerId = null;
+  let startMs = 0;
+  let frame = 0;
+  /** The hold completed: the fill stays full while the confirmation runs. */
+  let sent = false;
+
+  const show = (ratio) => button.style.setProperty('--hold', `${Math.round(ratio * 100)}%`);
+
+  function release() {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    pointerId = null;
+    startMs = 0;
+    button.classList.remove('is-holding');
+    if (!sent) show(0);
+  }
+
+  function tick() {
+    frame = 0;
+    if (pointerId === null) return;
+    if (plateHoldBlock(plateHoldContext(), 'keep') !== null) {
+      release();
+      return;
+    }
+    const ratio = holdProgress(startMs, performance.now(), PLATE_HOLD_MS);
+    show(ratio);
+    if (ratio >= 1) {
+      sent = true;
+      release();
+      void submitPlateConfirm(kind).finally(() => {
+        sent = false;
+        show(0);
+      });
+      return;
+    }
+    frame = requestAnimationFrame(tick);
+  }
+
+  button.addEventListener('pointerdown', (event) => {
+    if (button.disabled || event.button > 0 || pointerId !== null || sent) return;
+    if (plateHoldBlock(plateHoldContext(), 'start') !== null) return;
+    pointerId = event.pointerId;
+    startMs = performance.now();
+    button.classList.add('is-holding');
+    try {
+      button.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore if capture is unavailable.
+    }
+    frame = requestAnimationFrame(tick);
+  });
+  button.addEventListener('pointermove', (event) => {
+    if (event.pointerId !== pointerId) return;
+    const rect = button.getBoundingClientRect();
+    const slop = 16;
+    const inside =
+      event.clientX >= rect.left - slop &&
+      event.clientX <= rect.right + slop &&
+      event.clientY >= rect.top - slop &&
+      event.clientY <= rect.bottom + slop;
+    if (!inside) release();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    button.addEventListener(type, (event) => {
+      if (event.pointerId === pointerId) release();
+    });
+  }
+  button.addEventListener('contextmenu', (event) => event.preventDefault());
+}
+
+attachPlateHold($('btn-plate-clear'), 'clear');
+attachPlateHold($('btn-plate-failed'), 'failed');
+
 // --- button & modal wiring ------------------------------------------------------------------------------------
 
 $('btn-plate-type').addEventListener('click', () => {
@@ -2522,37 +2586,6 @@ $('modal-plate-type').addEventListener('click', (event) => {
     renderPlatePickerModal();
   }
 });
-
-$('btn-plate-clear').addEventListener('click', () => {
-  if (stopped || busy.plateConfirm) return;
-  confirmOutcome = selectLastJob(latestQueue) ? 'good' : 'none';
-  confirmModalOpen = true;
-  renderConfirmModal();
-});
-$('btn-plate-failed').addEventListener('click', () => {
-  if (stopped || busy.plateConfirm) return;
-  confirmOutcome = 'bad';
-  confirmModalOpen = true;
-  renderConfirmModal();
-});
-$('btn-confirm-cancel').addEventListener('click', () => {
-  if (busy.plateConfirm) return;
-  confirmModalOpen = false;
-  renderConfirmModal();
-});
-$('modal-plate-confirm').addEventListener('click', (event) => {
-  if (event.target === $('modal-plate-confirm') && !busy.plateConfirm) {
-    confirmModalOpen = false;
-    renderConfirmModal();
-  }
-});
-for (const btn of $('mc-outcome-group').querySelectorAll('.seg-btn')) {
-  btn.addEventListener('click', () => {
-    confirmOutcome = btn.dataset.outcome;
-    renderConfirmModal();
-  });
-}
-$('btn-confirm-submit').addEventListener('click', () => void submitPlateConfirm());
 
 $('btn-ext-spool').addEventListener('click', () => {
   if (!latestSnapshot) return;

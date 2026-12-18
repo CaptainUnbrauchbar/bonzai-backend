@@ -315,6 +315,9 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 - **A confirmation can come from afar** (the owner, 2026-12-15). The admin may confirm in the app wherever they
   are; the app's dialog shows the live camera image. Nothing in this file changes: the bridge refuses the
   confirmation while it cannot see the printer.
+- **At the touch panel a hold of 2 s confirms** (the owner, 2026-12-18). The panel stands at the printer, so the
+  person who holds the button sees the plate; it has no second step, while the app keeps its confirmation sheet.
+  The rules here do not change: it is the same `POST /api/plate/confirm`, refused in the same cases.
 
 ## Settled at the hardware and still open
 

@@ -3,6 +3,7 @@
 export const SNAPSHOT_VERSION: number;
 export const SILENCE_MS: number;
 export const HOLD_CANCEL_MS: number;
+export const PLATE_HOLD_MS: number;
 export const WARM_BED_C: number;
 export const DEFAULT_IDLE_DIM_S: number;
 export const DEFAULT_IDLE_OFF_S: number;
@@ -109,6 +110,19 @@ export function releaseRefusal(
 ): ReleaseRefusal;
 export type PanelMode = 'loading' | 'offline' | 'printing' | 'plate_clearance' | 'idle';
 export function derivePanelMode(snapshot: unknown, queue: unknown): PanelMode;
+export function holdProgress(startMs: number, nowMs: number, holdMs?: number): number;
+export type PlateHoldBlock = 'stopped' | 'busy' | 'waking' | 'gate_closed';
+export function plateHoldBlock(
+  ctx:
+    | { mode: PanelMode | string; stopped: boolean; busy: boolean; powerState: string | null }
+    | null
+    | undefined,
+  phase?: 'start' | 'keep',
+): PlateHoldBlock | null;
+export function plateConfirmOutcome(
+  lastJob: { status?: string } | null | undefined,
+  button: 'clear' | 'failed',
+): 'good' | 'bad' | null;
 export function activeFilamentInfo(
   snapshot: unknown,
   t: Record<string, unknown>,

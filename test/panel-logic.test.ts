@@ -27,6 +27,7 @@ import {
   formatTemperature,
   HISTORY_LIMIT,
   HOLD_CANCEL_MS,
+  holdProgress,
   holdReasonText,
   isDarkColor,
   jobDisplayName,
@@ -41,7 +42,10 @@ import {
   parseLiveMessage,
   pickIdleTimeouts,
   pickLanguage,
+  PLATE_HOLD_MS,
   PLATE_TYPES as PANEL_PLATE_TYPES,
+  plateConfirmOutcome,
+  plateHoldBlock,
   plateTypeName,
   preflightWarnings,
   PRINT_ERROR_PLATE_MARKER_MISSING,
@@ -545,6 +549,53 @@ describe('panel mode derivation and queue selectors', () => {
       text: 'Paused with warning 0500-0001.',
       ignorable: false,
     });
+  });
+});
+
+describe('confirming the plate on a hold', () => {
+  it('fills over 2 s from the timestamps and is done at 2000 ms', () => {
+    expect(PLATE_HOLD_MS).toBe(2_000);
+    expect(holdProgress(1_000, 1_000)).toBe(0);
+    expect(holdProgress(1_000, 2_000)).toBe(0.5);
+    expect(holdProgress(1_000, 2_999)).toBeLessThan(1);
+    expect(holdProgress(1_000, 3_000)).toBe(1);
+    expect(holdProgress(1_000, 9_000)).toBe(1);
+    // A clock that went back, a hold not started, a zero length: nothing is done.
+    expect(holdProgress(5_000, 4_000)).toBe(0);
+    expect(holdProgress(Number.NaN, 4_000)).toBe(0);
+    expect(holdProgress(0, 4_000, 0)).toBe(0);
+    expect(holdProgress(0, 750, 1_500)).toBe(0.5);
+  });
+
+  it('starts only at the open gate, never from a touch that wakes the display, and stops with the gate', () => {
+    const open = { mode: 'plate_clearance', stopped: false, busy: false, powerState: 'active' };
+    expect(plateHoldBlock(open)).toBeNull();
+    expect(plateHoldBlock({ ...open, powerState: null })).toBeNull();
+    for (const powerState of ['dimmed', 'standby', 'off']) {
+      expect(plateHoldBlock({ ...open, powerState }, 'start'), powerState).toBe('waking');
+      // Once it runs, the display it woke does not stop it.
+      expect(plateHoldBlock({ ...open, powerState }, 'keep'), powerState).toBeNull();
+    }
+    // The bridge refuses the confirmation while it cannot see the printer or a job is active: the gate is gone then.
+    for (const mode of ['offline', 'printing', 'idle', 'loading']) {
+      expect(plateHoldBlock({ ...open, mode }, 'start'), mode).toBe('gate_closed');
+      expect(plateHoldBlock({ ...open, mode }, 'keep'), mode).toBe('gate_closed');
+    }
+    expect(plateHoldBlock({ ...open, busy: true }, 'keep')).toBe('busy');
+    expect(plateHoldBlock({ ...open, stopped: true })).toBe('stopped');
+    expect(plateHoldBlock(null)).toBe('gate_closed');
+  });
+
+  it('records good after a completed print, bad from Print failed, nothing otherwise', () => {
+    expect(plateConfirmOutcome({ status: 'COMPLETED' }, 'clear')).toBe('good');
+    expect(plateConfirmOutcome({ status: 'COMPLETED' }, 'failed')).toBe('bad');
+    for (const status of ['FAILED', 'CANCELLED']) {
+      expect(plateConfirmOutcome({ status }, 'clear'), status).toBeNull();
+      expect(plateConfirmOutcome({ status }, 'failed'), status).toBe('bad');
+    }
+    // A print the bridge did not start (no job on the plate) has no outcome to record.
+    expect(plateConfirmOutcome(null, 'clear')).toBeNull();
+    expect(plateConfirmOutcome(null, 'failed')).toBeNull();
   });
 });
 
