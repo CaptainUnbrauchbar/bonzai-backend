@@ -27,6 +27,12 @@ export type CameraConfig = {
   stream: string;
 };
 
+/** The NFC reader (AP-30). With `MOCK_HARDWARE=true` the mock reader stands in for it. */
+export type NfcConfig = {
+  /** Part of the name of the contactless reader, any case (`PICC`); a SAM slot is never used. */
+  readerMatch: string;
+};
+
 export type Config = {
   /** Address the HTTP server listens on. Loopback unless set otherwise. */
   host: string;
@@ -47,6 +53,8 @@ export type Config = {
   appOrigins: string[];
   /** `null`: the bridge offers no camera (`GO2RTC_URL=off`, or mock hardware without `GO2RTC_URL`). */
   camera: CameraConfig | null;
+  /** `null`: NFC is off (`NFC_ENABLED=false`). */
+  nfc: NfcConfig | null;
   /**
    * `false`: the queue runner starts no job, whatever the queue decides (`QUEUE_AUTOSTART=false`); a cancel still
    * stops the printer. Default `true`.
@@ -81,6 +89,7 @@ const GO2RTC_URL_FORM =
   "must be off or the address of go2rtc's API such as http://127.0.0.1:1984, without a path";
 // The stream name goes into go2rtc's `src`, where go2rtc would take a URL as a new source: a plain name only.
 const STREAM_FORM = 'must consist of letters, digits, - and _ only';
+const READER_MATCH_FORM = 'must be 1 to 64 printable characters, part of the name of the reader';
 /** Where go2rtc's API listens on the server (role go2rtc). */
 export const GO2RTC_DEFAULT_URL = 'http://127.0.0.1:1984';
 
@@ -145,6 +154,11 @@ const EnvSchema = z.object({
     .string()
     .regex(/^[A-Za-z0-9_-]+$/, { error: STREAM_FORM })
     .default('printer'),
+  NFC_ENABLED: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
+  NFC_READER_MATCH: z
+    .string()
+    .regex(/^[\x20-\x7e]{1,64}$/, { error: READER_MATCH_FORM })
+    .default('PICC'),
   LOG_LEVEL: z.enum(LOG_LEVELS, { error: `must be one of: ${LOG_LEVELS.join(', ')}` }).default('info'),
   QUEUE_AUTOSTART: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
 });
@@ -220,6 +234,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     tokens: { admin: data.ADMIN_TOKEN, panel: data.PANEL_TOKEN, slicer: data.SLICER_TOKEN },
     appOrigins: data.APP_ORIGINS,
     camera: go2rtc === null ? null : { url: go2rtc, stream: data.GO2RTC_STREAM },
+    nfc: data.NFC_ENABLED === 'true' ? { readerMatch: data.NFC_READER_MATCH } : null,
     queueAutostart: data.QUEUE_AUTOSTART === 'true',
     logLevel: data.LOG_LEVEL,
   };

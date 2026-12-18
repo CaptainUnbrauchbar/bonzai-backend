@@ -41,6 +41,7 @@ describe('loadConfig', () => {
       },
       appOrigins: [],
       camera: { url: 'http://127.0.0.1:1984', stream: 'printer' },
+      nfc: { readerMatch: 'PICC' },
       queueAutostart: true,
       logLevel: 'info',
     });
@@ -191,6 +192,29 @@ describe('loadConfig: origins of the app', () => {
       ]);
     },
   );
+});
+
+describe('loadConfig: NFC', () => {
+  it('watches the reader whose name contains PICC unless told otherwise', () => {
+    expect(loadConfig(PRINTER).nfc).toEqual({ readerMatch: 'PICC' });
+    expect(loadConfig({ ...TOKENS, MOCK_HARDWARE: 'true' }).nfc).toEqual({ readerMatch: 'PICC' });
+    expect(loadConfig({ ...PRINTER, NFC_READER_MATCH: 'CL Reader PICC' }).nfc).toEqual({
+      readerMatch: 'CL Reader PICC',
+    });
+    expect(loadConfig({ ...PRINTER, NFC_READER_MATCH: '' }).nfc).toEqual({ readerMatch: 'PICC' });
+  });
+
+  it('switches NFC off with NFC_ENABLED=false', () => {
+    expect(loadConfig({ ...PRINTER, NFC_ENABLED: 'false' }).nfc).toBeNull();
+    expect(loadConfig({ ...PRINTER, NFC_ENABLED: 'true' }).nfc).not.toBeNull();
+  });
+
+  it('names what is wrong', () => {
+    expect(problemsOf({ ...PRINTER, NFC_ENABLED: 'no' })).toEqual(['NFC_ENABLED: must be true or false']);
+    expect(problemsOf({ ...PRINTER, NFC_READER_MATCH: 'x'.repeat(65) })).toEqual([
+      'NFC_READER_MATCH: must be 1 to 64 printable characters, part of the name of the reader',
+    ]);
+  });
 });
 
 describe('loadConfig: camera', () => {

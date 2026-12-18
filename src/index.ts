@@ -22,6 +22,9 @@ import { readRecording, type RecordedMessage } from './adapters/printer/recordin
 import { createPrinterReplay } from './adapters/printer/replay.ts';
 import { createPrinterSimulation } from './adapters/printer/simulation.ts';
 import { createGo2rtcConnector } from './adapters/camera/go2rtc.ts';
+import { createMockNfcHardware, type MockNfcControls } from './adapters/nfc/mock.ts';
+import { createPcscHardware } from './adapters/nfc/pcsc.ts';
+import { createNfcService, type NfcService } from './services/nfc/service.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
 import {
   createPrinterControlService,
@@ -191,8 +194,19 @@ const printer = createPrinterService({
     return { state, since, type };
   },
 });
-// Changes of the snapshot over a WebSocket (step 1.10).
-const live = createPrinterLive({ printer, log });
+/** The NFC reader (AP-30): PC/SC with real hardware, the mock reader with mock hardware; none when off. */
+function openNfc(): { nfc: NfcService | null; nfcMock: MockNfcControls | null } {
+  if (!config.nfc) return { nfc: null, nfcMock: null };
+  const mock = config.mockHardware ? createMockNfcHardware() : null;
+  const hardware = mock?.hardware ?? createPcscHardware({ log });
+  const nfc = createNfcService({ hardware, readerMatch: config.nfc.readerMatch, log });
+  // Never throws: without a reader or PC/SC the bridge runs on and reports none.
+  nfc.start();
+  return { nfc, nfcMock: mock?.controls ?? null };
+}
+const { nfc, nfcMock } = openNfc();
+// Changes of the snapshot, and the NFC events, over a WebSocket (step 1.10).
+const live = createPrinterLive({ printer, log, nfc });
 // The camera through the bridge (step 1.12): a relay to go2rtc for the one configured stream, if there is one.
 const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
@@ -220,6 +234,8 @@ const app = createApp(config, {
   control: printerControl,
   camera,
   runner,
+  nfc,
+  nfcMock,
 });
 
 const websocket = { server: createWebSocketServer() };
@@ -230,6 +246,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
     port: info.port,
     mock_hardware: config.mockHardware,
     camera: camera !== null,
+    nfc: nfc !== null,
   });
 });
 
@@ -240,6 +257,8 @@ const shutdown = createShutdown({
     // First: an open WebSocket would keep the HTTP server from closing.
     { name: 'live connections', run: () => live.close() },
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
+    // Before the HTTP server: a write request that waits for a tag holds its request open.
+    ...(nfc ? [{ name: 'nfc reader', run: () => nfc.close() }] : []),
     { name: 'http server', run: () => closeServer(server) },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),

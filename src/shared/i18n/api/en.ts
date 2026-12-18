@@ -157,8 +157,42 @@ export const en = {
     invalidMultipart: 'The multipart upload could not be read.',
     tooManyFiles: 'Send one .gcode.3mf file per upload.',
   },
+  nfc: {
+    off: 'NFC is switched off on this bridge (NFC_ENABLED=false).',
+    mockTagInvalid:
+      'This mock tag cannot be made: an NTAG has a UID of 7 bytes, and its data must fit on it.',
+    noReader: 'No NFC reader is connected to the bridge.',
+    busy: 'Another tag is being written. Wait until it is done, or cancel it.',
+    writeInProgress: 'The tag is being written right now; that cannot be cancelled. It takes a moment.',
+    timedOut: 'No tag was placed on the reader in time.',
+    cancelled: 'The write request was cancelled.',
+    invalidRecord: 'These OpenSpool values cannot be written onto a tag.',
+    /** Why writing a tag failed, by the reason the API names (`nfc.<reason>`). */
+    failures: {
+      foreign:
+        'This chip is not an NTAG sticker, for example the tag of an original Bambu spool. The bridge never writes onto it.',
+      locked: 'This tag is locked. The bridge never writes onto a locked tag.',
+      read_only: 'This tag is read-only.',
+      not_formatted: 'This tag is not formatted for NDEF. Format it with a phone app first.',
+      unsupported:
+        'The bridge only writes NTAG213, NTAG215 and NTAG216 stickers; this tag has another layout.',
+      too_small: 'The OpenSpool data does not fit on this tag. Use an NTAG215 or NTAG216.',
+      unreadable: 'The tag could not be read. Place it flat on the reader and try again.',
+      uid_mismatch: 'This is not the tag the request asked for.',
+      tag_removed: 'The tag was taken off the reader before writing finished. Place it again and repeat.',
+      verify_failed: 'The tag did not read back what was written. Try again.',
+      io_error: 'Writing the tag failed. Place it flat on the reader and try again.',
+      stopping: 'The bridge is stopping.',
+    },
+  },
   /** Texts for the schemas' own zod messages, by key. */
-  validation: {},
+  validation: {
+    nfcUid: 'Must be a UID of 4, 7 or 10 bytes in hex.',
+    openSpoolType: 'Must be 1 to 20 letters, digits, spaces, + or -.',
+    openSpoolColor: 'Must be a colour as RRGGBB in hex.',
+    openSpoolBrand: 'Must be 1 to 40 printable ASCII characters.',
+    openSpoolTemperatures: 'The lowest temperature must not be above the highest.',
+  },
 };
 
 export type ApiMessages = typeof en;

@@ -14,11 +14,14 @@ import { cameraRoutes } from './routes/camera.ts';
 import { deviceRoutes } from './routes/device.ts';
 import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
+import { nfcRoutes } from './routes/nfc.ts';
 import { panelRoutes } from './routes/panel.ts';
 import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
 import { slicerRoutes } from './routes/slicer.ts';
+import type { MockNfcControls } from './adapters/nfc/mock.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
+import type { NfcService } from './services/nfc/service.ts';
 import { createReadOnlyPrinterControl, type PrinterControlService } from './services/printer/control.ts';
 import type { PrinterLive } from './services/printer/live.ts';
 import type { PrinterService } from './services/printer/snapshot.ts';
@@ -59,6 +62,10 @@ export type AppDeps = {
   tickets?: TicketStore;
   /** The camera relay; `null` or not given: the bridge offers no camera. `src/index.ts` closes it at the stop. */
   camera?: CameraRelay | null;
+  /** The NFC service (AP-30); `null` or not given: NFC is off. `src/index.ts` closes it at the stop. */
+  nfc?: NfcService | null;
+  /** The mock reader's controls, with mock hardware only: they add the routes under `/api/nfc/mock`. */
+  nfcMock?: MockNfcControls | null;
 };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
@@ -74,6 +81,8 @@ export function createApp(
     tickets = createTicketStore(),
     camera = null,
     runner = null,
+    nfc = null,
+    nfcMock = null,
   }: AppDeps,
 ) {
   const app = createRouter();
@@ -115,6 +124,7 @@ export function createApp(
     slicerRoutes({ queue, files: jobFiles, printer, log, defaultLanguage: config.defaultLanguage }),
   );
   app.route('/', cameraRoutes({ camera, tickets, log }));
+  app.route('/', nfcRoutes({ nfc, mock: nfcMock }));
   // The pages outside /api and without a token; their requests to /api carry one (OrcaSlicer or the kiosk proxy).
   app.route('/', deviceRoutes());
   app.route('/', panelRoutes());

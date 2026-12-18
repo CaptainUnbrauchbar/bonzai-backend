@@ -74,6 +74,12 @@ address as "Device UI" of the bridge's printer preset, whose API key is the slic
 `?theme=light` after the address sets the page's colours to match OrcaSlicer's theme (otherwise it follows Windows).
 It needs no token itself; OrcaSlicer adds the key to its requests.
 
+The NFC reader for spool tags: `GET /api/nfc` shows the reader and the tag on it, `POST /api/nfc/write` writes
+OpenSpool data onto a tag, and the live WebSocket sends `nfc` events (admin and panel). With mock hardware a mock
+reader stands in; `POST /api/nfc/mock/tag` (admin) puts a tag on it, for example
+`{"openspool":{"type":"PLA","color_hex":"FFAA00","brand":"Generic","min_temp":190,"max_temp":220}}` or
+`{"chip":"mifare_classic_1k"}`. Details in `docs/ARCHITECTURE.md`, "NFC reader".
+
 ## Stack
 
 Node.js · TypeScript (strict) · [Hono](https://hono.dev) · Vitest – the same conventions as the two apps.

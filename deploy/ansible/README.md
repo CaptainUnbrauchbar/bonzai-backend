@@ -147,15 +147,21 @@ Decision B11: the bridge is built on the server from the checkout the playbook r
 - Accounts: `bonzai` (the service; no login, home is the data folder) and `bonzai-build` (runs `npm ci` and the
   build, home `/var/cache/bonzai-build` with the npm cache), both system accounts. `bonzai` joins `pcsc-access` if
   the group exists.
-- Packages: `acl`, `git`, `tar`.
+- Packages: `acl`, `git`, `tar`, and for the native part of the NFC library (`nfc-pcsc` → `@pokusew/pcsclite`,
+  compiled by node-gyp during `npm ci`) `build-essential`, `python3`, `libpcsclite-dev` (`bridge_build_packages`).
+  node-gyp fetches the headers of the running Node.js from nodejs.org on the first build, as `npm ci` fetches the
+  packages.
 - `/var/lib/bonzai-bridge` (`bonzai`, 0750): the data folder with `bridge.sqlite`.
 - `/etc/bonzai-bridge/` (root:`bonzai`, 0750) with `bridge.env` (above).
 - `/opt/bonzai-bridge/releases/<commit>/`: the version `bridge_version` (default `HEAD`, the commit of the checkout;
   a tag or commit works as well), exported with `git archive`, then `npm ci`, `npm run build` and
   `npm prune --omit=dev` as `bonzai-build` (TypeScript is a development dependency, so the build needs the full
-  install), then handed to root. A file `.release-complete` marks a finished build; a commit that has one is not
-  built again. `/opt/bonzai-bridge/current` links the running release. The newest `bridge_keep_releases` (3)
-  releases besides the current one stay, older ones are removed.
+  install), then handed to root. `nfc-pcsc` is an optional dependency, so a failed native build would not stop
+  `npm ci`; the play checks that it loads and stops otherwise (`bridge_nfc_required`, default `true`;
+  `-e bridge_nfc_required=false` installs a bridge that reports the reader as unavailable). A file
+  `.release-complete` marks a finished build; a commit that has one is not built again.
+  `/opt/bonzai-bridge/current` links the running release. The newest `bridge_keep_releases` (3) releases besides
+  the current one stay, older ones are removed.
 - `/etc/systemd/system/bonzai-bridge.service`, enabled and started: `node --enable-source-maps dist/index.js` as
   `bonzai`, on `127.0.0.1:8787` only. It restarts after any exit (2 s, growing to 60 s, never giving up). Limits
   and hardening: `MemoryMax=512M`, `NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths` for the data
@@ -172,7 +178,7 @@ release that is still there is only linked, not built again. A newer version may
 the bridge refuses to start on a database from a newer version: then restore the backup taken before the update.
 
 To undo: `systemctl disable --now bonzai-bridge`, remove the unit, `/opt/bonzai-bridge`, `/etc/bonzai-bridge`, the
-two accounts, and `/var/lib/bonzai-bridge` only if the data may go.
+two accounts, and `/var/lib/bonzai-bridge` only if the data may go; `apt remove` the build packages if wanted.
 
 ### tailscale_serve
 

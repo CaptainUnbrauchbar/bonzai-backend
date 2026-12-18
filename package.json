@@ -41,5 +41,8 @@
     "selfsigned": "^5.5.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "optionalDependencies": {
+    "nfc-pcsc": "^0.8.1"
   }
 }
