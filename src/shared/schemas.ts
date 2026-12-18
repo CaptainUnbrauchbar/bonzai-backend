@@ -43,6 +43,13 @@ export const HealthSchema = z
     mock_hardware: z
       .boolean()
       .meta({ description: 'Mocks replace printer, reader and plug (`MOCK_HARDWARE`)' }),
+    panel_build: z.string().meta({
+      description:
+        "The build of the touch panel this bridge serves: an opaque value over the panel's files. It changes when a " +
+        'release changes them, not at a restart; the panel reloads itself once it differs from the build it was ' +
+        'loaded with. Added after 0.3.3',
+      example: '3f9a1c0e5b7d2a64',
+    }),
   })
   .meta({ id: 'Health' });
 export type Health = z.infer<typeof HealthSchema>;
