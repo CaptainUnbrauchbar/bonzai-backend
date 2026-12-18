@@ -109,6 +109,10 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
       if (req.method === 'GET' && url.pathname === '/api/bridge/hello') {
         return json(res, 200, await delivery.hello());
       }
+      const progressPath = /^\/api\/bridge\/requests\/(\d+)\/progress$/.exec(url.pathname);
+      if (progressPath && req.method === 'PUT') {
+        return json(res, 200, await delivery.putProgress(Number(progressPath[1]), body as never));
+      }
       if (url.pathname.startsWith('/api/bridge/') && (req.method === 'POST' || req.method === 'PUT')) {
         const idempotencyKey = req.headers['idempotency-key'];
         if (typeof idempotencyKey !== 'string')

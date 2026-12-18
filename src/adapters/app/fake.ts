@@ -7,6 +7,8 @@
 // an entry counts once per idempotency key, a repeat of the key is recognised and has no second effect. It can be
 // told to fail, time out, refuse or hang for the next deliveries. It answers `GET /api/bridge/hello` by contract 1,
 // and can play an app without the channel (404 on `hello` and on every delivery) or one of another contract.
+// With `checkChannel` it refuses a job event that does not fit contract 1 with 400, as the app does, and it keeps the
+// progress snapshots of the requests (`PUT /api/bridge/requests/{id}/progress`), the latest per request.
 
 import { isoNow } from '../../lib/time.ts';
 import type { AppFailure } from '../../shared/spools.ts';
@@ -22,6 +24,13 @@ import {
   type AttributeValue,
   type CallOptions,
 } from './client.ts';
+import {
+  EVENTS_PATH,
+  EventsBodySchema,
+  ProgressBodySchema,
+  type ProgressAnswer,
+  type ProgressBody,
+} from '../../shared/channel.ts';
 
 /** Unique per item in the app (AP-32); the fake refuses a second item with the same value, as the app does. */
 const UNIQUE_KEYS = ['nfc_uid', 'bambu_tray_uuid'] as const;
@@ -146,7 +155,15 @@ export type FakeAppControls = {
   edit(id: number, change: Partial<Pick<AppItem, 'name' | 'quantity' | 'attributes'>>): void;
   /** Deletes an item as a person in the app would. */
   remove(id: number): void;
+  /** Every progress snapshot that arrived and was answered, in order, with its request. */
+  progress(): { requestId: number; body: ProgressBody; answer: ProgressAnswer | AppFailure }[];
+  /** The next snapshots are answered so, one each: a failure code (`not_found`: no such 3D request), else stored. */
+  queueProgressOutcomes(...outcomes: (AppFailure | 'stored')[]): void;
 };
+
+/** A snapshot is older than the stored one of its request: not stored (contract, section 6). */
+const olderThan = (body: ProgressBody, stored: ProgressBody | undefined) =>
+  stored !== undefined && Date.parse(body.captured_at) < Date.parse(stored.captured_at);
 
 function numberOf(value: AttributeValue | undefined): number | undefined {
   if (typeof value === 'number') return value;
@@ -189,7 +206,14 @@ function hangUntilAborted(signal: AbortSignal | undefined): Promise<never> {
   });
 }
 
-export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () => Date } = {}): {
+export function createFakeApp(
+  options: {
+    items?: readonly SeedItem[];
+    now?: () => Date;
+    /** Refuses a body of `POST /api/bridge/events` that does not fit contract 1 (400), as the app does. */
+    checkChannel?: boolean;
+  } = {},
+): {
   inventory: AppInventory;
   delivery: AppDelivery;
   controls: FakeAppControls;
@@ -207,6 +231,9 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
   let helloCount = 0;
   const noEndpoint = () =>
     new AppRequestError('not_found', 404, { code: 'not_found', message: 'Unknown path.' });
+  const snapshots: { requestId: number; body: ProgressBody; answer: ProgressAnswer | AppFailure }[] = [];
+  const storedProgress = new Map<number, ProgressBody>();
+  const progressOutcomes: (AppFailure | 'stored')[] = [];
 
   // The app's read-only `filament_id` (AP-32): the spool's own, otherwise a default of its material.
   const clone = (item: AppItem): AppItem => {
@@ -378,6 +405,20 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
           attempts.push({ id: request.idempotencyKey, outcome: 'not_found' });
           throw noEndpoint();
         }
+        if (options.checkChannel && request.path === EVENTS_PATH) {
+          const checked = EventsBodySchema.safeParse(request.body);
+          if (!checked.success) {
+            attempts.push({ id: request.idempotencyKey, outcome: 'rejected' });
+            throw new AppRequestError('rejected', 400, {
+              code: 'validation_error',
+              message: 'The event does not fit contract 1.',
+              details: checked.error.issues.map((issue) => ({
+                path: issue.path.map(String).join('.'),
+                message: issue.message,
+              })),
+            });
+          }
+        }
         const outcome = outcomes.shift() ?? 'accept';
         attempts.push({ id: request.idempotencyKey, outcome });
         const refusal = REFUSALS[outcome];
@@ -407,6 +448,32 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
         inFlight -= 1;
       }
     },
+
+    async putProgress(requestId: number, body: ProgressBody) {
+      await Promise.resolve();
+      if (helloMode === 'no_endpoints') throw noEndpoint();
+      if (options.checkChannel && !ProgressBodySchema.safeParse(body).success)
+        throw new AppRequestError('rejected', 400, {
+          code: 'validation_error',
+          message: 'The snapshot does not fit contract 1.',
+        });
+      const outcome = failure ?? progressOutcomes.shift() ?? 'stored';
+      if (outcome !== 'stored') {
+        snapshots.push({ requestId, body: structuredClone(body), answer: outcome });
+        const status = STATUS[outcome] ?? null;
+        throw new AppRequestError(
+          outcome,
+          status,
+          status ? { code: outcome, message: `The fake app answers ${outcome}.` } : null,
+        );
+      }
+      const answer: ProgressAnswer = olderThan(body, storedProgress.get(requestId))
+        ? { stored: false, reason: 'older' }
+        : { stored: true };
+      if (answer.stored) storedProgress.set(requestId, structuredClone(body));
+      snapshots.push({ requestId, body: structuredClone(body), answer });
+      return answer;
+    },
   };
 
   const controls: FakeAppControls = {
@@ -431,6 +498,10 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
     },
     remove(id) {
       items.delete(id);
+    },
+    progress: () => snapshots.map((snapshot) => structuredClone(snapshot)),
+    queueProgressOutcomes(...next) {
+      progressOutcomes.push(...next);
     },
   };
 

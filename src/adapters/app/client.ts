@@ -11,6 +11,12 @@
 // never tried again. The token, the URL and the app's headers are never logged and never part of an error message.
 
 import { z } from 'zod';
+import {
+  ProgressAnswerSchema,
+  progressPath,
+  type ProgressAnswer,
+  type ProgressBody,
+} from '../../shared/channel.ts';
 import type { AppFailure } from '../../shared/spools.ts';
 import type { Language } from '../../shared/i18n/core.ts';
 import { VERSION } from '../../version.ts';
@@ -141,6 +147,13 @@ export interface AppDelivery {
    */
   hello(options?: CallOptions): Promise<AppHello>;
   deliver(request: AppDeliveryRequest, options?: CallOptions): Promise<void>;
+  /**
+   * Puts the latest progress snapshot of a request (`PUT /api/bridge/requests/{request_id}/progress`). Never through
+   * the outbox and never sent again once the app may have seen it (only a connection that was never made is tried
+   * again): a snapshot that failed is dropped, the next one goes at its time. Rejects with an `AppRequestError` –
+   * `not_found` when the app has no such request, or it is no 3D request.
+   */
+  putProgress(requestId: number, body: ProgressBody, options?: CallOptions): Promise<ProgressAnswer>;
 }
 
 export type AppClientOptions = {
@@ -342,6 +355,27 @@ export function createAppClient(options: AppClientOptions): AppClient {
           error.status < 300
         )
           return;
+        throw error;
+      }
+    },
+
+    async putProgress(requestId, body, callOptions) {
+      try {
+        const answer = await request(
+          { method: 'PUT', path: progressPath(requestId), body, idempotent: false },
+          callOptions,
+        );
+        const parsed = ProgressAnswerSchema.safeParse(answer);
+        return parsed.success ? parsed.data : { stored: true };
+      } catch (error) {
+        // A 2xx whose body cannot be read: the app took the snapshot.
+        if (
+          error instanceof AppRequestError &&
+          error.status !== null &&
+          error.status >= 200 &&
+          error.status < 300
+        )
+          return { stored: true };
         throw error;
       }
     },

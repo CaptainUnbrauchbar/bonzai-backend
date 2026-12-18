@@ -1035,8 +1035,8 @@ when they need it. Read the section of the area you change; keep it current in t
     before (`null` on the last page); each record as `PrintRecord` (above, snake_case, `duration_s`). 503 on a
     bridge without print records (tests of other areas). The panel's own history view still lists ended jobs from
     `GET /api/jobs`.
-- Outbox (AP-27, choice B14, to-do `bridge-print-records-outbox`; built 2026-12-18 against the fake app, **nothing
-  enqueued in production yet** – the events and progress snapshots come with to-do `bridge-events-progress-wiring`,
+- Outbox (AP-27, choice B14, to-do `bridge-print-records-outbox`; built 2026-12-18 against the fake app; the job
+  events go through it since to-do `bridge-events-progress-wiring`, see "Job events and progress" below,
   the usage bookings with AP-34): the scope's `Outbox`, events and usage bookings waiting for the app, each delivered
   exactly once, also across an outage of the internet and a restart of the bridge. `src/services/outbox/` (no Hono):
   `service.ts` (the worker), `store.ts` (the SQL, table `outbox`, migration `0009_outbox.sql`);
@@ -1065,6 +1065,9 @@ when they need it. Read the section of the area you change; keep it current in t
     is there and takes the token for its spools, not that it has the channel; for `unreachable`, `unauthorized` and
     `forbidden` it lets `hello` be asked at once, which decides. A `hello` whose `now` is more than 5 minutes off the
     bridge's clock is logged as a warning. Its `limits` are not used yet: the outbox sends one item per call.
+    `askGate()` lets a sender outside the outbox – the progress snapshots, never queued – have `hello` asked while
+    nothing waits: once at once while the gate is unchecked or its next ask is due, never while it is open, and
+    without a timer of its own, so a closed gate is asked no more often than with entries waiting.
   - **Enqueue:** `outbox.enqueue({ kind, path, method?, payload, ttlMs?, id? })` → the id. Synchronous, without a
     transaction of its own: called inside the transaction of the change it reports, both are kept or neither; the
     worker looks once that transaction is over. `path` must be under `/api/`; `id` (a UUID in lower case) only when
@@ -1105,3 +1108,52 @@ when they need it. Read the section of the area you change; keep it current in t
     on `hello` and on every delivery), one of another contract, or an unreadable answer, and `helloCalls()` counts
     the asks. `test/app/fake-app-server.ts` serves it over HTTP under `/api/bridge/`. With mock hardware and no
     `APP_URL` the outbox delivers to it.
+- Job events and progress (AP-27, AP-47, to-do `bridge-events-progress-wiring`; built 2026-12-18 against the fake
+  app): what the app hears of a job that points to one of its requests, by contract 1 of the bridge → app channel
+  (`../docs/BRIDGE_APP_CHANNEL.md`, sections 4 and 6). `src/services/channel/` (no Hono): `events.ts` (the job
+  events), `progress.ts` (the snapshots); the bodies' schemas in `src/shared/channel.ts`, written from the contract in
+  its stricter reading where the app's own schemas are looser (any UUID version, fractions of a second, unknown fields,
+  optional end fields): the bridge sends nothing only one side would take. **Off without app access**
+  (`APP_URL`/`APP_API_TOKEN` unset and no mock hardware): no event is written, no snapshot sent.
+  - **Job events** go through the outbox, written by the queue's hooks inside the transaction of the change they
+    report (`src/index.ts` composes `onJobSaved` from the print records' hook and then the events', and sets the new
+    `onJobDeleted`, which the queue calls in `remove` after the delete, guarded like `onJobSaved`): an event exists if
+    and only if its change was saved; its id (a UUID) is made once and is the item's `id` and the entry's
+    `Idempotency-Key`; `occurred_at` is the time of the change (`startedAt`, `finishedAt`, the outcome's
+    `updated_at`), never of the delivery. The outbox is opened before the queue, because the queue's opening can end
+    a job already (`bridge_restarted`). The body is the whole call, `{ "events": [ <one event> ] }`, to
+    `POST /api/bridge/events`; the entry's `kind` is the event's type. `job_started` at `STARTING` → `PRINTING` or
+    `PAUSED` (with `estimated_seconds` from the file, `data` left out without one); `job_completed`, `job_failed` (the
+    job's `failure_reason`), `job_cancelled` at the end (with `open_jobs`, `print_seconds` between `startedAt` and
+    `finishedAt`, `energy` from the print record – `null` until AP-44 – and for a failed or cancelled print
+    `printed_share`, the record's highest progress, `null` for a job that never printed); `job_outcome` with the
+    plate confirmation's outcome; `job_removed` for a deleted `QUEUED` job. `open_jobs` counts the other jobs of the
+    request that are `QUEUED`, `UPLOADING`, `STARTING`, `PRINTING` or `PAUSED`, in the same transaction. A job's
+    `filename` and `plate` stay as they were when it is queued again (`requeue`), so the app knows the reprint of a
+    failed plate. **A job without a request sends none** (the owner's own prints): the contract has no job event
+    without one; the notices for push messages (`print_finished`, `print_paused`, `hms_error`), which go for every
+    print, come with AP-40 (to-do `push-event-detectors-bridge`). The bridge cannot set or change a job's request
+    after its upload, so the contract's `job_started` for a request set on an active job and `job_removed` for a
+    request taken away never arise. A job event never expires (no `expires_at`): however long the app lacked the
+    channel, the events go in their order once the gate opens – how the app keeps weeks-old events from becoming
+    pushes is the app's (see the contract). Writing an event runs in a savepoint of its own (`SAVEPOINT job_event`):
+    one that fails is undone and logged (once for a run of failures), and the change goes through without it.
+  - **Progress snapshots** (`PUT /api/bridge/requests/{request_id}/progress`) are **direct calls, never outbox
+    entries** (contract, section 6: never queued, never repeated): while a job with a request is active, each look of
+    the queue at the printer may send one – at once when `state` changes (`preparing` for `UPLOADING`, `STARTING` or a
+    printer that prepares, `printing`, `paused`) and the end state once when the job ends (`finished` with 100 %, the
+    last layer and 0 minutes; `failed`, `cancelled` with the last values and no time left); otherwise at most every
+    30 s and only when a value changed; with values unchanged once every 90 s while the printer reports, so that a
+    paused print does not go stale in the app (120 s). Values only of a print the printer has shown (before, its
+    reading names the print before); unknown ones `null`, never 0; `expected_end_at` is `captured_at` plus the
+    remaining minutes. A snapshot that fails is dropped – the next one goes at its time, so only the newest travels;
+    nothing goes before the outbox's gate is open (a snapshot that finds it closed calls `askGate` and is dropped);
+    after a `404` the job sends no further snapshot, after a `401` or `403` none goes for 15 minutes; one log line per
+    failure class, never the body. The snapshot names nothing of the printer. The interval is the contract's 30 s, not
+    yet the `limits` of the app's `hello` (the outbox does not keep them).
+  - **Fake app:** `createFakeApp({ checkChannel: true })` (mock hardware and these tests) refuses an events body that
+    does not fit `src/shared/channel.ts` with 400, as the app does, and keeps the progress snapshots
+    (`controls.progress()`, answered `stored`, `older` for an older `captured_at`, or as `queueProgressOutcomes`
+    says); `test/app/fake-app-server.ts` serves `PUT /api/bridge/requests/{id}/progress`. The contract's examples are
+    fixtures in `test/fixtures/channel/` (`hello.json`, `progress.json`, one events body per job event type): the
+    bodies the bridge sends equal them but for the ids and the time, and the app's tests should assert the same files.

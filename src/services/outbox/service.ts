@@ -118,6 +118,12 @@ export interface Outbox {
   /** Stops cleanly: cuts off the delivery under way, whose entry stays waiting. */
   stop(): Promise<void>;
   /**
+   * A sender outside the outbox wants the gate (the progress snapshots, which are never queued): with nothing
+   * waiting, `hello` is asked once as if an entry waited – at once while unchecked or when the time of the next ask
+   * has passed, otherwise not now. It never opens the gate itself.
+   */
+  askGate(): void;
+  /**
    * Another request of the bridge reached the app: waiting entries go now (through an open gate), and a gate closed
    * because the app could not be reached or refused the token asks `hello` again. It never opens the gate itself.
    */
@@ -219,6 +225,8 @@ export function createOutbox(options: OutboxOptions): Outbox {
   let again = false;
   /** `hello` is under way. */
   let checking = false;
+  /** `askGate` was called: the next round asks `hello` even with nothing waiting. */
+  let gateAsked = false;
   /** The gate; `nextCheckAt` `null`: ask `hello` at the next round. Times in milliseconds. */
   let gate = {
     state: 'unchecked' as OutboxGateState,
@@ -368,9 +376,12 @@ export function createOutbox(options: OutboxOptions): Outbox {
       prune(at);
       const expired = store.expire(isoNow(new Date(at)));
       if (expired > 0) log.info('Outbox entries expired before they could be delivered', { expired });
-      // Nothing waits: no `hello` and no timer; the gate stays as it is, and the next entry wakes the worker.
+      // Nothing waits and nobody asked for the gate: no `hello` and no timer; the gate stays as it is, and the next
+      // entry wakes the worker.
       const head = store.head();
-      if (!head) return;
+      const asked = gateAsked && !gateOpen();
+      gateAsked = false;
+      if (!head && !asked) return;
       /** Looks again at `due`, or earlier when a time to live runs out before. */
       const wakeAt = (due: number): void => {
         const expiry = store.nextExpiry();
@@ -378,13 +389,15 @@ export function createOutbox(options: OutboxOptions): Outbox {
       };
       if (!gateOpen()) {
         // A closed gate keeps the time of its next ask; one that has passed is asked at once.
-        if (gate.nextCheckAt !== null && at < gate.nextCheckAt) return wakeAt(gate.nextCheckAt);
+        if (gate.nextCheckAt !== null && at < gate.nextCheckAt)
+          return head ? wakeAt(gate.nextCheckAt) : undefined;
         await checkGate();
         // Cut off by the stop: nothing more this round.
         if (!gateOpen() && (gate.nextCheckAt === null || stopped)) return;
         continue;
       }
 
+      if (!head) return;
       const due = Date.parse(head.next_attempt_at);
       if (due > at) return wakeAt(due);
       await deliverOne(head);
@@ -491,6 +504,12 @@ export function createOutbox(options: OutboxOptions): Outbox {
       const { pending } = store.counts();
       if (pending > 0)
         log.info('Outbox entries wait from before', { pending, delivering: delivery !== null });
+      wake();
+    },
+
+    askGate() {
+      if (!started || stopped || !delivery || gateOpen()) return;
+      gateAsked = true;
       wake();
     },
 
