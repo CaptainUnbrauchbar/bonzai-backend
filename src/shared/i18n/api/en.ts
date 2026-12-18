@@ -265,6 +265,13 @@ export const en = {
   },
   outbox: {
     off: 'The outbox to the app is not available on this bridge.',
+    unknownEntry: (id: string) => `There is no outbox entry ${id}.`,
+    /** Why an entry cannot be sent again: only a parked one can. */
+    notParked: {
+      pending: 'This entry waits for its delivery already.',
+      delivered: 'The app took this entry already.',
+      expired: 'The time to live of this entry has run out; it is not sent any more.',
+    },
     /** Why the gate is closed: nothing is delivered, nothing is lost. */
     gate: {
       no_endpoints:

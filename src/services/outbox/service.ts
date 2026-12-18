@@ -23,9 +23,11 @@
 //     entries behind it wait too;
 //   - 404 parks nothing: the entry waits, and the gate closes until `hello` decides;
 //   - a refusal of the entry itself (400, 413, 415 and any other 4xx but 401, 403, 404, 408 and 429) parks it with
-//     its error, and the next one goes;
+//     its error and the app's own code and message, and the next one goes; an admin can send a parked entry again
+//     (`retry`): it waits at its old place in the order with its same id, so the app still knows a repeat;
 //   - 401 or 403 closes the gate (the token is wrong);
-//   - an entry whose time to live runs out before it went out is marked expired and never sent;
+//   - an entry whose time to live runs out before it went out is marked expired and never sent – a parked one too,
+//     so `parked` counts the entries that can still be sent again;
 //   - when the app is reached again, the waiting entries go at once (through an open gate);
 //   - at the stop of the bridge the delivery under way is cut off and its entry stays waiting: after the restart it
 //     goes again with the same key.
@@ -39,6 +41,7 @@ import {
   type AppInventory,
 } from '../../adapters/app/client.ts';
 import type { Database } from '../../db/database.ts';
+import { conflict, notFound } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type {
@@ -48,7 +51,7 @@ import type {
   OutboxWorkerState,
 } from '../../shared/outbox.ts';
 import type { AppFailure } from '../../shared/spools.ts';
-import { createOutboxStore, type OutboxRow } from './store.ts';
+import { createOutboxStore, type OutboxAppError, type OutboxRow } from './store.ts';
 
 /** An entry for the app. */
 export type OutboxEntryInput = {
@@ -105,7 +108,11 @@ export type OutboxEntryView = Pick<
   | 'delivered_at'
   | 'last_error'
   | 'last_status'
-> & { next_attempt_at: string | null };
+> & {
+  next_attempt_at: string | null;
+  /** The app's own error of the last failed try, as it sent it; `null` without one. */
+  app_error: OutboxAppError | null;
+};
 
 export interface Outbox {
   /**
@@ -123,6 +130,12 @@ export interface Outbox {
    */
   appReachable(): void;
   status(): OutboxStatus;
+  /**
+   * Sends a parked entry again: it waits at its old place in the order, due at once, with its same id as the
+   * idempotency key. Throws 404 for an unknown id and 409 for an entry that is not parked – waiting, delivered, or
+   * expired (a parked one whose time to live has run out is marked expired here).
+   */
+  retry(id: string): OutboxEntryView;
   /** Newest first. */
   list(options: { state?: OutboxState; limit: number }): OutboxEntryView[];
 }
@@ -193,6 +206,39 @@ function outcomeOf(error: unknown): Outcome {
         ? { kind: 'retry', code: failure, status }
         : { kind: 'park', code: failure, status };
   }
+}
+
+/** The longest message of the app the outbox keeps (migration 0010). */
+const APP_MESSAGE_CHARS = 500;
+
+/** The app's own error of a failed try, trimmed for the database; never a header or a payload. */
+function appErrorOf(error: unknown): OutboxAppError | null {
+  if (!(error instanceof AppRequestError) || !error.appError) return null;
+  const clean = (text: string) => text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  const code = clean(error.appError.code).slice(0, 64);
+  const message = Array.from(clean(error.appError.message)).slice(0, APP_MESSAGE_CHARS).join('');
+  return code === '' ? null : { code, message };
+}
+
+/** An entry as the API shows it. */
+function viewOf(row: OutboxRow): OutboxEntryView {
+  return {
+    id: row.id,
+    kind: row.kind,
+    method: row.method,
+    path: row.path,
+    state: row.state,
+    created_at: row.created_at,
+    expires_at: row.expires_at,
+    attempts: row.attempts,
+    next_attempt_at: row.state === 'pending' ? row.next_attempt_at : null,
+    last_attempt_at: row.last_attempt_at,
+    delivered_at: row.delivered_at,
+    last_error: row.last_error,
+    last_status: row.last_status,
+    app_error:
+      row.app_error_code === null ? null : { code: row.app_error_code, message: row.app_error_message ?? '' },
+  };
 }
 
 /** A time as the database holds it (to the second), rounded up so that an entry is never tried early. */
@@ -393,6 +439,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
 
   async function deliverOne(entry: OutboxRow): Promise<void> {
     let outcome: Outcome;
+    let appError: OutboxAppError | null = null;
     delivering = true;
     try {
       await (delivery as AppDelivery).deliver(
@@ -407,6 +454,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
       outcome = { kind: 'delivered' };
     } catch (error) {
       outcome = outcomeOf(error);
+      appError = appErrorOf(error);
     } finally {
       delivering = false;
     }
@@ -425,7 +473,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
         return;
       case 'park':
         streak = 0;
-        store.failed(entry.id, isoNow(at), outcome.code, outcome.status, null);
+        store.failed(entry.id, isoNow(at), outcome.code, outcome.status, null, appError);
         log.warn('The app refused an outbox entry; it is parked', {
           ...fields,
           failure: outcome.code,
@@ -434,21 +482,35 @@ export function createOutbox(options: OutboxOptions): Outbox {
         return;
       case 'pause':
         // Due again as soon as `hello` opens the gate.
-        store.failed(entry.id, isoNow(at), outcome.code, outcome.status, isoNow(at));
+        store.failed(entry.id, isoNow(at), outcome.code, outcome.status, isoNow(at), appError);
         closeGate(outcome.code, outcome.status, at.getTime(), at.getTime() + pauseRetryMs);
         return;
       case 'gate':
         // Never parked: the app may be one from before the contract (a rollback, another APP_URL). The entry waits
         // its delay, and `hello` is asked at once and decides.
         streak += 1;
-        store.failed(entry.id, isoNow(at), 'not_found', outcome.status, isoCeil(at.getTime() + backoff()));
+        store.failed(
+          entry.id,
+          isoNow(at),
+          'not_found',
+          outcome.status,
+          isoCeil(at.getTime() + backoff()),
+          appError,
+        );
         closeGate('no_endpoints', outcome.status, at.getTime(), at.getTime());
         return;
       case 'retry': {
         const attempts = entry.attempts + 1;
         streak += 1;
         const wait = backoff();
-        store.failed(entry.id, isoNow(at), outcome.code, outcome.status, isoCeil(at.getTime() + wait));
+        store.failed(
+          entry.id,
+          isoNow(at),
+          outcome.code,
+          outcome.status,
+          isoCeil(at.getTime() + wait),
+          appError,
+        );
         if (failingWith !== outcome.code) {
           log.warn('An outbox entry could not be delivered; it waits and goes again', {
             ...fields,
@@ -559,22 +621,24 @@ export function createOutbox(options: OutboxOptions): Outbox {
       };
     },
 
+    retry(id) {
+      const at = isoNow(now());
+      if (!store.retry(id, at)) {
+        const row = store.byId(id);
+        if (!row) throw notFound((m) => m.outbox.unknownEntry(id));
+        // Parked, but its time to live has run out: it is never sent any more.
+        if (row.state === 'parked') store.expire(at);
+        const state = row.state === 'parked' ? 'expired' : row.state;
+        throw conflict((m) => m.outbox.notParked[state]);
+      }
+      const row = store.byId(id) as OutboxRow;
+      log.info('An admin sends a parked outbox entry again', { entry: id, kind: row.kind });
+      if (started && !stopped && delivery) setTimeout(wake, 0).unref();
+      return viewOf(row);
+    },
+
     list({ state, limit }) {
-      return store.list(limit, state).map((row) => ({
-        id: row.id,
-        kind: row.kind,
-        method: row.method,
-        path: row.path,
-        state: row.state,
-        created_at: row.created_at,
-        expires_at: row.expires_at,
-        attempts: row.attempts,
-        next_attempt_at: row.state === 'pending' ? row.next_attempt_at : null,
-        last_attempt_at: row.last_attempt_at,
-        delivered_at: row.delivered_at,
-        last_error: row.last_error,
-        last_status: row.last_status,
-      }));
+      return store.list(limit, state).map(viewOf);
     },
   };
 }

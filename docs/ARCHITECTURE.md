@@ -970,7 +970,8 @@ when they need it. Read the section of the area you change; keep it current in t
   enqueued in production yet** – the events and progress snapshots come with to-do `bridge-events-progress-wiring`,
   the usage bookings with AP-34): the scope's `Outbox`, events and usage bookings waiting for the app, each delivered
   exactly once, also across an outage of the internet and a restart of the bridge. `src/services/outbox/` (no Hono):
-  `service.ts` (the worker), `store.ts` (the SQL, table `outbox`, migration `0009_outbox.sql`);
+  `service.ts` (the worker), `store.ts` (the SQL, table `outbox`, migrations `0009_outbox.sql` and
+  `0010_outbox_app_error.sql`);
   `src/routes/outbox.ts`, schemas in `src/shared/outbox.ts`.
   - **Exactly once** is at least once from here and at most once in the app: every entry's id is a UUID made by the
     bridge and goes as `Idempotency-Key`; an entry whose fate is open is sent again with the same key, and the app
@@ -1007,25 +1008,43 @@ when they need it. Read the section of the area you change; keep it current in t
     waiting 2 s, 4 s, 8 s … at most 5 min for failures in a row (the row starts again once the app answers or is
     reached), and the entries behind it wait too. **A `404` never parks:** the entry waits its delay, the gate closes
     and `hello` is asked at once (contract, section 7). The entry's own refusals – **`400`, `413`, `415`** and any
-    other `4xx` but `401`, `403`, `404`, `408` and `429` – **park** it with its error (`parked`, never sent again by
-    itself) and the next one goes; the contract's table names `400`, `413` and `415` and says the app answers no other
-    `4xx` for an event or a booking. **`401` or `403` close the gate** (the token is wrong, or may not call the
+    other `4xx` but `401`, `403`, `404`, `408` and `429` – **park** it with its error and the app's own error code and
+    message (`parked`, never sent again by itself; an admin can, see "Sending a parked entry again") and the next one
+    goes; the contract's table names `400`, `413` and `415` and says the app answers no other `4xx` for an event or a
+    booking. **`401` or `403` close the gate** (the token is wrong, or may not call the
     channel). An entry whose **time to live** runs out before it went out is marked `expired` and never sent, also
-    while the gate is closed. **When the app is reached again** – any request of the spool copy that succeeds
+    while the gate is closed – a parked one too, at the next round, as it could not be sent again any more; so
+    `parked` counts the entries an admin can still send again. **When the app is reached again** – any request of the spool copy that succeeds
     (`signalReachable` wraps the inventory in `src/index.ts`: the refresh every `APP_SYNC_MINUTES`, a create, a link)
     – the waiting entries are due at once (through an open gate; see the gate for what it does there). The signal
     never changes the request's answer: should the outbox fail there, that is logged and the app's answer passed on (a
     create the app took must not look failed, or a person creates the spool twice). At the **stop** of the bridge the
     delivery or `hello` under way is cut off (an entry stays waiting) and nothing is asked any more; after a restart
     `hello` is asked if entries wait, and what waited goes on, the first entry after the wait it had. Delivered
-    entries are kept 7 days, parked and expired ones 30, then deleted.
+    entries are kept 7 days, parked and expired ones 30 after their last try (or their making, never tried), then
+    deleted.
+  - **Sending a parked entry again** (to-do `outbox-retry-parked`): a parked usage booking would be filament never
+    deducted, so the admin can send a parked entry again once the cause is fixed – `outbox.retry(id)`,
+    `POST /api/outbox/{id}/retry` (admin only). It waits again **at its old place in the order** (its `seq` stays),
+    due at once, with its **same id** as `Idempotency-Key`, so the app still takes it only once should an earlier
+    try have reached it after all. The old place rather than the end: the order is the outbox's promise, and the
+    entries made after it that still wait then follow it as they would have; the ones already delivered cannot be
+    called back either way. Its attempts and the error of its refusal (`last_error`, `app_error`) stay until the next
+    try, which replaces them; a refusal again parks it again, and the next one goes. Only a parked entry: a waiting
+    or delivered one is `409` (`conflict`, `outbox.notParked` in `en` and `de`), an unknown id `404`, and a parked
+    one whose time to live has run out becomes `expired` and is `409` as well – it is never sent. With the app
+    access off the entry waits like any other. The app's error code and message (`app_error_code`,
+    `app_error_message`, migration `0010_outbox_app_error.sql`) come from the app's error body of the last failed
+    try – never a header, the token or a payload; the message at most 500 characters, control characters replaced.
   - **API:** `GET /api/app-access` (admin, panel) carries the summary as `outbox`: `{ worker, pending, parked,
     expired, oldest_pending_at, next_attempt_at, last_delivered_at, gate: { state, reason, message, status, since,
     checked_at, next_check_at, app_version, contracts }, last_error: … | null }` (`null` without an outbox), so the
     panel and the app see a closed gate, since when and why (the gate's `message` in English or German from the
-    catalog's `outbox.gate`). `GET /api/outbox?state=&limit=` (admin only) – `{ summary, entries }`, newest first:
-    id, kind, method, path, state, created, time to live, attempts, the next try, the last error with the app's
-    status (messages from the catalog's `spools.failures`).
+    catalog's `outbox.gate`); its `parked` is the count for a hint that entries wait for an admin.
+    `GET /api/outbox?state=&limit=` (admin only) – `{ summary, entries }`, newest first: id, kind, method, path,
+    state, created, time to live, attempts, the next try, the last error with the app's status (messages from the
+    catalog's `spools.failures`) and `app_error: { code, message } | null`, the app's own error of the last failed
+    try as it sent it. `POST /api/outbox/{id}/retry` (admin only) – the entry, waiting again (see above).
   - **Fake app:** `createFakeApp()` returns a `delivery` beside the inventory – a generic receiver for any path
     that takes an entry once per key and counts repeats (`controls.received()`: id, method, path, body, `receipts`),
     and can be told how to answer the next deliveries (`controls.queueDeliveryOutcomes(...)`: `accept`,

@@ -280,6 +280,12 @@ export const de = {
   },
   outbox: {
     off: 'Der Ausgang zur App ist auf dieser Bridge nicht verfügbar.',
+    unknownEntry: (id) => `Im Ausgang gibt es keinen Eintrag ${id}.`,
+    notParked: {
+      pending: 'Dieser Eintrag wartet schon auf seine Zustellung.',
+      delivered: 'Die App hat diesen Eintrag schon angenommen.',
+      expired: 'Die Lebensdauer dieses Eintrags ist abgelaufen; er wird nicht mehr gesendet.',
+    },
     gate: {
       no_endpoints:
         'Die App bietet den Kanal für die Bridge nicht an (eine App von vor Vertrag 1, oder APP_URL zeigt woandershin). Ereignisse und Buchungen warten; solange welche warten, fragt die Bridge jede Stunde erneut.',
