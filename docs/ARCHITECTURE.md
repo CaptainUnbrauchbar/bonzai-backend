@@ -31,7 +31,8 @@ when they need it. Read the section of the area you change; keep it current in t
   other kinds with 403 and writes `x-roles` into the OpenAPI document. `test/access.test.ts` walks the document:
   a route without `x-roles`, or one that lets a kind in that it does not name, fails the test; so does a route
   that is missing from the document. Give a new route the fewest kinds it needs – the panel never gets file
-  upload, G-code or settings; the slicer may upload, read the printer and watch the camera, and nothing else (a test
+  upload, G-code or settings (it runs the queue, the plate and the slots at the printer; a test lists what it must
+  never get); the slicer may upload, read the printer and watch the camera, and nothing else (a test
   lists its routes; see "Device page" for why it reads and watches). A WebSocket handshake from a browser cannot
   carry a header token; it carries a ticket instead (`?ticket=…`, `src/lib/tickets.ts`, B5): fetched over REST with a token, 256 random bits, valid
   for 30 s, once, for the path it was issued for, and of the kind of the token that fetched it, so `allow(...)`
@@ -110,9 +111,9 @@ when they need it. Read the section of the area you change; keep it current in t
   Cool Plate SuperTack) never overwrites a manual plate selection, and `plate.state` never changes.
   REST routes live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type`,
   `POST /api/plate/detect` – admin, panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
-  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` – admin, panel;
-  `POST /api/jobs`, `release` (runs the pre-flight first),
-  `hold`, `move`, `requeue`, `DELETE` – admin only). `plate.type` flows into `GET /api/printer` and
+  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight`, `release` (runs
+  the pre-flight first), `hold`, `move`, `requeue`, `DELETE` – admin, panel: the touch panel runs the queue at the
+  printer, by the same rules; `POST /api/jobs` – admin only). `plate.type` flows into `GET /api/printer` and
   `GET /api/printer/live`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
@@ -393,9 +394,60 @@ when they need it. Read the section of the area you change; keep it current in t
   metadata, remaining fill bars, multi-AMS/AMS-HT tabs, tap-for-details sheet, and external spool); the right column
   is dedicated to the **print queue and plate clearance** (compact active-print bar with pause/resume, warning
   banner + "Ignore issue" action on ignorable build-plate warnings `0500-8051` / `0500-8062` via
-  `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent two-step plate clearance gate with
-  warm-bed alert and optional outcome when needed, and the scrollable list of all queued jobs with thumbnails,
-  released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details). The
+  `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent plate clearance gate that names
+  the job the confirmation starts – the first released one – or says that none is released yet, shows a warm bed
+  (≥ 45 °C) as an alert line (its place kept while the gate shows, invisible on a cool bed, so the buttons and the
+  queue never move when the bed crosses 45 °C), and confirms on a **hold of 2 s** (to-do `panel-plate-hold-confirm`, owner
+  2026-12-18: the panel stands at the printer, so there is no confirmation sheet; the app keeps its sheet, as it
+  may confirm from afar): **Plate is clear** and, after a print of the queue, **Print failed**, each with the hint
+  `hold 2 s`; a teal fill grows over the button (`--hold` through the CSSOM, on animation frames only while held),
+  runs back when the finger lets go early or leaves the button, and the one `POST /api/plate/confirm` goes out
+  when the hold completes (`holdProgress`, `PLATE_HOLD_MS`). **Plate is clear** records the outcome `good` after a
+  completed print and none after a failed or cancelled one, **Print failed** records `bad`
+  (`plateConfirmOutcome`). A press on the dimmed display holds (and wakes it: the display dims 30 s after the last
+  touch, so the hold after taking the part off usually starts there); a touch on the standby image or the black
+  screen only wakes it and starts no hold, also while the finger stays down as the page appears, and a hold
+  stops when the gate closes – the printer out of sight, a job active – or a confirmation is under way
+  (`plateHoldBlock`); live updates change the buttons' texts in place, so a hold survives them. Then the
+  scrollable list of all queued jobs with thumbnails,
+  released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details).
+  **The panel runs the queue** (to-do `panel-queue-control`, owner 2026-12-18; the panel token may release, hold,
+  move, queue again and delete, never upload): a queued job on hold whose pre-flight passed without warnings carries
+  one main button on its card – **Start** when the release would start it right away (no active job, printer in
+  sight and idle or ended, plate `clear`, no released job ahead: `startOutlook` over `GET /api/queue`'s decision
+  and plate and the live snapshot; never while the printer reports no USB stick), otherwise **Release**, with the
+  line why it waits (`startWaits`: plate occupied or unknown, printer busy or offline, no USB stick, a job active,
+  another job first); with warnings the button opens
+  the details, where the release sits under them (`cardAction`). Both are `POST /api/jobs/{id}/release`: the bridge
+  runs the release pre-flight again, a release never confirms the plate, and the queue runner starts the job only
+  once the plate is `clear`. The job details (a column of actions beside the facts) offer Start/Release or **Hold**
+  for a released job, **Move up**/**Move down** (`POST …/move`, disabled at the ends: `moveOptions`), the re-check,
+  and **Delete** behind a confirm step (filled danger button on the left, away from Delete in the rail; Cancel takes
+  Delete's place). A refused release (`releaseRefusal`) shows the blockers (the job keeps the fresh result; the note
+  goes once a re-check gives another result: `preflightKey`) or, for a changed filament mapping, the bridge's
+  message above the new mapping with the button still there for a second release; any other failure the bridge's
+  message with **Try again**, also when the bridge has not answered within 15 s (`JOB_ACTION_TIMEOUT_MS`); a job
+  that started or is gone meanwhile closes its details with the message in the banner. Close, the backdrop and
+  Escape stay usable while an action runs and give it up (the request is aborted); an answer changes only the
+  details of its own job (`jobAnswerTarget`), with another job's details open it goes to the banner. **Taps after a
+  layout change are swallowed** for 0.4 s (`TAP_ABSORB_MS`, the wake shield's mechanism: it stays over the page,
+  transparent): whenever the visible top of the queue column, the open sheets, the job details' view or the
+  Queue/History view change (`layoutKey`, looked at after every render), so the second tap of a double tap never
+  reaches what moved under the finger – a card's Start behind a closed sheet, the delete confirm, a card that moved
+  up when a completed plate hold closed the gate (there the lift of the holding finger swallows taps as well). A
+  pointer the shield took, or one that was down while the layout changed, stays swallowed until it has clicked, also
+  after the window: Chromium hit-tests a touch's click at the lift, where the shield may be gone (`createTapGuard`,
+  by pointer id in the capture phase; `pointerup` passes, as only the ends of holds listen to it). The queue is read
+  again when an input of the bridge's automatic re-check changes – plate type, nozzle, AMS trays (`recheckKey`; once
+  more 1.5 s later, after the re-check) –, so a card shows the result and mapping its Start releases. Why the
+  bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
+  (`holdReasonText`; a reason added later reads generically). A segmented control **Queue | History** in the
+  card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same
+  overview, the latest 20 first, each with thumbnail, name, `[state]`, end time and the failure reason); their
+  details offer **Queue again** (`POST …/requeue`: a new job on hold with a fresh pre-flight; the panel then shows
+  the queue with the new job marked and in view) and Delete. Live updates rebuild the lists in place (each view
+  keeps its scroll position) and never close an open sheet; the details close only when their job has started or
+  is gone. The
   header keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
   `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear) beside the chamber
   light toggle (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
@@ -416,7 +468,13 @@ when they need it. Read the section of the area you change; keep it current in t
   `kiosk_output_scale` to an enabled output that lost it (cage recreates the output after an HDMI hotplug); a disabled
   output is never touched. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
-  active brightness. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  active brightness (a finger still down as the page appears clicks nothing). When that stream breaks, the panel
+  runs its own idle timer until the stream is back (`streamLossView`): after `active` or `dimmed` it treats the
+  display as awake; after `off` or `standby` the display may still be dark (only the helper switches it on), so
+  the page stays behind the standby shield and the first touch only reveals it, never acting on what lies under the
+  finger. A touch on the standby image counts as awake at once, so a helper that stopped in `standby` or `off`
+  never keeps the plate gate from confirming. The tap guard forgets, at each press, the lifted pointers whose click
+  can no longer come. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
   and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
   grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
   `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends
@@ -746,8 +804,8 @@ when they need it. Read the section of the area you change; keep it current in t
     machine). The token is never logged, never part of an error, never answered; the URL is not logged either.
   - **Client** (`src/adapters/app/client.ts`, no Hono): `fetch` with a time limit per attempt (10 s, including the
     body; at most 8 MiB read), redirects refused. Network errors, time-outs and 5xx answers are tried again twice
-    after 0.5 s and 1 s – a GET or a PATCH (the whole `attributes` object, so the same change twice does no harm)
-    after any of them, a **POST only when the connection was never made** (`ECONNREFUSED`, `ENOTFOUND`, …), because
+    after 0.5 s and 1 s – a GET or the PATCH of spool fields (the same keys twice give the same item) after any of
+    them, a **POST only when the connection was never made** (`ECONNREFUSED`, `ENOTFOUND`, …), because
     the app may have created the item before its answer was lost – unless it carries an idempotency key (the
     outbox's deliveries, see "Outbox"). A 4xx answer is never tried again. Failures
     (`AppFailure` in `src/shared/spools.ts`): `network`, `timeout`, `server_error`, `unauthorized` (401: the app
@@ -788,11 +846,20 @@ when they need it. Read the section of the area you change; keep it current in t
     refresh, naming the spool that has it if the copy now knows it. The app's lookup route
     (`GET …/items/lookup`) is not used: the copy is the lookup, also without the internet. Writing the tag
     stays a request of its own (`POST /api/nfc/write`), so the panel asks for the tag again after the create.
-  - **Link** (`link`, the panel's "link an existing spool"): reads the item from the app, merges `nfc_uid`,
-    `bambu_tray_uuid` and/or `tray_info_idx` into **all** its attributes and sends them with `PATCH` – the app
-    replaces `attributes` as a whole, so nothing else is lost; a person changing the same item in the app in the
-    second between the read and the write would lose that change. A spool that already has another tag UID or AMS
-    spool ID is refused unless `replace` is `true`; one linked this way already is answered without a write.
+  - **Link** (`link`, the panel's "link an existing spool"; to-do `bridge-link-via-spool-fields`): reads the item
+    from the app (a part or an unknown ID is 404; a spool that already has another tag UID or AMS spool ID is refused
+    unless `replace` is `true`; one linked this way already is answered without a write), then sends **only the keys
+    that change** – `nfc_uid`, `bambu_tray_uuid`, `tray_info_idx` – to the app's key-only route
+    `PATCH /api/admin/inventory/items/{id}/spool-fields` (app v1.8.1 and newer; `setSpoolFields` of the client),
+    which changes them in one statement and no other attribute. So a weighing, a booking or an edit that reaches the
+    app between the bridge's read and its write keeps its values; a PATCH of the whole item would put back the
+    weight read before, and the read itself wakes the outbox, which may send a waiting booking in exactly that gap.
+    **The bridge sends no PATCH of a whole item** at all (the client has none), so the app's token for the bridge
+    needs no right to one. The route's 409 is answered as a create's. Its 404 is a spool removed meanwhile or an
+    **app older than v1.8.1** without the route; a second read of the spool tells which: 404 `not_found` for the
+    first, 503 `unavailable` with "the app is too old to link spools: it needs version 1.8.1 or newer"
+    (`spools.appOutdated`, a warning in the log) for the second. There is no fall-back to the whole item: nothing is
+    changed.
   - **API** (`src/routes/spools.ts`, `allow('admin', 'panel')`, not the slicer; schemas in `src/shared/spools.ts`):
     `GET /api/app-access` – `{ configured, source: app|fake|null, missing_variable, reachable, refreshing,
     last_attempt_at, last_success_at, spool_count, sync_interval_minutes, last_error: { code, message, at } | null }`
@@ -802,7 +869,7 @@ when they need it. Read the section of the area you change; keep it current in t
     `GET /api/spools/by-tray-uuid/{uuid}` – a `Spool` or 404; `POST /api/spools` – 201 with the `Spool`;
     `POST /api/spools/{id}/link` with `{ nfc_uid?, bambu_tray_uuid?, tray_info_idx?, replace? }` – 200 with the
     `Spool`. Errors: with the access off 503 naming the two variables; the app unreachable, refusing the token or
-    failing 503 (`unavailable`), a time-out 504; the app's validation 400 with its fields as `app.<field>` in
+    failing 503 (`unavailable`), a link to an app older than v1.8.1 503 (`spools.appOutdated`), a time-out 504; the app's validation 400 with its fields as `app.<field>` in
     `details`; 409 as `SpoolConflict`: the usual error plus `spool`, with the reason in `details[0].path` –
     `spools.nfc_uid_taken`, `spools.tray_uuid_taken` (`spool` the one that has it, `null` if unknown),
     `spools.already_linked` (`spool` the spool itself), `spools.conflict`. Texts in `en` and `de` (`spools` in the

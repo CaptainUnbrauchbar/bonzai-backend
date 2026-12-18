@@ -90,6 +90,7 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
 
     const url = new URL(req.url ?? '/', 'http://fake');
     const itemPath = /^\/api\/admin\/inventory\/items\/(\d+)$/.exec(url.pathname);
+    const spoolFieldsPath = /^\/api\/admin\/inventory\/items\/(\d+)\/spool-fields$/.exec(url.pathname);
     try {
       if (req.method === 'GET' && url.pathname === '/api/admin/inventory/items') {
         const { items } = await inventory.listFilaments();
@@ -103,8 +104,9 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
       }
       if (itemPath && req.method === 'GET')
         return json(res, 200, await inventory.getItem(Number(itemPath[1])));
-      if (itemPath && req.method === 'PATCH') {
-        return json(res, 200, await inventory.updateItem(Number(itemPath[1]), body as never));
+      // Only the key-only route: a PATCH of the whole item is not served, so a bridge that sent one would see 404.
+      if (spoolFieldsPath && req.method === 'PATCH') {
+        return json(res, 200, await inventory.setSpoolFields(Number(spoolFieldsPath[1]), body as never));
       }
       if (req.method === 'GET' && url.pathname === '/api/bridge/hello') {
         return json(res, 200, await delivery.hello());

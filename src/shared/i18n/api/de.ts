@@ -261,6 +261,8 @@ export const de = {
       `Die Spule „${name}“ hat schon einen anderen Tag oder eine andere Bambu-Spulen-ID. Bestätige, um sie zu ersetzen.`,
     conflict: 'Die App hat die Änderung wegen eines Widerspruchs zu ihren Daten abgelehnt.',
     rejected: (reason: string) => `Die App hat die Werte abgelehnt: ${reason}`,
+    appOutdated:
+      'Die App ist zu alt, um Spulen zu verknüpfen: Sie braucht Version 1.8.1 oder neuer. Aktualisiere die App; es wurde nichts geändert.',
     failures: {
       network: 'Die Bridge erreicht die App nicht.',
       timeout: 'Die App hat nicht rechtzeitig geantwortet.',
