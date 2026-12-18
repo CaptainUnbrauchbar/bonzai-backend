@@ -111,9 +111,9 @@ text that says so). `PATCH /api/jobs/{id}` (admin and panel):
   (`ams_reading`; a read of another slot does not hold a hand choice up), a colour of another family only warns
   (`color_mismatch`), a similar one (a darker green for a green) gives no warning, a slot without a colour gives
   `color_unknown`, and two filaments on one slot are allowed only by hand, as before: a hand choice is a person's
-  decision and never ambiguous. A slot given to a filament the file does not use, or two slots to one filament,
-  is refused (400). When the spool in a chosen slot changes, the choice stays and the next pre-flight judges the
-  new spool: another material blocks the job, and what the slot holds is part of `preflight_fingerprint`, so a
+  decision and never ambiguous. A slot given to a filament the print does not use (not in the file, or 0 g), or
+  two slots to one filament, is refused (400). When the spool in a chosen slot changes, the choice stays and the
+  next pre-flight judges the new spool: another material blocks the job, and what the slot holds is part of `preflight_fingerprint`, so a
   release with the value seen before the swap is refused (`spool_changed`).
 - **Print options** (`print_options`): bed levelling and flow calibration (`auto`, `on`, `off`; default `auto`)
   and timelapse (default off), sent with the start's `project_file`. Layer inspection on, vibration calibration
@@ -181,7 +181,7 @@ again (the release runs the pre-flight again), and a start that timed out and a 
 | Move in the queue | The job is `QUEUED` |
 | Cancel | The job is active |
 | Delete | The job is `QUEUED` or has ended – not while it is active |
-| Queue again | The job has ended and its file is still stored (`has_file`, next section). The result is a **new** job: on hold, with a fresh pre-flight. The ended job stays as it is |
+| Queue again | The job has ended and its file is still stored (`has_file`, next section). The result is a **new** job: on hold, with a fresh pre-flight; it keeps the link to the print request but not the slots chosen by hand or the print options (all automatic, the defaults: the AMS may hold other spools by now). The ended job stays as it is |
 
 ### The files of ended jobs
 

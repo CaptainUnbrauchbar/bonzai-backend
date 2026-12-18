@@ -240,21 +240,49 @@ describe('slots chosen by hand', () => {
     expect((await choose(3)).preflight_result?.blockers.map((b) => b.code)).toEqual(['ams_reading']);
   });
 
-  it('refuse a slot for a filament the file does not use, or two for one filament', async () => {
+  it('refuse a slot for a filament the print does not use (not in the file, or 0 g), or two for one filament', async () => {
     const uploaded = await upload();
+    // A second filament of the file that the plate does not use: 0 g and 0 m, padded as unused by the pre-flight.
+    const [used] = queue.job(uploaded.id).filaments;
+    db.run(
+      'UPDATE jobs SET filaments_json = ? WHERE id = ?',
+      JSON.stringify([used, { ...used, id: 2, used_grams: 0, used_meters: 0 }]),
+      uploaded.id,
+    );
 
-    for (const overrides of [
-      [{ filament_id: 4, target: slot(2) }],
+    for (const [overrides, text] of [
       [
-        { filament_id: 1, target: slot(0) },
-        { filament_id: 1, target: slot(2) },
+        [{ filament_id: 4, target: slot(2) }],
+        'Filament 4 is not used by this print, so it cannot be given a slot.',
       ],
-    ]) {
+      [
+        [{ filament_id: 2, target: slot(2) }],
+        'Filament 2 is not used by this print, so it cannot be given a slot.',
+      ],
+      [
+        [
+          { filament_id: 1, target: slot(0) },
+          { filament_id: 1, target: slot(2) },
+        ],
+        'Filament 1 was given more than one slot.',
+      ],
+    ] as const) {
       const res = await patch(uploaded.id, { filament_overrides: overrides });
       expect(res.status).toBe(400);
-      expect(((await res.json()) as ErrorResponse).error.code).toBe('validation_error');
+      const { error } = (await res.json()) as ErrorResponse;
+      expect(error).toMatchObject({ code: 'validation_error', message: text });
     }
     expect(queue.job(uploaded.id).filamentOverrides).toEqual([]);
+
+    const german = await patch(
+      uploaded.id,
+      { filament_overrides: [{ filament_id: 2, target: slot(2) }] },
+      'admin',
+      'de',
+    );
+    expect(((await german.json()) as ErrorResponse).error.message).toBe(
+      'Filament 2 wird in diesem Druck nicht verwendet, deshalb kann ihm kein Fach zugewiesen werden.',
+    );
   });
 });
 

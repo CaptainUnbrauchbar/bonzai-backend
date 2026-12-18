@@ -454,7 +454,8 @@ export function jobRoutes({
         'different colour only warns. `print_options` changes bed levelling, flow calibration or timelapse for ' +
         'the start. The release pre-flight runs right after the change and its result is kept, so the answer ' +
         'shows the new `preflight_result` and `preflight_fingerprint`. Never releases or starts the job. 409 for ' +
-        'a job that is not on hold; 400 for a slot given to a filament the file does not use, or twice.',
+        'a job that is not on hold; 400 for a slot given to a filament the print does not use (0 g counts as ' +
+        'unused), or twice.',
       request: { params: JobIdParams, body: jsonBody(EditJobRequestSchema) },
       responses: {
         200: jsonContent(JobSchema, 'The changed job with its new pre-flight result'),

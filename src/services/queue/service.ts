@@ -25,7 +25,7 @@ import type { Job } from '../../shared/queue.ts';
 import type { ErrorResponse } from '../../shared/schemas.ts';
 import { formatPreflightBlocker } from '../preflight/check.ts';
 import { compareSeen, type SeenComparison } from '../preflight/fingerprint.ts';
-import { samePrintMapping } from '../preflight/mapping.ts';
+import { isFilamentUsed, samePrintMapping } from '../preflight/mapping.ts';
 import {
   canDelete,
   canMove,
@@ -136,8 +136,8 @@ export type QueueService = {
   /**
    * Changes the slots chosen by hand or the print options of a job that waits on hold, then runs its release
    * pre-flight with them and keeps the result (as `checkPreflight`). Never releases or starts. Refused (409) for a
-   * job that is not `QUEUED` and on hold; 400 for a hand-chosen slot of a filament the file does not use, or two
-   * for one filament.
+   * job that is not `QUEUED` and on hold; 400 for a hand-chosen slot of a filament the print does not use (not in
+   * the file, or 0 g by `isFilamentUsed`), or two for one filament.
    */
   edit(id: number, change: JobEdit, check: PreflightCheck): JobRecord;
   /** Links a job on hold to a print request of the app, or removes the link (`null`). Refused (409) otherwise. */
@@ -560,12 +560,12 @@ export function createQueueService({
       db.transaction(() => {
         const job = onHold(mustFind(id));
         const overrides = change.filamentOverrides ?? job.filamentOverrides;
-        const used = new Set(job.filaments.map((filament) => filament.id));
+        // The filaments the print uses, as the pre-flight counts them (one of 0 g is padded as unused there).
+        const used = new Set(job.filaments.filter(isFilamentUsed).map((filament) => filament.id));
         const seen = new Set<number>();
         for (const { filament_id: filamentId } of overrides) {
-          if (!used.has(filamentId) || seen.has(filamentId)) {
-            throw validationError((m) => m.queue.overrideNotInFile(filamentId));
-          }
+          if (!used.has(filamentId)) throw validationError((m) => m.queue.overrideNotUsed(filamentId));
+          if (seen.has(filamentId)) throw validationError((m) => m.queue.overrideTwice(filamentId));
           seen.add(filamentId);
         }
         // The pre-flight runs with the change: what the answer shows is what a release would check.

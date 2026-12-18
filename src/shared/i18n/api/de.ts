@@ -49,8 +49,9 @@ export const de = {
       'Die Druckoptionen dieses Jobs wurden geändert, seit er angezeigt wurde. Prüfe den Job und gib ihn erneut frei.',
     editNeedsHold:
       'Ändern lässt sich nur ein Job, der angehalten wartet. Halte ihn zuerst an; ein Job, der druckt oder beendet ist, lässt sich nicht ändern.',
-    overrideNotInFile: (filamentId: number) =>
-      `Filament ${filamentId} wird in dieser Datei nicht verwendet, oder ihm wurde zweimal ein Fach zugewiesen.`,
+    overrideNotUsed: (filamentId: number) =>
+      `Filament ${filamentId} wird in diesem Druck nicht verwendet, deshalb kann ihm kein Fach zugewiesen werden.`,
+    overrideTwice: (filamentId: number) => `Filament ${filamentId} wurde mehr als ein Fach zugewiesen.`,
     resultChanged:
       'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Job erneut an und gib ihn frei.',
     fileGone:
