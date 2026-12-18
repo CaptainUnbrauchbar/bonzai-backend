@@ -13,8 +13,10 @@ import { createTicketStore, type TicketStore } from './lib/tickets.ts';
 import { cameraRoutes } from './routes/camera.ts';
 import { deviceRoutes } from './routes/device.ts';
 import { healthRoutes } from './routes/health.ts';
+import { historyRoutes } from './routes/history.ts';
 import { jobRoutes } from './routes/jobs.ts';
 import { nfcRoutes } from './routes/nfc.ts';
+import { outboxRoutes } from './routes/outbox.ts';
 import { panelRoutes } from './routes/panel.ts';
 import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
@@ -23,7 +25,9 @@ import { slotRoutes } from './routes/slots.ts';
 import { spoolRoutes } from './routes/spools.ts';
 import type { MockNfcControls } from './adapters/nfc/mock.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
+import type { PrintHistory } from './services/history/service.ts';
 import type { NfcService } from './services/nfc/service.ts';
+import type { Outbox } from './services/outbox/service.ts';
 import { createReadOnlyPrinterControl, type PrinterControlService } from './services/printer/control.ts';
 import type { PrinterLive } from './services/printer/live.ts';
 import type { PrinterService } from './services/printer/snapshot.ts';
@@ -74,6 +78,10 @@ export type AppDeps = {
   spools?: SpoolService;
   /** The spools in the slots (AP-33); `null` or not given: the slot routes answer 503. */
   slots?: SlotService | null;
+  /** The print records (AP-27); `null` or not given: `GET /api/history` answers 503. */
+  history?: PrintHistory | null;
+  /** The outbox to the app (AP-27); `null` or not given: `GET /api/outbox` answers 503. */
+  outbox?: Outbox | null;
 };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
@@ -93,6 +101,8 @@ export function createApp(
     nfcMock = null,
     spools = offSpoolService(config.appSyncMinutes, config.appMissing),
     slots = null,
+    history = null,
+    outbox = null,
   }: AppDeps,
 ) {
   const app = createRouter();
@@ -135,8 +145,10 @@ export function createApp(
   );
   app.route('/', cameraRoutes({ camera, tickets, log }));
   app.route('/', nfcRoutes({ nfc, mock: nfcMock }));
-  app.route('/', spoolRoutes({ spools, defaultLanguage: config.defaultLanguage }));
+  app.route('/', spoolRoutes({ spools, outbox, defaultLanguage: config.defaultLanguage }));
   app.route('/', slotRoutes({ slots }));
+  app.route('/', historyRoutes({ history }));
+  app.route('/', outboxRoutes({ outbox, defaultLanguage: config.defaultLanguage }));
   // The pages outside /api and without a token; their requests to /api carry one (OrcaSlicer or the kiosk proxy).
   app.route('/', deviceRoutes());
   app.route('/', panelRoutes());
