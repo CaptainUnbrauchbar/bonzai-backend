@@ -314,7 +314,9 @@ when they need it. Read the section of the area you change; keep it current in t
   typefaces (`Inter` and `JetBrains Mono`, OFL 1.1) from `public/device/vendor/` (no font CDN, works offline). Strict
   CSP without `media-src` (no live camera on the panel by default), `img-src 'self'` for job thumbnails
   (`/api/jobs/{id}/thumbnail`), no inline scripts or styles (only `--p`, `--c` and `--hold` set through the CSSOM),
-  and no `<input>`/`<textarea>`/`<select>` (`cage` has no on-screen keyboard). Styled in the dark OrcaSlicer look of
+  and touch only: `cage` has no on-screen keyboard, so the one text input will be the spool form with a keyboard
+  inside the page (decided 2026-12-18, to-do `panel-spool-dialogs`, not built yet); today the page has no
+  `<input>`/`<textarea>`/`<select>`. Styled in the dark OrcaSlicer look of
   `../docs/DESIGN.md` variant A (matching `printing-queue-app` v1.5+/v1.6: `#242428` / `#2D2D31` greys, `#00675B` /
   `#4DB6AC` teal accent, `4/6/8/12 px` radii, Inter for UI and JetBrains Mono for figures, codes and `[state]` tags);
   bilingual English and German (`?lang=de|en`, browser fallback; every API request sends `Accept-Language`).
