@@ -110,7 +110,7 @@ describe('requests', () => {
     expect(skipped).toBe(2);
   });
 
-  it('creates and updates items', async () => {
+  it('creates items and sets their spool fields through the key-only route, sending only those keys', async () => {
     const app = client();
     const created = await app.createItem({
       item_type: 'filament',
@@ -119,14 +119,43 @@ describe('requests', () => {
     });
     expect(created).toMatchObject({ name: 'ASA Red', attributes: { nfc_uid: '04AABBCCDDEEFF' } });
 
-    const updated = await app.updateItem(created.id, {
-      attributes: { ...created.attributes, tray_info_idx: 'GFB98' },
+    const updated = await app.setSpoolFields(created.id, { tray_info_idx: 'GFB98' });
+    expect(updated.attributes).toEqual({
+      material: 'ASA',
+      farbe_name: 'Red',
+      nfc_uid: '04AABBCCDDEEFF',
+      tray_info_idx: 'GFB98',
     });
-    expect(updated.attributes).toMatchObject({ material: 'ASA', tray_info_idx: 'GFB98' });
     expect(server.requests.at(-1)).toMatchObject({
       method: 'PATCH',
-      url: `/api/admin/inventory/items/${created.id}`,
+      url: `/api/admin/inventory/items/${created.id}/spool-fields`,
+      body: { tray_info_idx: 'GFB98' },
     });
+
+    // `null` removes a key.
+    const removed = await app.setSpoolFields(created.id, { nfc_uid: null });
+    expect(removed.attributes).toEqual({ material: 'ASA', farbe_name: 'Red', tray_info_idx: 'GFB98' });
+    expect(server.requests.at(-1)?.body).toEqual({ nfc_uid: null });
+  });
+
+  it('never sends a PATCH of a whole item', async () => {
+    const app = client();
+    await app.listFilaments();
+    await app.getItem(3);
+    await app.setSpoolFields(3, { nfc_uid: '04AABBCCDDEE11' });
+
+    const patches = server.requests.filter((r) => r.method === 'PATCH');
+    expect(patches.map((r) => r.url)).toEqual(['/api/admin/inventory/items/3/spool-fields']);
+    expect('updateItem' in app).toBe(false);
+  });
+
+  it('reports the 404 of an app older than v1.8.1, which lacks the key-only route', async () => {
+    server.controls.setSpoolFieldsRoute(false);
+
+    const error = await failureOf(client().setSpoolFields(3, { nfc_uid: '04AABBCCDDEE11' }));
+
+    expect(error).toMatchObject({ failure: 'not_found', status: 404 });
+    expect(server.controls.items().find((item) => item.id === 3)?.attributes.nfc_uid).toBeUndefined();
   });
 });
 
@@ -220,10 +249,10 @@ describe('retries', () => {
     expect((await failureOf(client({ timeoutMs: 100, retries: 1 }).getItem(1))).failure).toBe('timeout');
   });
 
-  it('sends a PATCH again, as it is the same change twice', async () => {
+  it('sends the PATCH of spool fields again, as it is the same change twice', async () => {
     server.script.push({ kind: 'status', status: 503 });
 
-    const item = await client().updateItem(3, { attributes: { material: 'PLA', nfc_uid: '04AABBCCDDEE11' } });
+    const item = await client().setSpoolFields(3, { nfc_uid: '04AABBCCDDEE11' });
 
     expect(item.attributes.nfc_uid).toBe('04AABBCCDDEE11');
     expect(server.requests.filter((r) => r.method === 'PATCH')).toHaveLength(2);
@@ -261,6 +290,83 @@ describe('retries', () => {
 
     expect((await failureOf(pending)).failure).toBe('aborted');
     expect(server.requests).toHaveLength(1);
+  });
+});
+
+describe('deliveries of the outbox', () => {
+  const entry = (key: string) => ({
+    method: 'POST' as const,
+    path: '/api/bridge/events',
+    body: { type: 'job_finished', job_id: 4 },
+    idempotencyKey: key,
+  });
+  const KEY = '5b1f0c2e-8d4a-4c3b-9e7f-0a1b2c3d4e5f';
+
+  it('sends the entry with its id as Idempotency-Key and the token', async () => {
+    await client().deliver(entry(KEY));
+
+    expect(server.requests[0]).toMatchObject({
+      method: 'POST',
+      url: '/api/bridge/events',
+      authorization: `Bearer ${FAKE_APP_TOKEN}`,
+      idempotencyKey: KEY,
+      body: { type: 'job_finished', job_id: 4 },
+    });
+    expect(server.controls.received()).toEqual([expect.objectContaining({ id: KEY, receipts: 1 })]);
+  });
+
+  it('sends a POST with a key again after a time-out, with the same key; the app takes it once', async () => {
+    // The first attempt reaches the app, which answers too late.
+    server.script.push({ kind: 'delay', ms: 400 });
+
+    await client({ timeoutMs: 150 }).deliver(entry(KEY));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+
+    expect(server.requests.map((r) => r.idempotencyKey)).toEqual([KEY, KEY]);
+    expect(server.controls.received()).toEqual([expect.objectContaining({ id: KEY, receipts: 2 })]);
+  });
+
+  it('sends it again after a 5xx and a dropped connection, unlike a POST without a key', async () => {
+    server.script.push({ kind: 'status', status: 503 }, { kind: 'drop' });
+
+    await client().deliver(entry(KEY));
+
+    expect(server.requests).toHaveLength(3);
+    expect(pauses).toEqual([500, 1000]);
+    expect(server.controls.received()).toEqual([expect.objectContaining({ id: KEY, receipts: 1 })]);
+  });
+
+  it('never sends it again after a 4xx', async () => {
+    server.script.push({
+      kind: 'status',
+      status: 422,
+      body: { error: { code: 'validation_error', message: 'No.' } },
+    });
+
+    expect(await failureOf(client().deliver(entry(KEY)))).toMatchObject({ failure: 'rejected', status: 422 });
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it('asks hello and reads the contracts the app speaks', async () => {
+    const hello = await client().hello();
+
+    expect(server.requests[0]).toMatchObject({ method: 'GET', url: '/api/bridge/hello' });
+    expect(hello).toMatchObject({ contract: 1, contracts: [1], app_version: '1.9.0', token: 'bridge' });
+  });
+
+  it('reports an app without the channel as not_found, and a hello it cannot read as invalid', async () => {
+    server.controls.setHello('no_endpoints');
+    expect(await failureOf(client().hello())).toMatchObject({ failure: 'not_found', status: 404 });
+
+    server.controls.setHello('ok');
+    server.script.push({ kind: 'status', status: 200, body: { hello: 'world' } });
+    expect(await failureOf(client().hello())).toMatchObject({ failure: 'invalid_response', status: 200 });
+  });
+
+  it('counts a 2xx whose body cannot be read as delivered', async () => {
+    server.script.push({ kind: 'status', status: 200, raw: 'OK' });
+
+    await expect(client().deliver(entry(KEY))).resolves.toBeUndefined();
   });
 });
 

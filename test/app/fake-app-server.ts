@@ -1,5 +1,6 @@
 // A fake of the app's HTTP API on 127.0.0.1 for the tests of the app client: the inventory routes the bridge uses,
-// backed by the in-memory fake app, the app's token check and error format, and scripted answers (a status, a
+// backed by the in-memory fake app, the intake for the outbox's deliveries under `/api/bridge/` (the fake app's
+// receiver, once per `Idempotency-Key`), the app's token check and error format, and scripted answers (a status, a
 // delay, a dropped connection) for the next requests.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -25,6 +26,7 @@ export type FakeAppServer = {
     url: string;
     authorization: string | undefined;
     language: string | undefined;
+    idempotencyKey: string | undefined;
     body: unknown;
   }[];
   /** `false`: the app ignores `limit` and `offset`, as before AP-32. */
@@ -47,7 +49,10 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<FakeAppServer> {
-  const { inventory, controls } = createFakeApp({ items, now: () => new Date('2026-12-18T10:00:00Z') });
+  const { inventory, delivery, controls } = createFakeApp({
+    items,
+    now: () => new Date('2026-12-18T10:00:00Z'),
+  });
   const script: ScriptStep[] = [];
   const requests: FakeAppServer['requests'] = [];
   let admin = true;
@@ -60,6 +65,7 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
       url: req.url ?? '',
       authorization: req.headers.authorization,
       language: req.headers['accept-language'],
+      idempotencyKey: req.headers['idempotency-key'] as string | undefined,
       body,
     });
     let step = script.shift();
@@ -84,6 +90,7 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
 
     const url = new URL(req.url ?? '/', 'http://fake');
     const itemPath = /^\/api\/admin\/inventory\/items\/(\d+)$/.exec(url.pathname);
+    const spoolFieldsPath = /^\/api\/admin\/inventory\/items\/(\d+)\/spool-fields$/.exec(url.pathname);
     try {
       if (req.method === 'GET' && url.pathname === '/api/admin/inventory/items') {
         const { items } = await inventory.listFilaments();
@@ -97,8 +104,21 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
       }
       if (itemPath && req.method === 'GET')
         return json(res, 200, await inventory.getItem(Number(itemPath[1])));
-      if (itemPath && req.method === 'PATCH') {
-        return json(res, 200, await inventory.updateItem(Number(itemPath[1]), body as never));
+      // Only the key-only route: a PATCH of the whole item is not served, so a bridge that sent one would see 404.
+      if (spoolFieldsPath && req.method === 'PATCH') {
+        return json(res, 200, await inventory.setSpoolFields(Number(spoolFieldsPath[1]), body as never));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/bridge/hello') {
+        return json(res, 200, await delivery.hello());
+      }
+      if (url.pathname.startsWith('/api/bridge/') && (req.method === 'POST' || req.method === 'PUT')) {
+        const idempotencyKey = req.headers['idempotency-key'];
+        if (typeof idempotencyKey !== 'string')
+          return json(res, 400, {
+            error: { code: 'validation_error', message: 'Idempotency-Key is missing.' },
+          });
+        await delivery.deliver({ method: req.method, path: url.pathname, body, idempotencyKey });
+        return json(res, 202, { accepted: true });
       }
       return json(res, 404, { error: { code: 'not_found', message: 'Unknown path.' } });
     } catch (error) {

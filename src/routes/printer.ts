@@ -6,6 +6,7 @@ import { createRoute, z } from '@hono/zod-openapi';
 import type { WebSocket } from 'ws';
 import { allow, isWebSocketHandshake } from '../lib/auth.ts';
 import { unavailable, upgradeRequired } from '../lib/errors.ts';
+import { requestLanguage } from '../lib/language.ts';
 import type { Logger } from '../lib/log.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
 import type { TicketStore } from '../lib/tickets.ts';
@@ -21,6 +22,7 @@ import {
   SetSpeedBodySchema,
   SpeedControlResultSchema,
 } from '../shared/control.ts';
+import type { Language } from '../shared/i18n/core.ts';
 import { LiveTicketSchema, PRINTER_LIVE_PATH, PrinterLiveMessageSchema } from '../shared/live.ts';
 import { PrinterSnapshotSchema } from '../shared/printer.ts';
 import type { Role } from '../shared/roles.ts';
@@ -36,6 +38,8 @@ export type PrinterRouteDeps = {
   log: Logger;
   /** The stop as the queue runner sends it (a job of the queue then ends CANCELLED); `control.stop` unless given. */
   stop?: () => ReturnType<PrinterControlService['stop']>;
+  /** The language of the snapshot's texts for a request without `Accept-Language`. */
+  defaultLanguage?: Language;
 };
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
@@ -54,6 +58,7 @@ export function printerRoutes({
   tickets,
   log,
   stop = () => control.stop(),
+  defaultLanguage = 'en',
 }: PrinterRouteDeps) {
   const app = createRouter();
 
@@ -68,11 +73,13 @@ export function printerRoutes({
         'The state of the printer as the bridge knows it right now: connection, state, current print, ' +
         'temperatures, AMS, external spool, plate, firmware. A value the bridge does not know is `null`. ' +
         '`source` says whether a real printer or a simulation stands behind it; `schema_version` changes with ' +
-        'every change an existing reader could misread; new fields may appear without it. ' +
-        '`GET /api/printer/live` sends the same snapshot whenever it changes.',
+        'every change an existing reader could misread; new fields may appear without it. The texts of the ' +
+        'active HMS entries and of `print_error` are in the language of `Accept-Language` (English or German), ' +
+        'otherwise in the default language of the instance; a code without a known text has `null` and is shown ' +
+        'as the code. `GET /api/printer/live` sends the same snapshot whenever it changes.',
       responses: { 200: jsonContent(PrinterSnapshotSchema, 'The snapshot') },
     }),
-    (c) => c.json(printer.snapshot(), 200),
+    (c) => c.json(printer.snapshot(requestLanguage(c, defaultLanguage)), 200),
   );
 
   app.openapi(
@@ -86,11 +93,14 @@ export function printerRoutes({
         'A browser cannot send a header token when it opens a WebSocket, so it fetches a ticket here with its ' +
         'token and opens `GET /api/printer/live?ticket=…` with it. A ticket opens one connection, within 30 s, ' +
         'for the kind of token that fetched it; it is void after a restart of the bridge. Fetch a new one for ' +
-        'every connection, also for every reconnect.',
+        'every connection, also for every reconnect. The ticket keeps the language of this request ' +
+        '(`Accept-Language`): the snapshots on the WebSocket carry their texts in it.',
       responses: { 200: jsonContent(LiveTicketSchema, 'The ticket') },
     }),
     (c) => {
-      const { ticket, expiresAt } = tickets.issue(c.get('role'), PRINTER_LIVE_PATH);
+      // The ticket keeps the page's language for the texts of the snapshots on the WebSocket.
+      const language = requestLanguage(c, defaultLanguage);
+      const { ticket, expiresAt } = tickets.issue(c.get('role'), PRINTER_LIVE_PATH, language);
       const seconds = Math.max(1, Math.round((expiresAt - Date.now()) / 1000));
       return c.json({ ticket, expires_at: isoNow(new Date(expiresAt)), expires_in_seconds: seconds }, 200);
     },
@@ -108,7 +118,8 @@ export function printerRoutes({
         '`POST /api/printer/live/ticket`; a client that can send headers may use a header token instead ' +
         '(`Authorization: Bearer` or `X-API-Key`). The page must be one of the origins the bridge accepts, as for ' +
         'every request. Every message is a JSON text, one of `PrinterLiveMessage`: first `{"type":"snapshot","snapshot":{…}}` with the ' +
-        'current snapshot (the contract of `GET /api/printer`), then the same whenever the snapshot changed, at ' +
+        'current snapshot (the contract of `GET /api/printer`, its texts in the language of the ticket request, ' +
+        "with a header token in that of the handshake's `Accept-Language`), then the same whenever the snapshot changed, at " +
         'most one per second; `{"type":"heartbeat","sent_at":…}` after 30 s without another message; for the admin and ' +
         'the panel `{"type":"nfc","event":…,"state":{…}}` with the NFC state right after the first snapshot and ' +
         'then at every NFC event (`GET /api/nfc`); for the admin and the panel `{"type":"slots","event":…,"slots":[…]}` ' +
@@ -142,6 +153,8 @@ export function printerRoutes({
       // The NFC messages go to the kinds the NFC routes are open to, not to the slicer's page.
       const nfc = NFC_READERS.includes(c.get('role'));
       const slots = SLOT_READERS.includes(c.get('role'));
+      // A browser's handshake carries the browser's languages, not the page's: the ticket's language first.
+      const language = c.get('ticketLanguage') ?? requestLanguage(c, defaultLanguage);
 
       let session: LiveSession | null = null;
       const upgrade = upgradeWebSocket(
@@ -158,7 +171,7 @@ export function printerRoutes({
                 terminate: () => socket.terminate(),
                 buffered: () => socket.bufferedAmount,
               },
-              { nfc, slots },
+              { nfc, slots, language },
             );
             // Full since the check above (another handshake was faster), or stopping.
             if (!session) return socket.close(LIVE_CLOSE.tryAgainLater, 'Too many connections');

@@ -42,6 +42,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     app: null,
     appMissing: null,
     appSyncMinutes: 10,
+    endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
     logLevel: 'info',
     ...overrides,
   };
@@ -109,6 +110,10 @@ export function testApp(
     spools?: AppDeps['spools'];
     /** The slot assignment; none unless given (its routes answer 503). */
     slots?: AppDeps['slots'];
+    /** The print records; none unless given (`GET /api/history` answers 503). */
+    history?: AppDeps['history'];
+    /** The outbox; none unless given (`GET /api/outbox` answers 503). */
+    outbox?: AppDeps['outbox'];
     /** `null`: NFC off. Default: the mock reader (with its routes). */
     nfc?: { nfc: NfcService; mock: MockNfcControls | null } | null;
   } = {},
@@ -147,6 +152,8 @@ export function testApp(
     nfcMock: nfc?.mock ?? null,
     spools: extra.spools,
     slots: extra.slots,
+    history: extra.history,
+    outbox: extra.outbox,
   });
 }
 

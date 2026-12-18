@@ -5,7 +5,8 @@
 // This service does not talk to the printer. Uploading a file, sending the start or the stop command and reading
 // reports is the work of the queue runner (`runner.ts`) and the printer wiring; they call `beginStart`,
 // `startSent`, `printerObserved` and the others, and the runner acts on a cancel that `cancel` only notes. Every
-// change is told to the listeners of `subscribe` after its transaction, so that the runner can look again.
+// change is told to the listeners of `subscribe` after its transaction, so that the runner can look again; and every
+// job written is told to `onJobSaved` inside the transaction (the print records, AP-27).
 
 import type { Database } from '../../db/database.ts';
 import { AppError, conflict, notFound } from '../../lib/errors.ts';
@@ -43,6 +44,7 @@ import {
   type Refusal,
 } from './machine.ts';
 import {
+  countEndedJobs,
   deleteJob,
   findActiveJob,
   findJob,
@@ -80,7 +82,10 @@ export type NewJob = {
 
 export type QueueService = {
   // What is there
-  jobs(): JobRecord[];
+  /** The jobs in the order of `listJobs`; with `ended`, only that many of the ended ones, the latest. */
+  jobs(options?: { ended?: number }): JobRecord[];
+  /** How many jobs have ended. */
+  endedJobCount(): number;
   job(id: number): JobRecord;
   plate(): PlateRecord;
   /** Whether a job may start now, and which – or why not. */
@@ -114,7 +119,7 @@ export type QueueService = {
   hold(id: number): JobRecord;
   move(id: number, to: Move): JobRecord;
   remove(id: number): void;
-  /** Queues an ended job again: as a new job, on hold. */
+  /** Queues an ended job again: as a new job, on hold. Refused (409) when the job's file is no longer stored. */
   requeue(id: number): JobRecord;
   /** Cancels the active job. A job that is printing ends when the printer has stopped; stopping it is the adapter's. */
   cancel(id: number): JobRecord;
@@ -152,7 +157,24 @@ export type QueueService = {
   startTimedOut(id: number): JobRecord;
 };
 
-export type QueueDeps = { db: Database; log: Logger; now?: () => string };
+/**
+ * Told inside the transaction of a change, right after a job was written: its status, its outcome or anything else
+ * changed. Synchronous, and it must not open a transaction (the print records, AP-27). It cannot stop the queue: the
+ * service runs it in a savepoint of its own, and a hook that throws is undone, logged, and the change goes through.
+ */
+export type JobSavedHook = (before: JobRecord, after: JobRecord) => void;
+
+export type QueueDeps = {
+  db: Database;
+  log: Logger;
+  now?: () => string;
+  onJobSaved?: JobSavedHook;
+  /**
+   * Whether a job's file is still stored (`src/index.ts`: on disk; the files of old ended jobs are removed). A
+   * requeue of a job whose file is gone is refused. Default: every file counts as stored.
+   */
+  fileAvailable?: (filePath: string) => boolean;
+};
 
 /** The whole result of a pre-flight as a job keeps it. */
 function storedResult(result: PreflightResult, checkedAt: string): StoredPreflightResult {
@@ -201,7 +223,13 @@ function core(job: JobRecord): QueueJob {
  * Opens the queue. This is a start of the bridge, so it does what the rules say for one: the plate is `unknown`,
  * and a job whose upload was cut off has failed. There is no way to a queue without this.
  */
-export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueService {
+export function createQueueService({
+  db,
+  log,
+  now = isoNow,
+  onJobSaved,
+  fileAvailable = () => true,
+}: QueueDeps): QueueService {
   /** What the printer was last seen doing. Not stored: after a restart nothing is known. */
   let view: PrinterView | null = null;
 
@@ -212,6 +240,38 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
     if (reportedCorrupt.has(key)) return;
     reportedCorrupt.add(key);
     log.warn('A stored list of a job cannot be read and counts as empty', { job: jobId, column });
+  };
+
+  /** The hook failed on its last call: the next failure of the row is not logged again. */
+  let hookFailing = false;
+  /**
+   * Tells `onJobSaved` of a written job, in a savepoint of its own, so that the hook can never stop the queue's
+   * change. When it throws – a JavaScript error, or a statement of its own that SQLite refused – the queue's
+   * transaction is still open and holds the queue's writes and whatever the hook wrote before it failed (SQLite undoes
+   * only the refused statement, not the transaction); `ROLLBACK TO` takes the hook's writes back, so the transaction
+   * is as it was before the call, and the queue's own writes after it commit with the change. Only an error after
+   * which SQLite has rolled back the whole transaction by itself (a full disk, an I/O error) takes the savepoint with
+   * it: then `ROLLBACK TO` fails, the change could not be kept anyway, and the hook's error goes to the caller as any
+   * failed write of the queue would.
+   */
+  const jobSaved = (before: JobRecord, after: JobRecord): void => {
+    if (!onJobSaved) return;
+    db.exec('SAVEPOINT queue_job_saved');
+    try {
+      onJobSaved(before, after);
+      db.exec('RELEASE queue_job_saved');
+      hookFailing = false;
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK TO queue_job_saved');
+        db.exec('RELEASE queue_job_saved');
+      } catch {
+        throw error;
+      }
+      if (!hookFailing)
+        log.error('The hook for a saved job failed; the queue goes on', { job: after.id, err: error });
+      hookFailing = true;
+    }
   };
 
   const mustFind = (id: number): JobRecord => {
@@ -241,6 +301,7 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
       },
       at,
     );
+    jobSaved(before, saved);
     if (leavesQueue) closeRanks();
     // A job back from a start that failed goes in front: it was the next one, and a person should see it first.
     if (entersQueue) {
@@ -355,7 +416,8 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
   });
 
   const service: QueueService = {
-    jobs: () => listJobs(db, corrupt),
+    jobs: (options = {}) => listJobs(db, corrupt, options.ended),
+    endedJobCount: () => countEndedJobs(db),
     job: mustFind,
     plate: () => readPlate(db),
     decision: currentDecision,
@@ -452,6 +514,8 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         const job = mustFind(id);
         // The rule answers with a new job in its first state; the store creates exactly that.
         allowed(requeueRule(core(job)));
+        // A new job without its file would only fail at its start (`upload_failed`): refused here, for every caller.
+        if (!fileAvailable(job.filePath)) throw conflict((m) => m.queue.fileGone);
         return insertJob(
           db,
           {
@@ -494,7 +558,10 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
         // The outcome belongs to the job whose print was on the plate. It is asked once.
         const before = readPlate(db);
         const last = before.lastJobId === null ? undefined : findJob(db, before.lastJobId, corrupt);
-        if (outcome && last && isFinal(last.status)) saveJob(db, { ...last, outcome }, now());
+        if (outcome && last && isFinal(last.status)) {
+          const saved = saveJob(db, { ...last, outcome }, now());
+          jobSaved(last, saved);
+        }
         return setPlate(result.value, null);
       }),
 

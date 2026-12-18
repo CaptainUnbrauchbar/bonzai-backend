@@ -135,7 +135,11 @@ describe('what a person may do', () => {
   it('puts a released job back on hold when its pre-flight no longer passes', () => {
     const job = ready('a');
 
-    expect(queue.setPreflight(job.id, 'blocked')).toMatchObject({ onHold: true, preflight: 'blocked' });
+    expect(queue.setPreflight(job.id, 'blocked')).toMatchObject({
+      onHold: true,
+      preflight: 'blocked',
+      holdReason: 'preflight_blocked',
+    });
   });
 
   it('keeps the filament mapping of the release pre-flight, and holds a job whose mapping changed', () => {
@@ -156,9 +160,10 @@ describe('what a person may do', () => {
       onHold: true,
       preflight: 'passed',
       printMapping: slot1,
+      holdReason: 'mapping_changed',
     });
-    // Released again, the new mapping is the one released.
-    expect(queue.release(job.id)).toMatchObject({ onHold: false, printMapping: slot1 });
+    // Released again, the new mapping is the one released, and the reason is gone.
+    expect(queue.release(job.id)).toMatchObject({ onHold: false, printMapping: slot1, holdReason: null });
   });
 
   it('answers 404 for a job that does not exist', () => {
@@ -852,5 +857,123 @@ describe('two jobs in a row', () => {
 
     queue.confirmPlate('good');
     expect(start('ref-b')).toMatchObject({ id: 2, status: 'STARTING' });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+
+describe('a hook for saved jobs that throws (onJobSaved)', () => {
+  const throwing = () => {
+    throw new Error('the hook failed');
+  };
+
+  /** The queue with a hook (or none) on a database of its own; each run with the same clock from zero. */
+  function openWith(onJobSaved?: (before: unknown, after: unknown) => void, log = silentLogger) {
+    db.close();
+    db = openDatabase(':memory:');
+    migrate(db);
+    clock = 0;
+    seconds = 0;
+    queue = createQueueService({ db, log, now, onJobSaved });
+    return queue;
+  }
+
+  /** Three jobs through starts, a print to its end, an outcome, a time-out and a start aborted before the send. */
+  function scenario(): void {
+    ready('a');
+    ready('b');
+    queue.add(file('c'));
+    report('IDLE');
+    queue.confirmPlate();
+    start('ref-a');
+    report('RUNNING', 'ref-a');
+    report('PAUSE', 'ref-a');
+    report('RUNNING', 'ref-a');
+    report('FINISH', 'ref-a');
+    queue.confirmPlate('bad');
+    const b = start('ref-b');
+    queue.startTimedOut(b.id);
+    report('IDLE');
+    queue.confirmPlate();
+    queue.setPreflight(3, 'passed');
+    queue.release(3);
+    const begun = queue.beginStart();
+    if (!('started' in begun)) throw new Error('nothing started');
+    queue.startAborted(begun.started.id, 'upload_failed');
+  }
+
+  it('still lets a job go PRINTING → COMPLETED', () => {
+    openWith(throwing);
+    ready('a');
+    report('IDLE');
+    queue.confirmPlate();
+    const job = start();
+    report('RUNNING', 'ref');
+    expect(queue.job(job.id).status).toBe('PRINTING');
+
+    report('FINISH', 'ref');
+
+    expect(queue.job(job.id)).toMatchObject({ status: 'COMPLETED' });
+    expect(queue.job(job.id).finishedAt).not.toBeNull();
+    expect(queue.plate().state).toBe('occupied');
+  });
+
+  it('still takes a plate confirmation with an outcome: clear, and the outcome kept', () => {
+    openWith(throwing);
+    ready('a');
+    report('IDLE');
+    queue.confirmPlate();
+    const job = start();
+    report('RUNNING', 'ref');
+    report('FINISH', 'ref');
+
+    queue.confirmPlate('good');
+
+    expect(queue.plate()).toMatchObject({ state: 'clear', lastJobId: null });
+    expect(queue.job(job.id).outcome).toBe('good');
+  });
+
+  it('leaves the queue exactly as a queue without a hook', () => {
+    openWith();
+    scenario();
+    const without = { jobs: queue.jobs(), plate: queue.plate() };
+
+    openWith(throwing);
+    scenario();
+
+    expect({ jobs: queue.jobs(), plate: queue.plate() }).toEqual(without);
+    // The places in the queue closed ranks after the hook, and the aborted start went back in front.
+    expect(order()).toEqual(['1:c']);
+  });
+
+  it('undoes what the hook wrote before it failed, also a statement SQLite refused', () => {
+    let calls = 0;
+    openWith(() => {
+      calls += 1;
+      db.run('INSERT INTO hook_writes (n) VALUES (?)', calls);
+      // A statement that SQLite refuses: `jobs.filename` must not be NULL.
+      if (calls % 2 === 0) db.run('INSERT INTO jobs (id) VALUES (1000)');
+      throw new Error('the hook failed');
+    });
+    db.exec('CREATE TABLE hook_writes (n INTEGER NOT NULL) STRICT');
+
+    scenario();
+
+    expect(calls).toBeGreaterThan(5);
+    expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM hook_writes')?.n).toBe(0);
+    expect(statuses()).toEqual(['c:QUEUED', 'b:FAILED', 'a:COMPLETED']);
+  });
+
+  it('logs a row of failures once, with the job and without its data', () => {
+    const { log, lines } = capturingLogger();
+    openWith(throwing, log);
+
+    scenario();
+
+    const errors = lines.filter((line) => line.level === 'error');
+    expect(errors).toEqual([
+      expect.objectContaining({ msg: 'The hook for a saved job failed; the queue goes on', job: 1 }),
+    ]);
+    expect(JSON.stringify(errors)).not.toContain('gcode.3mf');
   });
 });

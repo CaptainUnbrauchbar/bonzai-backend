@@ -96,11 +96,13 @@ export const JobSchema = z
       .nullable()
       .meta({
         description:
-          'Why the bridge put the job back on hold: its start failed before the start command was sent, so ' +
-          'nothing was started and the plate stays clear. `upload_failed`: the file did not reach the USB stick; ' +
-          '`preflight_blocked`: the pre-flight right before the start is blocked (see `preflight_result`); ' +
-          '`mapping_changed`: it maps the filaments differently from the released mapping; `start_refused`: ' +
-          'the bridge refused the start for another reason. Nothing is tried again by itself; a release clears ' +
+          'Why the bridge put the job back on hold: its start failed before the start command was sent, or a ' +
+          'release pre-flight (the automatic re-check or `POST /api/jobs/{id}/preflight`) took its release ' +
+          'back; nothing was started and the plate stays clear. `upload_failed`: the file did not reach the USB ' +
+          'stick; `preflight_blocked`: the pre-flight right before the start, or the re-check of a released ' +
+          'job, is blocked (see `preflight_result`); `mapping_changed`: it maps the filaments differently from ' +
+          'the released mapping; `start_refused`: the bridge refused the start for another reason. A job that ' +
+          'was on hold already keeps its reason, or none. Nothing is tried again by itself; a release clears ' +
           'it. `null` otherwise',
       }),
     cancel_requested: z.boolean().meta({
@@ -112,6 +114,14 @@ export const JobSchema = z
     requeued_from: z.number().int().min(1).nullable(),
     has_thumbnail: z.boolean().meta({
       description: 'True when `GET /api/jobs/{id}/thumbnail` serves a PNG preview for this job',
+    }),
+    has_file: z.boolean().meta({
+      description:
+        "True while the job's `.gcode.3mf` is stored on the bridge. The bridge keeps the files of queued and " +
+        'active jobs, and of the newest ended jobs within a size cap (`ENDED_JOB_FILES_KEEP`, default 100; ' +
+        '`ENDED_JOB_FILES_MAX_GIB`, default 20); an older ended job keeps its row and thumbnail but loses its ' +
+        'file, and then cannot be queued again (`POST /api/jobs/{id}/requeue` answers 409). Upload the file again ' +
+        'to print it',
     }),
     estimated_time_s: z.number().int().min(0).nullable(),
     weight_grams: z.number().min(0).nullable(),
@@ -132,9 +142,43 @@ export const JobSchema = z
   .meta({ id: 'Job' });
 export type Job = z.infer<typeof JobSchema>;
 
+/** How many ended jobs a list shows unless the request asks for another number (`ended`). */
+export const DEFAULT_ENDED_JOBS = 50;
+/** The most ended jobs a list shows on request. */
+export const MAX_ENDED_JOBS = 1000;
+
+const endedTotal = () =>
+  z
+    .number()
+    .int()
+    .min(0)
+    .meta({
+      description:
+        'How many ended jobs there are in all; `jobs` holds only the newest of them (`ended`, default ' +
+        `${DEFAULT_ENDED_JOBS})`,
+    });
+
+/** The query of the job lists: how many of the ended jobs, the newest. */
+export const JobListQuerySchema = z.object({
+  ended: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_ENDED_JOBS)
+    .optional()
+    .meta({
+      description:
+        `How many of the ended jobs (newest first) the list holds, 0 to ${MAX_ENDED_JOBS}; default ` +
+        `${DEFAULT_ENDED_JOBS} (also when empty). The active and the queued jobs are always all there, and so is ` +
+        'the job whose print is on the plate (`plate.last_job_id`). The whole history of prints is ' +
+        '`GET /api/history`',
+    }),
+});
+
 export const JobListSchema = z
   .object({
     jobs: z.array(JobSchema),
+    ended_total: endedTotal(),
   })
   .meta({ id: 'JobList' });
 export type JobList = z.infer<typeof JobListSchema>;
@@ -167,6 +211,7 @@ export const QueueOverviewSchema = z
     plate: PlateStatusSchema,
     decision: QueueDecisionSchema,
     jobs: z.array(JobSchema),
+    ended_total: endedTotal(),
   })
   .meta({ id: 'QueueOverview' });
 export type QueueOverview = z.infer<typeof QueueOverviewSchema>;

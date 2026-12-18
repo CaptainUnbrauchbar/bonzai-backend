@@ -185,6 +185,9 @@ describe('preflight_result on jobs', () => {
       [5, 'job_start'],
       [6, 'spool_copy'],
       [7, 'slot_assignment'],
+      [8, 'print_records'],
+      [9, 'outbox'],
+      [10, 'outbox_app_error'],
     ]);
     openApp();
 
@@ -207,7 +210,8 @@ describe('POST /api/jobs/{id}/preflight', () => {
 
     expect(res.status).toBe(200);
     const job = JobSchema.parse(await res.json());
-    expect(job).toMatchObject({ status: 'QUEUED', on_hold: true, preflight: 'passed' });
+    // It was never released: on hold, but not put back on hold by the bridge.
+    expect(job).toMatchObject({ status: 'QUEUED', on_hold: true, preflight: 'passed', hold_reason: null });
     expect(job.preflight_result).toEqual({
       phase: 'release',
       status: 'passed',
@@ -227,7 +231,7 @@ describe('POST /api/jobs/{id}/preflight', () => {
 
     const job = JobSchema.parse(await (await post(`/api/jobs/${uploaded.id}/preflight`)).json());
 
-    expect(job).toMatchObject({ on_hold: true, preflight: 'blocked' });
+    expect(job).toMatchObject({ on_hold: true, preflight: 'blocked', hold_reason: 'preflight_blocked' });
     expect(job.preflight_result?.blockers.map((b) => b.code)).toEqual(['plate_type_mismatch']);
   });
 
@@ -242,9 +246,13 @@ describe('POST /api/jobs/{id}/preflight', () => {
 
     expect(res.status).toBe(200);
     const job = JobSchema.parse(await res.json());
-    expect(job).toMatchObject({ on_hold: true, preflight: 'passed' });
+    expect(job).toMatchObject({ on_hold: true, preflight: 'passed', hold_reason: 'mapping_changed' });
     expect(job.preflight_result?.print_mapping).toEqual(SLOT_2);
     expect(queue.job(uploaded.id).printMapping).toEqual(SLOT_2);
+
+    // Released again, the new mapping is the released one and the reason is gone.
+    const again = JobSchema.parse(await (await post(`/api/jobs/${uploaded.id}/release`)).json());
+    expect(again).toMatchObject({ on_hold: false, preflight: 'passed', hold_reason: null });
   });
 
   it('is for admin and panel, never for the slicer', async () => {
@@ -366,11 +374,12 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     expect(queue.job(uploaded.id).printMapping).toEqual(SLOT_2);
   });
 
-  it('answers 404 for an unknown job and stays admin-only', async () => {
+  it('answers 404 for an unknown job, takes the panel by the same rules and keeps the slicer out', async () => {
     expect((await post('/api/jobs/99/release')).status).toBe(404);
 
     const uploaded = await slicerUpload();
-    expect((await post(`/api/jobs/${uploaded.id}/release`, 'panel')).status).toBe(403);
+    // The touch panel runs the queue at the printer: its release meets the queue's rules, not a refusal of its kind.
+    expect((await post(`/api/jobs/${uploaded.id}/release`, 'panel')).status).toBe(409);
     expect((await post(`/api/jobs/${uploaded.id}/release`, 'slicer')).status).toBe(403);
   });
 });

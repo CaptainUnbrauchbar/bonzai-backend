@@ -53,6 +53,11 @@ A queued job also has:
 - **the whole result of that pre-flight** (`preflightResult`, served as `preflight_result`): phase, status, when it
   ran, the blockers and warnings with their parameters and the mapping. The texts are built per request, in the
   language of `Accept-Language`. `null` until a pre-flight ran.
+- **why the bridge put it back on hold** (`holdReason`, served as `hold_reason`), if it did: a start that failed
+  before the send (table below), or a pre-flight that took a release back – `preflight_blocked` when its result
+  did not pass, `mapping_changed` when it passed with another filament mapping (since 2026-12-18; the automatic
+  re-check and `POST /api/jobs/{id}/preflight` alike). A job that was on hold already keeps its reason, or none:
+  such a pre-flight took no release back. Only a release clears it (and the start of the job).
 
 **When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), automatically by the bridge
 (`src/services/queue/preflight-recheck.ts`) whenever a release input changes while the printer is in sight, on
@@ -75,7 +80,8 @@ job would be blocked and every released job put on hold. And it waits while the 
 AMS slot being read (`tray_reading_bits`, tray state 1, 5, 17 or 21), during which the AMS reports the slot without
 its filament for about 20 s, or a slot command of the control under way (`busy()`); the first report after that
 decides, so a tag re-read with unchanged values takes no release back. Existing rules apply unchanged: a blocked job or a
-released job whose mapping changes goes back on hold; passing never releases a job by itself.
+released job whose mapping changes goes back on hold, a released one with its `hold_reason` (`preflight_blocked`,
+`mapping_changed`); passing never releases a job by itself.
 
 ### Transitions
 
@@ -114,7 +120,56 @@ again (the release runs the pre-flight again), and a start that timed out and a 
 | Move in the queue | The job is `QUEUED` |
 | Cancel | The job is active |
 | Delete | The job is `QUEUED` or has ended – not while it is active |
-| Queue again | The job has ended. The result is a **new** job: on hold, with a fresh pre-flight. The ended job stays as it is |
+| Queue again | The job has ended and its file is still stored (`has_file`, next section). The result is a **new** job: on hold, with a fresh pre-flight. The ended job stays as it is |
+
+### The files of ended jobs
+
+The bridge keeps every uploaded `.gcode.3mf` while a job needs it, and the files of the newest ended jobs so that
+they can be queued again (to-do `server-job-file-retention`, `src/services/retention/service.ts`):
+
+- The file of a job that is `QUEUED` or active is **never** removed – also when it is shared with an old ended job
+  (a job queued again uses the file of the ended one) –, nor the file of the job whose print is on the plate
+  (`plate.last_job_id`, until the plate is confirmed).
+- Of the ended jobs (`COMPLETED`, `FAILED`, `CANCELLED`), the newest `ENDED_JOB_FILES_KEEP` (default **100**) keep
+  their files, newest by the time they ended; the files of older ended jobs are removed. A shared file counts by its
+  newest ended job. The time of the end and not the row id, because the id is the order of the uploads: a job
+  uploaded weeks ago and printed today is a new one. A clock set back makes a job that ends then look old; the
+  rule for the plate's job above covers the one that matters right then.
+- The kept files of ended jobs take at most `ENDED_JOB_FILES_MAX_GIB` together (default **20 GiB**); above that the
+  oldest go first, even among the newest 100. The files of queued and active jobs do not count.
+- **The job stays:** its row, thumbnail and print record are not touched; only its file goes. The job then shows
+  `has_file: false`, and queueing it again is refused with 409 `conflict` (to-do `requeue-missing-file`: the file
+  must be uploaded again) – checked in `queue.requeue` itself, so for every caller, instead of a new job whose start
+  would fail with `upload_failed`. A file that went missing behind the bridge's back reads the same way.
+
+Why these numbers: the panel's history shows the latest 20 ended jobs and `GET /api/queue` the latest 50 by
+default, so every job either shows can be queued again; a `.gcode.3mf` is usually a few MB and at most 256 MiB (the
+upload limit), so 100 files take a few GiB, and the cap of 20 GiB only bites with many very large files – a small
+part of the server's free disk.
+
+**Which paths it touches:** this is the one piece of the bridge that deletes by itself, so it trusts no stored path.
+It looks at and removes only a path that is exactly `files/<one file name>` (no `..`, no further separator) whose
+file is a regular file – not a link or a junction – and whose real path lies in the real `files` folder. Any other
+path of an ended job (`bridge.sqlite`, `thumbnails/…`, `files/../…`, a path through a link) is never touched and is
+logged once by its job id. Live files are compared by their normalised path, so an alias such as
+`files/../files/<name>` in an ended row still protects the file of a queued job. Such a job also reads
+`has_file: false`.
+
+**When:** at the start of the bridge and then every hour. Not while a job is `UPLOADING` or `STARTING`: that round
+is skipped and the next one does the work. A round is synchronous (the jobs, the sizes on disk, the deletions), so
+no request comes between its decision and a deletion; a file being uploaded has no job yet and is never looked at.
+Each deletion runs in a write transaction of the database that asks once more whether a live job or the plate's job
+uses the file: a second process on the same data folder (not the design, but possible by mistake) cannot queue the
+job again between that check and the deletion – its requeue waits for the lock and then finds the file gone.
+It logs each removed file with its jobs, name and size and a line with the counts and bytes, never a path or file
+contents. A file it cannot delete is logged and tried again next round; a round that fails is logged, and the
+queue goes on. A second round right after the first removes nothing.
+
+**The lists** (`GET /api/queue`, `GET /api/jobs`) hold the active job, every queued job, the newest 50 ended jobs,
+newest by their end (`?ended=0` … `1000` for another number; empty is the default), the job on the plate whatever
+its rank, and `ended_total`, the count of all ended jobs.
+The panel shows the latest 20 of them, the app all it gets. **Ended job rows are not deleted:** a row is a few KB,
+the lists no longer grow with them, and the print records (`GET /api/history`) keep the long-term history anyway.
 
 ## The plate
 
@@ -140,8 +195,10 @@ happens next. A confirmation of a plate that is already `clear` changes nothing.
 `textured_cool_plate`, `supertack_plate` (fixed with AP-20, B16) – is a second fact about the plate and not part
 of this state. A person sets it via `PUT /api/plate/type` (admin or panel token); since 2026-12-18 the bridge also
 takes it from a fresh plate detection of the printer when that names a known plate (`device.plate.cur_id`, never
-`00000`; fresh means stage 11 at a print start or a changed `cur_id`, never the one reported after a start of the
-bridge, which can be the plate of an earlier print), and `POST /api/plate/detect` runs the printer's idle scan,
+`00000`; fresh means a `cur_id` that changed since the report before, never the one reported after a start of the
+bridge, which can be the plate of an earlier print, and never an unchanged one during stage 11 at a print start:
+until the camera has answered, the printer still reports the plate of the previous print, and a report cannot tell
+that from a confirmation of the same plate), and `POST /api/plate/detect` runs the printer's idle scan,
 only while the plate is `clear` (`docs/ARCHITECTURE.md`). The pre-flight check compares the plate type of a file with it. Setting it
 leaves the state above as it is: it never leads to `clear`, and a plate that was `clear` stays `clear` – a plate
 that was just laid on the bed is empty (decided by the owner on 2026-12-14). It is stored in `plate.plate_type`
@@ -244,11 +301,19 @@ with its one row. The service changes them in transactions: a step that fails ha
   queue for queued jobs only and each place once, a reason for every failed job, valid `plate_type` values, and
   one plate.
 - **The outcome of a print** ("came out well" / "failed") can be given with the confirmation of the plate. It is
-  kept with the job whose print was on the plate; a print that was started at the printer has no job.
+  kept with the job whose print was on the plate, and with the job's print record; a print that was started at the
+  printer has no job (its print record has no outcome).
+- **The print records** (AP-27, `docs/ARCHITECTURE.md`, "Print records") follow the jobs through the hook
+  `onJobSaved`, inside the transaction of each change: a record begins when the start command is sent and ends with
+  the job, for every way a job can end in the table of transitions above. The hook changes nothing in these rules:
+  the service runs it in a savepoint of its own, and a hook that throws is undone and logged, and the change goes
+  through. `print_records.failure_reason` repeats the CHECK list of `jobs.failure_reason`
+  (`migrations/0008_print_records.sql`): a new failure reason of the queue needs a migration of both tables.
 - **Places in the queue** count from 1 without gaps. A job that starts or is deleted lets the others move up.
 - **Files and thumbnails** live under `DATA_DIR/files/` and `DATA_DIR/thumbnails/` (`src/services/queue/files.ts`,
   `intake.ts`), addressed by relative paths that never leave the bridge. Deleting a job removes its file and
-  thumbnail once no remaining job (such as a requeued copy) still references them.
+  thumbnail once no remaining job (such as a requeued copy) still references them; the files of old ended jobs go
+  by the rule in "The files of ended jobs" above, their rows and thumbnails stay.
 
 ## API and wiring
 
@@ -259,20 +324,22 @@ with its one row. The service changes them in transactions: a step that fails ha
   - `admin` and `panel`: `GET /api/queue` (plate, decision, jobs), `GET /api/jobs`, `GET /api/jobs/{id}`,
     `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel` (sends `stop` for a printing job, see "The
     queue runner"; 503/504 when the stop fails), `POST /api/jobs/{id}/preflight` (runs the
-    release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases).
-  - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
-    print_mapping }`, each blocker and warning with `code`, `scope`, its parameters and `message` in the language
-    of the request; and `hold_reason` (`null`, or why the bridge put a queued job back on hold after its start
-    failed before the send).
-  - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
-    plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
-    queued on hold), `POST /api/jobs/{id}/release` (runs the release pre-flight first and keeps its result; 409
+    release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases), and the
+    queue management: `POST /api/jobs/{id}/release` (runs the release pre-flight first and keeps its result; 409
     `conflict` with the blockers in `details` as `preflight.<code>` when it is blocked, 409 when it passes with
     another mapping than the one kept before – the job stays on hold so that a person sees the new mapping, and
     a second release releases it – and 409 for a job that is not `QUEUED`), `POST /api/jobs/{id}/hold`,
-    `POST /api/jobs/{id}/move`,
-    `POST /api/jobs/{id}/requeue`, `DELETE /api/jobs/{id}`. The panel never gets file upload or queue management,
-    and the slicer gets no queue access here.
+    `POST /api/jobs/{id}/move` (`{ to: top | up | down | bottom }`), `POST /api/jobs/{id}/requeue`,
+    `DELETE /api/jobs/{id}`. The touch panel runs the queue at the printer (owner, 2026-12-18: that is where the
+    queue is used most), by the same rules as the app: a release from the panel is the same `queue.release` with
+    the same pre-flight, never confirms the plate, and a released job starts only once the plate is `clear`.
+  - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
+    print_mapping }`, each blocker and warning with `code`, `scope`, its parameters and `message` in the language
+    of the request; and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
+    before the send, or a release pre-flight took its release back).
+  - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
+    plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
+    queued on hold). The panel never uploads a file, and the slicer gets no queue access here.
 - **OrcaSlicer upload (`src/routes/slicer.ts`, AP-25):** `GET /api/version` and `POST /api/files/local`
   (`slicer` and `admin`; never `panel`). Streams `.gcode.3mf` uploads straight to disk via `busboy` up to 256 MiB
   (413 on overflow, also chunked), parses with AP-20 using `plateindex`, queues on hold and runs initial
@@ -305,6 +372,10 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
 - **A confirmation can come from afar** (the owner, 2026-12-15). The admin may confirm in the app wherever they
   are; the app's dialog shows the live camera image. Nothing in this file changes: the bridge refuses the
   confirmation while it cannot see the printer.
+- **At the touch panel a hold of 2 s confirms** (the owner, 2026-12-18). The panel stands at the printer, so the
+  person who holds the button sees the plate; it has no second step, while the app keeps its confirmation sheet.
+  A press on the dimmed display holds; a touch on the standby image or the black screen only wakes the display.
+  The rules here do not change: it is the same `POST /api/plate/confirm`, refused in the same cases.
 
 ## Settled at the hardware and still open
 

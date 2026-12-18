@@ -1003,6 +1003,111 @@ describe('rereadSlot', () => {
   });
 });
 
+describe('the slot commands after a reconnect', () => {
+  /** The connection is lost and made again; the first report of the new one says nothing of the AMS. */
+  function reconnected(h: Harness) {
+    h.store.handle({ type: 'disconnected', at: '2026-12-18T10:00:02Z' });
+    h.store.handle({ type: 'connected', at: '2026-12-18T10:00:03Z' });
+    // A partial status report: recent enough for a command, and of this connection.
+    h.reply({ command: 'push_status', nozzle_temper: 31 });
+  }
+
+  it('never write a slot on the strength of what it held before the outage', async () => {
+    const h = harness();
+    // During the outage the third-party spool of slot 0 gave way to an original Bambu spool.
+    h.setTray(0, { tray_uuid: BAMBU_UUID, tag_uid: '1122334455667788', remain: 90 });
+    reconnected(h);
+    expect(h.store.state().status?.slots[0]).toMatchObject({ bambu: false, present: true, state: 11 });
+
+    const refused = await rejection(control(h));
+
+    expect(refused.status).toBe(503);
+    // Its own text and code, not the one of a printer that is out of reach.
+    expect(refused.code).toBe('unavailable');
+    expect(refused.details?.map((detail) => detail.path)).toEqual(['slots.awaiting_slots']);
+    expect(text(refused)).toContain(
+      'The printer is connected, but since the connection was made it has not yet',
+    );
+    expect(text(refused)).toContain('what is in the AMS and on the external holder');
+    expect(refused.text(API_MESSAGES.de)).toContain(
+      'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau',
+    );
+    expect(refused.toBody(API_MESSAGES.de).error.details?.[0]).toMatchObject({
+      path: 'slots.awaiting_slots',
+      message: expect.stringContaining('Bis dahin macht die Bridge nichts mit den Fächern') as unknown,
+    });
+    expect(h.published).toEqual([]);
+    expect(h.control.busy()).toBe(false);
+
+    // The full report says what is there: the bridge never writes an original Bambu spool's slot.
+    h.report();
+    const bambu = await rejection(control(h));
+    expect(bambu.status).toBe(409);
+    expect(text(bambu)).toContain('original Bambu spool');
+    expect(h.published).toEqual([]);
+  });
+
+  it('send no feed check and no re-read until a report of the new connection has carried the slots', async () => {
+    const h = harness();
+    reconnected(h);
+
+    expect((await rejection(h.control.checkSlotFeed(SLOT_0))).status).toBe(503);
+    expect((await rejection(h.control.rereadSlot(SLOT_0))).status).toBe(503);
+    expect(h.published).toEqual([]);
+
+    // A report that carries the trays but not whether they are there, read or feeding is not enough either.
+    h.reply({ command: 'push_status', ams: { ams: [{ id: '0', tray: structuredClone(TRAYS) }] } });
+    expect(text(await rejection(h.control.rereadSlot(SLOT_0)))).toContain(
+      'has not yet reported what is in the AMS',
+    );
+    expect(h.published).toEqual([]);
+
+    h.report();
+    const pending = h.control.rereadSlot(SLOT_0);
+    await flush();
+    expect(h.commands()).toEqual(['ams_get_rfid']);
+    h.clock.fireNext();
+    await pending.catch(() => undefined);
+  });
+
+  it('wait for the filament-change state of the new connection, which keeps them away from a loading AMS', async () => {
+    const h = harness();
+    // Before the outage the printer was at rest; its reports carried `ams_status`.
+    h.setExtra({ ams_status: 0 });
+    h.report();
+    h.store.handle({ type: 'disconnected', at: '2026-12-18T10:00:03Z' });
+    h.store.handle({ type: 'connected', at: '2026-12-18T10:00:04Z' });
+    // The slots, new – but not whether a filament change is under way (one is, started at the printer's screen).
+    h.setExtra({});
+    h.report();
+
+    const refused = await rejection(h.control.checkSlotFeed(SLOT_0));
+    expect(refused.status).toBe(503);
+    expect(refused.details?.[0]?.path).toBe('slots.awaiting_slots');
+    expect(h.published).toEqual([]);
+
+    h.setExtra({ ams_status: 256 });
+    h.report();
+    const changing = await rejection(h.control.checkSlotFeed(SLOT_0));
+    expect(changing.status).toBe(409);
+    expect(h.published).toEqual([]);
+  });
+
+  it('go on as before when the first report of the new connection is a full one', async () => {
+    const h = harness();
+    h.store.handle({ type: 'disconnected', at: '2026-12-18T10:00:02Z' });
+    h.store.handle({ type: 'connected', at: '2026-12-18T10:00:03Z' });
+    h.report();
+
+    const pending = control(h);
+    await flush();
+
+    expect(h.commands()).toEqual(['ams_filament_setting']);
+    h.clock.fireNext();
+    await pending.catch(() => undefined);
+  });
+});
+
 describe('the feed check and the re-read on the simulated printer', () => {
   function simulated() {
     const start = new Date('2026-12-16T12:00:00Z');

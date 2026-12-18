@@ -9,10 +9,27 @@
 //     last values stay and the state is `unknown`
 //   - the start time of a print: the time of the first report of a print that the bridge saw begin. A print that
 //     was already running when the bridge first heard from the printer has no known start (`null`)
-//   - the firmware, from the answer to `get_version`
+//   - the firmware, from the answer to `get_version`, and whether it is the tested one (./firmware.ts)
+//   - which slot values are the printer's of this connection: the merge keeps every value across an outage, so
+//     after a (re)connect the slot details are those of before until the reports of the new connection have
+//     carried them. A first report that is partial would otherwise pass an old slot list off as fresh – an empty
+//     slot that was filled meanwhile, a spool that was swapped. The tracker notes which pieces of the report the
+//     slot details are decoded from (`SLOT_PARTS` of ./model.ts) a report since the connect has carried whole;
+//     `slotPartsMissing` names those the merged report still has only from before. Nobody acts on slot values
+//     while one is missing: the slot source (../slots/source.ts) reports them as not fresh and the control refuses
+//     its slot commands. The queue has the same rule for `gcode_state` (../queue/wiring.ts)
 
 import type { FirmwareModule, PrinterReading, PrinterSourceKind } from '../../shared/printer.ts';
-import { decodeStatus, type PrinterStatus } from './model.ts';
+import { firmwareCheck } from './firmware.ts';
+import {
+  decodeStatus,
+  namedAirductMode,
+  namedStage,
+  slotPartsCarried,
+  slotPartsHeld,
+  type PrinterStatus,
+  type SlotPart,
+} from './model.ts';
 import {
   classifyMessage,
   parseCommandReply,
@@ -39,6 +56,16 @@ export type PrinterState = {
   firmware: FirmwareModule[] | null;
   /** When the current (or last) print began, if the bridge saw it begin. */
   job_started_at: string | null;
+  /**
+   * The slot parts (`SLOT_PARTS`) a status report has carried whole since the connection was last made or lost:
+   * what `report` holds of them is the printer's of this connection. Emptied at every connect and disconnect.
+   */
+  slot_parts: SlotPart[];
+  /**
+   * The time of the last status report after which no slot part was missing: what `status.slots` shows is the
+   * printer's as of then. `null` before the first such report.
+   */
+  slots_as_of: string | null;
 };
 
 /** States in which a print is under way. */
@@ -52,6 +79,8 @@ export function initialPrinterState(at: string | null): PrinterState {
     status: null,
     firmware: null,
     job_started_at: null,
+    slot_parts: [],
+    slots_as_of: null,
   };
 }
 
@@ -68,8 +97,25 @@ function jobStart(before: PrinterStatus | null, after: PrinterStatus, startedAt:
 }
 
 function connectionChange(state: PrinterState, reachable: boolean, at: string): PrinterState {
-  if (state.connection.reachable === reachable && state.connection.since !== null) return state;
-  return { ...state, connection: { ...state.connection, reachable, since: at } };
+  // Every connect is a new connection, also one that follows no disconnect: what was carried before proves nothing.
+  const next = state.slot_parts.length === 0 ? state : { ...state, slot_parts: [] };
+  if (next.connection.reachable === reachable && next.connection.since !== null) return next;
+  return { ...next, connection: { ...next.connection, reachable, since: at } };
+}
+
+/**
+ * The slot parts the merged report holds that no status report of the current connection has carried whole: values
+ * of before the connection was made, which may no longer be true. Empty: the slot details are the printer's of this
+ * connection. A part the merged report does not hold at all is not missing – no slot value is decoded from it.
+ *
+ * In practice the answer to `pushall`, which the bridge asks for at every connect, carries all of them at once (so
+ * does every status report of the P2S on firmware 01.03). Arrays replace on a merge, so a report that carries the
+ * AMS units leaves no unit and no tray of before behind: a unit it does not name is gone from the slot list, not
+ * kept. Should the printer stop sending a part the merged report still holds (a firmware that drops a field, while
+ * the bridge runs), the part stays missing until the bridge restarts.
+ */
+export function slotPartsMissing(state: PrinterState): SlotPart[] {
+  return slotPartsHeld(state.report).filter((part) => !state.slot_parts.includes(part));
 }
 
 export function reducePrinterState(state: PrinterState, event: PrinterEvent): PrinterState {
@@ -86,12 +132,19 @@ export function reducePrinterState(state: PrinterState, event: PrinterEvent): Pr
       if (message.kind !== 'status') return state;
       const report = mergeReport(state.report, message.report);
       const status = decodeStatus(report);
+      const carried = slotPartsCarried(message.report, report).filter(
+        (part) => !state.slot_parts.includes(part),
+      );
+      const slotParts = carried.length === 0 ? state.slot_parts : [...state.slot_parts, ...carried];
+      const current = slotPartsHeld(report).every((part) => slotParts.includes(part));
       return {
         ...state,
         connection: { ...state.connection, last_report_at: event.at },
         report,
         status,
         job_started_at: jobStart(state.status, status, state.job_started_at, event.at),
+        slot_parts: slotParts,
+        slots_as_of: current && state.connection.reachable ? event.at : state.slots_as_of,
       };
     }
   }
@@ -113,7 +166,11 @@ export function readingOf(state: PrinterState): PrinterReading {
     return {
       ...emptyReading(connection.since),
       connection: { ...connection },
-      firmware: { printer: printerFirmware, modules: firmware ? structuredClone(firmware) : null },
+      firmware: {
+        printer: printerFirmware,
+        modules: firmware ? structuredClone(firmware) : null,
+        check: firmwareCheck(printerFirmware),
+      },
     };
   }
   return {
@@ -136,7 +193,11 @@ export function readingOf(state: PrinterState): PrinterReading {
       firmware: amsFirmware.get(unit.id) ?? unit.firmware,
     })),
     external_spool: structuredClone(status.external_spool),
-    firmware: { printer: printerFirmware, modules: firmware ? structuredClone(firmware) : null },
+    firmware: {
+      printer: printerFirmware,
+      modules: firmware ? structuredClone(firmware) : null,
+      check: firmwareCheck(printerFirmware),
+    },
     usb_stick: status.usb_stick,
     usb_stick_space: status.usb_stick_space ? { ...status.usb_stick_space } : null,
     door_open: status.door_open,
@@ -144,8 +205,12 @@ export function readingOf(state: PrinterState): PrinterReading {
     chamber_light: status.chamber_light,
     nozzle_diameter: status.nozzle_diameter,
     print_error: status.print_error !== null && status.print_error > 0 ? status.print_error : null,
+    hms: status.hms.map((entry) => ({ ...entry })),
     detected_plate_id: status.detected_plate_id,
     detected_plate_type: status.detected_plate_type,
+    stage: namedStage(status.stage),
+    fans: status.fans ? { ...status.fans } : null,
+    airduct_mode: namedAirductMode(status.airduct_mode),
   };
 }
 
