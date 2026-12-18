@@ -848,8 +848,9 @@ when they need it. Read the section of the area you change; keep it current in t
     also refuses during a filament change purge (spike B: the printer answers `ERROR STATE` then) and while
     another command waits for its confirmation (two starts at once). Once that gate passed it checks the K
     profiles of the used slots and chooses again where a slot shows another one (AP-33 step 3, see "AMS slots and
-    spool assignment"); then it waits until no other command is in flight (a light command sent meanwhile; refused
-    as busy after the command limit), and after any such wait it runs the gate once more, from a fresh look.
+    spool assignment"); then it waits until no other command is in flight (a light command, or a fan or heater-off
+    command of the extended control, sent meanwhile; refused as busy after the command limit), and after any such
+    wait it runs the gate once more, from a fresh look.
     `beforeSend(notes)` runs once all checks passed, right before the publish: the queue's `startSent(id, taskId,
     remoteName, notes.warnings)` goes there, so the plate is occupied from the sent command on and the job keeps the
     start's warnings; if it throws, nothing is sent. The start counts as confirmed only by a report of
@@ -868,10 +869,107 @@ when they need it. Read the section of the area you change; keep it current in t
   `src/routes/plate.ts` (`allow('admin', 'panel')`, strictly gated on `plate.state === 'clear'`, printer idle, and
   no active queue job because homing moves the bed; turns on `chamber_light`, sends only the fixed scan macro –
   never arbitrary G-code – and persists `plate.type` when recognised without changing `plate.state`). The slicer
-  gets none, and no route accepts arbitrary G-code. With `MOCK_HARDWARE=true`, simulation uses `createSimulatedPrinterControl`
+  gets none; the only route that takes G-code of the client's is the admin's one line of the extended control
+  below. With `MOCK_HARDWARE=true`, simulation uses `createSimulatedPrinterControl`
   (`src/adapters/printer/control-mock.ts`) with the same rules and the same start gate (`prepareStart`), and the
   queue watches the simulation through it; replay uses `createReadOnlyPrinterControl` (503). Tested against the
   in-process aedes MQTT broker (`test/printer/commands.test.ts`, `test/printer/control.test.ts`).
+- Extended control (AP-42; built without the printer, its steps there in `docs/PRINTER_TESTS.md`): temperatures,
+  the part cooling fan, the air duct mode, one G-code line, loading and unloading an AMS slot. **No axis moves and no
+  homing** (review of PR 86): the P2S announces both as commands of their own (`fun` bits 32 and 38) that no
+  recording shows; they come back once a recording does, with the conditions of to-do
+  `extended-control-moves-after-recording` (all axes homed, a Z floor, busy until a report shows the motion over,
+  refused while homing).
+  - **Payloads** in `src/services/printer/commands.ts`, each with its source in the file's header (licence rule:
+    OpenBambuAPI, GFDL, for the fields; ha-bambulab, MIT, for `set_airduct` with its mode ids, the `M106` index of
+    the part cooling fan, `M104`/`M140` and the fields `ams_id`/`slot_id`, as commands and fields only, listed in
+    `THIRD_PARTY_NOTICES.md`; the screen's own `ams_change_filament` echoes in the recording `filament-change`).
+    Temperatures and the fan are `gcode_line`s (`M104`/`M140` up to 300/110 °C, 0 = off; `M106 P1` in the screen's
+    steps of 10 %, as 0–255); the free line is printable ASCII, at most 120 characters, sent as it is with the line
+    end added, and holds only a command of the allowlist (below). Load and unload are `ams_change_filament` at the middle of the slot's nozzle range, as the printer's
+    screen chose it. No other fan: the P2S reports no auxiliary fan, and which index drives its chamber fan no
+    recording shows. The air duct's names (0 cooling, 1 heating) are ha-bambulab's and unconfirmed on the P2S – the
+    recordings show only 1, and the snapshot sends `unknown` with the code; the route keeps them, and the rule that
+    the printer must list the mode.
+  - **Rules** in `src/services/printer/control-rules.ts` (pure, one table in its header): nothing that heats or
+    feeds, no air duct mode and no G-code line while the printer prints, prepares or is paused, during a filament
+    change, while another command waits, or while a job of the queue is being started or printed (`queueActive`,
+    wired to `queue.activeJob() !== null` in `src/index.ts`; without it every such command refuses); a target above
+    0 and the G-code line also need the plate `clear`. **Switching a heater off (0) always passes outside a print**
+    – during a filament change, another command or a queue job that is not printing yet as well: it makes the
+    printer safe. Loading only
+    into an empty extruder from a ready slot with nozzle temperatures, unloading only an AMS slot (the external
+    spool is pulled out by hand), both refused while the AMS reads a tag or moves a spool that is not loaded (tray
+    `state` 1, 5, 17, 21, a read bit, or 27 – a loaded slot shows 27 all along). A fan is allowed whenever the state
+    is known.
+  - **Only this connection's values:** the merged report keeps the values of before an outage, so every command
+    waits until a status report since the connect has carried what its rule reads – `gcode_state` for all,
+    `ams_status` for those that heat (above 0) or feed, `device.airduct` for the fan (its target and speed are
+    there) and the air duct (503 `extended.stateNotReported` before) – and loading and unloading also the slot values (503 as for the slot commands: "AMS slots and spool
+    assignment"). The control service counts this from the store's updates, so it is built before the connection
+    starts (`src/index.ts`).
+  - **Heat with a time limit** (`HEAT_HOLD_MS`, 30 minutes): a target above 0 the bridge sent is set back to 0 by
+    the bridge after the limit. It lets go only when the target is no longer its business: a print that runs, the
+    nozzle during a filament change (the printer sets it itself and 0 at the end), a target already 0, or another
+    target than the one the printer confirmed (someone else set it). Anything else that keeps it from switching off
+    – no fresh report, a queue job that is not printing yet (uploading, starting: it may still fail), the bed during
+    a filament change, a failed command – makes it try again every minute; a hold is never dropped for it. A target
+    no report confirmed (504, a lost connection) is held as well, and any target above 0 is switched off at the end.
+    The route's answer says when (`off_at`). **The holds survive a restart** (every deploy is one): each is kept in
+    `<DATA_DIR>/heat-holds.json` (`src/services/printer/heat-holds.ts`, written to a temporary file and renamed;
+    not the database – a few bytes of the control's state) and armed again at the start, never for longer than the
+    limit from now (a clock that jumped, a file written by hand); one whose time passed
+    while the bridge was down is switched off as soon as this connection's reports show the printer. **A graceful
+    stop switches the held heaters off** (shutdown step `held heaters`, before the printer connection closes; 5 s
+    for the report); one it cannot end stays in the file. The bridge never switches off a target it did not set.
+  - **Confirmation** in `src/services/printer/extended-control.ts`, part of the control service: a temperature by
+    its reported target – the one sent, or another the printer set instead (`reported_target`) – within 10 s; a
+    504 says that the command went out and which target the printer reports. The fan by its target in
+    `device.airduct.parts` id 16 at exactly the request (without it the measured speed, without the entry the step
+    of 0–15 the request maps to; 15 s), answered with the speed measured then. The air duct by `modeCur` (10 s). A
+    load or unload counts as started when a report shows the filament change running towards that slot
+    (`ams.tray_tar`) or away from it (`tray_tar` 255, `tray_now` the slot) – 15 s; a plain `fail` answer is ignored,
+    as the screen's own load was answered `fail` and went on; `ERROR STATE` refuses – and `busy()` stays true until
+    a report shows it over (at most 5 minutes), so the queue runner starts nothing meanwhile. The G-code line has no
+    report that confirms it: its answer is `202` with `status: "sent"` and whether the printer answered the command
+    (`printer_reply`, 3 s); the service itself refuses it without `confirm: true`, and its log names only its
+    length. Every command logs what it set (heater and target, fan and percent, mode, slot).
+  - **The G-code allowlist** (`GCODE_ALLOWLIST` in `src/services/printer/commands.ts`, reviews of PR 86): refused by
+    default; allowed only what an admin needs that no route of its own gives and that can neither move nor heat nor
+    set a factor the next print would inherit. Each parameter at most once, a whole number in its range (no sign,
+    point or exponent) or an axis letter without a value; case ignored. The line goes out in its checked form –
+    capitals, one blank between the words, no leading zeros, the comment after `;` dropped – so the printer gets
+    exactly what was checked:
+    - `M106 P1 S0–255` – the part cooling fan at any of the 256 speeds (the fan route has steps of 10 %). Only
+      index 1 (ha-bambulab's for the part fan): which fans `P2`/`P3` drive on the P2S no recording shows yet.
+    - `M107 P1` – the part cooling fan off.
+    - `M400` – waits until moves have ended; does nothing itself (a harmless probe of the line).
+    - `M17 X Y Z E` – motors on: they hold where they are.
+    - `M18`/`M84 X Y Z E` – motors off, e.g. to move the head or the bed by hand; afterwards the printer homes
+      before its next print. No `S` (an idle delay would stay set).
+    - `M73 P0–100 R0–9999` – the progress (percent) and remaining minutes the screen shows.
+
+    Refused with 400 naming the rule: every G-code (`G0`–`G3` moves, `G4`, `G28` homing, `G29` probing:
+    `extended.gcodeMove`), every heater code (`M104`, `M109`, `M140`, `M190`, `M141`, `M191`, `M303`: use
+    `POST /api/printer/temperature`, which has the plate rule and the time limit: `extended.gcodeHeater`), and
+    anything not listed (`extended.gcodeNotAllowed`, naming the list) – the speed and flow factors (`M220`, `M221`:
+    the speed route exists, the flow factor belongs to the slicer, and the printer may keep either for the next
+    print), settings (`M500`–`M504`), files (`M23`, `M24`), firmware (`M997`), Bambu's macros (`M1002`,
+    `M620`–`M623`), tool changes (`T`) and line numbers (`N`) among them; a parameter the command does not take,
+    out of its range, or a second command on the line, `extended.gcodeParams`; a line that is only a comment,
+    `extended.gcodeOnlyComment` (nothing to send). The strict rules (plate clear, nothing else under way) stay
+    around the line all the same.
+  - **Routes** in `src/routes/printer-control.ts`, all `allow('admin')`, bodies up to 1 KiB (413 beyond):
+    `POST /api/printer/temperature`, `fan`, `airduct` (200), `gcode` (202 `sent`; needs `confirm: true`), `load`,
+    `unload` (202 `started`). The panel gets none of them for now (loading and unloading on the panel is open). The
+    control mock answers with the same rules and the recordings' behaviour
+    (`src/adapters/printer/control-mock-extended.ts`): every answer takes the printer's time (about a second, the
+    first report of a change about 2 s), every sixth confirmed command comes too late (the real 504), heaters
+    approach their targets and fall back to 0 after the limit, the fan's speed follows its target, the air duct
+    starts at mode 1, a load or unload walks through the recorded `ams_status` values and nozzle targets (255 °C,
+    the change temperature, 0 at the end); replay refuses them all (503). Tests:
+    `test/printer/extended-commands.test.ts`, `control-rules.test.ts`, `extended-control.test.ts` (with replays of
+    `filament-change`, `pause-resume-stop`, `print-ams`), `extended-control-mock.test.ts`, `control-api.test.ts`.
 - OrcaSlicer upload endpoint (AP-25, OctoPrint subset): `src/routes/slicer.ts` (`GET /api/version`,
   `POST /api/files/local`) behind `allow('slicer', 'admin')` (accepting `X-API-Key` or `Authorization: Bearer`;
   the touch panel token is refused with 403), with schemas in `src/shared/slicer.ts`. `GET /api/version` answers
@@ -1197,15 +1295,16 @@ when they need it. Read the section of the area you change; keep it current in t
     and disconnect); `slotPartsMissing(state)` names the pieces still of before. **Until it is empty nobody acts on
     slot values:** the slot source of the store (`slotSourceFromStore`) reports the list as not fresh – as it does
     without a connection – and calls no listener, so the watcher neither releases nor assigns, `PUT` answers 503
-    and whoever else listens to the source hears nothing; and the control refuses `writeSlot`, `checkSlotFeed` and
-    `rereadSlot` with 503 (the log names the missing pieces). `GET /api/slots` and the snapshot go on showing the
-    last values, as during an outage – marked as such, see "Visible" below. In practice the wait ends with the
-    answer to
+    and whoever else listens to the source hears nothing; and the control refuses `writeSlot`, `checkSlotFeed`,
+    `rereadSlot` and the extended control's `loadFilament` and `unloadFilament` with 503 (the log names the missing
+    pieces). `GET /api/slots` and the snapshot go on showing the last values, as during an outage – marked as such,
+    see "Visible" below. In practice the wait ends with the answer to
     `pushall`, which the bridge asks for at every connect: **every one of the 5512 status reports in the 25
     recordings carries all pieces, the first one after each recorded connect included** (the test says so), so on
     firmware 01.03 nothing changes. The queue has the same rule for `gcode_state` (`namesGcodeState` in
     `src/services/queue/wiring.ts`). **Not covered here:** the other commands and the start's pre-flight read the
-    merged status with the 10 s rule only (to-do `commands-stale-status-after-reconnect`).
+    merged status with the 10 s rule only (to-do `commands-stale-status-after-reconnect`); the extended control
+    waits for this connection's state ("Extended control").
   - **When the slot values do not come** (to-do `slots-not-fresh-visible`; `src/services/printer/slot-resync.ts`,
     wired for the real printer in `src/index.ts`): a piece the merged report holds and the printer never sends
     again – a firmware that drops a field while the bridge runs, an answer to `pushall` that got lost – would
