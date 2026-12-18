@@ -59,7 +59,8 @@ when they need it. Read the section of the area you change; keep it current in t
 - Start and stop: `src/index.ts` builds configuration, logger, database and server, in that order, and
   `createShutdown` (`src/lib/shutdown.ts`) stops them in reverse on SIGINT and SIGTERM, with a time limit. A new
   long-lived resource gets a step there (the live connections and the camera connections have one before the HTTP server, which an open
-  WebSocket would keep from closing; the printer connection one after it). An uncaught fault is logged and
+  WebSocket would keep from closing, and so has the NFC reader, whose waiting write request holds its request open; the
+  printer connection one after it). An uncaught fault is logged and
   ends the process; systemd starts a fresh one.
 - Queue and plate: `src/services/queue/machine.ts` is the safety-critical core, as pure functions without I/O,
   clock or database: the transitions of a job as one table, the rules of the plate, and `decide`, which says
@@ -102,8 +103,7 @@ when they need it. Read the section of the area you change; keep it current in t
   "du"). Texts for people never stand in the code. A request is answered in the language of `Accept-Language`,
   otherwise in `DEFAULT_LANGUAGE` (`src/lib/language.ts`).
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
-  switched by `MOCK_HARDWARE=true`. The switch exists in the configuration; the adapters and their mocks arrive
-  with their work packages.
+  switched by `MOCK_HARDWARE=true`. Printer and NFC reader have theirs (below); the plug's arrives with AP-44.
 - Printer state: `GET /api/printer` (admin, panel, slicer) answers the **printer snapshot**, whose zod schema in
   `src/shared/printer.ts` is the contract with the app: connection (reachable since / unreachable since), state,
   current job, temperatures, AMS units with their trays, the external spool, the plate, firmware, USB stick and
@@ -159,7 +159,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `type`; a reader ignores a type it does not know: `{"type":"snapshot","snapshot":{…}}`, the whole snapshot of
   `GET /api/printer` with its own `schema_version`, first right after the connection opens and then whenever it
   changed (`generated_at` alone is no change); `{"type":"heartbeat","sent_at":"…"}` after 30 s without another
-  message. The feed (`src/services/printer/live.ts`, no Hono) reads the snapshot every 250 ms while a client is
+  message; for the admin and the panel (not the slicer) `{"type":"nfc","event":…,"state":{…}}` with the NFC state
+  right after the first snapshot and at every NFC event, unthrottled (see "NFC reader"). The feed
+  (`src/services/printer/live.ts`, no Hono) reads the snapshot every 250 ms while a client is
   connected – the same path for MQTT, replay, simulation and the plate of the queue – and sends a client the new
   one when it differs from its last and that one is at least 1 s old: a first change goes out within 250 ms, a burst
   is coalesced into one message a second, the last state always arrives. It pings every 30 s and cuts off a client
@@ -494,3 +496,96 @@ when they need it. Read the section of the area you change; keep it current in t
   and runs `phase: 'release'` pre-flight (AP-23) against the live printer snapshot to store `passed` or `blocked`.
   Invariant #5: even when OrcaSlicer sends `print=true` ("Upload and Print") and pre-flight passes and the plate
   is `clear`, the upload never releases or starts the job (`effectiveSelect: false`, `effectivePrint: false`).
+- NFC reader (AP-30, AP-31, B8): the ACR1552U-M1 over PC/SC (`pcscd`, role `nfc`), NTAG215/216 stickers with
+  OpenSpool data (scope section 4 item 8). Layers: `src/adapters/nfc/hardware.ts` is the boundary – an adapter
+  reports PC/SC `available`/`unavailable`, readers attached and detached, cards inserted (with `transmit` for raw
+  APDUs) and removed, and knows nothing of NDEF; `pcsc.ts` is the real one, `mock.ts` the mock with tags in memory
+  (`emulated-tag.ts`); `src/services/nfc/` has the pure NDEF/OpenSpool code (`ndef.ts`, taken over from the spike
+  and tested against its vector), the reader choice (`reader-choice.ts`), the card commands (`tag.ts`) and the
+  service (`service.ts`, no Hono); schemas in `src/shared/nfc.ts`.
+  - **Library:** `nfc-pcsc` 0.8 (MIT; its native part `@pokusew/pcsclite` ISC, with `bindings`, `file-uri-to-path`
+    and `nan`, MIT) as an **optional dependency**, loaded with `createRequire` only when the adapter starts: the
+    bridge builds and its tests run without it (Windows without build tools); without it NFC is `unavailable` and
+    logged once. Automatic processing is off: nfc-pcsc only connects and reports the card; the bridge sends every
+    command itself, one at a time (nfc-pcsc would send longer reads and writes in parallel). On the server the
+    `bridge` role installs `build-essential`, `python3`, `libpcsclite-dev` and stops the play if the library does
+    not load after `npm ci` (`deploy/ansible/README.md`).
+  - **Reader choice:** watched are the readers whose name contains `NFC_READER_MATCH` (default `PICC`, any case)
+    and not the word `SAM`; the adapter closes every other reader at once, so nfc-pcsc never connects to the SAM
+    slot. Never by index or the number at the end of the name: after replugging on the server the slots swapped
+    their numbers (spike C). Exactly one watched reader is used (`connected`); none `absent`, several `ambiguous`.
+    The serial number the driver puts in parentheses into the name is dropped before the name is logged or
+    answered (`displayReaderName`).
+  - **Reconnect:** a reader unplugged and plugged in again comes back through the same PC/SC context. An `error`
+    of the context (pcscd stopped or restarted) ends its monitoring for good (pcsclite's native loop exits): the
+    adapter reports the readers gone and PC/SC `unavailable`, closes the context once the native callback has
+    returned, and opens a new one after 1 s, 2 s, 4 s … up to 60 s, back to 1 s once a reader appears; it warns at
+    the first failure of a row only. pcsclite's constructor retries `SCardEstablishContext` in a busy loop while
+    PC/SC answers "no service", which would block the process, so the adapter opens a context only while pcscd's
+    socket `/run/pcscd/pcscd.comm` exists (with `pcscd.socket` it always does and starts pcscd on demand). A
+    fault of the service on a reader event is logged, never thrown into a native callback; reader `error`s always
+    have a listener. The service starts without a reader and without PC/SC.
+  - **Reading a tag** (`inspectTag`), once per placing, before `tag_placed`: the UID with `FF CA` (answered by the
+    reader); the chip from the ATR (PC/SC storage card, card name `00 03` = MIFARE Ultralight family, which NTAG
+    reports as; `00 01`/`00 02`/`00 26` MIFARE Classic 1K/4K/Mini; another ATR `iso14443_4` or `unknown`). Anything
+    but the Ultralight family is `foreign`: nothing but the UID is read, no authentication, no key, no block read,
+    no write – the MIFARE Classic of an original Bambu spool among them. An NTAG: pages 0–3 (`FF B0`, 16 bytes per
+    read), the capability container (size → `ntag213`/`ntag215`/`ntag216`, else `ntag_or_ultralight`; none →
+    `empty`, `not_formatted`), the dynamic lock bytes, then the data area as far as the first NDEF TLV needs. Kinds:
+    `openspool` (an `application/json` record with `protocol` `openspool`; each field checked on its own and
+    `null` where malformed – texts without control characters and length-capped, temperatures 0–500, the colour
+    `RRGGBB` with an alpha channel dropped), `empty`, `ntag_other_content` (other records, other JSON, damaged
+    TLVs), `foreign`, `unreadable` (a command failed). `writable` and `refusal`: `locked` (static or dynamic lock
+    bits), `read_only` (CC access byte), `not_formatted`, `too_small` (smaller than the smallest record there can
+    be; whether a given record fits is checked when writing), `foreign`, `unreadable`.
+  - **Writing** (`writeOpenSpool`): the record as one NDEF message with one MIME record `application/json`, keys
+    in OpenSpool's order and values as strings (`protocol` `openspool`, `version` `1.0`). Right before writing it
+    checks again: Ultralight family, CC present, version 1.x and read-write, no lock bit, the content fits the data
+    area the CC declares (`too_small`). Lock and memory control TLVs in front of the NDEF TLV are kept. One page
+    (`FF D6`, 4 bytes) per command, one after the other, only pages 4 to the end of the declared data area – planned
+    by `pageWrites` and checked again in `writePage`; never pages 0–3, a lock byte or a configuration page. Then the
+    written bytes are read back and compared byte by byte and parsed (`verify_failed` otherwise). **Tags are never
+    locked**: no code path writes lock bits or makes the CC read-only.
+  - **Write request** (one at a time): writes onto the tag on the reader, or onto the next one placed within
+    `timeout_seconds` (default 30, at most 120; the reader may be unplugged and plugged in meanwhile); with
+    `expected_uid` another tag fails with `uid_mismatch`. A tag that is not writable fails with its refusal, without
+    a write. Cancellable while it waits; while it writes (well under a second) a cancel is refused (409), as a
+    half-written tag helps nobody. At the stop a waiting request ends with `stopping`. After a write the tag is read
+    again for the state. Every command to one card runs in one queue, so reading and writing never overlap; a card
+    taken off mid-way ends the write with `tag_removed`, and a command of an old card can never reach the next one
+    (the adapter checks the card's generation).
+  - **API** (`src/routes/nfc.ts`, `allow('admin', 'panel')`, not the slicer): `GET /api/nfc` answers `NfcState` –
+    `reader` (`status` `off`/`unavailable`/`absent`/`ambiguous`/`connected`, `name`, `since`), `tag` (`uid`,
+    `kind`, `chip`, `atr`, `data_area_bytes`, `writable`, `refusal`, `openspool`, `placed_at`) or `null`, `write`
+    (the current or last request: `id`, `status` `waiting`/`writing`/`succeeded`/`failed`/`cancelled`/`timed_out`,
+    `openspool`, `expected_uid`, `uid`, `failure`, `started_at`, `expires_at`, `finished_at`) or `null`, and
+    `mock`. `POST /api/nfc/write` with `{ openspool: { type, color_hex, brand, min_temp, max_temp },
+    expected_uid?, timeout_seconds? }` answers once the tag is written and read back: `{ uid, openspool,
+    written_at }`; errors carry the reason in `details[0].path` as `nfc.<reason>` (the convention of the pre-flight's
+    409): 409 `conflict` for `nfc.foreign`, `nfc.locked`, `nfc.read_only`, `nfc.not_formatted`, `nfc.too_small`,
+    `nfc.uid_mismatch`, `nfc.cancelled`; 503 `unavailable` for `nfc.unreadable`, `nfc.tag_removed`,
+    `nfc.verify_failed`, `nfc.io_error`, `nfc.stopping`; 504 `timeout` for `nfc.timed_out`; without a reader 503
+    and with another request under way 409, both without details; 400 for a record that is not valid (the schema's
+    messages are translated: `validation` in the catalogs). `DELETE /api/nfc/write` answers `{ cancelled }`. With
+    NFC off `GET` says `off` and a write gets 503. No new error codes: the app's parser stays as it is.
+  - **Events** on the live WebSocket (`GET /api/printer/live`), for the admin and the panel only:
+    `{"type":"nfc","event":…,"state":{…}}` – `state` as `GET /api/nfc` answers it after the event; `event` `null`
+    right after the connection opens (after the first snapshot) and for a change without a named event (a reader
+    status between the not-connected ones, a write that starts writing), otherwise one of `reader_connected`,
+    `reader_disconnected` (the status became or stopped being `connected`), `tag_placed` (with `tag`, once per
+    placing, after it was read; a tag taken off before that is announced neither way), `tag_removed` (with `uid`),
+    `write_started` and `write_finished` (with `write`), each with `at`. Readers that do not know `nfc` ignore it:
+    the app's `printerLive.ts`, `/device` and `/panel` take only `snapshot` and `heartbeat`. A later "scan, then load
+    into a slot" (AP-33) listens for `tag_placed`; the app's "write the tag of this spool" calls `POST
+    /api/nfc/write` with the spool's values and, for a spool that already has a tag, its UID as `expected_uid`.
+  - **Mock** (`MOCK_HARDWARE=true`): two readers named like the real slots (the SAM one ignored), plugged in at the
+    start, no tag. Admin-only routes, registered only with the mock: `POST /api/nfc/mock/tag` (`chip` `ntag213`/
+    `ntag215`/`ntag216`/`mifare_classic_1k`, `uid`, `content` `blank`/`unformatted`/`other`/`damaged`, `openspool`,
+    `locked`, `read_only`), `DELETE /api/nfc/mock/tag`, `PUT /api/nfc/mock/reader` `{ connected }`; each answers
+    the state once the bridge has read the tag. The emulated tags answer the same commands as on the ACR1552U and
+    record them, so the tests see which pages were read or written.
+  - **Configuration:** `NFC_ENABLED` (default `true`), `NFC_READER_MATCH` (default `PICC`). Logs: reader status,
+    tags placed and removed (kind and chip, no UID), write requests and their end; never the serial number.
+  - Tried against the fake nfc-pcsc and the mock only; on the reader still to try: the service against the real
+    reader and tags, replugging and `systemctl restart pcscd` while it runs, the hardened unit's access to pcscd
+    through polkit, and the native build in the playbook.
