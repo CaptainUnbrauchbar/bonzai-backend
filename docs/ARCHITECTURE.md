@@ -116,7 +116,11 @@ when they need it. Read the section of the area you change; keep it current in t
   of ended jobs". `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
   `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
-  not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. `wiring.ts`
+  not fatal; a printer without a status report for `REPORT_STALE_MS`, 10 s, is out of sight for the queue as after
+  a lost connection – it hears `connected: false`, and again of the printer only from a full report – so a
+  half-open connection neither starts a job nor lets the plate be confirmed, and its gap counts for the plate as
+  an outage; this watch is stopped on shutdown) and, in simulation mode, a 1 s watcher (stopped on shutdown) to
+  `queue.printerObserved`. `wiring.ts`
   also syncs `plate.type` automatically from fresh P2S build-plate camera detections (`detected_plate_type` mapped
   from `device.plate.cur_id`: `P0101` → `textured_plate`, `P0501` → `eng_plate`) only when `cur_id` differs from
   the one of the fresh report before (kept across reconnects; the first one after a bridge start is the baseline).
@@ -786,9 +790,10 @@ when they need it. Read the section of the area you change; keep it current in t
   `createPrinterControlService` (`src/services/printer/control.ts`, no Hono):
   - **Reachable for commands** means connected *and* a status report since that connection, at most 10 s old
     (`REPORT_STALE_MS`; the P2S reports about once a second). A half-open connection, which MQTT's keepalive
-    finds only after about 90 s, takes no commands (`unavailable`, 503). The slot commands (`writeSlot`,
-    `checkSlotFeed`, `rereadSlot`) need more: slot values of this connection (see "AMS slots and spool
-    assignment", fresh slot values).
+    finds only after about 90 s, takes no commands (`unavailable`, 503); after the same 10 s the queue counts the
+    printer as out of sight too (`wiring.ts`, `docs/QUEUE.md`). The slot commands (`writeSlot`, `checkSlotFeed`,
+    `rereadSlot`) need more: slot values of this connection (see "AMS slots and spool assignment", fresh slot
+    values).
   - **Invariant #8:** every command subscribes before publishing, fails fast on a `result: "FAIL"` reply to its own
     command and `sequence_id` (`ERROR STATE` → 409, anything else → 503) or on a disconnect (503), and resolves
     only when a later status report shows the new state: `paused`; `printing`/`preparing` after a resume;

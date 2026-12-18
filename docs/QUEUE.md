@@ -219,8 +219,9 @@ One state per printer: `clear`, `occupied` or `unknown`.
 A print that ends leaves the plate `occupied`. Nothing else in this table leads to `clear`.
 
 **The confirmation is refused** while the printer prints or is paused, while a job is active, and while the bridge
-cannot see the printer or does not understand its state. In each case the statement could be overtaken by what
-happens next. A confirmation of a plate that is already `clear` changes nothing.
+cannot see the printer (no connection, or no status report for 10 s) or does not understand its state. In each
+case the statement could be overtaken by what happens next. A confirmation of a plate that is already `clear`
+changes nothing.
 
 **Which plate lies on the bed** – `textured_plate`, `cool_plate`, `eng_plate`, `hot_plate`,
 `textured_cool_plate`, `supertack_plate` (fixed with AP-20, B16) – is a second fact about the plate and not part
@@ -236,11 +237,14 @@ that was just laid on the bed is empty (decided by the owner on 2026-12-14). It 
 (`migrations/0002_queue_metadata.sql`) and survives restarts of the bridge.
 
 **Out of sight.** While the bridge has no connection to the printer, somebody can start a print at its screen.
-When the connection comes back and the printer is printing, the plate is `occupied`. When it is not printing,
-the bridge needs proof that nothing was printed meanwhile: either the gap was too short for a print to begin and
-end (30 seconds, `MAX_UNSEEN_MS`), or the printer still names the same print as before. A print counts as named
-only by a real `task_id`; a print without one (such as one started at the printer's screen, `task_id` `"0"`)
-proves nothing, because its file name stays the same when the same file is printed again.
+A printer that has sent no status report for 10 s (`REPORT_STALE_MS`; the P2S reports about once a second) is out
+of sight in the same way, also while its connection seems to stand: a half-open connection, which MQTT's keepalive
+finds only after about 90 s (`src/services/queue/wiring.ts`, since 2026-12-18). When the connection or the reports
+come back and the printer is printing, the plate is `occupied`. When it is not printing, the bridge needs proof
+that nothing was printed meanwhile: either the gap was too short for a print to begin and end (30 seconds,
+`MAX_UNSEEN_MS`, counted from the last report), or the printer still names the same print as before. A print
+counts as named only by a real `task_id`; a print without one (such as one started at the printer's screen,
+`task_id` `"0"`) proves nothing, because its file name stays the same when the same file is printed again.
 
 ## What a report means for the active job
 
@@ -266,7 +270,7 @@ A job starts only if all of this holds; otherwise the queue waits and says why.
 | Condition | Reason to wait otherwise |
 | --- | --- |
 | No job is active | `job_active` |
-| The printer is connected | `printer_offline` |
+| The printer is in sight: connected, and a status report within the last 10 s (`REPORT_STALE_MS`) | `printer_offline` |
 | The printer is idle or its last print has ended | `printer_busy` |
 | The plate is `clear` | `plate_unknown`, `plate_occupied` |
 | A job is queued | `queue_empty` |
@@ -389,8 +393,11 @@ with its one row. The service changes them in transactions: a step that fails ha
   once a status report of this connection has named `gcode_state` itself (in practice the answer to `pushall`):
   the store merges reports and keeps the last values across an outage, so a partial first report would pass the
   state and print of before the outage off as fresh. Until then the printer counts as not seen, so a brief
-  reconnect does not reset a `clear` plate either. An error of the queue there is logged, and the bridge keeps
-  running. With `MOCK_PRINTER=simulation`, a 1 s watcher feeds the simulated reading into
+  reconnect does not reset a `clear` plate either. A printer that has sent no status report for `REPORT_STALE_MS`
+  (10 s) is treated exactly like a lost connection: the queue hears `connected: false` (no start, no
+  confirmation), and again of the printer only from a report that names `gcode_state` itself; the rules of
+  `machine.ts` stay as they are, only their input follows the reports. An error of the queue there is logged, and
+  the bridge keeps running. With `MOCK_PRINTER=simulation`, a 1 s watcher feeds the simulated reading into
   `queue.printerObserved(...)` and stops cleanly on shutdown.
 
 ## Decisions taken here
@@ -429,11 +436,14 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   the confirmation is refused, the active job waits). AP-01. How the P2S reports a print started at its screen
   (see above). The 30 seconds (`MAX_UNSEEN_MS`) a printer may be out of sight (an assumption about how short a
   print can be). The time limit of a start is 20 s (AP-24; the P2S showed `RUNNING` within seconds in spike B).
+  How often an idle P2S reports over a whole night: the recordings show at most 2.3 s between two reports over
+  about 1.5 h, and at the server on 2026-12-18 (one sample a second over a whole print and over 41 minutes of idle
+  after it) the last report was at most 1.1 s old, never more than 2 s. Should it fall silent for more than 10 s
+  while idle, the queue counts it as out of sight meanwhile, and a `clear` plate becomes `unknown` after more than
+  30 s without proof.
 
 ## Not built yet
 
-- The plate and the decision still go by the connection events alone; only commands require a fresh report
-  (to-do `printer-half-open-connection`).
 - A restart of the bridge during an upload ends the job `FAILED` (`bridge_restarted`) rather than putting it back
   on hold; a person queues it again.
 
