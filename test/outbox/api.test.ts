@@ -8,7 +8,8 @@ import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { createOutbox, type Outbox } from '../../src/services/outbox/service.ts';
 import { createSpoolService } from '../../src/services/spools/service.ts';
-import { OutboxListSchema } from '../../src/shared/outbox.ts';
+import { OutboxEntrySchema, OutboxListSchema } from '../../src/shared/outbox.ts';
+import type { ErrorResponse } from '../../src/shared/schemas.ts';
 import { AppAccessStatusSchema } from '../../src/shared/spools.ts';
 import { as, testApp } from '../helpers.ts';
 
@@ -97,6 +98,66 @@ describe('GET /api/outbox', () => {
     const res = await testApp().request('/api/outbox', { headers: as() });
 
     expect(res.status).toBe(503);
+  });
+});
+
+describe('POST /api/outbox/{id}/retry', () => {
+  const retry = async (app: ReturnType<typeof testApp>, id: string, headers = as()) =>
+    app.request(`/api/outbox/${id}/retry`, { method: 'POST', headers });
+
+  it('sends a parked entry again for the admin, after showing why the app refused it', async () => {
+    const { app, fake, outbox } = appWithOutbox();
+    fake.controls.queueDeliveryOutcomes('rejected');
+    const id = outbox.enqueue({
+      kind: 'usage_booking',
+      path: '/api/bridge/bookings',
+      payload: { secret: 'x' },
+    });
+    await settle();
+
+    const list = OutboxListSchema.parse(await (await app.request('/api/outbox', { headers: as() })).json());
+    expect(list.entries[0]).toMatchObject({
+      id,
+      state: 'parked',
+      last_error: { code: 'rejected', status: 400 },
+      app_error: { code: 'rejected', message: 'The fake app answers 400.' },
+    });
+    // The count for a hint, in the app access's summary for the panel and the app.
+    const access = AppAccessStatusSchema.parse(
+      await (await app.request('/api/app-access', { headers: as('panel') })).json(),
+    );
+    expect(access.outbox).toMatchObject({ parked: 1, pending: 0 });
+
+    const res = await retry(app, id);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain('secret');
+    expect(OutboxEntrySchema.parse(JSON.parse(text))).toMatchObject({ id, state: 'pending', attempts: 1 });
+    await settle();
+
+    expect(fake.controls.received()).toEqual([expect.objectContaining({ id, receipts: 1 })]);
+    expect(outbox.status()).toMatchObject({ pending: 0, parked: 0 });
+  });
+
+  it('refuses the panel and the slicer, a delivered entry (409), an unknown one (404) and a malformed id (400)', async () => {
+    const { app, outbox } = appWithOutbox();
+    const id = outbox.enqueue({ kind: 'job_event', path: '/api/bridge/events', payload: {} });
+    await settle();
+
+    expect((await retry(app, id, as('panel'))).status).toBe(403);
+    expect((await retry(app, id, as('slicer'))).status).toBe(403);
+    const delivered = await retry(app, id, as('admin', { 'Accept-Language': 'de' }));
+    expect(delivered.status).toBe(409);
+    expect(((await delivered.json()) as ErrorResponse).error).toEqual({
+      code: 'conflict',
+      message: 'Die App hat diesen Eintrag schon angenommen.',
+    });
+    expect((await retry(app, '0f8fad5b-d9cb-469f-a165-70867728950e')).status).toBe(404);
+    expect((await retry(app, 'not-an-id')).status).toBe(400);
+  });
+
+  it('answers 503 on a bridge without an outbox', async () => {
+    expect((await retry(testApp(), '0f8fad5b-d9cb-469f-a165-70867728950e')).status).toBe(503);
   });
 });
 

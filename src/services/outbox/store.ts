@@ -1,4 +1,4 @@
-// The outbox in the database: the SQL for `outbox` (migration 0009). No rules here – service.ts decides when an
+// The outbox in the database: the SQL for `outbox` (migrations 0009, 0010). No rules here – service.ts decides when an
 // entry goes out, waits, is parked or expires.
 
 import type { Database } from '../../db/database.ts';
@@ -21,7 +21,14 @@ export type OutboxRow = {
   last_error: AppFailure | null;
   last_status: number | null;
   delivered_at: string | null;
+  /** The `code` of the app's error body of the last failed try; `null` without one. */
+  app_error_code: string | null;
+  /** Its `message`, at most 500 characters. */
+  app_error_message: string | null;
 };
+
+/** The app's own error of a failed try, as far as the outbox keeps it. */
+export type OutboxAppError = { code: string; message: string };
 
 export type NewOutboxRow = Pick<
   OutboxRow,
@@ -61,10 +68,14 @@ export function createOutboxStore(db: Database) {
       );
     },
 
-    /** Marks the waiting entries whose time to live has run out; returns how many. */
+    /**
+     * Marks the waiting and the parked entries whose time to live has run out; returns how many. A parked one could
+     * not be sent again any more, so `parked` stays the entries an admin can still send again.
+     */
     expire(now: string): number {
       return db.run(
-        "UPDATE outbox SET state = 'expired' WHERE state = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?",
+        `UPDATE outbox SET state = 'expired'
+         WHERE state IN ('pending', 'parked') AND expires_at IS NOT NULL AND expires_at <= ?`,
         now,
       ).changes;
     },
@@ -79,21 +90,55 @@ export function createOutboxStore(db: Database) {
       );
     },
 
-    /** A try that failed: the entry waits until `next`, or is parked when `next` is `null`. */
-    failed(id: string, at: string, error: AppFailure, status: number | null, next: string | null): void {
+    /**
+     * A try that failed: the entry waits until `next`, or is parked when `next` is `null`. `appError`: the app's own
+     * error of this try, `null` without one (it replaces the one of an earlier try).
+     */
+    failed(
+      id: string,
+      at: string,
+      error: AppFailure,
+      status: number | null,
+      next: string | null,
+      appError: OutboxAppError | null = null,
+    ): void {
       db.run(
         `UPDATE outbox
          SET attempts = attempts + 1, last_attempt_at = ?, last_error = ?, last_status = ?,
+             app_error_code = ?, app_error_message = ?,
              next_attempt_at = COALESCE(?, next_attempt_at),
              state = CASE WHEN ? IS NULL THEN 'parked' ELSE state END
          WHERE id = ?`,
         at,
         error,
         status,
+        appError?.code ?? null,
+        appError?.message ?? null,
         next,
         next,
         id,
       );
+    },
+
+    /**
+     * A parked entry waits again, due `now`, at its old place in the order (its `seq` stays); its attempts and the
+     * error of its refusal stay until the next try. `false` when no entry under the id is parked, or its time to
+     * live has run out.
+     */
+    retry(id: string, now: string): boolean {
+      return (
+        db.run(
+          `UPDATE outbox SET state = 'pending', next_attempt_at = ?
+           WHERE id = ? AND state = 'parked' AND (expires_at IS NULL OR expires_at > ?)`,
+          now,
+          id,
+          now,
+        ).changes === 1
+      );
+    },
+
+    byId(id: string): OutboxRow | null {
+      return db.get<OutboxRow>('SELECT * FROM outbox WHERE id = ?', id) ?? null;
     },
 
     /** Every waiting entry is due now (the app is reachable again). */
@@ -135,11 +180,15 @@ export function createOutboxStore(db: Database) {
         : db.all<OutboxRow>('SELECT * FROM outbox WHERE state = ? ORDER BY seq DESC LIMIT ?', state, limit);
     },
 
-    /** Forgets delivered entries delivered before `deliveredBefore` and dropped ones made before `droppedBefore`. */
+    /**
+     * Forgets delivered entries delivered before `deliveredBefore` and dropped ones whose last try (or, never tried,
+     * whose making) lies before `droppedBefore` – so an entry parked again after a retry gets its full time.
+     */
     prune(deliveredBefore: string, droppedBefore: string): number {
       return db.run(
         `DELETE FROM outbox
-         WHERE (state = 'delivered' AND delivered_at < ?) OR (state IN ('parked', 'expired') AND created_at < ?)`,
+         WHERE (state = 'delivered' AND delivered_at < ?)
+            OR (state IN ('parked', 'expired') AND COALESCE(last_attempt_at, created_at) < ?)`,
         deliveredBefore,
         droppedBefore,
       ).changes;
