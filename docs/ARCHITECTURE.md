@@ -736,8 +736,8 @@ when they need it. Read the section of the area you change; keep it current in t
     machine). The token is never logged, never part of an error, never answered; the URL is not logged either.
   - **Client** (`src/adapters/app/client.ts`, no Hono): `fetch` with a time limit per attempt (10 s, including the
     body; at most 8 MiB read), redirects refused. Network errors, time-outs and 5xx answers are tried again twice
-    after 0.5 s and 1 s – a GET or a PATCH (the whole `attributes` object, so the same change twice does no harm)
-    after any of them, a **POST only when the connection was never made** (`ECONNREFUSED`, `ENOTFOUND`, …), because
+    after 0.5 s and 1 s – a GET or the PATCH of spool fields (the same keys twice give the same item) after any of
+    them, a **POST only when the connection was never made** (`ECONNREFUSED`, `ENOTFOUND`, …), because
     the app may have created the item before its answer was lost – unless it carries an idempotency key (the
     outbox's deliveries, see "Outbox"). A 4xx answer is never tried again. Failures
     (`AppFailure` in `src/shared/spools.ts`): `network`, `timeout`, `server_error`, `unauthorized` (401: the app
@@ -778,11 +778,20 @@ when they need it. Read the section of the area you change; keep it current in t
     refresh, naming the spool that has it if the copy now knows it. The app's lookup route
     (`GET …/items/lookup`) is not used: the copy is the lookup, also without the internet. Writing the tag
     stays a request of its own (`POST /api/nfc/write`), so the panel asks for the tag again after the create.
-  - **Link** (`link`, the panel's "link an existing spool"): reads the item from the app, merges `nfc_uid`,
-    `bambu_tray_uuid` and/or `tray_info_idx` into **all** its attributes and sends them with `PATCH` – the app
-    replaces `attributes` as a whole, so nothing else is lost; a person changing the same item in the app in the
-    second between the read and the write would lose that change. A spool that already has another tag UID or AMS
-    spool ID is refused unless `replace` is `true`; one linked this way already is answered without a write.
+  - **Link** (`link`, the panel's "link an existing spool"; to-do `bridge-link-via-spool-fields`): reads the item
+    from the app (a part or an unknown ID is 404; a spool that already has another tag UID or AMS spool ID is refused
+    unless `replace` is `true`; one linked this way already is answered without a write), then sends **only the keys
+    that change** – `nfc_uid`, `bambu_tray_uuid`, `tray_info_idx` – to the app's key-only route
+    `PATCH /api/admin/inventory/items/{id}/spool-fields` (app v1.8.1 and newer; `setSpoolFields` of the client),
+    which changes them in one statement and no other attribute. So a weighing, a booking or an edit that reaches the
+    app between the bridge's read and its write keeps its values; a PATCH of the whole item would put back the
+    weight read before, and the read itself wakes the outbox, which may send a waiting booking in exactly that gap.
+    **The bridge sends no PATCH of a whole item** at all (the client has none), so the app's token for the bridge
+    needs no right to one. The route's 409 is answered as a create's. Its 404 is a spool removed meanwhile or an
+    **app older than v1.8.1** without the route; a second read of the spool tells which: 404 `not_found` for the
+    first, 503 `unavailable` with "the app is too old to link spools: it needs version 1.8.1 or newer"
+    (`spools.appOutdated`, a warning in the log) for the second. There is no fall-back to the whole item: nothing is
+    changed.
   - **API** (`src/routes/spools.ts`, `allow('admin', 'panel')`, not the slicer; schemas in `src/shared/spools.ts`):
     `GET /api/app-access` – `{ configured, source: app|fake|null, missing_variable, reachable, refreshing,
     last_attempt_at, last_success_at, spool_count, sync_interval_minutes, last_error: { code, message, at } | null }`
@@ -792,7 +801,7 @@ when they need it. Read the section of the area you change; keep it current in t
     `GET /api/spools/by-tray-uuid/{uuid}` – a `Spool` or 404; `POST /api/spools` – 201 with the `Spool`;
     `POST /api/spools/{id}/link` with `{ nfc_uid?, bambu_tray_uuid?, tray_info_idx?, replace? }` – 200 with the
     `Spool`. Errors: with the access off 503 naming the two variables; the app unreachable, refusing the token or
-    failing 503 (`unavailable`), a time-out 504; the app's validation 400 with its fields as `app.<field>` in
+    failing 503 (`unavailable`), a link to an app older than v1.8.1 503 (`spools.appOutdated`), a time-out 504; the app's validation 400 with its fields as `app.<field>` in
     `details`; 409 as `SpoolConflict`: the usual error plus `spool`, with the reason in `details[0].path` –
     `spools.nfc_uid_taken`, `spools.tray_uuid_taken` (`spool` the one that has it, `null` if unknown),
     `spools.already_linked` (`spool` the spool itself), `spools.conflict`. Texts in `en` and `de` (`spools` in the

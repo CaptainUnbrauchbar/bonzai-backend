@@ -663,6 +663,6 @@ export function signalReachable(inventory: AppInventory, reachable: () => void, 
     listFilaments: (callOptions) => after(inventory.listFilaments(callOptions)),
     getItem: (id, callOptions) => after(inventory.getItem(id, callOptions)),
     createItem: (body, callOptions) => after(inventory.createItem(body, callOptions)),
-    updateItem: (id, patch, callOptions) => after(inventory.updateItem(id, patch, callOptions)),
+    setSpoolFields: (id, fields, callOptions) => after(inventory.setSpoolFields(id, fields, callOptions)),
   };
 }

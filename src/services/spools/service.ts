@@ -278,7 +278,7 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
   async function call<T>(
     work: () => Promise<T>,
     onConflict: (error: AppRequestError) => Promise<AppError>,
-    onNotFound?: () => AppError,
+    onNotFound?: () => AppError | Promise<AppError>,
   ): Promise<T> {
     try {
       const result = await work();
@@ -287,7 +287,8 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
     } catch (error) {
       noteOutcome(error);
       if (error instanceof AppRequestError && error.failure === 'conflict') throw await onConflict(error);
-      if (error instanceof AppRequestError && error.failure === 'not_found' && onNotFound) throw onNotFound();
+      if (error instanceof AppRequestError && error.failure === 'not_found' && onNotFound)
+        throw await onNotFound();
       throw appFailureError(error);
     }
   }
@@ -414,7 +415,7 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
         );
       }
 
-      const changes: Record<string, string> = {};
+      const changes: { nfc_uid?: string; bambu_tray_uuid?: string; tray_info_idx?: string } = {};
       if (input.nfc_uid !== undefined && current.nfc_uid !== input.nfc_uid) changes.nfc_uid = input.nfc_uid;
       if (input.bambu_tray_uuid !== undefined && current.bambu_tray_uuid !== input.bambu_tray_uuid) {
         changes.bambu_tray_uuid = input.bambu_tray_uuid;
@@ -425,16 +426,27 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       // Already linked this way: nothing to send, but the copy takes the app's current state.
       if (Object.keys(changes).length === 0) return remember(item);
 
-      // The app replaces `attributes` as a whole: send all of them, with the new values merged in.
+      // Only the keys that change, through the app's key-only route: a weighing, a booking or an edit that reaches
+      // the app between the read above and this write keeps its values (a PATCH of the whole item would put back
+      // the attributes read above). A 404 is a spool that went meanwhile, or an app older than v1.8.1 without the
+      // route; a read of the spool tells which. No fall-back to the whole item.
+      const missingOrOutdated = async (): Promise<AppError> => {
+        try {
+          await appInventory.getItem(id, callOptions(language));
+        } catch (error) {
+          return error instanceof AppRequestError && error.failure === 'not_found'
+            ? missing()
+            : appFailureError(error);
+        }
+        log.warn('The app has no key-only route for spool fields; a link needs app version 1.8.1 or newer', {
+          id,
+        });
+        return unavailable((m) => m.spools.appOutdated);
+      };
       const updated = await call(
-        () =>
-          appInventory.updateItem(
-            id,
-            { attributes: { ...item.attributes, ...changes } },
-            callOptions(language),
-          ),
+        () => appInventory.setSpoolFields(id, changes, callOptions(language)),
         (error) => conflictFromApp(input, id, error),
-        missing,
+        missingOrOutdated,
       );
       const spool = remember(updated);
       log.info('Spool linked in the app', {
