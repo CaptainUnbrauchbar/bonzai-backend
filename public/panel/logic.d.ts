@@ -78,7 +78,13 @@ export type PanelJob = {
   [key: string]: unknown;
 };
 export type StartWaitReason =
-  'job_active' | 'printer_offline' | 'printer_busy' | 'plate_unknown' | 'plate_occupied' | 'other_job_next';
+  | 'job_active'
+  | 'printer_offline'
+  | 'printer_busy'
+  | 'usb_stick_missing'
+  | 'plate_unknown'
+  | 'plate_occupied'
+  | 'other_job_next';
 export type StartOutlook = { startsNow: boolean; reason: StartWaitReason | null };
 export function selectHistoryJobs(queue: unknown, limit?: number): PanelJob[];
 export function startOutlook(
@@ -107,6 +113,31 @@ export function releaseRefusal(
   error: { status?: number; message?: string | null; details?: unknown } | null | undefined,
   job: PanelJob | null | undefined,
 ): ReleaseRefusal;
+export function preflightKey(job: PanelJob | null | undefined): string;
+export function trayKey(snapshot: unknown): string;
+export const TAP_ABSORB_MS: number;
+export function absorbUntil(untilMs: number, nowMs: number, ms?: number): number;
+export function layoutKey(parts?: {
+  top?: string | null;
+  sheets?: string[];
+  jobId?: number | null;
+  jobView?: string | null;
+  slotView?: string | null;
+  view?: string;
+}): string;
+export function layoutChanged(previous: string | null | undefined, next: string): boolean;
+export const JOB_ACTION_TIMEOUT_MS: number;
+export type JobRun = { id: number; action: string; [key: string]: unknown };
+export function jobAnswerTarget(
+  run: JobRun | null | undefined,
+  current: JobRun | null | undefined,
+  inspectedJobId: number | null | undefined,
+): 'ignore' | 'details' | 'banner';
+export function jobActionFailure(
+  error: unknown,
+  timedOut: boolean,
+  t: Record<string, unknown>,
+): { status: number; message: string | null; details: unknown[] | null };
 export type PanelMode = 'loading' | 'offline' | 'printing' | 'plate_clearance' | 'idle';
 export function derivePanelMode(snapshot: unknown, queue: unknown): PanelMode;
 export function activeFilamentInfo(

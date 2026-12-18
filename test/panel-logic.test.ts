@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  absorbUntil,
   activeFilamentInfo,
   actualPrintDurationSeconds,
   cardAction,
@@ -29,10 +30,15 @@ import {
   HOLD_CANCEL_MS,
   holdReasonText,
   isDarkColor,
+  JOB_ACTION_TIMEOUT_MS,
+  jobActionFailure,
+  jobAnswerTarget,
   jobDisplayName,
   jobFilamentChips,
   kProfileLabel,
   kProfileOutcome,
+  layoutChanged,
+  layoutKey,
   LOW_FILL_PERCENT,
   materialChips,
   materialFamily,
@@ -43,6 +49,7 @@ import {
   pickLanguage,
   PLATE_TYPES as PANEL_PLATE_TYPES,
   plateTypeName,
+  preflightKey,
   preflightWarnings,
   PRINT_ERROR_PLATE_MARKER_MISSING,
   PRINT_ERROR_PLATE_MISMATCH,
@@ -72,7 +79,9 @@ import {
   spoolMissing,
   startOutlook,
   summarizePreflightChecks,
+  TAP_ABSORB_MS,
   TRAY_READY,
+  trayKey,
   TEXTS,
   unitLabel,
   WARM_BED_C,
@@ -583,6 +592,7 @@ describe('running the queue from the panel', () => {
         [
           ...WAIT_REASONS.filter((reason) => reason !== 'queue_empty' && reason !== 'nothing_released'),
           'other_job_next',
+          'usb_stick_missing',
         ].sort(),
       );
     }
@@ -640,6 +650,30 @@ describe('running the queue from the panel', () => {
     // The queue already starting another job.
     expect(startOutlook(job, ready([job], { decision: { action: 'start', job_id: 9 } }), snapshot())).toEqual(
       wait('other_job_next'),
+    );
+  });
+
+  it('never promise a start while the printer reports no USB stick', () => {
+    const wait = { startsNow: false, reason: 'usb_stick_missing' };
+    const noStick = snapshot({ usb_stick: false });
+    // A job on hold: the release wording, and the line why it will not start.
+    const job = held(1, 1);
+    expect(startOutlook(job, ready([job]), noStick)).toEqual(wait);
+    expect(releaseAction(job, startOutlook(job, ready([job]), noStick))).toBe('release');
+    expect(cardAction(job, startOutlook(job, ready([job]), noStick))).toBe('release');
+    expect((TEXTS.de.startWaits as Record<string, string>).usb_stick_missing).toBe(
+      'Wartet: kein USB-Stick im Drucker',
+    );
+    // An already released job is not the one that "starts next" either.
+    const released = held(2, 1, { on_hold: false });
+    expect(startOutlook(released, ready([released]), noStick)).toEqual(wait);
+    expect(releaseAction(released, startOutlook(released, ready([released]), noStick))).toBeNull();
+    // A stick the printer has not reported yet (`null`) is left to the start's own pre-flight.
+    expect(startOutlook(job, ready([job]), snapshot({ usb_stick: null })).startsNow).toBe(true);
+    expect(startOutlook(job, ready([job]), snapshot({ usb_stick: true })).startsNow).toBe(true);
+    // Printer offline or busy still say so first.
+    expect(startOutlook(job, ready([job]), snapshot({ usb_stick: false, state: 'printing' })).reason).toBe(
+      'printer_busy',
     );
   });
 
@@ -765,6 +799,139 @@ describe('running the queue from the panel', () => {
       message: null,
       blockers: [],
     });
+  });
+
+  it('keep a refusal note only while the job’s pre-flight says the same', () => {
+    const blocked = held(1, 1, {
+      preflight: 'blocked',
+      preflight_result: { status: 'blocked', blockers: [{ code: 'plate_type_mismatch' }], warnings: [] },
+    });
+    const key = preflightKey(blocked);
+    // The same result read again (another check time, another wording) keeps it.
+    expect(
+      preflightKey({
+        ...blocked,
+        preflight_result: {
+          status: 'blocked',
+          checked_at: '2026-12-18T10:00:00Z',
+          blockers: [{ code: 'plate_type_mismatch', message: 'Andere Platte.' }],
+          warnings: [],
+        },
+      }),
+    ).toBe(key);
+    // Another result, another blocker or another mapping clears it.
+    expect(preflightKey(held(1, 1))).not.toBe(key);
+    expect(
+      preflightKey({
+        ...blocked,
+        preflight_result: { status: 'blocked', blockers: [{ code: 'usb_stick_missing' }], warnings: [] },
+      }),
+    ).not.toBe(key);
+    const mapped = (ams: number[]) =>
+      preflightKey(
+        held(1, 1, {
+          preflight_result: { status: 'passed', blockers: [], warnings: [], print_mapping: { ams } },
+        }),
+      );
+    expect(mapped([0, 1])).not.toBe(mapped([0, 2]));
+    expect(preflightKey(null)).toBe(preflightKey(undefined));
+  });
+
+  it('read the queue again when a spool goes in, out or changes, not on other reports', () => {
+    const tray = (slot: number, extra: Record<string, unknown> = {}) => ({
+      slot,
+      present: true,
+      material: 'PLA',
+      color_hex: '#FFFFFF',
+      filament_id: 'GFA00',
+      remain_percent: 80,
+      in_use: false,
+      ...extra,
+    });
+    const snap = (trays: unknown[], external: unknown = null) => ({
+      ams: [{ id: 0, humidity_percent: 20, trays }],
+      external_spool: external,
+    });
+    const key = trayKey(snap([tray(0), tray(1)]));
+    // Order, fill level, feeding and humidity do not count.
+    expect(trayKey(snap([tray(1, { remain_percent: 10, in_use: true }), tray(0)]))).toBe(key);
+    // A spool out, another colour, material or filament id, or the external spool does.
+    expect(trayKey(snap([tray(0), tray(1, { present: false })]))).not.toBe(key);
+    expect(trayKey(snap([tray(0), tray(1, { color_hex: '#0000FF' })]))).not.toBe(key);
+    expect(trayKey(snap([tray(0), tray(1, { material: 'PETG' })]))).not.toBe(key);
+    expect(trayKey(snap([tray(0), tray(1, { filament_id: 'GFG00' })]))).not.toBe(key);
+    expect(trayKey(snap([tray(0), tray(1)], { present: true, material: 'TPU' }))).not.toBe(key);
+    expect(trayKey(null)).toBe(trayKey({}));
+  });
+});
+
+describe('the taps after a layout change and a job action that never answers', () => {
+  it('swallow taps for 0.4 s after the layout changed, never shortening a running window', () => {
+    expect(TAP_ABSORB_MS).toBe(400);
+    expect(absorbUntil(0, 1_000)).toBe(1_400);
+    // A second change inside the window extends it; an earlier end is kept when a shorter window starts.
+    expect(absorbUntil(1_400, 1_200)).toBe(1_600);
+    expect(absorbUntil(1_600, 1_300, 100)).toBe(1_600);
+    expect(absorbUntil(Number.NaN, 1_000, -5)).toBe(1_000);
+  });
+
+  it('count a closed sheet, a switched view or a gone gate as a layout change, not new content', () => {
+    const details = layoutKey({ top: 'top-plate', sheets: ['modal-job'], jobId: 2, jobView: 'details' });
+    expect(layoutChanged(null, details)).toBe(false);
+    expect(layoutChanged(details, details)).toBe(false);
+    // The same parts in another order are the same layout.
+    expect(layoutKey({ sheets: ['modal-job', 'modal-slot'] })).toBe(
+      layoutKey({ sheets: ['modal-slot', 'modal-job'] }),
+    );
+    for (const next of [
+      layoutKey({ top: 'top-plate' }), // the details closed after a start
+      layoutKey({ top: 'top-plate', sheets: ['modal-job'], jobId: 2, jobView: 'confirm-delete' }), // the confirm
+      layoutKey({ top: 'top-plate', sheets: ['modal-job'], jobId: 1, jobView: 'details' }), // another job
+      layoutKey({ top: 'top-idle', sheets: ['modal-job'], jobId: 2, jobView: 'details' }), // the gate went away
+      layoutKey({ top: 'top-plate', sheets: ['modal-job'], jobId: 2, jobView: 'details', view: 'history' }),
+    ]) {
+      expect(layoutChanged(details, next), next).toBe(true);
+    }
+  });
+
+  it('let an answer change only the details of its own job, and none once it was given up', () => {
+    const run = { id: 2, action: 'start' };
+    expect(jobAnswerTarget(run, run, 2)).toBe('details');
+    // A card's action with no details open opens them for a failure.
+    expect(jobAnswerTarget(run, run, null)).toBe('details');
+    // Another job's details are open: the banner.
+    expect(jobAnswerTarget(run, run, 1)).toBe('banner');
+    // Given up by closing the details, or another action under way since: nowhere.
+    expect(jobAnswerTarget(run, null, null)).toBe('ignore');
+    expect(jobAnswerTarget(run, { id: 2, action: 'start' }, 2)).toBe('ignore');
+    expect(jobAnswerTarget(null, null, null)).toBe('ignore');
+  });
+
+  it('give up waiting after 15 s and say so, and keep the bridge’s own refusal otherwise', () => {
+    expect(JOB_ACTION_TIMEOUT_MS).toBe(15_000);
+    const refused = { status: 409, apiMessage: 'Refused.', details: [{ path: 'preflight.x', message: 'X' }] };
+    expect(jobActionFailure(refused, false, TEXTS.en)).toEqual({
+      status: 409,
+      message: 'Refused.',
+      details: refused.details,
+    });
+    // Timed out: whatever the aborted request threw, the time-out text.
+    expect(jobActionFailure(refused, true, TEXTS.de)).toEqual({
+      status: 0,
+      message:
+        'Die Bridge hat nicht innerhalb von 15 s geantwortet. Vielleicht führt sie die Aktion noch aus.',
+      details: null,
+    });
+    expect(jobActionFailure(new Error('network'), false, TEXTS.en)).toEqual({
+      status: 0,
+      message: null,
+      details: null,
+    });
+    // A time-out of a release reads as an error with "Try again", never as a refusal.
+    const answer = jobActionFailure(null, true, TEXTS.en);
+    expect(
+      releaseRefusal({ status: answer.status, message: answer.message }, { id: 1, status: 'QUEUED' }).kind,
+    ).toBe('error');
   });
 });
 
