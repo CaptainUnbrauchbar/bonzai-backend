@@ -9,8 +9,8 @@ import { SpoolSchema } from './spools.ts';
 
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-18T14:03:00Z' });
 
-/** How an assignment came about. `scan` (after an NFC scan) is kept free in the database for the next step. */
-export const SLOT_ASSIGNMENT_SOURCES = ['manual', 'bambu'] as const;
+/** How an assignment came about: by hand through the API, an original Bambu spool by its spool ID, or after a scan. */
+export const SLOT_ASSIGNMENT_SOURCES = ['manual', 'bambu', 'scan'] as const;
 export type SlotAssignmentSource = (typeof SLOT_ASSIGNMENT_SOURCES)[number];
 
 /** Why an assignment ended. */
@@ -113,7 +113,9 @@ export const SlotAssignmentSchema = z
     spool_id: z.number().int().positive(),
     source: z.enum(SLOT_ASSIGNMENT_SOURCES).meta({
       description:
-        '`manual`: assigned through the API; `bambu`: an original Bambu spool known by its spool ID',
+        '`manual`: assigned through the API; `bambu`: an original Bambu spool known by its spool ID; `scan`: ' +
+        'scanned at the NFC reader and pushed in or chosen within the load window (`GET /api/spool-load`) – ' +
+        'written by the bridge like a `manual` one',
     }),
     assigned_at: timestamp(),
     cali_idx: z.number().int().nullable().meta({
@@ -165,11 +167,56 @@ export const SlotSchema = z
   .meta({ id: 'Slot' });
 export type Slot = z.infer<typeof SlotSchema>;
 
+/**
+ * Why the slot list is not the printer's right now: `no_report` (nothing heard of the printer since the bridge
+ * started), `printer_unreachable` (no connection), `printer_silent` (connected, but no status report since the
+ * connection was made or for more than 10 s), `awaiting_slots` (connected and reporting, but the reports since the
+ * connection was made have not yet carried what is in the slots – the list is the one of before).
+ */
+export const SLOT_STALE_REASONS = [
+  'no_report',
+  'printer_unreachable',
+  'printer_silent',
+  'awaiting_slots',
+] as const;
+export type SlotStaleReason = (typeof SLOT_STALE_REASONS)[number];
+
+/** Whether the slot list is the printer's now; shared by `GET /api/slots` and the live `slots` message. */
+export const SlotFreshnessSchema = z.object({
+  fresh: z.boolean().meta({
+    description:
+      'The reported values of `slots` are the printer’s right now, and the bridge acts on them. `false`: they ' +
+      'are the last ones known – show them as such, not as fact – and putting a spool into a slot, a feed check ' +
+      'and a re-read answer 503 until it is `true` again. Assignments are the bridge’s own and stay valid',
+  }),
+  stale_since: timestamp()
+    .nullable()
+    .meta({
+      description:
+        'With `fresh` `false`: the time of the last report that showed the slots as the printer’s – the list is ' +
+        'as of then. `null` with `fresh` `true`, and when there has been no such report since the bridge started',
+    }),
+  stale_reason: z
+    .enum(SLOT_STALE_REASONS)
+    .nullable()
+    .meta({
+      description:
+        'With `fresh` `false`, why: `no_report` (nothing heard of the printer since the bridge started), ' +
+        '`printer_unreachable` (no connection to the printer), `printer_silent` (connected, but no status ' +
+        'report since the connection was made or for more than 10 s), `awaiting_slots` (the printer is ' +
+        'connected and reports, but since the connection was made it has not yet said what is in the AMS and ' +
+        'on the external holder: the bridge asks it again by itself; next to a printer that is otherwise live, ' +
+        'say "waiting for the AMS’s state", not "printer unreachable"). `null` with `fresh` `true`',
+    }),
+});
+export type SlotFreshness = z.infer<typeof SlotFreshnessSchema>;
+
 export const SlotListSchema = z
   .object({
     slots: z.array(SlotSchema).meta({
       description: 'Every slot the printer reports, by `ams_id` and `tray_id`, then the external holder',
     }),
+    ...SlotFreshnessSchema.shape,
   })
   .meta({ id: 'SlotList' });
 export type SlotList = z.infer<typeof SlotListSchema>;
@@ -227,3 +274,45 @@ export const SlotRereadResultSchema = z
   })
   .meta({ id: 'SlotRereadResult' });
 export type SlotRereadResult = z.infer<typeof SlotRereadResultSchema>;
+
+/** A spool pushed into a slot of the simulated AMS (`MOCK_HARDWARE=true`), for tests and development without hardware. */
+export const SlotMockInsertSchema = z
+  .object({
+    bambu: z.boolean().optional().meta({
+      description:
+        'An original Bambu spool, which the AMS reads; default: a third-party spool, which it cannot read',
+    }),
+    tray_uuid: z
+      .string()
+      .regex(/^(?!0{32}$)[0-9A-Fa-f]{32}$/, { error: 'trayUuid' })
+      .optional()
+      .meta({ description: 'Bambu only: its spool ID. Default: one no spool of the fake app has' }),
+    tag_uid: z
+      .string()
+      .regex(/^[0-9A-Fa-f]{8}$/, { error: 'nfcUid' })
+      .optional()
+      .meta({
+        description:
+          'Bambu only: the UID of the tag facing the AMS’s reader, 4 bytes in hex; reported as `tag_uid` with ' +
+          '`00000100` appended',
+        example: 'A1B2C3D4',
+      }),
+    material: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9 +-]{0,19}$/, { error: 'openSpoolType' })
+      .optional()
+      .meta({ description: 'Bambu only; default `PLA`' }),
+    color_hex: z
+      .string()
+      .regex(/^#?[0-9A-Fa-f]{6}$/, { error: 'spoolColor' })
+      .optional()
+      .meta({ description: 'Bambu only: `RRGGBB` or `#RRGGBB`' }),
+    filament_id: z
+      .string()
+      .regex(/^[A-Za-z0-9]{2,16}$/, { error: 'trayInfoIdx' })
+      .optional()
+      .meta({ description: 'Bambu only; default `GFA00`' }),
+    remain_percent: z.number().int().min(0).max(100).optional().meta({ description: 'Bambu only' }),
+  })
+  .meta({ id: 'SlotMockInsertRequest' });
+export type SlotMockInsert = z.infer<typeof SlotMockInsertSchema>;

@@ -1,4 +1,4 @@
-// The spool copy in the database: the SQL for `spool_copy` and `spool_sync` (migration 0006). No rules here –
+// The spool copy in the database: the SQL for `spool_copy` and `spool_sync` (migrations 0006, 0011). No rules here –
 // service.ts decides when the copy changes.
 
 import type { Database, SqlValue } from '../../db/database.ts';
@@ -23,6 +23,7 @@ const COLUMNS = [
   'bambu_tray_uuid',
   'tray_info_idx',
   'filament_id',
+  'slicer_preset',
   'updated_at',
   'synced_at',
 ] as const satisfies readonly (keyof CopyRow)[];
@@ -30,7 +31,7 @@ const COLUMNS = [
 const SELECT = `SELECT ${COLUMNS.join(', ')} FROM spool_copy`;
 const INSERT = `INSERT INTO spool_copy (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map(() => '?').join(', ')})`;
 
-const values = (row: CopyRow): SqlValue[] => COLUMNS.map((column) => row[column]);
+const values = (row: CopyRow): SqlValue[] => COLUMNS.map((column) => row[column] ?? null);
 
 export type SyncRecord = {
   lastAttemptAt: string | null;

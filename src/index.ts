@@ -15,7 +15,7 @@ import { createShutdown } from './lib/shutdown.ts';
 import { createWebSocketServer } from './lib/websocket.ts';
 import { isoNow } from './lib/time.ts';
 import type { PrinterConnection } from './adapters/printer/connection.ts';
-import { createSimulatedPrinterControl } from './adapters/printer/control-mock.ts';
+import { createSimulatedPrinterControl, type MockSlotControls } from './adapters/printer/control-mock.ts';
 import { createFtpsUploader, type PrinterFileUploader } from './adapters/printer/ftps.ts';
 import { createMockFtpsUploader } from './adapters/printer/ftps-mock.ts';
 import { createMqttPrinterConnection } from './adapters/printer/mqtt.ts';
@@ -38,17 +38,21 @@ import {
   type PrinterControlService,
 } from './services/printer/control.ts';
 import { createPrinterLive } from './services/printer/live.ts';
+import { watchSlotValues } from './services/printer/slot-resync.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
+import { watchFirmware } from './services/printer/firmware.ts';
 import { createPrinterStateStore, type PrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
 import { createPreflightRechecker } from './services/queue/preflight-recheck.ts';
 import { createSpoolService, type SpoolService } from './services/spools/service.ts';
 import { createSlotService } from './services/slots/service.ts';
 import { pollingSlotSource, slotSourceFromStore, type SlotSource } from './services/slots/source.ts';
+import { controlHeldByLoadWindow, createSpoolLoadService } from './services/spool-load/service.ts';
 import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
+import { createJobFileRetention, hasStoredFile } from './services/retention/service.ts';
 import {
   trackStickSpaceReports,
   watchSourceForQueue,
@@ -116,8 +120,15 @@ if (config.defaultLanguage === 'de') z.config(de());
 const db = openDatabase(config.dataDir, log);
 // The print records (AP-27) follow the queue's changes inside its transactions, from its opening on: first.
 const history = createPrintHistory({ db, log });
+// The uploaded files and thumbnails under DATA_DIR. A job whose file is gone cannot be queued again.
+const jobFiles = createJobFileStore(config.dataDir);
 // Opening the queue is what the rules ask for at a start: the plate is unknown until a person confirms it.
-const queue = createQueueService({ db, log, onJobSaved: history.jobSaved });
+const queue = createQueueService({
+  db,
+  log,
+  onJobSaved: history.jobSaved,
+  fileAvailable: (filePath) => hasStoredFile(jobFiles, filePath),
+});
 log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
 // The printer state: with real hardware the MQTT connection feeds the state store (reading only); with mock hardware
 // the simulation, or the replay of a recording feeding the same store. The plate always comes from the queue.
@@ -146,10 +157,13 @@ function openPrinter(): {
   slotSource: SlotSource;
   /** The replay: its slots are no printer's now, so the slot assignment neither follows them nor changes. */
   slotsReadOnly: boolean;
+  /** The simulation: spools out of its AMS and into it. */
+  slotMock: MockSlotControls | null;
 } {
   const startedAt = isoNow();
   if (config.printer) {
     const store = createPrinterStateStore({ kind: 'printer', startedAt });
+    watchFirmware(store, log);
     const onEvent = wirePrinterStoreToQueue(store, queue, { log });
     const stickReportedAt = trackStickSpaceReports(store);
     const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent });
@@ -163,6 +177,8 @@ function openPrinter(): {
       keepKProfile: (address, caliIdx) => slots.keepKProfile(address, caliIdx),
       log,
     });
+    // Says so and asks again when the reports of a connection do not carry the slot values.
+    watchSlotValues({ store, transport: connection, log });
     const uploader = createFtpsUploader({ printer: config.printer, log });
     const look = () => ({ reading: store.current(), stickReportedAt: stickReportedAt() });
     return {
@@ -174,12 +190,14 @@ function openPrinter(): {
       runnerPrinter: { uploader, look },
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: false,
+      slotMock: null,
     };
   }
   if (config.mockPrinter?.kind === 'replay') {
     const { recording, speed } = config.mockPrinter;
     const messages = loadRecording(recording);
     const store = createPrinterStateStore({ kind: 'replay', startedAt });
+    watchFirmware(store, log);
     const onEvent = wirePrinterStoreToQueue(store, queue, { log });
     const connection = createPrinterReplay({ messages, speed, onEvent });
     log.info('Replaying a printer recording', { messages: messages.length, speed });
@@ -193,6 +211,7 @@ function openPrinter(): {
       runnerPrinter: null,
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: true,
+      slotMock: null,
     };
   }
   const simulated = createSimulatedPrinterControl({
@@ -214,6 +233,7 @@ function openPrinter(): {
     runnerPrinter: { uploader: createMockFtpsUploader(), look },
     slotSource: pollingSlotSource(simulated.slots),
     slotsReadOnly: false,
+    slotMock: simulated.slotControls,
   };
 }
 const {
@@ -225,18 +245,8 @@ const {
   runnerPrinter,
   slotSource,
   slotsReadOnly,
+  slotMock,
 } = openPrinter();
-// What the printer's codes mean (AP-43): read once from the data folder, where `npm run hms:fetch` puts it.
-const hms = loadHmsCatalogue(join(config.dataDir, HMS_CATALOGUE_FILE), log);
-const printer = createPrinterService({
-  source: printerSource,
-  plate: () => {
-    const { state, since, type } = queue.plate();
-    return { state, since, type };
-  },
-  hms,
-  defaultLanguage: config.defaultLanguage,
-});
 /** The NFC reader (AP-30): PC/SC with real hardware, the mock reader with mock hardware; none when off. */
 function openNfc(): { nfc: NfcService | null; nfcMock: MockNfcControls | null } {
   if (!config.nfc) return { nfc: null, nfcMock: null };
@@ -305,24 +315,46 @@ const slots = createSlotService({
   readOnly: slotsReadOnly,
 });
 slots.start();
+// The load window after an NFC scan (AP-33, step 2): needs the reader, and slots that may change (not the replay).
+// Started after the slot assignment, which has to see every report first.
+const spoolLoad =
+  nfc && !slotsReadOnly
+    ? createSpoolLoadService({ nfc, source: slotSource, slots, spools, control: printerControl, log })
+    : null;
+spoolLoad?.start();
+// What the printer's codes mean (AP-43): read once from the data folder, where `npm run hms:fetch` puts it.
+const hms = loadHmsCatalogue(join(config.dataDir, HMS_CATALOGUE_FILE), log);
+const printer = createPrinterService({
+  source: printerSource,
+  plate: () => {
+    const { state, since, type } = queue.plate();
+    return { state, since, type };
+  },
+  hms,
+  defaultLanguage: config.defaultLanguage,
+  // The OrcaSlicer preset of the spool in each slot (AP-37), for the plug-in.
+  slicerPresets: () => slots.slicerPresets(),
+});
 // Running prints and prints from the printer's screen for the print records. The replay's prints are no printer's now.
 const stopHistory = history.watch({
   queue,
   reading: () => printerSource.current(),
   foreignPrints: !slotsReadOnly,
 });
-// Changes of the snapshot, the NFC events and the changes of the slot assignment over a WebSocket (step 1.10).
-const live = createPrinterLive({ printer, log, nfc, slots });
-const jobFiles = createJobFileStore(config.dataDir);
+// Changes of the snapshot, the NFC events, the changes of the slot assignment and the load window over a WebSocket
+// (step 1.10).
+const live = createPrinterLive({ printer, log, nfc, slots, spoolLoad });
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
 const preflightRechecker = createPreflightRechecker({
   queue,
   printer,
   store: printerStore,
   log,
-  // A slot being read reports no filament for a while; a slot command of the control changes the trays: wait.
+  // A slot being read reports no filament for a while; a slot command of the control changes the trays, and so does
+  // a load window from its slot on: wait.
   inFlux: () =>
     printerControl.busy() ||
+    (spoolLoad?.inFlux() ?? false) ||
     (printerStore
       ?.state()
       .status?.slots.some(
@@ -330,11 +362,15 @@ const preflightRechecker = createPreflightRechecker({
       ) ??
       false),
 });
+// To the queue runner a load window that has its slot is a busy control: it takes no job and sends no start while
+// the AMS reads that slot or the bridge sets it up, and looks again as for a slot write. The rules of the start stay
+// the control's and the queue's.
+const runnerControl = spoolLoad ? controlHeldByLoadWindow(printerControl, spoolLoad) : printerControl;
 // The queue runner starts released jobs (AP-24). The replay is read-only: it starts nothing there.
 const runner = runnerPrinter
   ? createQueueRunner({
       queue,
-      control: printerControl,
+      control: runnerControl,
       uploader: runnerPrinter.uploader,
       files: jobFiles,
       printer: runnerPrinter.look,
@@ -343,6 +379,9 @@ const runner = runnerPrinter
     })
   : null;
 if (!runner) log.info('The queue runner is off: the replay of a recording is read-only');
+// The files of ended jobs beyond ENDED_JOB_FILES_KEEP and ENDED_JOB_FILES_MAX_GIB go: now and every hour.
+const retention = createJobFileRetention({ queue, db, files: jobFiles, limits: config.endedJobFiles, log });
+retention.start();
 const app = createApp(config, {
   log,
   printer,
@@ -356,6 +395,8 @@ const app = createApp(config, {
   nfcMock,
   spools,
   slots,
+  slotMock,
+  spoolLoad,
   history,
   outbox,
 });
@@ -387,8 +428,11 @@ const shutdown = createShutdown({
     // Before the HTTP server: a create or a link waiting for the app holds its request open.
     { name: 'app access', run: () => spools.close() },
     { name: 'http server', run: () => closeServer(server) },
+    // Waits a moment for a slot that is being set up, so that its assignment is kept before the database closes.
+    ...(spoolLoad ? [{ name: 'load window', run: () => spoolLoad.close() }] : []),
     { name: 'slot assignment', run: () => slots.stop() },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
+    { name: 'job file retention', run: () => retention.stop() },
     { name: 'preflight re-check', run: () => preflightRechecker.close() },
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),

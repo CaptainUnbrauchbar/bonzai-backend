@@ -7,7 +7,8 @@
 import { z } from 'zod';
 import { NfcEventSchema, NfcStateSchema } from './nfc.ts';
 import { PrinterSnapshotSchema } from './printer.ts';
-import { SlotEventSchema, SlotSchema } from './slots.ts';
+import { SlotEventSchema, SlotFreshnessSchema, SlotSchema } from './slots.ts';
+import { SpoolLoadEventSchema, SpoolLoadStateSchema } from './spool-load.ts';
 
 /** The path of the WebSocket. A ticket is valid for this path only. */
 export const PRINTER_LIVE_PATH = '/api/printer/live';
@@ -76,15 +77,38 @@ export const PrinterLiveSlotsMessageSchema = z
   .object({
     type: z.literal('slots'),
     event: SlotEventSchema.nullable().meta({
-      description: 'What changed; `null` for the list right after the connection opens',
+      description:
+        'What changed; `null` for the list right after the connection opens, and when only `fresh`, ' +
+        '`stale_since` or `stale_reason` changed',
     }),
     slots: z.array(SlotSchema).meta({ description: 'The slots afterwards, as `GET /api/slots` answers' }),
+    ...SlotFreshnessSchema.shape,
   })
   .meta({
     id: 'PrinterLiveSlotsMessage',
     description:
       'The spools in the slots (admin and panel only): the list right after the snapshot when the connection ' +
-      'opens, then at once whenever an assignment begins or ends',
+      'opens, then at once whenever an assignment begins or ends, and within a moment whenever the list stops ' +
+      'or starts being the printer’s (`fresh`, as `GET /api/slots` answers). A change of what the printer ' +
+      'reports of a slot sends no message: the snapshot shows the AMS',
+  });
+
+export const PrinterLiveSpoolLoadMessageSchema = z
+  .object({
+    type: z.literal('spool_load'),
+    event: SpoolLoadEventSchema.nullable().meta({
+      description: 'What happened; `null` for the state right after the connection opens',
+    }),
+    state: SpoolLoadStateSchema.meta({
+      description: 'The load window after it, as `GET /api/spool-load` answers',
+    }),
+  })
+  .meta({
+    id: 'PrinterLiveSpoolLoadMessage',
+    description:
+      'The load window after an NFC scan (admin and panel only): its state right after the slots when the ' +
+      'connection opens, then every event at once – a window opened, its slot detected, the slot being set up, ' +
+      'and how it ended. Count the seconds down from `state.window.expires_in_seconds` of the message',
   });
 
 export const PrinterLiveMessageSchema = z
@@ -93,6 +117,7 @@ export const PrinterLiveMessageSchema = z
     PrinterLiveHeartbeatMessageSchema,
     PrinterLiveNfcMessageSchema,
     PrinterLiveSlotsMessageSchema,
+    PrinterLiveSpoolLoadMessageSchema,
   ])
   .meta({ id: 'PrinterLiveMessage' });
 export type PrinterLiveMessage = z.infer<typeof PrinterLiveMessageSchema>;

@@ -11,7 +11,8 @@
 
 import { reportIsFresh, type ObservablePrinterState } from '../printer/control.ts';
 import type { SlotDetail } from '../printer/model.ts';
-import { slotPartsMissing } from '../printer/state.ts';
+import { slotPartsMissing, type PrinterState } from '../printer/state.ts';
+import type { SlotStaleReason } from '../../shared/slots.ts';
 
 export type SlotObservation = {
   /** Every AMS slot and the external holder, as the latest report shows them. */
@@ -21,7 +22,22 @@ export type SlotObservation = {
    * a printer command). `false`: nobody acts on them.
    */
   fresh: boolean;
+  /**
+   * With `fresh` `false`, why, for whoever shows the list or refuses on it. A source that does not say (the
+   * simulation, whose slots are stale only while it plays an unreachable printer) counts as `printer_unreachable`.
+   */
+  staleReason?: SlotStaleReason | null;
+  /** With `fresh` `false`: the time of the last report that showed the slots as the printer's, if known. */
+  staleSince?: string | null;
 };
+
+/** Why the slot values of the store are not the printer's now; `null`: they are. */
+export function slotStaleReason(state: PrinterState, nowMs: number): SlotStaleReason | null {
+  if (!state.status) return 'no_report';
+  if (!state.connection.reachable) return 'printer_unreachable';
+  if (!reportIsFresh(state.connection, nowMs)) return 'printer_silent';
+  return slotPartsMissing(state).length > 0 ? 'awaiting_slots' : null;
+}
 
 export interface SlotSource {
   /** What the latest report shows; `null` before the first one. */
@@ -43,9 +59,12 @@ export function slotSourceFromStore(
     current() {
       const state = store.state();
       if (!state.status) return null;
+      const staleReason = slotStaleReason(state, nowMs());
       return {
         slots: state.status.slots,
-        fresh: reportIsFresh(state.connection, nowMs()) && slotPartsMissing(state).length === 0,
+        fresh: staleReason === null,
+        staleReason,
+        staleSince: staleReason === null ? null : state.slots_as_of,
       };
     },
     subscribe(listener) {

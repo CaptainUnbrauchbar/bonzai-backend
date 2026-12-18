@@ -9,10 +9,11 @@ import { describe, expect, it } from 'vitest';
 import type { Timers } from '../../src/adapters/printer/connection.ts';
 import {
   createSimulatedPrinterControl,
+  MOCK_INSERTED_TRAY_UUID,
   MOCK_TRAY_UUIDS,
   slotsOfReading,
 } from '../../src/adapters/printer/control-mock.ts';
-import { createPrinterSimulation } from '../../src/adapters/printer/simulation.ts';
+import { createPrinterSimulation, SIMULATION_TIMELINE } from '../../src/adapters/printer/simulation.ts';
 import { readRecording, recordingFile } from './recordings.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { silentLogger } from '../../src/lib/log.ts';
@@ -1022,8 +1023,20 @@ describe('the slot commands after a reconnect', () => {
     const refused = await rejection(control(h));
 
     expect(refused.status).toBe(503);
-    expect(text(refused)).toContain('does not know what is in the slots right now');
-    expect(refused.text(API_MESSAGES.de)).toContain('nicht, was in den Fächern steckt');
+    // Its own text and code, not the one of a printer that is out of reach.
+    expect(refused.code).toBe('unavailable');
+    expect(refused.details?.map((detail) => detail.path)).toEqual(['slots.awaiting_slots']);
+    expect(text(refused)).toContain(
+      'The printer is connected, but since the connection was made it has not yet',
+    );
+    expect(text(refused)).toContain('what is in the AMS and on the external holder');
+    expect(refused.text(API_MESSAGES.de)).toContain(
+      'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau',
+    );
+    expect(refused.toBody(API_MESSAGES.de).error.details?.[0]).toMatchObject({
+      path: 'slots.awaiting_slots',
+      message: expect.stringContaining('Bis dahin macht die Bridge nichts mit den Fächern') as unknown,
+    });
     expect(h.published).toEqual([]);
     expect(h.control.busy()).toBe(false);
 
@@ -1045,7 +1058,9 @@ describe('the slot commands after a reconnect', () => {
 
     // A report that carries the trays but not whether they are there, read or feeding is not enough either.
     h.reply({ command: 'push_status', ams: { ams: [{ id: '0', tray: structuredClone(TRAYS) }] } });
-    expect(text(await rejection(h.control.rereadSlot(SLOT_0)))).toContain('what is in the slots');
+    expect(text(await rejection(h.control.rereadSlot(SLOT_0)))).toContain(
+      'has not yet reported what is in the AMS',
+    );
     expect(h.published).toEqual([]);
 
     h.report();
@@ -1054,6 +1069,29 @@ describe('the slot commands after a reconnect', () => {
     expect(h.commands()).toEqual(['ams_get_rfid']);
     h.clock.fireNext();
     await pending.catch(() => undefined);
+  });
+
+  it('wait for the filament-change state of the new connection, which keeps them away from a loading AMS', async () => {
+    const h = harness();
+    // Before the outage the printer was at rest; its reports carried `ams_status`.
+    h.setExtra({ ams_status: 0 });
+    h.report();
+    h.store.handle({ type: 'disconnected', at: '2026-12-18T10:00:03Z' });
+    h.store.handle({ type: 'connected', at: '2026-12-18T10:00:04Z' });
+    // The slots, new – but not whether a filament change is under way (one is, started at the printer's screen).
+    h.setExtra({});
+    h.report();
+
+    const refused = await rejection(h.control.checkSlotFeed(SLOT_0));
+    expect(refused.status).toBe(503);
+    expect(refused.details?.[0]?.path).toBe('slots.awaiting_slots');
+    expect(h.published).toEqual([]);
+
+    h.setExtra({ ams_status: 256 });
+    h.report();
+    const changing = await rejection(h.control.checkSlotFeed(SLOT_0));
+    expect(changing.status).toBe(409);
+    expect(h.published).toEqual([]);
   });
 
   it('go on as before when the first report of the new connection is a full one', async () => {
@@ -1118,5 +1156,178 @@ describe('the feed check and the re-read on the simulated printer', () => {
     expect((await rejection(sim.control.rereadSlot({ amsId: 255, trayId: 254 }))).status).toBe(400);
     expect((await rejection(sim.control.checkSlotFeed({ amsId: 0, trayId: 3 }))).status).toBe(409);
     expect((await rejection(sim.control.rereadSlot({ amsId: 1, trayId: 0 }))).status).toBe(404);
+  });
+});
+
+describe('spools out of the simulated AMS and into it', () => {
+  /** The simulated printer `elapsedMs` into its cycle (idle at first, printing from 1:30), with a clock to move. */
+  function simulated(elapsedMs = 0) {
+    let now = Date.parse('2026-12-16T12:00:00Z');
+    // The simulation starts at its first look at the clock.
+    const source = createPrinterSimulation({ now: () => new Date(now) });
+    now += elapsedMs;
+    const sim = createSimulatedPrinterControl({
+      source,
+      plate: () => ({ state: 'unknown', type: null }),
+      log: silentLogger,
+      now: () => '2026-12-16T12:00:00Z',
+      nowMs: () => now,
+    });
+    return {
+      ...sim,
+      slot: (trayId: number) => sim.slots()?.slots[trayId],
+      tray: (trayId: number) => sim.source.current().ams[0]?.trays[trayId],
+      advance: (ms: number) => {
+        now += ms;
+      },
+    };
+  }
+
+  const at = (trayId: number) => ({ amsId: 0, trayId });
+  const refusal = (run: () => unknown): AppError => {
+    try {
+      run();
+    } catch (error) {
+      expect(error).toBeInstanceOf(AppError);
+      return error as AppError;
+    }
+    throw new Error('did not fail');
+  };
+
+  it('shows a third-party spool pushed into an empty slot: a read, then ready without a Bambu tag', () => {
+    const sim = simulated();
+    expect(sim.slot(3)).toMatchObject({ state: 10, present: false });
+
+    sim.slotControls.insert(at(3));
+    expect(sim.slot(3)).toMatchObject({
+      state: 5,
+      present: true,
+      reading: true,
+      bambu: null,
+      tray_type: null,
+      tray_uuid: null,
+    });
+    expect(sim.tray(3)).toMatchObject({ present: true, material: null });
+
+    sim.advance(5_000);
+    expect(sim.slot(3)).toMatchObject({
+      state: 11,
+      present: true,
+      reading: false,
+      bambu: false,
+      tray_type: null,
+      tray_uuid: null,
+      tag_uid: null,
+    });
+  });
+
+  it('shows an original Bambu spool with its spool ID, its tag and its values once it is read', () => {
+    const sim = simulated();
+
+    sim.slotControls.insert(at(3), {
+      bambu: true,
+      trayUuid: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+      tagUid: 'a1b2c3d4',
+      material: 'PETG',
+      colorHex: '#112233',
+      filamentId: 'GFG00',
+      remainPercent: 73,
+    });
+    expect(sim.slot(3)).toMatchObject({ state: 5, reading: true, bambu: null, tray_uuid: null });
+    sim.advance(5_000);
+
+    expect(sim.slot(3)).toMatchObject({
+      state: 11,
+      bambu: true,
+      tray_uuid: BAMBU_UUID,
+      tag_uid: 'A1B2C3D400000100',
+      tray_type: 'PETG',
+      tray_info_idx: 'GFG00',
+      tray_color: '112233FF',
+      remain: 73,
+    });
+    expect(sim.tray(3)).toMatchObject({ material: 'PETG', bambu_spool: true, remain_percent: 73 });
+
+    // Without values: a full green PLA spool no spool of the fake app has.
+    const plain = simulated();
+    plain.slotControls.insert(at(3), { bambu: true });
+    plain.advance(5_000);
+    expect(plain.slot(3)).toMatchObject({ bambu: true, tray_uuid: MOCK_INSERTED_TRAY_UUID, tag_uid: null });
+  });
+
+  it('empties a slot, and a third-party spool pushed in again keeps the slot’s manual values', async () => {
+    const sim = simulated();
+    await sim.control.writeSlot({ amsId: 0, trayId: 1, setting: { ...PETG, tray_info_idx: 'GFG99' } });
+
+    sim.slotControls.remove(at(1));
+    expect(sim.slot(1)).toMatchObject({
+      state: 10,
+      present: false,
+      tray_type: null,
+      bambu: null,
+      cali_idx: null,
+    });
+    expect(sim.tray(1)).toMatchObject({ present: false, material: null });
+    // Again: it stays empty.
+    sim.slotControls.remove(at(1));
+
+    sim.slotControls.insert(at(1));
+    expect(sim.slot(1)).toMatchObject({ state: 5, tray_type: null });
+    sim.advance(5_000);
+    expect(sim.slot(1)).toMatchObject({
+      state: 11,
+      bambu: false,
+      tray_type: 'PETG',
+      tray_info_idx: 'GFG99',
+      cali_idx: 1,
+    });
+  });
+
+  it('forgets what was written for the spool before when a Bambu spool is pushed in', async () => {
+    const sim = simulated();
+    await sim.control.writeSlot({ amsId: 0, trayId: 1, setting: { ...PETG, tray_info_idx: 'GFG99' } });
+    sim.slotControls.remove(at(1));
+
+    sim.slotControls.insert(at(1), { bambu: true });
+    sim.advance(5_000);
+
+    expect(sim.slot(1)).toMatchObject({
+      bambu: true,
+      tray_type: 'PLA',
+      tray_info_idx: 'GFA00',
+      cali_idx: -1,
+    });
+  });
+
+  it('reads no tag during a print: the slot is back at once with the values of before', () => {
+    const sim = simulated(SIMULATION_TIMELINE.printing + 1_000);
+    expect(sim.source.current().state).toBe('printing');
+    // Slot 0 feeds the print: it stays where it is.
+    expect(refusal(() => sim.slotControls.remove(at(0))).status).toBe(409);
+
+    sim.slotControls.remove(at(2));
+    sim.slotControls.insert(at(2), { bambu: true, trayUuid: BAMBU_UUID });
+
+    // The Bambu spool before, with its spool ID: nothing was read.
+    expect(sim.slot(2)).toMatchObject({
+      state: 11,
+      reading: false,
+      bambu: true,
+      tray_uuid: MOCK_TRAY_UUIDS['0/2'],
+      tray_type: 'PLA',
+    });
+    sim.slotControls.insert(at(3));
+    expect(sim.slot(3)).toMatchObject({ state: 11, present: true, bambu: false, tray_type: null });
+  });
+
+  it('refuses a slot that holds a spool, the external holder and a slot it does not have', () => {
+    const sim = simulated();
+
+    const occupied = refusal(() => sim.slotControls.insert(at(1)));
+    expect(occupied.status).toBe(409);
+    expect(text(occupied)).toContain('Take it out first');
+    expect(occupied.text(API_MESSAGES.de)).toContain('Nimm sie zuerst heraus');
+    expect(refusal(() => sim.slotControls.insert({ amsId: 255, trayId: 254 })).status).toBe(400);
+    expect(refusal(() => sim.slotControls.remove({ amsId: 1, trayId: 0 })).status).toBe(404);
   });
 });

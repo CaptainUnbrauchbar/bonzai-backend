@@ -50,6 +50,7 @@ import {
   type Refusal,
 } from './machine.ts';
 import {
+  countEndedJobs,
   deleteJob,
   findActiveJob,
   findJob,
@@ -87,7 +88,10 @@ export type NewJob = {
 
 export type QueueService = {
   // What is there
-  jobs(): JobRecord[];
+  /** The jobs in the order of `listJobs`; with `ended`, only that many of the ended ones, the latest. */
+  jobs(options?: { ended?: number }): JobRecord[];
+  /** How many jobs have ended. */
+  endedJobCount(): number;
   job(id: number): JobRecord;
   plate(): PlateRecord;
   /** Whether a job may start now, and which – or why not. */
@@ -121,7 +125,7 @@ export type QueueService = {
   hold(id: number): JobRecord;
   move(id: number, to: Move): JobRecord;
   remove(id: number): void;
-  /** Queues an ended job again: as a new job, on hold. */
+  /** Queues an ended job again: as a new job, on hold. Refused (409) when the job's file is no longer stored. */
   requeue(id: number): JobRecord;
   /** Cancels the active job. A job that is printing ends when the printer has stopped; stopping it is the adapter's. */
   cancel(id: number): JobRecord;
@@ -172,7 +176,17 @@ export type QueueService = {
  */
 export type JobSavedHook = (before: JobRecord, after: JobRecord) => void;
 
-export type QueueDeps = { db: Database; log: Logger; now?: () => string; onJobSaved?: JobSavedHook };
+export type QueueDeps = {
+  db: Database;
+  log: Logger;
+  now?: () => string;
+  onJobSaved?: JobSavedHook;
+  /**
+   * Whether a job's file is still stored (`src/index.ts`: on disk; the files of old ended jobs are removed). A
+   * requeue of a job whose file is gone is refused. Default: every file counts as stored.
+   */
+  fileAvailable?: (filePath: string) => boolean;
+};
 
 /** The whole result of a pre-flight as a job keeps it. */
 function storedResult(result: PreflightResult, checkedAt: string): StoredPreflightResult {
@@ -244,7 +258,13 @@ function core(job: JobRecord): QueueJob {
  * Opens the queue. This is a start of the bridge, so it does what the rules say for one: the plate is `unknown`,
  * and a job whose upload was cut off has failed. There is no way to a queue without this.
  */
-export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueDeps): QueueService {
+export function createQueueService({
+  db,
+  log,
+  now = isoNow,
+  onJobSaved,
+  fileAvailable = () => true,
+}: QueueDeps): QueueService {
   /** What the printer was last seen doing. Not stored: after a restart nothing is known. */
   let view: PrinterView | null = null;
 
@@ -431,7 +451,8 @@ export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueD
   });
 
   const service: QueueService = {
-    jobs: () => listJobs(db, corrupt),
+    jobs: (options = {}) => listJobs(db, corrupt, options.ended),
+    endedJobCount: () => countEndedJobs(db),
     job: mustFind,
     plate: () => readPlate(db),
     decision: currentDecision,
@@ -528,6 +549,8 @@ export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueD
         const job = mustFind(id);
         // The rule answers with a new job in its first state; the store creates exactly that.
         allowed(requeueRule(core(job)));
+        // A new job without its file would only fail at its start (`upload_failed`): refused here, for every caller.
+        if (!fileAvailable(job.filePath)) throw conflict((m) => m.queue.fileGone);
         return insertJob(
           db,
           {

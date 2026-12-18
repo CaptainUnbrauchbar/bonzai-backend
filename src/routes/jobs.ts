@@ -5,17 +5,21 @@
 //   GET    /api/jobs/{id}            get one job (admin, panel)
 //   GET    /api/jobs/{id}/thumbnail  plate thumbnail PNG (admin, panel)
 //   POST   /api/jobs/{id}/preflight  run the release pre-flight of a queued job again (admin, panel)
-//   POST   /api/jobs/{id}/release    run the release pre-flight again; release the job if it passed (admin)
-//   POST   /api/jobs/{id}/hold       put a queued job on hold (admin)
-//   POST   /api/jobs/{id}/move       move a queued job in the queue (admin)
+//   POST   /api/jobs/{id}/release    run the release pre-flight again; release the job if it passed (admin, panel)
+//   POST   /api/jobs/{id}/hold       put a queued job on hold (admin, panel)
+//   POST   /api/jobs/{id}/move       move a queued job in the queue (admin, panel)
 //   POST   /api/jobs/{id}/cancel     cancel the active job (admin, panel)
-//   POST   /api/jobs/{id}/requeue    queue an ended job again as a new job on hold (admin)
-//   DELETE /api/jobs/{id}            delete a queued or ended job (admin)
+//   POST   /api/jobs/{id}/requeue    queue an ended job again as a new job on hold (admin, panel)
+//   DELETE /api/jobs/{id}            delete a queued or ended job (admin, panel)
+//
+// The touch panel runs the queue at the printer (owner, 2026-12-18): it may release, hold, move, queue again and
+// delete jobs, but never upload a file. Releasing never touches the plate: a released job starts only once the
+// plate is confirmed clear (docs/QUEUE.md).
 
 import { createRoute, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
+import { drainingBodyLimit } from '../lib/body-limit.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { requestMessages } from '../lib/language.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
@@ -25,8 +29,16 @@ import { deleteJobWithFiles, queueUploadedThreeMf, releasePreflightCheck } from 
 import { serializeDecision, serializeJob, serializePlate } from '../services/queue/serialize.ts';
 import type { QueueService } from '../services/queue/service.ts';
 import type { JobRecord } from '../services/queue/store.ts';
+import { hasStoredFile } from '../services/retention/service.ts';
 import type { Language } from '../shared/i18n/core.ts';
-import { JobListSchema, JobSchema, MoveJobRequestSchema, QueueOverviewSchema } from '../shared/queue.ts';
+import {
+  DEFAULT_ENDED_JOBS,
+  JobListQuerySchema,
+  JobListSchema,
+  JobSchema,
+  MoveJobRequestSchema,
+  QueueOverviewSchema,
+} from '../shared/queue.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 
 export type JobRouteDeps = {
@@ -48,6 +60,19 @@ const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
 /** Room in an upload's body for the multipart boundaries, part headers and the small fields beside the file. */
 const MULTIPART_ALLOWANCE_BYTES = 64 * 1024;
+/** How much of an upload beyond the limit is read and thrown away at most, so that the client hears the 413. */
+const UPLOAD_DRAIN_BYTES = 1024 * 1024 * 1024;
+/** How long the rest of an upload over the limit is read at most before the connection is closed. */
+const UPLOAD_DRAIN_MS = 60_000;
+
+/**
+ * How many ended jobs a list holds: the validated `?ended=`, or the default when it is missing or empty (zod reads
+ * an empty value as 0).
+ */
+function endedOrDefault(raw: string | undefined, valid: number | undefined): number {
+  if (raw === undefined || raw.trim() === '' || valid === undefined) return DEFAULT_ENDED_JOBS;
+  return valid;
+}
 
 function parseOptionalPositiveInt(value: string | File | null, field: string): number | undefined {
   if (value === null) return undefined;
@@ -68,18 +93,22 @@ export function jobRoutes({
   cancel = async (id) => queue.cancel(id),
 }: JobRouteDeps) {
   const app = createRouter();
-  /** A job for the response, its texts in the language of the request. */
+  /** A job for the response, its texts in the language of the request; whether its file is still stored. */
   const jobOf = (c: Context) => {
     const m = requestMessages(c, defaultLanguage);
-    return (job: JobRecord) => serializeJob(job, m);
+    return (job: JobRecord) => serializeJob(job, m, hasStoredFile(files, job.filePath));
   };
   const check = releasePreflightCheck(() => printer.snapshot());
 
   // The body of an upload is read in memory before the form is parsed: refuse it at the limit, also when it comes
-  // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved.
+  // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved. A body
+  // over the limit is read to its end and thrown away before the 413, so that a browser still sending hears it
+  // (within the bound of UPLOAD_DRAIN_BYTES and UPLOAD_DRAIN_MS; past it the connection is closed).
   const maxMb = Math.max(1, Math.round((files.maxUploadBytes / (1024 * 1024)) * 10) / 10);
-  const uploadLimit = bodyLimit({
+  const uploadLimit = drainingBodyLimit({
     maxSize: files.maxUploadBytes + MULTIPART_ALLOWANCE_BYTES,
+    drainBytes: UPLOAD_DRAIN_BYTES,
+    drainMs: UPLOAD_DRAIN_MS,
     onError: () => {
       throw payloadTooLarge((m) => m.queue.fileTooLarge(maxMb));
     },
@@ -94,19 +123,24 @@ export function jobRoutes({
       tags: ['Queue'],
       summary: 'Queue overview',
       description:
-        'Returns the plate status, whether a job may start now (or why the queue is waiting) and all jobs ' +
-        '(active first, then queued in order, then ended latest first).',
-      responses: { 200: jsonContent(QueueOverviewSchema, 'Queue overview') },
+        'Returns the plate status, whether a job may start now (or why the queue is waiting) and the jobs: ' +
+        'active first, then all queued in order, then the newest ended ones (`ended`, default ' +
+        `${DEFAULT_ENDED_JOBS}; \`ended_total\` counts them all).`,
+      request: { query: JobListQuerySchema },
+      responses: { 200: jsonContent(QueueOverviewSchema, 'Queue overview'), 400: errorResponses[400] },
     }),
-    (c) =>
-      c.json(
+    (c) => {
+      const ended = endedOrDefault(c.req.query('ended'), c.req.valid('query').ended);
+      return c.json(
         {
           plate: serializePlate(queue.plate()),
           decision: serializeDecision(queue.decision()),
-          jobs: queue.jobs().map(jobOf(c)),
+          jobs: queue.jobs({ ended }).map(jobOf(c)),
+          ended_total: queue.endedJobCount(),
         },
         200,
-      ),
+      );
+    },
   );
 
   app.openapi(
@@ -116,10 +150,16 @@ export function jobRoutes({
       ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'List jobs',
-      description: 'Active job first, then queued jobs in queue order, then ended jobs latest first.',
-      responses: { 200: jsonContent(JobListSchema, 'Jobs in the queue') },
+      description:
+        'Active job first, then all queued jobs in queue order, then the newest ended jobs (`ended`, default ' +
+        `${DEFAULT_ENDED_JOBS}; \`ended_total\` counts them all).`,
+      request: { query: JobListQuerySchema },
+      responses: { 200: jsonContent(JobListSchema, 'Jobs in the queue'), 400: errorResponses[400] },
     }),
-    (c) => c.json({ jobs: queue.jobs().map(jobOf(c)) }, 200),
+    (c) => {
+      const ended = endedOrDefault(c.req.query('ended'), c.req.valid('query').ended);
+      return c.json({ jobs: queue.jobs({ ended }).map(jobOf(c)), ended_total: queue.endedJobCount() }, 200);
+    },
   );
 
   app.openapi(
@@ -159,7 +199,13 @@ export function jobRoutes({
       responses: {
         201: jsonContent(JobSchema, 'The queued job'),
         400: errorResponses[400],
-        413: { description: 'File exceeds the upload limit (`payload_too_large`)', content: errorContent },
+        413: {
+          description:
+            'File exceeds the upload limit (`payload_too_large`). The bridge reads the rest of the body first ' +
+            '(up to 1 GiB beyond the limit, for up to 60 s), so that a client still sending receives the answer; ' +
+            'past that, or when `Content-Length` announces more, it answers at once and closes the connection',
+          content: errorContent,
+        },
         415: { description: 'Not `multipart/form-data` (`validation_error`)', content: errorContent },
       },
     }),
@@ -252,7 +298,7 @@ export function jobRoutes({
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/release',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Release a queued job',
       description:
@@ -315,7 +361,7 @@ export function jobRoutes({
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/hold',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Put a queued job on hold',
       description: 'A job on hold stays in the queue and is passed over by the scheduler.',
@@ -337,7 +383,7 @@ export function jobRoutes({
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/move',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Move a queued job in the queue',
       request: { params: JobIdParams, body: jsonBody(MoveJobRequestSchema) },
@@ -387,18 +433,22 @@ export function jobRoutes({
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/requeue',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Queue an ended job again',
       description:
         'Creates a new `QUEUED` job on hold with a fresh `pending` pre-flight from an ended job. ' +
-        'The ended job itself stays unchanged.',
+        'The ended job itself stays unchanged. Refused when the job has not ended, or when its file is no ' +
+        'longer stored on the bridge (`has_file: false`: the files of old ended jobs are removed).',
       request: { params: JobIdParams },
       responses: {
         201: jsonContent(JobSchema, 'The new queued job'),
         400: errorResponses[400],
         404: errorResponses[404],
-        409: errorResponses[409],
+        409: {
+          description: 'The job has not ended, or its file is no longer stored (`conflict`)',
+          content: errorContent,
+        },
       },
     }),
     (c) => {
@@ -411,7 +461,7 @@ export function jobRoutes({
     createRoute({
       method: 'delete',
       path: '/api/jobs/{id}',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Delete a queued or ended job',
       description:

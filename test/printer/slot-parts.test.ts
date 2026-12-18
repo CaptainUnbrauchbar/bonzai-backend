@@ -34,12 +34,14 @@ const tray = (id: number, change: JsonObject = {}): JsonObject => ({
 const emptyTray = (id: number): JsonObject => ({ id: String(id), state: 10 });
 const holder: JsonObject = { id: '255', tray_type: 'PETG', tray_info_idx: 'GFG99', tray_color: 'FFFFFFFF' };
 
-/** A full status report as the P2S sends it, cut down to what the slots are decoded from. */
+/** A full status report as the P2S sends it, cut down to what the bridge acts on the slots by. */
 const full = (change: { trays?: JsonObject[]; bits?: string; snow?: number } = {}): JsonObject => ({
   command: 'push_status',
   gcode_state: 'IDLE',
   nozzle_temper: 25,
-  device: { extruder: { info: [{ snow: change.snow ?? 0xffff }] } },
+  ams_status: 0,
+  nozzle_diameter: '0.4',
+  device: { extruder: { info: [{ snow: change.snow ?? 0xffff }] }, nozzle: { info: [{ diameter: 0.4 }] } },
   ams: {
     tray_exist_bits: change.bits ?? '7',
     tray_reading_bits: '0',
@@ -50,7 +52,7 @@ const full = (change: { trays?: JsonObject[]; bits?: string; snow?: number } = {
   vir_slot: [holder],
 });
 
-/** Everything the P2S's reports hold of the slots. */
+/** Everything the P2S's reports hold of the slots and of what the slot commands' guards read. */
 const P2S_PARTS: SlotPart[] = [
   'units',
   'tray_exist_bits',
@@ -60,6 +62,9 @@ const P2S_PARTS: SlotPart[] = [
   'tray_now',
   'gcode_state',
   'vir_slot',
+  'ams_status',
+  'nozzle_diameter',
+  'nozzle_info',
 ];
 
 const t = (s: number) => `2026-12-18T10:00:${String(s).padStart(2, '0')}.000Z`;
@@ -81,7 +86,8 @@ describe('the pieces of a report the slots are decoded from', () => {
     expect(slotPartsHeld({ command: 'push_status', nozzle_temper: 25, bed_temper: 55 })).toEqual([]);
     // An older printer names the external holder `vt_tray`.
     expect(slotPartsHeld({ vt_tray: holder })).toEqual(['vt_tray']);
-    expect(SLOT_PARTS).toEqual([...P2S_PARTS, 'vt_tray']);
+    expect(SLOT_PARTS.filter((part) => part !== 'vt_tray')).toEqual(P2S_PARTS);
+    expect(SLOT_PARTS).toContain('vt_tray');
   });
 
   it('count only in the form the decoder reads: units and the feed as arrays', () => {
@@ -197,7 +203,13 @@ describe('the slot values of the current connection', () => {
     const steps: JsonObject[] = [
       { command: 'push_status', ams: { ams: [{ id: '0', tray: [tray(0)] }], tray_exist_bits: '1' } },
       { command: 'push_status', ams: { tray_reading_bits: '0', tray_hall_out_bits: '0', tray_now: '255' } },
-      { command: 'push_status', gcode_state: 'IDLE', device: { extruder: { info: [{ snow: 0xffff }] } } },
+      {
+        command: 'push_status',
+        gcode_state: 'IDLE',
+        ams_status: 0,
+        nozzle_diameter: '0.4',
+        device: { extruder: { info: [{ snow: 0xffff }] }, nozzle: { info: [{ diameter: 0.4 }] } },
+      },
       { command: 'push_status', vir_slot: [holder] },
     ];
     let state = run(connected(1), report(full(), 2), disconnected(3), connected(10));
@@ -207,7 +219,7 @@ describe('the slot values of the current connection', () => {
       missing.push(slotPartsMissing(state).length);
     });
 
-    expect(missing).toEqual([6, 3, 1, 0]);
+    expect(missing).toEqual([9, 6, 1, 0]);
   });
 
   it('need nothing the merged report does not hold: a printer without an AMS, the first report ever', () => {
@@ -228,6 +240,50 @@ describe('the slot values of the current connection', () => {
     expect(slotPartsMissing(state)).toEqual(P2S_PARTS);
     // The connection itself did not change.
     expect(state.connection).toEqual({ reachable: true, since: t(1), last_report_at: t(2) });
+  });
+
+  it('wait for the filament-change state and the nozzle too, which the guards of the slot commands read', () => {
+    // The slots themselves, new – but whether the AMS is loading, and which nozzle the K profile is for, of before.
+    const { ams_status: _status, nozzle_diameter: _diameter, device, ...slotsOnly } = full();
+    const feed = { extruder: (device as JsonObject).extruder as JsonObject };
+    let state = run(connected(1), report(full(), 2), disconnected(3), connected(10));
+    state = reducePrinterState(state, report({ ...slotsOnly, device: feed }, 11));
+    expect(slotPartsMissing(state)).toEqual(['ams_status', 'nozzle_diameter', 'nozzle_info']);
+    expect(state.slots_as_of).toBe(t(2));
+
+    state = reducePrinterState(state, report({ command: 'push_status', ams_status: 256 }, 12));
+    expect(slotPartsMissing(state)).toEqual(['nozzle_diameter', 'nozzle_info']);
+    state = reducePrinterState(
+      state,
+      report(
+        { command: 'push_status', nozzle_diameter: '0.6', device: { nozzle: { info: [{ diameter: 0.6 }] } } },
+        13,
+      ),
+    );
+    expect(slotPartsMissing(state)).toEqual([]);
+    expect(state.slots_as_of).toBe(t(13));
+    // A printer whose reports never held them asks for neither.
+    expect(slotPartsHeld({ ams_status: 0 })).toEqual(['ams_status']);
+    expect(slotPartsHeld({ device: { nozzle: { info: { diameter: 0.4 } } } })).toEqual([]);
+  });
+
+  it('keep the time of the last report that left nothing missing: the slot list is as of then', () => {
+    const fresh = run(
+      connected(1),
+      report(full(), 2),
+      report({ command: 'push_status', nozzle_temper: 30 }, 3),
+    );
+    expect(fresh.slots_as_of).toBe(t(3));
+
+    const lost = [
+      disconnected(4),
+      connected(10),
+      report({ command: 'push_status', nozzle_temper: 31 }, 11),
+    ].reduce(reducePrinterState, fresh);
+    expect(lost.connection.last_report_at).toBe(t(11));
+    expect(lost.slots_as_of).toBe(t(3));
+    expect(reducePrinterState(lost, report(full(), 12)).slots_as_of).toBe(t(12));
+    expect(initialPrinterState(null).slots_as_of).toBeNull();
   });
 
   it('are never taken from the answer to a command, which is no status report', () => {

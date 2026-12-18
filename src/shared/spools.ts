@@ -85,6 +85,17 @@ export const SpoolSchema = z
           'its material), or `tray_info_idx` from an app without it',
         example: 'GFA00',
       }),
+    slicer_preset: z
+      .string()
+      .nullable()
+      .optional()
+      .meta({
+        description:
+          "The OrcaSlicer filament preset of the spool's category in the app, passed on per AMS slot in the " +
+          'printer snapshot; `null` when the category names none or the app does not send it. It changes with the ' +
+          'category, not with the item (`updated_at` stays): the next refresh takes it.',
+        example: 'Sunlu PLA+ @BBL P2S',
+      }),
     updated_at: timestamp().meta({ description: 'When the item last changed in the app' }),
     synced_at: timestamp().meta({ description: 'When the bridge took this state from the app' }),
   })

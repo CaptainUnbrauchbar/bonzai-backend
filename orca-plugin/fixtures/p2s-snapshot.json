@@ -1,0 +1,102 @@
+{
+  "connection": {
+    "reachable": true,
+    "since": "2026-12-16T11:00:00.000Z",
+    "last_report_at": "2026-12-16T12:00:00.000Z"
+  },
+  "state": "idle",
+  "job": null,
+  "temperatures": {
+    "nozzle": {
+      "current": 26,
+      "target": 0
+    },
+    "bed": {
+      "current": 24,
+      "target": 0
+    },
+    "chamber": null
+  },
+  "ams": [
+    {
+      "id": 0,
+      "humidity_percent": 21,
+      "temperature": 23.5,
+      "firmware": null,
+      "trays": [
+        {
+          "slot": 0,
+          "present": true,
+          "material": "PCTG",
+          "name": null,
+          "color_hex": "#161616FF",
+          "remain_percent": null,
+          "bambu_spool": false,
+          "in_use": false,
+          "filament_id": "GFG97",
+          "slicer_preset": null
+        },
+        {
+          "slot": 1,
+          "present": false,
+          "material": null,
+          "name": null,
+          "color_hex": null,
+          "remain_percent": null,
+          "bambu_spool": null,
+          "in_use": false,
+          "filament_id": null,
+          "slicer_preset": null
+        },
+        {
+          "slot": 2,
+          "present": true,
+          "material": "TPU-AMS",
+          "name": null,
+          "color_hex": "#161616FF",
+          "remain_percent": null,
+          "bambu_spool": false,
+          "in_use": false,
+          "filament_id": "GFU98",
+          "slicer_preset": null
+        },
+        {
+          "slot": 3,
+          "present": true,
+          "material": "PETG",
+          "name": "PETG HF",
+          "color_hex": "#FFFFFFFF",
+          "remain_percent": 74,
+          "bambu_spool": true,
+          "in_use": false,
+          "filament_id": "GFG03",
+          "slicer_preset": null
+        }
+      ]
+    }
+  ],
+  "external_spool": {
+    "present": true,
+    "material": "PPA-CF",
+    "name": null,
+    "color_hex": "#161616FF",
+    "remain_percent": null,
+    "bambu_spool": false,
+    "in_use": false,
+    "filament_id": "GFN97",
+    "slicer_preset": null
+  },
+  "firmware": {
+    "printer": null
+  },
+  "usb_stick": null,
+  "door_open": null,
+  "schema_version": 1,
+  "generated_at": "2026-12-16T12:00:00.000Z",
+  "source": "replay",
+  "plate": {
+    "state": "unknown",
+    "since": "2026-12-16T11:00:00.000Z",
+    "type": null
+  }
+}
