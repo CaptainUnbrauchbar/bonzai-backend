@@ -309,7 +309,10 @@ when they need it. Read the section of the area you change; keep it current in t
   whose `onconnect()` fetches a ticket, opens through the original and clears the URL at once, so that no
   reconnect – the player's own after a close (at most one per 15 s), after a failed WebRTC connection or after the
   tab was hidden – reuses a spent ticket. States: `live`, `connecting`, `camera off` (none set up), `camera
-  unreachable` (1014), `too many viewers` (1013), `offline`. Texts in English and German (`navigator.language`,
+  unreachable` (1014), `too many viewers` (1013), `offline`, on an opaque dark chip at the top left of the frame in
+  both themes, so that it reads over a bright picture: `[live]` in light red `#FF7B72` (7.3:1 on the chip), the
+  brackets and the other states in the chip's light tones (owner, 2026-12-18, `device-camera-live-badge-red`; the
+  app's camera follows the same rule). Texts in English and German (`navigator.language`,
   which WebView2 takes from the system; `?lang=en|de` overrides), in the design of the main repository's
   `docs/DESIGN.md` (variant A, the OrcaSlicer look): Orca's greys and teal, the page's ground Orca's window colour
   (`#FFFFFF` / `#2D2D31`) with outlined boxes only, so that it blends into the tab; Inter for text and labels (sentence
