@@ -27,6 +27,7 @@ export type FakeAppServer = {
     authorization: string | undefined;
     language: string | undefined;
     idempotencyKey: string | undefined;
+    bridgeTime: string | undefined;
     body: unknown;
   }[];
   /** `false`: the app ignores `limit` and `offset`, as before AP-32. */
@@ -66,6 +67,7 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
       authorization: req.headers.authorization,
       language: req.headers['accept-language'],
       idempotencyKey: req.headers['idempotency-key'] as string | undefined,
+      bridgeTime: req.headers['x-bridge-time'] as string | undefined,
       body,
     });
     let step = script.shift();

@@ -1142,7 +1142,11 @@ when they need it. Read the section of the area you change; keep it current in t
   events), `progress.ts` (the snapshots); the bodies' schemas in `src/shared/channel.ts`, written from the contract in
   its stricter reading where the app's own schemas are looser (any UUID version, fractions of a second, unknown fields,
   optional end fields): the bridge sends nothing only one side would take. **Off without app access**
-  (`APP_URL`/`APP_API_TOKEN` unset and no mock hardware): no event is written, no snapshot sent.
+  (`APP_URL`/`APP_API_TOKEN` unset and no mock hardware): no event is written, no snapshot sent. Every call to
+  `/api/bridge/*` – `hello`, the outbox's deliveries, the progress – carries **`X-Bridge-Time`**, the bridge's clock
+  when that attempt goes out (`BRIDGE_TIME_HEADER` in `src/adapters/app/client.ts`; set per attempt, never stored with
+  an outbox entry), so that the app corrects an event's `occurred_at` for the difference between the two clocks
+  before it compares it with a person's last change.
   - **Job events** go through the outbox, written by the queue's hooks inside the transaction of the change they
     report (`src/index.ts` composes `onJobSaved` from the print records' hook and then the events', and sets the new
     `onJobDeleted`, which the queue calls in `remove` after the delete, guarded like `onJobSaved`): an event exists if

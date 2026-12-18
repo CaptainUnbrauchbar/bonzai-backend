@@ -23,6 +23,7 @@ import {
 } from '../../shared/channel.ts';
 import type { AppFailure } from '../../shared/spools.ts';
 import type { Language } from '../../shared/i18n/core.ts';
+import { isoNow } from '../../lib/time.ts';
 import { VERSION } from '../../version.ts';
 
 /** A value of the app's `attributes`. */
@@ -119,6 +120,14 @@ export interface AppInventory {
 
 /** The header that carries an outbox entry's id; the app takes a request with a key it has seen as done. */
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
+/**
+ * The header that carries the bridge's clock on every call to the channel (`/api/bridge/*`), set anew for each
+ * attempt and never stored with an outbox entry: the app corrects the `occurred_at` of an event by the difference to
+ * its own clock before it compares it with a person's last change (contract 1, section 2).
+ */
+export const BRIDGE_TIME_HEADER = 'X-Bridge-Time';
+/** The paths of the channel; every call to them carries `X-Bridge-Time`. */
+const CHANNEL_PREFIX = '/api/bridge/';
 
 /**
  * The contract of the bridge → app channel this bridge speaks (`docs/BRIDGE_APP_CHANNEL.md` of the main repository).
@@ -183,6 +192,8 @@ export type AppClientOptions = {
   backoffMs?: number;
   fetch?: typeof fetch;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** The bridge's clock, for `X-Bridge-Time`. */
+  now?: () => Date;
 };
 
 /** At most this much of an answer is read; the list of a workshop's spools is a few hundred kilobytes. */
@@ -264,6 +275,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
     backoffMs = 500,
     fetch: fetchImpl = fetch,
     sleep = defaultSleep,
+    now = () => new Date(),
   } = options;
   const origin = new URL(url).origin;
 
@@ -278,6 +290,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
     if (callOptions.language) headers['Accept-Language'] = callOptions.language;
     if (spec.body !== undefined) headers['Content-Type'] = 'application/json';
     if (spec.idempotencyKey !== undefined) headers[IDEMPOTENCY_KEY_HEADER] = spec.idempotencyKey;
+    if (spec.path.startsWith(CHANNEL_PREFIX)) headers[BRIDGE_TIME_HEADER] = isoNow(now());
 
     let text: string;
     let status: number;
