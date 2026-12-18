@@ -70,18 +70,25 @@
 //                     ("purify air at print end", HARDWARE.md). A paused plate check stays at 11 (HARDWARE.md). A
 //                     filament change from the screen outside a print leaves -1 (`filament-change`)
 //   fans              percent. Part cooling: p.device.airduct.parts[] entry id 16 `state` (0–100 in steps of 10, as
-//                     the screen shows it), else p.cooling_fan_speed (a step 0–15, scaled to percent). The two follow
-//                     each other in every report of the recordings (steps 5–6 ↔ 40 %, 8–9 ↔ 60 %, 14–15 ↔ 100 %; the
-//                     step is measured, so it wanders), and p.fan_gear's low byte (0–255) too. Chamber: the parts
+//                     the screen shows it), else p.cooling_fan_speed (a step 0–15, scaled to percent). The two agree
+//                     as a whole (steps 5–6 ↔ 40 %, 8–9 ↔ 60 %, 14–15 ↔ 100 %), not report by report: `state`
+//                     differs from its `tar_state` in 245 of the 5512 status reports (a ramp), and the step, which is
+//                     measured, disagrees with `state` in 712 – it lags during a ramp and wobbles; p.fan_gear's low
+//                     byte (0–255) follows them too. Chamber: the parts
 //                     entry id 32, else p.big_fan2_speed (ha-bambulab's chamber fan); p.big_fan1_speed (its auxiliary
 //                     fan) equals big_fan2 in all 5512 reports, so the P2S reports one fan twice, and p.aux_part_fan
 //                     is always false. It runs at 50 % while a print is prepared, is off while the layers print and
 //                     runs at 100 % in stage 66, the air purification: the chamber fan (it still reports 50 % for the
-//                     first 3 s of the first layer). Heat break: p.heatbreak_fan
-//                     _speed (step 0–15), 14 or 15 whenever the nozzle is at 50 °C or more, 0 when it is cold. Not
-//                     used: p.device.fan, a packed number whose layout the recordings do not settle
-//   airduct mode      p.device.airduct.modeCur: 0 cooling, 1 heating, as ha-bambulab (`AIRDUCT_MODES`) names them.
-//                     The recordings show only 1, in every report; 0 is named from ha-bambulab alone
+//                     first 3 s of the first layer). Heat break: p.heatbreak_fan_speed (step 0–15), 14 or 15 whenever
+//                     the nozzle is at 50 °C or more, 0 when it is cold; it wobbles between 14 and 15 in 2099 report
+//                     pairs, so it is rounded up to steps of 10 % (14 and 15 both 100 %), which leaves 28 changes in
+//                     the recordings. Not used: p.device.fan, a packed number whose layout the recordings do not
+//                     settle
+//   airduct mode      p.device.airduct.modeCur, sent as `unknown` with its number: the recordings show only 1, in all
+//                     5512 reports, idle and printing alike, so nothing in them says what 1 means. ha-bambulab
+//                     (`AIRDUCT_MODES`) names 0 cooling and 1 heating; those names are ready (AIRDUCT_MODE_NAMES)
+//                     and switched on once someone has read the mode on the printer's screen while the snapshot
+//                     shows 1 (to-do snapshot-fans-airduct-recording)
 //   slot details      every AMS tray and the external holder as the printer reports them, for the slot assignment
 //                     (AP-33): the raw tray `state` (10 empty, 1/17 inserted, 5/21 reading, 27 read or rotating,
 //                     11 ready; spike B), tray_type, tray_info_idx, tray_color (RRGGBBAA, as reported),
@@ -251,11 +258,13 @@ export const STAGES: ReadonlyMap<number, Exclude<PrinterStageName, 'unknown'>> =
   [66, 'purifying_chamber_air'],
 ]);
 
-/** The air duct's modes by number, as ha-bambulab names them. */
+/** The air duct's modes by number, as ha-bambulab names them; not confirmed on the P2S (see the header). */
 const AIRDUCT_MODE_NAMES: ReadonlyMap<number, Exclude<AirductModeName, 'unknown'>> = new Map([
   [0, 'cooling'],
   [1, 'heating'],
 ]);
+/** Switched on once the names are compared with the printer's screen; until then every mode is `unknown`. */
+const AIRDUCT_MODE_NAMES_CONFIRMED = false;
 
 /** The entries of p.device.airduct.parts of the P2S, by id: what the recordings show each one follows. */
 const AIRDUCT_PART_COOLING = 16;
@@ -268,9 +277,10 @@ export function namedStage(code: number | null): PrinterStage | null {
   return code === null ? null : { code, name: STAGES.get(code) ?? 'unknown' };
 }
 
-/** An air duct mode number as the snapshot names it. */
+/** An air duct mode number as the snapshot names it: `unknown` with its number until the names are confirmed. */
 export function namedAirductMode(code: number | null): AirductMode | null {
-  return code === null ? null : { code, name: AIRDUCT_MODE_NAMES.get(code) ?? 'unknown' };
+  if (code === null) return null;
+  return { code, name: (AIRDUCT_MODE_NAMES_CONFIRMED && AIRDUCT_MODE_NAMES.get(code)) || 'unknown' };
 }
 
 function num(value: Json | undefined): number | null {
@@ -615,12 +625,18 @@ function stepPercent(value: Json | undefined): number | null {
   return step !== null && step >= 0 && step <= FAN_STEPS ? Math.round((step * 100) / FAN_STEPS) : null;
 }
 
+/** The same, rounded up to steps of 10 %: the heat break fan's measured step wobbles between 14 and 15. */
+function stepPercentByTens(value: Json | undefined): number | null {
+  const percent = stepPercent(value);
+  return percent === null ? null : Math.ceil(percent / 10) * 10;
+}
+
 /** The fans of a report (see the header); `null` when it names none of them. */
 function decodeFans(p: JsonObject): PrinterFans | null {
   const fans: PrinterFans = {
     part_cooling_percent: airductPart(p, AIRDUCT_PART_COOLING) ?? stepPercent(p.cooling_fan_speed),
     chamber_percent: airductPart(p, AIRDUCT_CHAMBER) ?? stepPercent(p.big_fan2_speed),
-    heatbreak_percent: stepPercent(p.heatbreak_fan_speed),
+    heatbreak_percent: stepPercentByTens(p.heatbreak_fan_speed),
   };
   return Object.values(fans).every((value) => value === null) ? null : fans;
 }

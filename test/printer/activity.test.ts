@@ -27,29 +27,29 @@ describe('the stage, the fans and the air duct from recorded reports', () => {
   it.each([
     // label, time, state, stage code, stage name, fans (part cooling, chamber, heat break)
     ['session', '22:10:20', 'finished', -1, 'none', fans(0, 0, 0)],
-    ['print-ams', '22:29:20', 'printing', 13, 'homing_toolhead', fans(0, 50, 87)],
-    ['print-ams', '22:30:13', 'printing', 11, 'identifying_build_plate_type', fans(0, 50, 93)],
+    ['print-ams', '22:29:20', 'printing', 13, 'homing_toolhead', fans(0, 50, 90)],
+    ['print-ams', '22:30:13', 'printing', 11, 'identifying_build_plate_type', fans(0, 50, 100)],
     ['print-ams', '22:31:00', 'printing', 4, 'changing_filament', fans(0, 50, 100)],
     ['print-ams', '22:32:18', 'printing', 8, 'calibrating_extrusion', fans(40, 50, 100)],
-    ['print-ams', '22:33:00', 'printing', 14, 'cleaning_nozzle_tip', fans(100, 50, 93)],
-    ['print-ams', '22:35:50', 'printing', 3, 'sweeping_xy_mech_mode', fans(0, 50, 93)],
+    ['print-ams', '22:33:00', 'printing', 14, 'cleaning_nozzle_tip', fans(100, 50, 100)],
+    ['print-ams', '22:35:50', 'printing', 3, 'sweeping_xy_mech_mode', fans(0, 50, 100)],
     ['print-ams', '22:35:56', 'printing', 54, 'waiting_for_heatbed_temperature', fans(0, 50, 100)],
     ['print-ams', '22:36:20', 'printing', 1, 'auto_bed_leveling', fans(0, 50, 100)],
     ['print-ams', '22:37:20', 'printing', 7, 'heating_hotend', fans(0, 50, 100)],
     ['print-ams', '22:37:40', 'printing', 51, 'print_calibration_lines', fans(0, 50, 100)],
     ['print-ams', '22:40:00', 'printing', 0, 'printing', fans(40, 0, 100)],
-    ['print-ams', '22:50:00', 'finished', -1, 'none', fans(0, 0, 93)],
+    ['print-ams', '22:50:00', 'finished', -1, 'none', fans(0, 0, 100)],
     ['pause-resume-stop', '23:13:14', 'printing', 2, 'heatbed_preheating', fans(0, 0, 0)],
-    ['pause-resume-stop', '23:21:40', 'paused', 0, 'printing', fans(0, 0, 93)],
-    ['print-external', '00:27:00', 'printing', 66, 'purifying_chamber_air', fans(0, 100, 93)],
+    ['pause-resume-stop', '23:21:40', 'paused', 0, 'printing', fans(0, 0, 100)],
+    ['print-external', '00:27:00', 'printing', 66, 'purifying_chamber_air', fans(0, 100, 100)],
   ] as const)('%s at %s: %s, stage %i (%s)', (label, time, state, code, name, expected) => {
     const reading = stepAt(replay(label), time).reading;
 
     expect(reading.state).toBe(state);
     expect(reading.stage).toEqual({ code, name });
     expect(reading.fans).toEqual(expected);
-    // The recordings show only mode 1, in every report.
-    expect(reading.airduct_mode).toEqual({ code: 1, name: 'heating' });
+    // The recordings show only mode 1, in every report, and nothing in them says what it means.
+    expect(reading.airduct_mode).toEqual({ code: 1, name: 'unknown' });
   });
 
   it('walks through the stages of a whole print from the AMS in order', () => {
@@ -133,7 +133,22 @@ describe('decoding the fields', () => {
       code: 2,
       name: 'unknown',
     });
-    expect(namedAirductMode(0)).toEqual({ code: 0, name: 'cooling' });
+    // ha-bambulab's names (0 cooling, 1 heating) wait for a comparison with the printer's screen.
+    expect(namedAirductMode(0)).toEqual({ code: 0, name: 'unknown' });
+    expect(namedAirductMode(1)).toEqual({ code: 1, name: 'unknown' });
+  });
+
+  it('reports the heat break fan in steps of 10 %, so its wobble between step 14 and 15 does not show', () => {
+    const heatbreak = (step: string) => decodeStatus({ heatbreak_fan_speed: step }).fans?.heatbreak_percent;
+    expect(['0', '1', '3', '13', '14', '15'].map(heatbreak)).toEqual([0, 10, 20, 90, 100, 100]);
+
+    let changes = 0;
+    for (const label of ['print-ams', 'print-external', 'pause-resume-stop']) {
+      const values = replay(label).map((step) => step.reading.fans?.heatbreak_percent);
+      changes += values.filter((value, i) => i > 0 && value !== values[i - 1]).length;
+    }
+    // Before: the value changed with every wobble, hundreds of times in these three recordings.
+    expect(changes).toBeLessThan(30);
   });
 
   it('takes the fans from the air duct parts, else from the steps of the older fields', () => {
@@ -192,7 +207,8 @@ describe('the stage and the mode in words', () => {
 
     const en = service.snapshot('en');
     expect(en.stage).toEqual({ code: 7, name: 'heating_hotend', label: 'Heating the nozzle' });
-    expect(en.airduct_mode).toEqual({ code: 1, name: 'heating', label: 'Heating' });
+    expect(en.airduct_mode).toEqual({ code: 1, name: 'unknown', label: 'Unknown mode (1)' });
+    expect(service.snapshot('de').airduct_mode?.label).toBe('Unbekannter Modus (1)');
     expect(service.snapshot('de').stage?.label).toBe('Düse aufheizen');
     expect(PrinterSnapshotSchema.safeParse(en).success).toBe(true);
   });
@@ -242,7 +258,7 @@ describe('the simulation', () => {
     });
     expect(at(T.pause + 1000).stage?.name).toBe('printing');
     expect(at(T.finished + 1000).stage?.name).toBe('none');
-    expect(at(0).airduct_mode).toEqual({ code: 1, name: 'heating' });
+    expect(at(0).airduct_mode).toEqual({ code: 1, name: 'unknown' });
     for (const ms of [0, T.preparing + 1000, T.printing + 1000, T.finished + 1000]) {
       expect(PrinterReadingSchema.safeParse(at(ms)).success).toBe(true);
     }

@@ -112,6 +112,44 @@ describe('the firmware guard', () => {
     expect(warnings).toHaveLength(2);
   });
 
+  it('never warns by the old version after a reconnect across an update to the tested firmware', () => {
+    const store = createPrinterStateStore({ kind: 'printer', startedAt: at() });
+    const { log, warnings } = recordingLog();
+    watchFirmware(store, log);
+
+    connect(store);
+    send(store, version('01.02.00.00'));
+    expect(warnings).toHaveLength(1);
+
+    // The printer updates itself while the bridge is away; the state still holds 01.02.00.00 at the reconnect.
+    store.handle({ type: 'disconnected', at: at() });
+    connect(store);
+    send(store, status);
+    send(store, status);
+    expect(store.state().firmware?.find((module) => module.name === 'ota')?.version).toBe('01.02.00.00');
+    expect(warnings).toHaveLength(1);
+    send(store, version(TESTED_FIRMWARE.printer));
+    send(store, status);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('warns after a reconnect once the new answer names another firmware', () => {
+    const store = createPrinterStateStore({ kind: 'printer', startedAt: at() });
+    const { log, warnings } = recordingLog();
+    watchFirmware(store, log);
+
+    connect(store);
+    send(store, version(TESTED_FIRMWARE.printer));
+    store.handle({ type: 'disconnected', at: at() });
+    connect(store);
+    send(store, status);
+    expect(warnings).toHaveLength(0);
+    send(store, version('01.04.00.00'));
+    expect(warnings).toEqual([
+      expect.objectContaining({ fields: expect.objectContaining({ status: 'newer' }) }),
+    ]);
+  });
+
   it('stays silent on the tested firmware and while the version is unknown', () => {
     const store = createPrinterStateStore({ kind: 'printer', startedAt: at() });
     const { log, warnings } = recordingLog();

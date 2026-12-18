@@ -8,6 +8,7 @@
 
 import type { Logger } from '../../lib/log.ts';
 import type { FirmwareCheck, FirmwareStatus } from '../../shared/printer.ts';
+import { classifyMessage } from './report.ts';
 import type { PrinterStateStore } from './state.ts';
 
 /** The firmware the bridge was tested with: installed on 2026-12-14, confirmed by spike B (`get_version`). */
@@ -56,19 +57,26 @@ export function firmwareCheck(printerVersion: string | null): FirmwareCheck {
 }
 
 /**
- * Logs one warning per connection when the printer names a firmware other than the tested one (the answer to
- * `get_version`, which the bridge asks for at every connect). A connect or a disconnect starts a new connection.
- * Returns a function that stops watching.
+ * Logs one warning per connection when the printer names a firmware other than the tested one in this connection's
+ * answer to `get_version` (the bridge asks at every connect). The state keeps the last connection's versions until
+ * that answer, so nothing is checked before it: a printer updated meanwhile is never warned about by its old
+ * version. A connect or a disconnect starts a new connection. Returns a function that stops watching.
  */
 export function watchFirmware(
   store: Pick<PrinterStateStore, 'subscribe'>,
   log: Pick<Logger, 'warn'>,
 ): () => void {
   let warned = false;
+  let answered = false;
   return store.subscribe(({ event, state }) => {
     if (event.type !== 'message') {
       warned = false;
+      answered = false;
       return;
+    }
+    if (!answered) {
+      if (classifyMessage(event.payload).kind !== 'version') return;
+      answered = true;
     }
     if (warned) return;
     const version = state.firmware?.find((module) => module.name === 'ota')?.version ?? null;

@@ -98,7 +98,11 @@ export const PRINTER_STAGES = [
 ] as const;
 export type PrinterStageName = (typeof PRINTER_STAGES)[number];
 
-/** The air duct's mode (`print.device.airduct.modeCur`), named as ha-bambulab names it; another number `unknown`. */
+/**
+ * The air duct's mode (`print.device.airduct.modeCur`). The names are ha-bambulab's (0 cooling, 1 heating) and stay
+ * unused until someone compares them with the printer's screen: the P2S sent 1 in every recorded report, idle and
+ * printing alike. Until then every mode is `unknown`, with its number.
+ */
 export const AIRDUCT_MODES = ['cooling', 'heating', 'unknown'] as const;
 export type AirductModeName = (typeof AIRDUCT_MODES)[number];
 
@@ -514,7 +518,10 @@ export const PrinterReadingSchema = z.object({
   airduct_mode: AirductModeSchema.nullable()
     .optional()
     .meta({
-      description: `The air duct's mode (\`device.airduct.modeCur\`). Added after schema_version 1. ${unknownNote}`,
+      description:
+        "The air duct's mode (`device.airduct.modeCur`): `unknown` with its `code` for every mode until the names " +
+        "are compared with the printer's screen (the P2S sends 1 idle and printing alike). Added after " +
+        `schema_version 1. ${unknownNote}`,
     }),
 });
 export type PrinterReading = z.infer<typeof PrinterReadingSchema>;
@@ -593,7 +600,10 @@ export const PrinterSnapshotSchema = PrinterReadingSchema.extend({
     .nullable()
     .optional()
     .meta({
-      description: `The air duct's mode (\`device.airduct.modeCur\`). Added after schema_version 1. ${unknownNote}`,
+      description:
+        "The air duct's mode (`device.airduct.modeCur`): `unknown` with its `code` for every mode until the names " +
+        "are compared with the printer's screen (the P2S sends 1 idle and printing alike). Added after " +
+        `schema_version 1. ${unknownNote}`,
     }),
 }).meta({ id: 'PrinterSnapshot' });
 export type PrinterSnapshot = z.infer<typeof PrinterSnapshotSchema>;
