@@ -4,11 +4,13 @@ Bridge between the web app (`../workshop`) and a Bambu Lab P2S with AMS 2 Pro, o
 server at the printer (NFC reader, Bluetooth, touch display). Submodule of `bruno` (`../`): its `CLAUDE.md`
 has the agent workflow (to-do list, worktrees in `../.work/`).
 
-> **Status (2026-12-18):** v0.4.0 – printer state and control, the machine queue with plate clearance and the
-> automatic pre-flight re-check, the queue runner, the slicer upload, the touch panel and kiosk (the queue is run
-> from the panel, the plate is confirmed by a hold), the NFC service, the access to the app, the spools in the AMS
-> slots (AP-33 step 1), the print records and the outbox to the app (AP-27) and the HMS codes in the snapshot
-> (AP-43 step 1); next a scanned spool into its slot (AP-33 step 2). Versions: tags `v0.x.y` with GitHub releases,
+> **Status (2026-12-18):** v0.5.0 – printer state and control, the machine queue with plate clearance and the
+> automatic pre-flight re-check (colour by family, a material mismatch blocks), the queue runner, the slicer upload,
+> the touch panel and kiosk (the queue is run from the panel, the plate is confirmed by a hold, a release applies to
+> what was seen, the display wakes on events), the NFC service with the load window for a scanned spool, the access
+> to the app with job events, notices, progress and usage bookings, the spools in the AMS slots, the print records,
+> the K profile before a start, a queued job's edit and the extended printer control (AP-42); next the smart plug
+> through the server's MQTT bridge (AP-44). Versions: tags `v0.x.y` with GitHub releases,
 > in sensible minor steps (owner, 2026-12-18). Order and state: `docs/DEVELOPMENT_PLAN.md` (update its status
 > table at the end of every step).
 
