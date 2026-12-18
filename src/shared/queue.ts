@@ -96,11 +96,13 @@ export const JobSchema = z
       .nullable()
       .meta({
         description:
-          'Why the bridge put the job back on hold: its start failed before the start command was sent, so ' +
-          'nothing was started and the plate stays clear. `upload_failed`: the file did not reach the USB stick; ' +
-          '`preflight_blocked`: the pre-flight right before the start is blocked (see `preflight_result`); ' +
-          '`mapping_changed`: it maps the filaments differently from the released mapping; `start_refused`: ' +
-          'the bridge refused the start for another reason. Nothing is tried again by itself; a release clears ' +
+          'Why the bridge put the job back on hold: its start failed before the start command was sent, or a ' +
+          'release pre-flight (the automatic re-check or `POST /api/jobs/{id}/preflight`) took its release ' +
+          'back; nothing was started and the plate stays clear. `upload_failed`: the file did not reach the USB ' +
+          'stick; `preflight_blocked`: the pre-flight right before the start, or the re-check of a released ' +
+          'job, is blocked (see `preflight_result`); `mapping_changed`: it maps the filaments differently from ' +
+          'the released mapping; `start_refused`: the bridge refused the start for another reason. A job that ' +
+          'was on hold already keeps its reason, or none. Nothing is tried again by itself; a release clears ' +
           'it. `null` otherwise',
       }),
     cancel_requested: z.boolean().meta({

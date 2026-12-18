@@ -504,7 +504,8 @@ when they need it. Read the section of the area you change; keep it current in t
   7. **Rule for the start (AP-24):** `print_mapping` is returned also when the result is `blocked` (for
      display); the start sends it only from a result of phase `start` that `passed`. It compares that
      `print_mapping` with the one of the phase `release` the person released (`jobs.print_mapping_json`, kept by
-     `queue.setPreflight`; a released job whose release pre-flight passes with another mapping goes back on hold),
+     `queue.setPreflight`; a released job whose release pre-flight passes with another mapping goes back on hold
+     with `hold_reason` `mapping_changed`, one whose release pre-flight is blocked with `preflight_blocked`),
      and blocks when they differ (a spool changed after the release).
 - Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
   (`project_file`, `pause`, `resume`, `ignore`, `stop`, `print_speed`, `ledctrl`, plus the fixed idle build-plate

@@ -209,8 +209,15 @@ describe('automatic release pre-flight re-check', () => {
       preflight: 'passed',
       printMapping: SLOT_0,
     });
-    expect(queue.job(blocked.id)).toMatchObject({ onHold: true, preflight: 'passed', printMapping: SLOT_0 });
-    expect(queue.job(pending.id)).toMatchObject({ onHold: true, preflight: 'passed', printMapping: SLOT_0 });
+    // Never released: on hold without a reason of the bridge.
+    for (const id of [blocked.id, pending.id]) {
+      expect(queue.job(id)).toMatchObject({
+        onHold: true,
+        preflight: 'passed',
+        printMapping: SLOT_0,
+        holdReason: null,
+      });
+    }
   });
 
   it('waits for the printer model after a start of the bridge, then checks every queued job once it is known', () => {
@@ -276,8 +283,23 @@ describe('automatic release pre-flight re-check', () => {
     send(statusReport({ device: { plate: { cur_id: 'P0501' } } }));
     expect(queue.plate().type).toBe('eng_plate');
     advance(200);
-    expect(queue.job(job.id)).toMatchObject({ onHold: true, preflight: 'blocked' });
+    expect(queue.job(job.id)).toMatchObject({
+      onHold: true,
+      preflight: 'blocked',
+      holdReason: 'preflight_blocked',
+    });
     expect(queue.job(job.id).preflightResult?.blockers.map((b) => b.code)).toEqual(['plate_type_mismatch']);
+
+    // The right plate again: it passes and stays on hold with its reason until a person releases it.
+    send(statusReport({ device: { plate: { cur_id: 'P0101' } } }));
+    expect(queue.plate().type).toBe('textured_plate');
+    advance(200);
+    expect(queue.job(job.id)).toMatchObject({
+      onHold: true,
+      preflight: 'passed',
+      holdReason: 'preflight_blocked',
+    });
+    expect(queue.release(job.id)).toMatchObject({ onHold: false, holdReason: null });
   });
 
   it('puts a released job back on hold when its spool moves to another slot, while keeping unaffected released jobs released', () => {
@@ -318,8 +340,13 @@ describe('automatic release pre-flight re-check', () => {
     );
     advance(200);
 
-    expect(queue.job(plaJob.id)).toMatchObject({ onHold: true, preflight: 'passed', printMapping: SLOT_2 });
-    expect(queue.job(petgJob.id)).toMatchObject({ onHold: false, preflight: 'passed' });
+    expect(queue.job(plaJob.id)).toMatchObject({
+      onHold: true,
+      preflight: 'passed',
+      printMapping: SLOT_2,
+      holdReason: 'mapping_changed',
+    });
+    expect(queue.job(petgJob.id)).toMatchObject({ onHold: false, preflight: 'passed', holdReason: null });
   });
 
   it('waits while the inputs are in flux (a slot being read), so a re-read takes no release back', () => {
