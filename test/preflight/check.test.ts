@@ -274,6 +274,44 @@ describe('runPreflight', () => {
     });
   });
 
+  it("follows the owner's two examples: green on green passes silently, blue on white warns that it differs strongly", () => {
+    const withColours = (fileColour: string, slotColour: string) =>
+      runPreflight({
+        file: okFile({
+          filaments: [
+            {
+              id: 1,
+              type: 'PETG',
+              color_hex: fileColour,
+              tray_info_idx: 'OFx',
+              used_grams: 15,
+              used_meters: 5,
+            },
+          ],
+        }),
+        printer: okPrinter({
+          ams: [
+            { ...okPrinter().ams[0]!, trays: [{ ...okPrinter().ams[0]!.trays[0]!, color_hex: slotColour }] },
+          ],
+        }),
+      });
+
+    const green = withColours('#00AE42', '#1F6C3FFF');
+    expect(green.status).toBe('passed');
+    expect(green.warnings).toEqual([]);
+
+    const blue = withColours('#0000FF', '#FFFFFFFF');
+    expect(blue.status).toBe('passed');
+    expect(blue.warnings.map((w) => w.code)).toEqual(['color_mismatch']);
+    const [warning] = blue.warnings;
+    expect(formatPreflightWarning(warning!, API_MESSAGES.en)).toBe(
+      'Filament 1 asks for #0000FF, but the chosen slot has #FFFFFF, a clearly different colour.',
+    );
+    expect(formatPreflightWarning(warning!, API_MESSAGES.de)).toBe(
+      'Filament 1 verlangt #0000FF, im gewählten Slot liegt aber #FFFFFF, eine deutlich andere Farbe.',
+    );
+  });
+
   it('has a text in both languages and a scope for every blocker and warning code', () => {
     for (const code of PREFLIGHT_BLOCKER_CODES) {
       const blocker = { code, scope: PREFLIGHT_BLOCKER_SCOPES[code], filament_id: 1 };
@@ -381,6 +419,10 @@ describe('runPreflight', () => {
 });
 
 describe('preflightInputFingerprint', () => {
+  const NO_IDS = new Map<string, string>();
+  /** The fingerprint without spool tag ids (`spoolIds`), as the tests before them. */
+  const inputs = (snapshot: PreflightSnapshot, ids: ReadonlyMap<string, string> = NO_IDS) =>
+    preflightInputFingerprint(snapshot, ids);
   function baseSnapshot(overrides: Partial<PreflightSnapshot> = {}): PreflightSnapshot {
     return {
       connection: {
@@ -443,8 +485,8 @@ describe('preflightInputFingerprint', () => {
   }
 
   it('ignores fields that do not affect release pre-flight', () => {
-    const a = preflightInputFingerprint(baseSnapshot());
-    const b = preflightInputFingerprint(
+    const a = inputs(baseSnapshot());
+    const b = inputs(
       baseSnapshot({
         state: 'printing',
         usb_stick: false,
@@ -488,21 +530,17 @@ describe('preflightInputFingerprint', () => {
   });
 
   it('changes when plate type, nozzle, printer model, AMS trays or external spool change', () => {
-    const base = preflightInputFingerprint(baseSnapshot());
+    const base = inputs(baseSnapshot());
 
-    expect(
-      preflightInputFingerprint(baseSnapshot({ plate: { state: 'clear', type: 'eng_plate' } })),
-    ).not.toBe(base);
-    expect(preflightInputFingerprint(baseSnapshot({ plate: { state: 'clear', type: null } }))).not.toBe(base);
-    expect(preflightInputFingerprint(baseSnapshot({ nozzle_diameter: 0.6 }))).not.toBe(base);
-    expect(
-      preflightInputFingerprint(baseSnapshot({ firmware: { printer: '01.03.00.00', modules: null } })),
-    ).not.toBe(base);
+    expect(inputs(baseSnapshot({ plate: { state: 'clear', type: 'eng_plate' } }))).not.toBe(base);
+    expect(inputs(baseSnapshot({ plate: { state: 'clear', type: null } }))).not.toBe(base);
+    expect(inputs(baseSnapshot({ nozzle_diameter: 0.6 }))).not.toBe(base);
+    expect(inputs(baseSnapshot({ firmware: { printer: '01.03.00.00', modules: null } }))).not.toBe(base);
 
     const withTray = (patch: Partial<PreflightSnapshot['ams'][0]['trays'][0]>) => {
       const snap = baseSnapshot();
       snap.ams[0]!.trays[0] = { ...snap.ams[0]!.trays[0]!, ...patch };
-      return preflightInputFingerprint(snap);
+      return inputs(snap);
     };
     expect(withTray({ present: false })).not.toBe(base);
     expect(withTray({ material: 'PETG' })).not.toBe(base);
@@ -512,12 +550,31 @@ describe('preflightInputFingerprint', () => {
     const withExt = (patch: Partial<NonNullable<PreflightSnapshot['external_spool']>>) => {
       const snap = baseSnapshot();
       snap.external_spool = { ...snap.external_spool!, ...patch };
-      return preflightInputFingerprint(snap);
+      return inputs(snap);
     };
     expect(withExt({ present: true })).not.toBe(base);
     expect(withExt({ material: 'TPU' })).not.toBe(base);
     expect(withExt({ color_hex: '#FFFFFFFF' })).not.toBe(base);
     expect(withExt({ filament_id: 'GFU99' })).not.toBe(base);
-    expect(preflightInputFingerprint(baseSnapshot({ external_spool: null }))).not.toBe(base);
+    expect(inputs(baseSnapshot({ external_spool: null }))).not.toBe(base);
+  });
+
+  it('changes when a spool tag id arrives after the contents, and stays with the same ids in any order', () => {
+    const base = inputs(baseSnapshot());
+    const tagged = inputs(baseSnapshot(), new Map([['0/0', 'A1B2C3D4E5F60718293A4B5C6D7E8F90']]));
+    expect(tagged).not.toBe(base);
+    expect(inputs(baseSnapshot(), new Map([['0/0', '0F1E2D3C4B5A69788796A5B4C3D2E1F0']]))).not.toBe(tagged);
+    const two = (entries: [string, string][]) => inputs(baseSnapshot(), new Map(entries));
+    expect(
+      two([
+        ['external', 'AA'],
+        ['0/0', 'BB'],
+      ]),
+    ).toBe(
+      two([
+        ['0/0', 'BB'],
+        ['external', 'AA'],
+      ]),
+    );
   });
 });

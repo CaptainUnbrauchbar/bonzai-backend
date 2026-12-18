@@ -173,6 +173,7 @@ async function harness(
 
   cleanups.push(async () => {
     await runner.close();
+    onEvent.stop();
     await conn.stop();
     await fake.close();
     await ftps.close();
@@ -265,6 +266,7 @@ async function harness(
     /** A restart of the bridge: a new queue on the same database, and a new runner. */
     restart: async () => {
       await runner.close();
+      onEvent.stop();
       queue = createQueueService({ db, log });
       onEvent = wirePrinterStoreToQueue(store, queue, { log });
       runner = newRunner();

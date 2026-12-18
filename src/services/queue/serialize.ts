@@ -9,6 +9,7 @@ import {
 } from '../../shared/preflight.ts';
 import type { Job, PlateStatus, QueueDecision } from '../../shared/queue.ts';
 import { formatPreflightBlocker, formatPreflightWarning } from '../preflight/check.ts';
+import { preflightFingerprint } from '../preflight/fingerprint.ts';
 import { formatStartWarning } from '../printer/kprofile.ts';
 import type { Decision } from './machine.ts';
 import type { JobRecord, PlateRecord } from './store.ts';
@@ -39,6 +40,10 @@ export function serializePreflightResult(result: StoredPreflightResult, m: ApiMe
       message: isStartWarning(warning) ? formatStartWarning(warning, m) : formatPreflightWarning(warning, m),
     })),
     print_mapping: result.print_mapping,
+    // The spool's tag id stays inside the bridge (`CheckedFilamentEntrySchema`).
+    ...(result.filaments
+      ? { filaments: result.filaments.map(({ target_tray_uuid: _id, ...entry }) => entry) }
+      : {}),
   };
 }
 
@@ -57,6 +62,7 @@ export function serializeJob(job: JobRecord, m: ApiMessages, hasFile: boolean): 
     on_hold: job.onHold,
     preflight: job.preflight,
     preflight_result: job.preflightResult && serializePreflightResult(job.preflightResult, m),
+    preflight_fingerprint: preflightFingerprint(job.preflightResult),
     hold_reason: job.holdReason,
     cancel_requested: job.cancelRequested,
     failure_reason: job.failureReason,

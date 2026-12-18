@@ -69,11 +69,41 @@ database, and its result is always kept – also when the release is then refuse
 hold until released), a released job that becomes blocked or whose filament mapping shifts goes back on hold by
 itself, and a stale `passed` is never trusted: the release still decides on a fresh result.
 
+**A release applies to what the person saw** (to-do `release-seen-mapping`, 2026-12-18): the re-check may rewrite the
+result of a job on hold at any time – after a spool swap, or when a job that was ambiguous gets a mapping – while the
+panel or the app still shows the old chips. So every job carries `preflight_fingerprint`, a short value for the
+filament mapping, what each mapped slot held and the warnings of its `preflight_result`
+(`src/services/preflight/fingerprint.ts`), and a release names it (`{ "preflight_fingerprint": "…" }`). The bridge
+releases only while the fresh result of the release's own pre-flight still stands for it: the same mapping (the
+notion of `samePrintMapping`: `use_ams`, `ams_mapping` and `ams_mapping2` in order), the same spool in every mapped
+slot – the material and colour the pre-flight read there (an opaque `#RRGGBB` and `#RRGGBBFF` are one colour) and,
+for a spool with a Bambu tag, its `tray_uuid`, which the bridge reads from the slot details of the reports and never
+shows (not in the snapshot, which the slicer's key reads, nor in a job answer); with
+colours matched by family a light green swapped for a dark green keeps the mapping and brings no warning, yet it is
+not what the person saw – and no warning the person did not see – a warning that went away does not count, and a
+warning counts by its code, filament, slot and colours, not by its grams; only the pre-flight's warnings count, not
+one a start wrote onto the result after the release. The AMS reports the same values for one
+spool, so a re-check or a re-read of the same spool's tag keeps the value; a spool without a tag counts by material
+and colour. A job that had no result when the person saw it is refused with a text of its own ("not checked yet"); a
+value made from a result stored before the bridge kept the slots (a job on hold at the deploy) with a neutral one
+("the check's result changed"), as what was in the slots then is not known. The result keeps these per filament
+(`preflight_result.filaments`: `target_material`, `target_color_hex` beside the `target`; the tag id only inside),
+also for drawing "file colour → slot colour". Otherwise the release is refused with 409,
+the job stays on hold with the new result, and the answer carries the job (`job`, with the new value) so that the
+client shows it at once; releasing with the new value releases it. The value is a fingerprint of the content, not a
+time: a re-check that changes nothing keeps it. The pre-flight, the comparison and the release are one synchronous
+transaction, so no re-check comes between them. A release without the value behaves as before (only a mapping that
+changed with the release's own check is refused); it becomes required once the panel and the app send it. For a job
+that is released already nothing changes: a re-check that passes with another mapping puts it back on hold
+(`mapping_changed`), by the same notion of another mapping; a new warning alone does not.
+
 **Automatic re-check (`src/services/queue/preflight-recheck.ts`):** watches the queue and the printer state store
 and re-checks every `QUEUED` job (debounced, 500 ms) once after the first fresh report after a start of the bridge,
 whenever the printer comes back in sight (after a disconnect or a silent gap longer than `REPORT_STALE_MS`), and
 whenever a fingerprint of the release inputs changes: plate type on the bed, AMS and external-spool trays
-(`present`, `material`, `color_hex`, `filament_id`), nozzle diameter, and printer model. It never runs while the
+(`present`, `material`, `color_hex`, `filament_id`) with the spools' tag ids from the slot details (a tag read a
+report after the contents brings a re-check, so the stored value has it before a release), nozzle diameter, and
+printer model. It never runs while the
 printer is out of sight (disconnected or no fresh report), so a printer that is switched off never takes back
 existing releases. It also waits until the printer's model is known (the answer to `get_version`): without it every
 job would be blocked and every released job put on hold. And it waits while the inputs are in flux (`inFlux`): an
@@ -115,7 +145,7 @@ again (the release runs the pre-flight again), and a start that timed out and a 
 
 | Action | Allowed when |
 | --- | --- |
-| Release | The job is `QUEUED` and the pre-flight that the release runs first passes with the mapping kept before (or the job had none) |
+| Release | The job is `QUEUED` and the pre-flight that the release runs first passes – with the value the person saw (`preflight_fingerprint`): the same mapping and no new warning; without it: the mapping kept before (or the job had none) |
 | Run the pre-flight again | The job is `QUEUED` |
 | Put on hold | The job is `QUEUED` |
 | Move in the queue | The job is `QUEUED` |
@@ -189,8 +219,9 @@ One state per printer: `clear`, `occupied` or `unknown`.
 A print that ends leaves the plate `occupied`. Nothing else in this table leads to `clear`.
 
 **The confirmation is refused** while the printer prints or is paused, while a job is active, and while the bridge
-cannot see the printer or does not understand its state. In each case the statement could be overtaken by what
-happens next. A confirmation of a plate that is already `clear` changes nothing.
+cannot see the printer (no connection, or no status report for 10 s) or does not understand its state. In each
+case the statement could be overtaken by what happens next. A confirmation of a plate that is already `clear`
+changes nothing.
 
 **Which plate lies on the bed** – `textured_plate`, `cool_plate`, `eng_plate`, `hot_plate`,
 `textured_cool_plate`, `supertack_plate` (fixed with AP-20, B16) – is a second fact about the plate and not part
@@ -206,11 +237,14 @@ that was just laid on the bed is empty (decided by the owner on 2026-12-14). It 
 (`migrations/0002_queue_metadata.sql`) and survives restarts of the bridge.
 
 **Out of sight.** While the bridge has no connection to the printer, somebody can start a print at its screen.
-When the connection comes back and the printer is printing, the plate is `occupied`. When it is not printing,
-the bridge needs proof that nothing was printed meanwhile: either the gap was too short for a print to begin and
-end (30 seconds, `MAX_UNSEEN_MS`), or the printer still names the same print as before. A print counts as named
-only by a real `task_id`; a print without one (such as one started at the printer's screen, `task_id` `"0"`)
-proves nothing, because its file name stays the same when the same file is printed again.
+A printer that has sent no status report for 10 s (`REPORT_STALE_MS`; the P2S reports about once a second) is out
+of sight in the same way, also while its connection seems to stand: a half-open connection, which MQTT's keepalive
+finds only after about 90 s (`src/services/queue/wiring.ts`, since 2026-12-18). When the connection or the reports
+come back and the printer is printing, the plate is `occupied`. When it is not printing, the bridge needs proof
+that nothing was printed meanwhile: either the gap was too short for a print to begin and end (30 seconds,
+`MAX_UNSEEN_MS`, counted from the last report), or the printer still names the same print as before. A print
+counts as named only by a real `task_id`; a print without one (such as one started at the printer's screen,
+`task_id` `"0"`) proves nothing, because its file name stays the same when the same file is printed again.
 
 ## What a report means for the active job
 
@@ -236,7 +270,7 @@ A job starts only if all of this holds; otherwise the queue waits and says why.
 | Condition | Reason to wait otherwise |
 | --- | --- |
 | No job is active | `job_active` |
-| The printer is connected | `printer_offline` |
+| The printer is in sight: connected, and a status report within the last 10 s (`REPORT_STALE_MS`) | `printer_offline` |
 | The printer is idle or its last print has ended | `printer_busy` |
 | The plate is `clear` | `plate_unknown`, `plate_occupied` |
 | A job is queued | `queue_empty` |
@@ -335,17 +369,21 @@ with its one row. The service changes them in transactions: a step that fails ha
     `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel` (sends `stop` for a printing job, see "The
     queue runner"; 503/504 when the stop fails), `POST /api/jobs/{id}/preflight` (runs the
     release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases), and the
-    queue management: `POST /api/jobs/{id}/release` (runs the release pre-flight first and keeps its result; 409
-    `conflict` with the blockers in `details` as `preflight.<code>` when it is blocked, 409 when it passes with
-    another mapping than the one kept before – the job stays on hold so that a person sees the new mapping, and
-    a second release releases it – and 409 for a job that is not `QUEUED`), `POST /api/jobs/{id}/hold`,
+    queue management: `POST /api/jobs/{id}/release` (optional body `{ preflight_fingerprint }`, strict, at most
+    1 KiB and read only for a token that may release; an empty or blank body is no body whatever its Content-Type;
+    runs the release pre-flight first and keeps its result; 409 `conflict` with the blockers in `details` as
+    `preflight.<code>` when it is blocked; 409 when it passes but no longer stands for the value given – another
+    mapping, another spool in a mapped slot, a new warning, or a job not checked when it was shown – or, without a
+    value, with another mapping than the one kept before: the job stays on hold, the answer carries it as `job`
+    with the new result and value, and a release with that value releases it; 409 for a job that is not
+    `QUEUED`), `POST /api/jobs/{id}/hold`,
     `POST /api/jobs/{id}/move` (`{ to: top | up | down | bottom }`), `POST /api/jobs/{id}/requeue`,
     `DELETE /api/jobs/{id}`. The touch panel runs the queue at the printer (owner, 2026-12-18: that is where the
     queue is used most), by the same rules as the app: a release from the panel is the same `queue.release` with
     the same pre-flight, never confirms the plate, and a released job starts only once the plate is `clear`.
   - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
-    print_mapping }`, each blocker and warning with `code`, `scope`, its parameters and `message` in the language
-    of the request; and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
+    print_mapping, filaments }` (`filaments` with what each mapped slot held; absent in a result stored before), each blocker and warning with `code`, `scope`, its parameters and `message` in the language
+    of the request; `preflight_fingerprint` (what a release would start, see above); and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
     before the send, or a release pre-flight took its release back).
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
     plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
@@ -360,8 +398,11 @@ with its one row. The service changes them in transactions: a step that fails ha
   once a status report of this connection has named `gcode_state` itself (in practice the answer to `pushall`):
   the store merges reports and keeps the last values across an outage, so a partial first report would pass the
   state and print of before the outage off as fresh. Until then the printer counts as not seen, so a brief
-  reconnect does not reset a `clear` plate either. An error of the queue there is logged, and the bridge keeps
-  running. With `MOCK_PRINTER=simulation`, a 1 s watcher feeds the simulated reading into
+  reconnect does not reset a `clear` plate either. A printer that has sent no status report for `REPORT_STALE_MS`
+  (10 s) is treated exactly like a lost connection: the queue hears `connected: false` (no start, no
+  confirmation), and again of the printer only from a report that names `gcode_state` itself; the rules of
+  `machine.ts` stay as they are, only their input follows the reports. An error of the queue there is logged, and
+  the bridge keeps running. With `MOCK_PRINTER=simulation`, a 1 s watcher feeds the simulated reading into
   `queue.printerObserved(...)` and stops cleanly on shutdown.
 
 ## Decisions taken here
@@ -400,11 +441,14 @@ Read from the scope, and worth knowing because they shape how the queue feels. E
   the confirmation is refused, the active job waits). AP-01. How the P2S reports a print started at its screen
   (see above). The 30 seconds (`MAX_UNSEEN_MS`) a printer may be out of sight (an assumption about how short a
   print can be). The time limit of a start is 20 s (AP-24; the P2S showed `RUNNING` within seconds in spike B).
+  How often an idle P2S reports over a whole night: the recordings show at most 2.3 s between two reports over
+  about 1.5 h, and at the server on 2026-12-18 (one sample a second over a whole print and over 41 minutes of idle
+  after it) the last report was at most 1.1 s old, never more than 2 s. Should it fall silent for more than 10 s
+  while idle, the queue counts it as out of sight meanwhile, and a `clear` plate becomes `unknown` after more than
+  30 s without proof.
 
 ## Not built yet
 
-- The plate and the decision still go by the connection events alone; only commands require a fresh report
-  (to-do `printer-half-open-connection`).
 - A restart of the bridge during an upload ends the job `FAILED` (`bridge_restarted`) rather than putting it back
   on hold; a person queues it again.
 

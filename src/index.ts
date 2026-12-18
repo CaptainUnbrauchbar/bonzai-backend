@@ -186,7 +186,8 @@ function openPrinter(): {
       store,
       connection,
       control,
-      watcher: null,
+      // Its watch for a printer that has gone quiet (`wirePrinterStoreToQueue`) ends with the shutdown.
+      watcher: onEvent,
       runnerPrinter: { uploader, look },
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: false,
@@ -207,7 +208,7 @@ function openPrinter(): {
       store,
       connection,
       control: createReadOnlyPrinterControl(log),
-      watcher: null,
+      watcher: onEvent,
       runnerPrinter: null,
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: true,
@@ -334,6 +335,8 @@ const printer = createPrinterService({
   defaultLanguage: config.defaultLanguage,
   // The OrcaSlicer preset of the spool in each slot (AP-37), for the plug-in.
   slicerPresets: () => slots.slicerPresets(),
+  // The spools' tag ids for the release pre-flight: from the slot details, never in the snapshot.
+  slots: () => slotSource.current()?.slots,
 });
 // Running prints and prints from the printer's screen for the print records. The replay's prints are no printer's now.
 const stopHistory = history.watch({

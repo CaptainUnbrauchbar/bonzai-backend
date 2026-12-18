@@ -23,6 +23,7 @@ function fakePrinter() {
   let reading = emptyReading('2026-12-17T10:00:00Z');
   const reads = new Map<string, number>();
   const service: PrinterService = {
+    spoolIds: () => new Map(),
     snapshot: (language): PrinterSnapshot => {
       reads.set(language ?? 'default', (reads.get(language ?? 'default') ?? 0) + 1);
       return {
