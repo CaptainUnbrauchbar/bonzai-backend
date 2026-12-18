@@ -161,7 +161,8 @@ function openPrinter(): {
       store,
       connection,
       control,
-      watcher: null,
+      // Its watch for a printer that has gone quiet (`wirePrinterStoreToQueue`) ends with the shutdown.
+      watcher: onEvent,
       runnerPrinter: { uploader, look },
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: false,
@@ -180,7 +181,7 @@ function openPrinter(): {
       store,
       connection,
       control: createReadOnlyPrinterControl(log),
-      watcher: null,
+      watcher: onEvent,
       runnerPrinter: null,
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: true,

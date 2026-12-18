@@ -2,8 +2,10 @@
 // `queue.printerObserved(...)`, so the queue tracks active prints, foreign prints and connection drops.
 // Pure conversion functions + small lifecycle helpers; no Hono imports.
 
+import { nodeTimers, type Timers } from '../../adapters/printer/connection.ts';
 import type { Logger } from '../../lib/log.ts';
 import type { PrinterReading, PrinterStateName } from '../../shared/printer.ts';
+import { REPORT_STALE_MS } from '../printer/control.ts';
 import type { PrinterStatus } from '../printer/model.ts';
 import { classifyMessage } from '../printer/report.ts';
 import type { PrinterStateSource } from '../printer/source.ts';
@@ -86,6 +88,9 @@ export function observationFromReading(
   };
 }
 
+/** The handler of printer events that `wirePrinterStoreToQueue` returns; `stop` ends its watch for silence. */
+export type PrinterWiring = ((event: PrinterEvent) => void) & { stop(): void };
+
 /** Whether a message is a status report whose own `print` object names `gcode_state` (a full one, like the answer
  * to `pushall`), as opposed to a partial report that only carries what changed. */
 function namesGcodeState(payload: unknown): boolean {
@@ -104,14 +109,60 @@ const STAGE_BUILD_PLATE_DETECTION = 11;
  * practice the answer to `pushall`): a partial first report would otherwise pass the state and print of before the
  * outage off as fresh. An error of the queue is logged and the bridge keeps running: one bad report must not stop
  * the printer connection.
+ *
+ * A printer that has sent no status report for `silentAfterMs` (`REPORT_STALE_MS`, 10 s; the P2S reports about
+ * once a second) is out of sight for the queue exactly as after a lost connection: the queue hears
+ * `connected: false`, and again of the printer only from a report that names `gcode_state` itself. A half-open
+ * connection, which MQTT's keepalive finds only after about 90 s, so neither starts a job nor lets a person
+ * confirm the plate, and the gap counts towards the rule for coming back in sight (`MAX_UNSEEN_MS`, docs/QUEUE.md).
  */
 export function wirePrinterStoreToQueue(
   store: PrinterStateStore,
   queue: QueueService,
-  options: { log: Logger; monotonicMs?: () => number },
-): (event: PrinterEvent) => void {
+  options: { log: Logger; monotonicMs?: () => number; timers?: Timers; silentAfterMs?: number },
+): PrinterWiring {
   const { log } = options;
   const monotonicMs = options.monotonicMs ?? (() => Math.floor(performance.now()));
+  const timers = options.timers ?? nodeTimers;
+  const silentAfterMs = options.silentAfterMs ?? REPORT_STALE_MS;
+  /** Runs out when no status report reached the queue for `silentAfterMs` while it saw the printer connected. */
+  let silenceTimer: unknown = null;
+  /** When the queue was told that the printer went quiet; `null` while it is not. */
+  let quietSince: number | null = null;
+  let stopped = false;
+
+  const endSilenceWatch = (): void => {
+    if (silenceTimer !== null) timers.clearTimeout(silenceTimer);
+    silenceTimer = null;
+  };
+  /** A report reached the queue: the printer is in sight for another `silentAfterMs`. */
+  const watchForSilence = (): void => {
+    endSilenceWatch();
+    if (quietSince !== null) {
+      log.info('The printer reports again', { quiet_ms: monotonicMs() - quietSince });
+      quietSince = null;
+    }
+    if (stopped) return;
+    silenceTimer = timers.setTimeout(wentQuiet, silentAfterMs);
+    (silenceTimer as { unref?: () => void } | null)?.unref?.();
+  };
+  /** No report for `silentAfterMs`: out of sight for the queue, as after a lost connection. */
+  const wentQuiet = (): void => {
+    silenceTimer = null;
+    if (stopped) return;
+    fresh = false;
+    quietSince = monotonicMs();
+    log.warn('The printer has sent no status report for a while: the queue treats it as out of sight', {
+      silent_ms: silentAfterMs,
+    });
+    try {
+      queue.printerObserved({ at: quietSince, connected: false, gcodeState: null, printRef: null });
+      failing = false;
+    } catch (error) {
+      if (!failing) log.error('The queue could not take a printer report', { err: error });
+      failing = true;
+    }
+  };
   /** A status report of the current connection has named `gcode_state`. */
   let fresh = false;
   /** The last call of the queue failed: the next failure is not logged again. */
@@ -122,7 +173,7 @@ export function wirePrinterStoreToQueue(
   /** True while the printer is (or just was) in stage 11 build-plate detection. */
   let inPlateCheckStage = false;
 
-  return (event) => {
+  const handle = (event: PrinterEvent): void => {
     store.handle(event);
     if (event.type !== 'message') {
       fresh = false;
@@ -135,6 +186,13 @@ export function wirePrinterStoreToQueue(
     const state = store.state();
     const observation = observationFromPrinterEvent(event, state, monotonicMs());
     if (!observation) return;
+    if (observation.connected) {
+      watchForSilence();
+    } else {
+      // A lost connection: the wiring waits for the next connection and its first full report anyway.
+      endSilenceWatch();
+      quietSince = null;
+    }
     try {
       queue.printerObserved(observation);
       // The plate type follows only a fresh detection of the printer's camera that names a known plate:
@@ -168,6 +226,12 @@ export function wirePrinterStoreToQueue(
       failing = true;
     }
   };
+  return Object.assign(handle, {
+    stop: () => {
+      stopped = true;
+      endSilenceWatch();
+    },
+  });
 }
 
 /**

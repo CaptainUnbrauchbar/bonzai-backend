@@ -3,6 +3,7 @@ import { createPrinterSimulation, SIMULATION_TIMELINE } from '../../src/adapters
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
+import { REPORT_STALE_MS } from '../../src/services/printer/control.ts';
 import type { PrinterEvent } from '../../src/services/printer/state.ts';
 import { createPrinterStateStore } from '../../src/services/printer/state.ts';
 import { MAX_UNSEEN_MS } from '../../src/services/queue/machine.ts';
@@ -18,6 +19,8 @@ import { readRecording, recordingFile } from '../printer/recordings.ts';
 
 let db: Database;
 let queue: QueueService;
+/** The wirings of a test, whose watch for silence ends with it. */
+let wirings: { stop(): void }[] = [];
 
 beforeEach(() => {
   db = openDatabase(':memory:');
@@ -26,6 +29,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const wiring of wirings) wiring.stop();
+  wirings = [];
   vi.useRealTimers();
   db.close();
 });
@@ -42,6 +47,7 @@ describe('wiring real P2S recordings into the queue', () => {
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     let clock = 0;
     const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
+    wirings.push(handle);
 
     const job1 = readyJob('a');
     readyJob('b');
@@ -86,6 +92,7 @@ describe('wiring real P2S recordings into the queue', () => {
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     let clock = 0;
     const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
+    wirings.push(handle);
 
     const job = readyJob('stop-test');
     handle({ type: 'connected', at: lines[0]?.t ?? '' });
@@ -129,6 +136,7 @@ describe('wiring real P2S recordings into the queue', () => {
     const store = createPrinterStateStore({ kind: 'replay', startedAt: lines[0]?.t ?? null });
     let clock = 0;
     const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
+    wirings.push(handle);
 
     handle({ type: 'connected', at: lines[0]?.t ?? '' });
     const firstMs = Date.parse(lines[0]?.t ?? '0');
@@ -155,6 +163,7 @@ describe('connection drops and non-status events', () => {
     const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
     let clock = 1000;
     const handle = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => clock });
+    wirings.push(handle);
 
     const idleReport = { print: { command: 'push_status', gcode_state: 'IDLE' } };
     const versionReply = {
@@ -205,6 +214,7 @@ function wiredPrinter(q: QueueService = queue) {
   const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
   const clock = { ms: 1_000 };
   const handle = wirePrinterStoreToQueue(store, q, { log: silentLogger, monotonicMs: () => clock.ms });
+  wirings.push(handle);
   const at = '2026-12-17T10:00:00Z';
   return {
     store,
@@ -218,8 +228,131 @@ function wiredPrinter(q: QueueService = queue) {
       clock.ms += gapMs;
       handle({ type: 'connected', at });
     },
+    /** The printer sends nothing for `gapMs` while the connection stays up (fake timers). */
+    silence: (gapMs: number) => {
+      clock.ms += gapMs;
+      vi.advanceTimersByTime(gapMs);
+    },
   };
 }
+
+describe('a printer that has gone quiet (a half-open connection)', () => {
+  const LONG = MAX_UNSEEN_MS + 60_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it('is out of sight after REPORT_STALE_MS without a report: no start, no confirmation of the plate', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('IDLE'));
+    queue.confirmPlate();
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 1 });
+
+    printer.silence(REPORT_STALE_MS - 1);
+    expect(queue.printerView()?.connected).toBe(true);
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 1 });
+
+    printer.silence(1);
+    expect(queue.printerView()?.connected).toBe(false);
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+    expect(queue.beginStart()).toEqual({ waiting: { action: 'wait', reason: 'printer_offline' } });
+    expect(() => queue.confirmPlate()).toThrow(/does not see the state of the printer/);
+    // Going quiet by itself changes nothing on the plate.
+    expect(queue.plate().state).toBe('clear');
+  });
+
+  it('keeps a clear plate when the printer reports again within MAX_UNSEEN_MS, as after a short outage', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('IDLE'));
+    queue.confirmPlate();
+
+    printer.silence(REPORT_STALE_MS + 5_000);
+    printer.report(fullReport('IDLE'));
+
+    expect(queue.plate().state).toBe('clear');
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 1 });
+  });
+
+  it('applies the rule for coming back in sight to a long silent gap exactly as to a disconnect', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('FINISH', '4242'));
+    queue.confirmPlate();
+
+    // The same print named by its task_id: proof that nothing was printed meanwhile.
+    printer.silence(LONG);
+    printer.report(fullReport('FINISH', '4242'));
+    expect(queue.plate().state).toBe('clear');
+
+    // No proof after another long gap: a screen print (task_id "0") names nothing.
+    printer.silence(LONG);
+    printer.report(fullReport('FINISH', '0', 'Benchy'));
+    expect(queue.plate().state).toBe('unknown');
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'plate_unknown' });
+  });
+
+  it('never makes the plate clear, and takes a print it did not see as occupying it', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('FINISH', '4242'));
+    expect(queue.plate().state).toBe('unknown');
+
+    printer.silence(LONG);
+    printer.report(fullReport('FINISH', '4242'));
+    expect(queue.plate().state).toBe('unknown');
+
+    queue.confirmPlate();
+    printer.silence(REPORT_STALE_MS + 1_000);
+    printer.report(fullReport('RUNNING', '5555'));
+    expect(queue.plate()).toMatchObject({ state: 'occupied', lastJobId: null });
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_busy' });
+  });
+
+  it('hears of the printer again only from a report that names gcode_state, as after a reconnect', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('FINISH', '4242'));
+    queue.confirmPlate();
+
+    printer.silence(LONG);
+    // The merged state still says FINISH 4242 from before the gap; this report does not.
+    printer.report({ print: { command: 'push_status', nozzle_temper: 25 } });
+    expect(queue.decision()).toEqual({ action: 'wait', reason: 'printer_offline' });
+
+    printer.report(fullReport('FINISH', '4243'));
+    expect(queue.plate().state).toBe('unknown');
+  });
+
+  it('watches only while the printer is in sight, and no longer after stop', () => {
+    const printer = wiredPrinter();
+    readyJob('next');
+    printer.connect();
+    printer.report(fullReport('IDLE'));
+    queue.confirmPlate();
+    expect(vi.getTimerCount()).toBe(1);
+
+    // A lost connection ends the watch; the next connection's first full report starts it again.
+    printer.handle({ type: 'disconnected', at: '2026-12-17T10:00:00Z' });
+    expect(vi.getTimerCount()).toBe(0);
+    printer.connect();
+    printer.report(fullReport('IDLE'));
+    expect(vi.getTimerCount()).toBe(1);
+
+    printer.handle.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    printer.report(fullReport('IDLE'));
+    printer.silence(LONG);
+    expect(queue.decision()).toEqual({ action: 'start', jobId: 1 });
+  });
+});
 
 describe('the plate after an outage', () => {
   const LONG = MAX_UNSEEN_MS + 60_000;
@@ -377,6 +510,7 @@ describe('an error of the queue', () => {
       },
     } as QueueService;
     const handle = wirePrinterStoreToQueue(store, broken, { log, monotonicMs: () => 1_000 });
+    wirings.push(handle);
     const report: PrinterEvent = {
       type: 'message',
       at: '2026-12-17T10:00:01Z',
