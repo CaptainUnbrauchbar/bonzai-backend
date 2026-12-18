@@ -245,6 +245,8 @@ export const en = {
       `The spool “${name}” already has another tag or Bambu spool ID. Confirm to replace it.`,
     conflict: 'The app refused the change because of a conflict with its data.',
     rejected: (reason: string) => `The app refused the values: ${reason}`,
+    appOutdated:
+      'The app is too old to link spools: it needs version 1.8.1 or newer. Update the app; nothing was changed.',
     /** Why a request to the app failed, by the code the status names. */
     failures: {
       network: 'The bridge cannot reach the app.',
@@ -277,6 +279,13 @@ export const en = {
   },
   outbox: {
     off: 'The outbox to the app is not available on this bridge.',
+    unknownEntry: (id: string) => `There is no outbox entry ${id}.`,
+    /** Why an entry cannot be sent again: only a parked one can. */
+    notParked: {
+      pending: 'This entry waits for its delivery already.',
+      delivered: 'The app took this entry already.',
+      expired: 'The time to live of this entry has run out; it is not sent any more.',
+    },
     /** Why the gate is closed: nothing is delivered, nothing is lost. */
     gate: {
       no_endpoints:

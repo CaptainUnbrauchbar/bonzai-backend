@@ -1223,8 +1223,16 @@ export function createTapGuard() {
   /** Swallowed pointers: id → when it lifted (`null` while still down). */
   const swallowed = new Map();
   return {
-    /** A pointer went down; `absorbed` when the shield took it. */
-    pointerDown(id, absorbed = false) {
+    /**
+     * A pointer went down; `absorbed` when the shield took it. With `nowMs` it forgets the lifted pointers whose click
+     * can no longer come (lifted over CLICK_AFTER_UP_MS ago, e.g. one that moved and never clicked).
+     */
+    pointerDown(id, absorbed = false, nowMs = undefined) {
+      if (Number.isFinite(nowMs)) {
+        for (const [other, upAt] of swallowed) {
+          if (upAt !== null && nowMs - upAt > CLICK_AFTER_UP_MS) swallowed.delete(other);
+        }
+      }
       down.add(id);
       if (absorbed) swallowed.set(id, null);
       // A mouse reuses its id: a new press that the shield did not take is a fresh tap.
@@ -1352,6 +1360,16 @@ export function holdProgress(startMs, nowMs, holdMs = PLATE_HOLD_MS) {
  * the display. A dimmed page stays readable, so a press on a visible button of the gate holds as usual.
  */
 const WAKING_POWER_STATES = new Set(['standby', 'off']);
+
+/**
+ * What the page does when the kiosk helper's state stream breaks, from the last state it reported: `shield` when the
+ * display was `off` or in `standby` – it may still be dark (only the helper switches it on), so the page stays behind
+ * the standby shield, and the first touch only reveals it; `awake` when it was `active` or `dimmed` (or never
+ * reported): someone can read the page, it works on and runs its own idle timer.
+ */
+export function streamLossView(lastState) {
+  return WAKING_POWER_STATES.has(lastState) ? 'shield' : 'awake';
+}
 
 /**
  * Why a hold on a button of the plate gate may not start (`phase` `start`) or must stop (`keep`), or `null` when it

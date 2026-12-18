@@ -72,6 +72,7 @@ import {
   PLATE_TYPES,
   plateConfirmOutcome,
   plateHoldBlock,
+  streamLossView,
   plateTypeName,
   preflightKey,
   preflightWarnings,
@@ -342,6 +343,17 @@ function wakeUiFromSleep() {
   void refreshQueue();
 }
 
+/** Covers the page with the standby shield: the next touch only takes it away (`dismissWakeShield`). */
+function coverWithShield() {
+  // A window of swallowed taps that is still running must not take the standby shield away when it ends.
+  clearTimeout(wakeReleaseTimer);
+  shieldActive = true;
+  const shield = $('wake-shield');
+  shield.classList.remove('is-waking');
+  shield.hidden = false;
+  document.body.classList.add('is-sleeping');
+}
+
 function applyKioskPowerState(nextState) {
   if (nextState !== 'active' && nextState !== 'dimmed' && nextState !== 'standby' && nextState !== 'off') {
     return;
@@ -352,11 +364,7 @@ function applyKioskPowerState(nextState) {
   const shield = $('wake-shield');
 
   if (nextState === 'standby') {
-    clearTimeout(wakeReleaseTimer);
-    shieldActive = true;
-    shield.classList.remove('is-waking');
-    shield.hidden = false;
-    document.body.classList.add('is-sleeping');
+    coverWithShield();
     return;
   }
 
@@ -400,14 +408,20 @@ function connectKioskEvents() {
 }
 
 /**
- * The kiosk helper's state stream is gone: the display's state is unknown, and a person who can read the page can
- * see it. The page treats the display as awake – a press on the gate holds – and its own idle timer takes over until
- * the stream is back (its first message names the state again). A black page (`off`) is shown again; a standby
- * shield stays until a touch takes it away.
+ * The kiosk helper's state stream is gone (`streamLossView`), and its own idle timer takes over until the stream is
+ * back (its first message names the state again). A display that was `off` or in `standby` may still be dark – only
+ * the helper switches it on – so the page stays behind the standby shield: the first touch only reveals it, and
+ * after that it works, the plate hold included, so a stopped helper never locks the plate. A display that was
+ * `active` or `dimmed` is read by someone: the page treats it as awake, a press on the gate holds.
  */
 function kioskStreamLost() {
   if (!kioskIdleManaged) return;
   kioskIdleManaged = false;
+  clearTimeout(offTimer);
+  if (streamLossView(kioskPowerState) === 'shield') {
+    coverWithShield();
+    return;
+  }
   kioskPowerState = 'active';
   if (isSleeping() && !shieldActive) wakeUiFromSleep();
   scheduleWakeShield();
@@ -419,14 +433,7 @@ function scheduleWakeShield() {
   const totalOffSeconds = idleConfig.offSeconds > 0 ? idleConfig.dimSeconds + idleConfig.offSeconds : 0;
   if (totalOffSeconds <= 0) return;
   offTimer = setTimeout(() => {
-    if (kioskIdleManaged) return;
-    // A window of swallowed taps that is still running must not take the standby shield away when it ends.
-    clearTimeout(wakeReleaseTimer);
-    shieldActive = true;
-    const shield = $('wake-shield');
-    shield.classList.remove('is-waking');
-    shield.hidden = false;
-    document.body.classList.add('is-sleeping');
+    if (!kioskIdleManaged) coverWithShield();
   }, totalOffSeconds * 1000);
 }
 
@@ -515,7 +522,7 @@ function noteLayout() {
 const tapGuard = createTapGuard();
 window.addEventListener(
   'pointerdown',
-  (event) => tapGuard.pointerDown(event.pointerId, event.target === $('wake-shield')),
+  (event) => tapGuard.pointerDown(event.pointerId, event.target === $('wake-shield'), performance.now()),
   true,
 );
 window.addEventListener('pointerup', (event) => tapGuard.pointerUp(event.pointerId, performance.now()), true);
@@ -1074,13 +1081,13 @@ function renderPlateGateStrip(box, snapshot, queue) {
 
   // What the confirmation sheet showed before the hold replaced it: the warm bed, and the job that starts next.
   const bedTemp = snapshot.temperatures?.bed?.current;
+  // The line keeps its place while the gate shows (invisible on a cool bed): the bed crossing WARM_BED_C must not
+  // move the gate's buttons and the queue under a finger that is about to press them.
   const bedWarm = $('plate-bed-warm');
-  if (typeof bedTemp === 'number' && bedTemp >= WARM_BED_C) {
-    bedWarm.hidden = false;
-    bedWarm.textContent = t.plateBedWarm(Math.round(bedTemp));
-  } else {
-    bedWarm.hidden = true;
-  }
+  const warm = typeof bedTemp === 'number' && bedTemp >= WARM_BED_C;
+  bedWarm.hidden = false;
+  bedWarm.classList.toggle('is-reserved', !warm);
+  bedWarm.textContent = warm ? t.plateBedWarm(Math.round(bedTemp)) : '\u00a0';
 
   const lastName = lastJob ? jobDisplayName(lastJob, t) : snapshot.job?.name || null;
   if (isUnknown) $('plate-gate-guide').textContent = t.plateGuideUnknown;

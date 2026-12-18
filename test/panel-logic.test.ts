@@ -57,6 +57,7 @@ import {
   PLATE_TYPES as PANEL_PLATE_TYPES,
   plateConfirmOutcome,
   plateHoldBlock,
+  streamLossView,
   plateTypeName,
   preflightKey,
   preflightWarnings,
@@ -587,6 +588,17 @@ describe('confirming the plate on a hold', () => {
     expect(holdProgress(0, 750, 1_500)).toBe(0.5);
   });
 
+  it('keeps a display that was off or in standby behind the shield when the kiosk state stream breaks', () => {
+    // It may still be dark: the first touch only reveals the page.
+    expect(streamLossView('off')).toBe('shield');
+    expect(streamLossView('standby')).toBe('shield');
+    // Someone can read it: it works on.
+    expect(streamLossView('active')).toBe('awake');
+    expect(streamLossView('dimmed')).toBe('awake');
+    expect(streamLossView(undefined)).toBe('awake');
+    expect(streamLossView('bogus')).toBe('awake');
+  });
+
   it('starts only at the open gate, never from a touch that wakes a covered or black display, and stops with the gate', () => {
     const open = { mode: 'plate_clearance', stopped: false, busy: false, powerState: 'active' };
     expect(plateHoldBlock(open)).toBeNull();
@@ -967,6 +979,25 @@ describe('the taps after a layout change and a job action that never answers', (
     guard.pointerDown(10, true);
     guard.pointerCancel(10);
     expect(guard.swallowedIds()).toEqual([]);
+  });
+
+  it('forget a lifted pointer whose click can no longer come at the next press', () => {
+    const guard = createTapGuard();
+    // A finger on the shield that moved and never clicked, and one that lifted a moment ago.
+    guard.pointerDown(5, true, 0);
+    guard.pointerUp(5, 100);
+    guard.pointerDown(6, true, 200);
+    guard.pointerUp(6, 400);
+    // A finger still down on the shield stays, whenever it went down.
+    guard.pointerDown(11, true, 300);
+    expect(guard.swallowedIds()).toEqual([5, 6, 11]);
+    guard.pointerDown(12, false, 100 + CLICK_AFTER_UP_MS + 1);
+    expect(guard.swallowedIds()).toEqual([6, 11]);
+    // Its click, if it still came, would not be swallowed anyway.
+    expect(guard.click(5, 100 + CLICK_AFTER_UP_MS + 2)).toBe(false);
+    // Without a time nothing is pruned (the tests above).
+    guard.pointerDown(13, false);
+    expect(guard.swallowedIds()).toEqual([6, 11]);
   });
 
   it('swallow the click of a finger that was down while the layout changed under it', () => {
