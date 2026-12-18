@@ -45,6 +45,12 @@ export const de = {
       'In einem Fach, aus dem dieser Job druckt, liegt jetzt eine andere Spule als bei der Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
     notChecked:
       'Dieser Job wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
+    optionsChanged:
+      'Die Druckoptionen dieses Jobs wurden geändert, seit er angezeigt wurde. Prüfe den Job und gib ihn erneut frei.',
+    editNeedsHold:
+      'Ändern lässt sich nur ein Job, der angehalten wartet. Halte ihn zuerst an; ein Job, der druckt oder beendet ist, lässt sich nicht ändern.',
+    overrideNotInFile: (filamentId: number) =>
+      `Filament ${filamentId} wird in dieser Datei nicht verwendet, oder ihm wurde zweimal ein Fach zugewiesen.`,
     fileGone:
       'Die Datei dieses Jobs ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
     refusals: {

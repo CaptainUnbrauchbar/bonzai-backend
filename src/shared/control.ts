@@ -8,6 +8,27 @@ const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', exampl
 export const TRI_STATES = ['off', 'on', 'auto'] as const;
 export type TriState = (typeof TRI_STATES)[number];
 
+/** How the printer prepares a job's print, as `project_file` sends it (to-do `bridge-job-edit-api`). */
+export const JobPrintOptionsSchema = z
+  .strictObject({
+    bed_leveling: z.enum(TRI_STATES).meta({
+      description: 'Bed levelling before the print: `auto` (the printer decides, the default), `on` or `off`',
+    }),
+    flow_cali: z.enum(TRI_STATES).meta({
+      description: 'Flow dynamics calibration before the print: `auto` (the default), `on` or `off`',
+    }),
+    timelapse: z.boolean().meta({ description: 'Record a timelapse of the print (default `false`)' }),
+  })
+  .meta({ id: 'JobPrintOptions' });
+export type JobPrintOptions = z.infer<typeof JobPrintOptionsSchema>;
+
+/** What every start sent before print options could be set. */
+export const DEFAULT_PRINT_OPTIONS: JobPrintOptions = {
+  bed_leveling: 'auto',
+  flow_cali: 'auto',
+  timelapse: false,
+};
+
 export const SetSpeedBodySchema = z
   .object({
     level: SpeedLevelSchema,

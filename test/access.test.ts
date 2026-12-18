@@ -382,7 +382,10 @@ describe('the touch panel', () => {
     expect(panel).not.toContain('POST /api/jobs');
     expect(panel).not.toContain('POST /api/files/local');
     expect(panel).not.toContain('POST /api/printer/speed');
+    // The link to a print request is the app's bookkeeping.
+    expect(panel).not.toContain('PUT /api/jobs/{id}/request');
     for (const operation of [
+      'PATCH /api/jobs/{id}',
       'DELETE /api/jobs/{id}',
       'POST /api/jobs/{id}/release',
       'POST /api/jobs/{id}/hold',
@@ -402,9 +405,12 @@ describe('queue and plate routes', () => {
     expect(doc.paths['/api/jobs']?.post?.['x-roles']).toEqual(['admin']);
     expect(doc.paths['/api/files/local']?.post?.['x-roles']).toEqual(['slicer', 'admin']);
     expect(doc.paths['/api/printer/speed']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/jobs/{id}/request']?.put?.['x-roles']).toEqual(['admin']);
 
     // Admin and panel: queue management at the printer (owner, 2026-12-18); releasing never touches the plate
     expect(doc.paths['/api/jobs/{id}']?.delete?.['x-roles']).toEqual(['admin', 'panel']);
+    // Slots chosen by hand and print options of a job on hold (to-do `bridge-job-edit-api`)
+    expect(doc.paths['/api/jobs/{id}']?.patch?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs/{id}/release']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs/{id}/hold']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs/{id}/move']?.post?.['x-roles']).toEqual(['admin', 'panel']);

@@ -40,6 +40,12 @@ export const en = {
     spoolChanged:
       'Another spool now sits in a slot this job prints from than the pre-flight check showed. Check the job and release it again.',
     notChecked: 'This job has not been checked yet. Look at its pre-flight check first, then release it.',
+    optionsChanged:
+      'The print options of this job were changed since it was shown. Check the job and release it again.',
+    editNeedsHold:
+      'Only a job that waits on hold can be changed. Put it on hold first; a job that prints or has ended cannot be changed.',
+    overrideNotInFile: (filamentId: number) =>
+      `Filament ${filamentId} is not used by this file, or it was given a slot twice.`,
     fileGone:
       'The file of this job is no longer stored on the bridge, so it cannot be queued again. Upload the file again to print it.',
     /** Why something a person wanted to do with a job is refused. */

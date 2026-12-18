@@ -2,9 +2,12 @@
 // No rules here – they are in machine.ts, and service.ts applies them.
 
 import type { Database, SqlValue } from '../../db/database.ts';
+import type { JobPrintOptions, TriState } from '../../shared/control.ts';
 import type { PlateType } from '../../shared/plate.ts';
 import {
+  ManualFilamentMappingSchema,
   StoredPreflightResultSchema,
+  type ManualFilamentMapping,
   type PrintAmsMapping,
   type StoredPreflightResult,
 } from '../../shared/preflight.ts';
@@ -65,6 +68,13 @@ export type JobRecord = QueueJob &
      * `null` until one ran (or for a job stored before it was kept).
      */
     preflightResult: StoredPreflightResult | null;
+    /**
+     * The slots a person chose by hand (to-do `bridge-job-edit-api`): passed as overrides to every pre-flight of the
+     * job. Empty: every filament is mapped automatically.
+     */
+    filamentOverrides: ManualFilamentMapping[];
+    /** How the printer prepares the print (`project_file`'s bed levelling, flow calibration, timelapse). */
+    printOptions: JobPrintOptions;
     /** The job's file name on the printer's USB stick, once the file is there; `null` before. Never leaves the bridge. */
     remoteName: string | null;
     createdAt: string;
@@ -111,6 +121,10 @@ type JobRow = {
   objects_json: string | null;
   print_mapping_json: string | null;
   preflight_result_json: string | null;
+  filament_overrides_json: string | null;
+  bed_leveling: TriState;
+  flow_cali: TriState;
+  timelapse: number;
   created_at: string;
   updated_at: string;
   started_at: string | null;
@@ -127,7 +141,12 @@ type PlateRow = {
 /** Told when a stored list cannot be read; the record then has an empty list there and stays readable. */
 export type CorruptColumn = (
   jobId: number,
-  column: 'filaments_json' | 'objects_json' | 'print_mapping_json' | 'preflight_result_json',
+  column:
+    | 'filaments_json'
+    | 'objects_json'
+    | 'print_mapping_json'
+    | 'preflight_result_json'
+    | 'filament_overrides_json',
 ) => void;
 
 function parseJsonArray<T>(raw: string | null, corrupt: () => void): T[] {
@@ -169,6 +188,22 @@ function parsePreflightResult(raw: string | null, corrupt: () => void): StoredPr
   return null;
 }
 
+/**
+ * Stored hand-chosen slots that cannot be read count as none (every filament automatic): the pre-flight then maps
+ * by itself, and a released job whose mapping changes by that goes back on hold.
+ */
+function parseOverrides(raw: string | null, corrupt: () => void): ManualFilamentMapping[] {
+  if (raw === null) return [];
+  try {
+    const parsed = ManualFilamentMappingSchema.array().safeParse(JSON.parse(raw));
+    if (parsed.success) return parsed.data;
+  } catch {
+    // Reported below.
+  }
+  corrupt();
+  return [];
+}
+
 function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
   return {
     id: row.id,
@@ -201,6 +236,14 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
     preflightResult: parsePreflightResult(row.preflight_result_json, () =>
       corrupt?.(row.id, 'preflight_result_json'),
     ),
+    filamentOverrides: parseOverrides(row.filament_overrides_json, () =>
+      corrupt?.(row.id, 'filament_overrides_json'),
+    ),
+    printOptions: {
+      bed_leveling: row.bed_leveling,
+      flow_cali: row.flow_cali,
+      timelapse: row.timelapse === 1,
+    },
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     startedAt: row.started_at,
@@ -313,7 +356,8 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     `UPDATE jobs
      SET status = ?, queue_position = ?, on_hold = ?, preflight = ?, print_ref = ?, cancel_requested = ?,
          failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?, print_mapping_json = ?,
-         preflight_result_json = ?, hold_reason = ?, remote_name = ?
+         preflight_result_json = ?, hold_reason = ?, remote_name = ?, request_id = ?, filament_overrides_json = ?,
+         bed_leveling = ?, flow_cali = ?, timelapse = ?
      WHERE id = ?`,
     job.status,
     job.queuePosition,
@@ -330,6 +374,11 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     job.preflightResult === null ? null : JSON.stringify(job.preflightResult),
     job.holdReason,
     job.remoteName,
+    job.requestId,
+    job.filamentOverrides.length > 0 ? JSON.stringify(job.filamentOverrides) : null,
+    job.printOptions.bed_leveling,
+    job.printOptions.flow_cali,
+    job.printOptions.timelapse ? 1 : 0,
     job.id,
   );
   return findJob(db, job.id) as JobRecord;

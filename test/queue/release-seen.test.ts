@@ -130,8 +130,8 @@ describe('preflight_fingerprint on every job', () => {
   it('is carried by every job answer and stands for the mapping and the warnings of preflight_result', async () => {
     const uploaded = await slicerUpload();
     expect(uploaded.preflight_result?.print_mapping).toEqual(SLOT_0);
-    // The mapping, then what the mapped slots hold; no warning.
-    expect(uploaded.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}$/);
+    // The mapping, then what the mapped slots hold, then the print options; no warning.
+    expect(uploaded.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}\.[0-9a-f]{10}$/);
     expect((await getJob(uploaded.id)).preflight_fingerprint).toBe(uploaded.preflight_fingerprint);
     expect(uploaded.preflight_result?.filaments).toEqual([
       expect.objectContaining({
@@ -148,7 +148,7 @@ describe('preflight_fingerprint on every job', () => {
     const warned = await getJob(uploaded.id);
     expect(warned.preflight_result?.warnings.map((w) => w.code)).toEqual(['color_mismatch']);
     expect(warned.preflight_result?.filaments?.[0]?.target_color_hex).toBe('#0000FFFF');
-    expect(warned.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}\.[0-9a-f]{10}$/);
+    expect(warned.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}\.[0-9a-f]{10}\.[0-9a-f]{10}$/);
     const [mapping, slots] = uploaded.preflight_fingerprint.split('.');
     expect(warned.preflight_fingerprint.split('.')[0]).toBe(mapping);
     expect(warned.preflight_fingerprint.split('.')[1]).not.toBe(slots);

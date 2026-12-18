@@ -9,12 +9,18 @@
 // job written is told to `onJobSaved` inside the transaction (the print records, AP-27).
 
 import type { Database } from '../../db/database.ts';
-import { AppError, conflict, notFound } from '../../lib/errors.ts';
+import { AppError, conflict, notFound, validationError } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
+import type { JobPrintOptions } from '../../shared/control.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { PlateType } from '../../shared/plate.ts';
-import type { PreflightResult, PrintAmsMapping, StoredPreflightResult } from '../../shared/preflight.ts';
+import type {
+  ManualFilamentMapping,
+  PreflightResult,
+  PrintAmsMapping,
+  StoredPreflightResult,
+} from '../../shared/preflight.ts';
 import type { Job } from '../../shared/queue.ts';
 import type { ErrorResponse } from '../../shared/schemas.ts';
 import { formatPreflightBlocker } from '../preflight/check.ts';
@@ -65,7 +71,7 @@ import {
   type PlateRecord,
   type PrintOutcome,
 } from './store.ts';
-import { serializeJob } from './serialize.ts';
+import { jobFingerprintSource, serializeJob } from './serialize.ts';
 
 export const MOVES = ['top', 'up', 'down', 'bottom'] as const;
 export type Move = (typeof MOVES)[number];
@@ -75,6 +81,13 @@ export type Move = (typeof MOVES)[number];
  * transaction of the change, so it must be synchronous and must not open a transaction of its own.
  */
 export type PreflightCheck = (job: JobRecord) => PreflightResult;
+
+/** What a person changes on a job on hold (to-do `bridge-job-edit-api`); a field left out stays as it is. */
+export type JobEdit = {
+  /** The slots chosen by hand, replacing the ones there were; `[]`: every filament automatic again. */
+  filamentOverrides?: readonly ManualFilamentMapping[];
+  printOptions?: Partial<JobPrintOptions>;
+};
 
 export type NewJob = {
   filename: string;
@@ -120,6 +133,15 @@ export type QueueService = {
    * `setPreflight`) and the whole result. Refused (409) for a job that is not queued.
    */
   checkPreflight(id: number, check: PreflightCheck): JobRecord;
+  /**
+   * Changes the slots chosen by hand or the print options of a job that waits on hold, then runs its release
+   * pre-flight with them and keeps the result (as `checkPreflight`). Never releases or starts. Refused (409) for a
+   * job that is not `QUEUED` and on hold; 400 for a hand-chosen slot of a filament the file does not use, or two
+   * for one filament.
+   */
+  edit(id: number, change: JobEdit, check: PreflightCheck): JobRecord;
+  /** Links a job on hold to a print request of the app, or removes the link (`null`). Refused (409) otherwise. */
+  linkRequest(id: number, requestId: number | null): JobRecord;
   /**
    * Runs the release pre-flight of queued jobs in one transaction and keeps each result by the same rules as
    * `checkPreflight`. With `onlyPending`, checks only queued jobs whose pre-flight is still `pending`. Notifies
@@ -218,6 +240,7 @@ export type ReleaseChangedReason = Exclude<SeenComparison, 'current'> | 'not_che
 const RELEASE_CHANGED_TEXTS: Record<ReleaseChangedReason, (m: ApiMessages) => string> = {
   mapping_changed: (m) => m.queue.mappingChanged,
   spool_changed: (m) => m.queue.spoolChanged,
+  options_changed: (m) => m.queue.optionsChanged,
   new_warning: (m) => m.queue.newWarning,
   not_checked: (m) => m.queue.notChecked,
 };
@@ -318,6 +341,12 @@ export function createQueueService({
   const mustFind = (id: number): JobRecord => {
     const job = findJob(db, id, corrupt);
     if (!job) throw notFound((m) => m.queue.jobNotFound(id));
+    return job;
+  };
+
+  /** A job a person may change: queued and on hold (not released, not started, not ended). */
+  const onHold = (job: JobRecord): JobRecord => {
+    if (job.status !== 'QUEUED' || !job.onHold) throw conflict((m) => m.queue.editNeedsHold);
     return job;
   };
 
@@ -507,7 +536,7 @@ export function createQueueService({
           let changed: ReleaseChangedReason | 'current' = 'current';
           if (seen !== undefined) {
             changed =
-              job.preflightResult === null ? 'not_checked' : compareSeen(seen, checked.preflightResult);
+              job.preflightResult === null ? 'not_checked' : compareSeen(seen, jobFingerprintSource(checked));
           } else if (
             job.printMapping !== null &&
             checked.printMapping !== null &&
@@ -525,6 +554,35 @@ export function createQueueService({
     },
 
     checkPreflight: (id, check) => db.transaction(() => recheck(mustFind(id), check)),
+
+    edit: (id, change, check) =>
+      db.transaction(() => {
+        const job = onHold(mustFind(id));
+        const overrides = change.filamentOverrides ?? job.filamentOverrides;
+        const used = new Set(job.filaments.map((filament) => filament.id));
+        const seen = new Set<number>();
+        for (const { filament_id: filamentId } of overrides) {
+          if (!used.has(filamentId) || seen.has(filamentId)) {
+            throw validationError((m) => m.queue.overrideNotInFile(filamentId));
+          }
+          seen.add(filamentId);
+        }
+        // The pre-flight runs with the change: what the answer shows is what a release would check.
+        return recheck(
+          {
+            ...job,
+            filamentOverrides: [...overrides],
+            printOptions: { ...job.printOptions, ...change.printOptions },
+          },
+          check,
+        );
+      }),
+
+    linkRequest: (id, requestId) =>
+      db.transaction(() => {
+        const job = onHold(mustFind(id));
+        return store({ ...job, requestId }, core(job));
+      }),
 
     recheckQueued: (check, options = {}) => {
       const checked = db.transaction(() => {
@@ -695,6 +753,8 @@ export function createQueueService({
     'add',
     'release',
     'checkPreflight',
+    'edit',
+    'linkRequest',
     'hold',
     'move',
     'remove',

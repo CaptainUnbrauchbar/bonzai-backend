@@ -15,6 +15,7 @@ import {
   inspectJobFile,
   planFileRetention,
 } from '../../src/services/retention/service.ts';
+import { DEFAULT_PRINT_OPTIONS } from '../../src/shared/control.ts';
 import { capturingLogger } from '../helpers.ts';
 import { jobFiles, tickingClock } from '../queue/ended-jobs.ts';
 
@@ -24,6 +25,8 @@ function job(id: number, status: JobStatus, file: string, ended: string | null =
     ...EMPTY_JOB_METADATA,
     id,
     requestId: null,
+    filamentOverrides: [],
+    printOptions: DEFAULT_PRINT_OPTIONS,
     filename: `${file}.gcode.3mf`,
     filePath: `files/${file}.gcode.3mf`,
     plate: 1,

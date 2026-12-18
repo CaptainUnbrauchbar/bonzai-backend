@@ -454,7 +454,8 @@ when they need it. Read the section of the area you change; keep it current in t
   scrollable list of all queued jobs with thumbnails,
   released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details).
   **The panel runs the queue** (to-do `panel-queue-control`, owner 2026-12-18; the panel token may release, hold,
-  move, queue again and delete, never upload): a queued job on hold whose pre-flight passed without warnings carries
+  move, queue again and delete, and change a job on hold – slots chosen by hand, print options:
+  `PATCH /api/jobs/{id}`, not on the panel's screen yet –, never upload or link a print request): a queued job on hold whose pre-flight passed without warnings carries
   one main button on its card – **Start** when the release would start it right away (no active job, printer in
   sight and idle or ended, plate `clear`, no released job ahead: `startOutlook` over `GET /api/queue`'s decision
   and plate and the live snapshot; never while the printer reports no USB stick), otherwise **Release**, with the
@@ -650,7 +651,10 @@ when they need it. Read the section of the area you change; keep it current in t
      (`low_filament`, from inventory grams when present or Bambu `remain_percent` × 1000 g estimate), an override
      for a filament the plate does not use (`override_filament_not_used`, ignored) and a spool loaded from the
      external holder while the print maps to the AMS (`external_spool_loaded`, unverified how the P2S starts then)
-     warn without blocking.
+     warn without blocking. A queue job keeps its overrides (`jobs.filament_overrides_json`, set with
+     `PATCH /api/jobs/{id}` while it is on hold, to-do `bridge-job-edit-api`; `docs/QUEUE.md`, "Editing a job on
+     hold"), and every pre-flight of the job passes them: the release (`evaluateJobReleasePreflight`, also for the
+     automatic re-check) and the start (`startInputForJob`), so the start's mapping meets the released one.
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
      `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
      external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.
@@ -666,10 +670,12 @@ when they need it. Read the section of the area you change; keep it current in t
      (`slotsKey`: per mapped filament its slot, `target_material`, `target_color_hex` as reported and
      `target_tray_uuid`, which `mapFilaments` adds to every mapped entry from the snapshot – `tray_uuid` is an
      optional snapshot field, present for a spool with a Bambu tag – and the stored result keeps in `filaments`)
-     and one digest per distinct warning (code, filament, slot, `expected`, `actual`; not the grams), joined by `.`.
+     a digest of the job's print options (`optionsKey`: bed levelling, flow calibration, timelapse; the stored
+     result does not hold them, `jobFingerprintSource` adds them) and one digest per distinct warning (code,
+     filament, slot, `expected`, `actual`; not the grams), joined by `.`.
      `compareSeen` answers whether a fresh result still stands for a value a person was shown: the same mapping, the
-     same spools and no warning outside the value (`current`), else `mapping_changed`, `spool_changed` or
-     `new_warning`; an unreadable value is not current. A result stored before the slots were kept has them as
+     same spools, the same options and no warning outside the value (`current`), else `mapping_changed`,
+     `spool_changed`, `options_changed` or `new_warning`; an unreadable value is not current. A result stored before the slots were kept has them as
      `null`, so its value changes once with the next re-check.
 - Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
   (`project_file`, `pause`, `resume`, `ignore`, `stop`, `print_speed`, `ledctrl`, plus the fixed idle build-plate
@@ -677,7 +683,9 @@ when they need it. Read the section of the area you change; keep it current in t
   without whitespace per scope section 4 item 2; never importing from `spikes/`). `project_file` sends `param: "Metadata/plate_N.gcode"`,
   `url: "ftp:///<name>"`, `md5` from `Metadata/plate_N.gcode.md5`, `bed_type` = the plate type on the bed, and
   `use_ams`, `ams_mapping`, `ams_mapping2` exactly as the pre-flight built them (the builder never maps by
-  itself). `task_id` is a decimal number of 1 to 9 digits (`newTaskId()`, random; spike B used 9 digits): the
+  itself). Bed levelling and flow calibration (`auto` by default) and timelapse (off by default) are the job's
+  print options (`jobs.bed_leveling`, `flow_cali`, `timelapse`, migration `0011_job_edit.sql`); layer inspection
+  on, vibration calibration off and `nozzle_offset_cali` 2 are fixed. `task_id` is a decimal number of 1 to 9 digits (`newTaskId()`, random; spike B used 9 digits): the
   printer echoes it in every report of the print, and it is the queue's `printRef`.
   `createMqttPrinterConnection` exposes `PrinterCommandTransport.publish(...)` alongside its read loop, and
   `createPrinterStateStore` exposes `subscribe(...)` delivering both status reports and parsed command replies
