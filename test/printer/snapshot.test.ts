@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { simulatedReading } from '../../src/adapters/printer/simulation.ts';
 import { createHmsCatalogue } from '../../src/services/hms/catalogue.ts';
 import { createPrinterService } from '../../src/services/printer/snapshot.ts';
 import { emptyReading, notConnectedSource } from '../../src/services/printer/source.ts';
@@ -197,5 +198,55 @@ describe('the texts of the printer codes in the snapshot (AP-43)', () => {
     expect(german.print_error_message).toBe(TEST_TEXTS.wrongPlate.de);
     expect(plain.hms?.[0]?.message).toBe(TEST_TEXTS.door.en);
     expect(germanInstance.print_error_message).toBe(TEST_TEXTS.wrongPlate.de);
+  });
+});
+
+describe('the OrcaSlicer preset per slot in the snapshot (AP-37)', () => {
+  // The simulated AMS: slots 0–2 occupied, slot 3 empty; the external holder empty.
+  const reading = simulatedReading(Date.parse('2026-12-18T10:00:00Z'), 0);
+  const source = { kind: 'printer' as const, current: () => structuredClone(reading) };
+  const names: Record<string, string> = {
+    '0/0': 'Bambu PLA Basic @BBL P2S',
+    '0/1': 'eSUN PETG @BBL P2S',
+    '0/3': 'A spool that left',
+    '255/254': 'Generic PLA @BBL P2S',
+  };
+  const lookup = () => (amsId: number, trayId: number) => names[`${amsId}/${trayId}`] ?? null;
+
+  it('names the preset of the assigned spool per tray, next to filament_id, and none for an empty position', () => {
+    const snapshot = createPrinterService({ source, plate: () => plate, slicerPresets: lookup }).snapshot();
+
+    expect(PrinterSnapshotSchema.safeParse(snapshot).success).toBe(true);
+    expect(snapshot.ams[0]?.trays.map((tray) => [tray.present, tray.slicer_preset])).toEqual([
+      [true, 'Bambu PLA Basic @BBL P2S'],
+      [true, 'eSUN PETG @BBL P2S'],
+      [true, null],
+      [false, null], // the lookup names one, but the position is empty
+    ]);
+    expect(snapshot.external_spool).toMatchObject({ present: false, slicer_preset: null });
+  });
+
+  it('names the external holder while its presence is unknown: it has no sensor', () => {
+    const unknown = { ...reading, external_spool: { ...reading.external_spool!, present: null } };
+    const snapshot = createPrinterService({
+      source: { kind: 'printer', current: () => unknown },
+      plate: () => plate,
+      slicerPresets: lookup,
+    }).snapshot();
+    expect(snapshot.external_spool?.slicer_preset).toBe('Generic PLA @BBL P2S');
+  });
+
+  it('adds nothing but the name: every other field of a tray is the reading’s', () => {
+    const snapshot = createPrinterService({ source, plate: () => plate, slicerPresets: lookup }).snapshot();
+    const tray = snapshot.ams[0]?.trays[0];
+    const { slicer_preset, ...rest } = tray!;
+    expect(slicer_preset).toBe('Bambu PLA Basic @BBL P2S');
+    expect(rest).toEqual(reading.ams[0]?.trays[0]);
+  });
+
+  it('names none without the slot assignment', () => {
+    const snapshot = createPrinterService({ source, plate: () => plate }).snapshot();
+    expect(snapshot.ams[0]?.trays.every((tray) => tray.slicer_preset === null)).toBe(true);
+    expect(snapshot.external_spool?.slicer_preset).toBeNull();
   });
 });

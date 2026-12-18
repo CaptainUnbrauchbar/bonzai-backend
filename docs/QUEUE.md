@@ -108,7 +108,8 @@ printer is out of sight (disconnected or no fresh report), so a printer that is 
 existing releases. It also waits until the printer's model is known (the answer to `get_version`): without it every
 job would be blocked and every released job put on hold. And it waits while the inputs are in flux (`inFlux`): an
 AMS slot being read (`tray_reading_bits`, tray state 1, 5, 17 or 21), during which the AMS reports the slot without
-its filament for about 20 s, or a slot command of the control under way (`busy()`); the first report after that
+its filament for about 20 s, a slot command of the control under way (`busy()`), or a load window after an NFC scan
+that has its slot (`docs/ARCHITECTURE.md`, "Load window after a scan"); the first report after that
 decides, so a tag re-read with unchanged values takes no release back. Existing rules apply unchanged: a blocked job or a
 released job whose mapping changes goes back on hold, a released one with its `hold_reason` (`preflight_blocked`,
 `mapping_changed`); passing never releases a job by itself.
@@ -298,7 +299,11 @@ the rules of the queue and of the control in order; it has none of its own about
   When the control turns busy during the upload, the job waits in `UPLOADING` with its file on the stick (nothing is
   uploaded twice) and starts once the control is free; `startPrint` is called in the same tick as that last look,
   so it never meets the busy refusal. A cancel during the wait ends the job and sends nothing. After 2 minutes of a
-  busy control the job goes back on hold with `start_refused`.
+  busy control the job goes back on hold with `start_refused`. A load window after an NFC scan that has its slot –
+  the AMS reads the slot a spool was pushed into and, with an original Bambu spool, turns it to measure what is
+  left, or the bridge sets the slot up – counts as a busy control for the runner as well
+  (`controlHeldByLoadWindow`, wired in `src/index.ts`), for 100 s at most, so that a job waiting for it does not
+  run into the 2 minutes; the rules of the start are untouched.
 - **Before the send** anything else that fails puts the job back on hold with its reason (table above); a refused
   start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
 - **After the send** the reports decide: one that shows `preparing`/`printing` with the `task_id` makes the job
