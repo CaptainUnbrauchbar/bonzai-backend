@@ -420,16 +420,19 @@ export const TEXTS = {
       switchingOff: 'Switching off',
       failed: 'Switching failed.',
       offRefused: {
-        off_job_active: 'A job is active. Switch off once it has ended.',
-        off_printing: 'The printer is printing. Switch off after the print.',
-        off_hot: 'Nozzle or bed is still hot. Switch off once it has cooled down.',
-        off_power_high: 'The printer draws a lot of power: it may be heating or printing.',
-        off_unverified: 'The printer is out of sight and its power is not known.',
+        off_job_active: 'A job is active. You can switch off once it has ended.',
+        off_printing: 'The printer is printing. You can switch off after the print.',
+        off_hot: 'The nozzle or bed is still hot. You can switch off once both have cooled down.',
+        off_power_high:
+          'The printer draws a lot of power: it may be heating or printing. You can switch off once it draws less.',
+        off_unverified:
+          'The printer is out of sight and the plug reports no power. You can switch off once either reports again.',
       },
       unavailable: {
-        not_configured: 'No plug is set up.',
-        broker_unreachable: 'The bridge cannot reach the MQTT broker of the plug.',
-        unavailable: 'The plug or its MQTT bridge is offline.',
+        not_configured: "No plug is set up. Switching needs a plug in the bridge's settings.",
+        broker_unreachable:
+          "The bridge cannot reach the plug's MQTT broker. Switching works again once it is connected.",
+        unavailable: 'The plug or its MQTT bridge is offline. Switching works again once both are online.',
       },
     },
   },
@@ -800,16 +803,21 @@ export const TEXTS = {
       switchingOff: 'Schaltet aus',
       failed: 'Schalten fehlgeschlagen.',
       offRefused: {
-        off_job_active: 'Ein Auftrag läuft. Schalte aus, wenn er beendet ist.',
-        off_printing: 'Der Drucker druckt. Schalte nach dem Druck aus.',
-        off_hot: 'Düse oder Bett ist noch heiß. Schalte aus, wenn er abgekühlt ist.',
-        off_power_high: 'Der Drucker zieht viel Strom: Er heizt oder druckt vielleicht.',
-        off_unverified: 'Der Drucker ist nicht erreichbar und seine Leistung unbekannt.',
+        off_job_active: 'Ein Auftrag läuft. Ausschalten geht, sobald er beendet ist.',
+        off_printing: 'Der Drucker druckt. Ausschalten geht nach dem Druck.',
+        off_hot: 'Düse oder Bett ist noch heiß. Ausschalten geht, sobald beide abgekühlt sind.',
+        off_power_high:
+          'Der Drucker zieht viel Strom: Er heizt oder druckt vielleicht. Ausschalten geht, sobald er weniger zieht.',
+        off_unverified:
+          'Der Drucker ist nicht erreichbar und die Steckdose meldet keine Leistung. Ausschalten geht, sobald sich einer von beiden wieder meldet.',
       },
       unavailable: {
-        not_configured: 'Keine Steckdose eingerichtet.',
-        broker_unreachable: 'Die Bridge erreicht den MQTT-Broker der Steckdose nicht.',
-        unavailable: 'Die Steckdose oder ihre MQTT-Bridge ist offline.',
+        not_configured:
+          'Keine Steckdose eingerichtet. Schalten braucht eine Steckdose in den Einstellungen der Bridge.',
+        broker_unreachable:
+          'Die Bridge erreicht den MQTT-Broker der Steckdose nicht. Schalten geht wieder, sobald sie verbunden ist.',
+        unavailable:
+          'Die Steckdose oder ihre MQTT-Bridge ist offline. Schalten geht wieder, sobald beide online sind.',
       },
     },
   },
