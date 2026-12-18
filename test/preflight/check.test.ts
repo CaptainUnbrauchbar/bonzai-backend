@@ -3,10 +3,12 @@ import {
   canonicalPrinterModel,
   formatPreflightBlocker,
   formatPreflightWarning,
+  preflightInputFingerprint,
   preflightPrinterFromSnapshot,
   runPreflight,
   type PreflightFileInfo,
   type PreflightPrinterInfo,
+  type PreflightSnapshot,
 } from '../../src/services/preflight/index.ts';
 import { createPrinterService } from '../../src/services/printer/snapshot.ts';
 import { createPrinterStateStore } from '../../src/services/printer/state.ts';
@@ -375,5 +377,147 @@ describe('runPreflight', () => {
       ams_mapping: [loaded!.slot],
       ams_mapping2: [{ ams_id: 0, slot_id: loaded!.slot }],
     });
+  });
+});
+
+describe('preflightInputFingerprint', () => {
+  function baseSnapshot(overrides: Partial<PreflightSnapshot> = {}): PreflightSnapshot {
+    return {
+      connection: {
+        reachable: true,
+        since: '2026-12-18T10:00:00Z',
+        last_report_at: '2026-12-18T10:00:01Z',
+      },
+      state: 'idle',
+      usb_stick: true,
+      firmware: {
+        printer: '01.03.00.00',
+        modules: [{ name: 'ota', product: 'Bambu Lab P2S', version: '01.03.00.00' }],
+      },
+      nozzle_diameter: 0.4,
+      plate: { state: 'clear', type: 'textured_plate' },
+      ams: [
+        {
+          id: 0,
+          humidity_percent: 20,
+          temperature: 25,
+          firmware: '05.00.22.22',
+          trays: [
+            {
+              slot: 0,
+              present: true,
+              material: 'PLA',
+              name: 'PLA Basic',
+              color_hex: '#FFFFFFFF',
+              remain_percent: 80,
+              bambu_spool: true,
+              in_use: false,
+              filament_id: 'GFA00',
+            },
+            {
+              slot: 1,
+              present: false,
+              material: null,
+              name: null,
+              color_hex: null,
+              remain_percent: null,
+              bambu_spool: null,
+              in_use: false,
+              filament_id: null,
+            },
+          ],
+        },
+      ],
+      external_spool: {
+        present: null,
+        material: 'PETG',
+        name: 'PETG',
+        color_hex: '#112233FF',
+        remain_percent: null,
+        bambu_spool: false,
+        in_use: false,
+        filament_id: 'GFG99',
+      },
+      ...overrides,
+    };
+  }
+
+  it('ignores fields that do not affect release pre-flight', () => {
+    const a = preflightInputFingerprint(baseSnapshot());
+    const b = preflightInputFingerprint(
+      baseSnapshot({
+        state: 'printing',
+        usb_stick: false,
+        plate: { state: 'occupied', type: 'textured_plate' },
+        ams: [
+          {
+            id: 0,
+            humidity_percent: 45,
+            temperature: 38,
+            firmware: '05.00.99.99',
+            trays: [
+              // Swapped tray order, changed remain_percent, in_use, name and bambu_spool
+              {
+                slot: 1,
+                present: false,
+                material: null,
+                name: null,
+                color_hex: null,
+                remain_percent: null,
+                bambu_spool: null,
+                in_use: false,
+                filament_id: null,
+              },
+              {
+                slot: 0,
+                present: true,
+                material: 'PLA',
+                name: 'Different Label',
+                color_hex: '#FFFFFFFF',
+                remain_percent: 12,
+                bambu_spool: false,
+                in_use: true,
+                filament_id: 'GFA00',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(b).toBe(a);
+  });
+
+  it('changes when plate type, nozzle, printer model, AMS trays or external spool change', () => {
+    const base = preflightInputFingerprint(baseSnapshot());
+
+    expect(
+      preflightInputFingerprint(baseSnapshot({ plate: { state: 'clear', type: 'eng_plate' } })),
+    ).not.toBe(base);
+    expect(preflightInputFingerprint(baseSnapshot({ plate: { state: 'clear', type: null } }))).not.toBe(base);
+    expect(preflightInputFingerprint(baseSnapshot({ nozzle_diameter: 0.6 }))).not.toBe(base);
+    expect(
+      preflightInputFingerprint(baseSnapshot({ firmware: { printer: '01.03.00.00', modules: null } })),
+    ).not.toBe(base);
+
+    const withTray = (patch: Partial<PreflightSnapshot['ams'][0]['trays'][0]>) => {
+      const snap = baseSnapshot();
+      snap.ams[0]!.trays[0] = { ...snap.ams[0]!.trays[0]!, ...patch };
+      return preflightInputFingerprint(snap);
+    };
+    expect(withTray({ present: false })).not.toBe(base);
+    expect(withTray({ material: 'PETG' })).not.toBe(base);
+    expect(withTray({ color_hex: '#000000FF' })).not.toBe(base);
+    expect(withTray({ filament_id: 'GFA01' })).not.toBe(base);
+
+    const withExt = (patch: Partial<NonNullable<PreflightSnapshot['external_spool']>>) => {
+      const snap = baseSnapshot();
+      snap.external_spool = { ...snap.external_spool!, ...patch };
+      return preflightInputFingerprint(snap);
+    };
+    expect(withExt({ present: true })).not.toBe(base);
+    expect(withExt({ material: 'TPU' })).not.toBe(base);
+    expect(withExt({ color_hex: '#FFFFFFFF' })).not.toBe(base);
+    expect(withExt({ filament_id: 'GFU99' })).not.toBe(base);
+    expect(preflightInputFingerprint(baseSnapshot({ external_spool: null }))).not.toBe(base);
   });
 });

@@ -4,7 +4,11 @@ import { migrate } from '../../src/db/migrate.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { MAX_UNSEEN_MS } from '../../src/services/queue/machine.ts';
-import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
+import {
+  createQueueService,
+  type PreflightCheck,
+  type QueueService,
+} from '../../src/services/queue/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { capturingLogger } from '../helpers.ts';
 
@@ -265,6 +269,45 @@ describe('what a person may do', () => {
     });
     expect(queue.job(1)).toMatchObject({ status: 'FAILED', failureReason: 'print_failed' });
     expect(refusalOf(() => queue.requeue(2)).message).toBe('Only a job that has ended can be queued again.');
+  });
+
+  it('re-checks the pre-flight of every queued job in one go, or only of the pending ones', () => {
+    ready('active');
+    report('IDLE');
+    queue.confirmPlate();
+    start();
+    const checked: number[] = [];
+    const check: PreflightCheck = (job) => {
+      checked.push(job.id);
+      return {
+        phase: 'release',
+        status: 'passed',
+        blockers: [],
+        warnings: [],
+        filaments: [],
+        print_mapping: null,
+      };
+    };
+    let calls = 0;
+    queue.subscribe(() => {
+      calls += 1;
+    });
+
+    // Nothing queued: nothing checked, no listener told.
+    expect(queue.recheckQueued(check)).toEqual([]);
+    expect(calls).toBe(0);
+
+    const released = ready('released');
+    const pending = queue.add(file('pending'));
+    calls = 0;
+    expect(queue.recheckQueued(check, { onlyPending: true }).map((job) => job.id)).toEqual([pending.id]);
+    expect(calls).toBe(1);
+    expect(queue.recheckQueued(check, { onlyPending: true })).toEqual([]);
+    expect(calls).toBe(1);
+
+    expect(queue.recheckQueued(check).map((job) => job.id)).toEqual([released.id, pending.id]);
+    expect(checked).toEqual([pending.id, released.id, pending.id]);
+    expect(calls).toBe(2);
   });
 });
 
