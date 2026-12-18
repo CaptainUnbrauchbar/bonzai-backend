@@ -54,12 +54,25 @@ A queued job also has:
   ran, the blockers and warnings with their parameters and the mapping. The texts are built per request, in the
   language of `Accept-Language`. `null` until a pre-flight ran.
 
-**When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), on
-`POST /api/jobs/{id}/preflight` (a person asks for it again, for instance after setting the plate type), and on
-every `POST /api/jobs/{id}/release`. `POST /api/jobs` runs none: its job stays `pending` until one of the other
-two. Each run is one transaction over the live snapshot and the database, and its result is always kept – also
-when the release is then refused. So a job blocked at the upload (the plate type was not set yet) can still be
-released, and a stale `passed` is never trusted: the release decides on a fresh result.
+**When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), automatically by the bridge
+(`src/services/queue/preflight-recheck.ts`) whenever a release input changes while the printer is in sight, on
+`POST /api/jobs/{id}/preflight` (a person asks for it again explicitly), and on every `POST /api/jobs/{id}/release`.
+`POST /api/jobs` and `POST /api/jobs/{id}/requeue` create the job `pending`, and the automatic re-check evaluates
+pending queued jobs as soon as the printer is in sight. Each run is one transaction over the live snapshot and the
+database, and its result is always kept – also when the release is then refused. So a job blocked at the upload
+(for instance before the plate type or spool was set) turns `passed` by itself once the printer matches (staying on
+hold until released), a released job that becomes blocked or whose filament mapping shifts goes back on hold by
+itself, and a stale `passed` is never trusted: the release still decides on a fresh result.
+
+**Automatic re-check (`src/services/queue/preflight-recheck.ts`):** watches the queue and the printer state store
+and re-checks every `QUEUED` job (debounced, 500 ms) once after the first fresh report after a start of the bridge,
+whenever the printer comes back in sight (after a disconnect or a silent gap longer than `REPORT_STALE_MS`), and
+whenever a fingerprint of the release inputs changes: plate type on the bed, AMS and external-spool trays
+(`present`, `material`, `color_hex`, `filament_id`), nozzle diameter, and printer model. It never runs while the
+printer is out of sight (disconnected or no fresh report), so a printer that is switched off never takes back
+existing releases. It also waits until the printer's model is known (the answer to `get_version`): without it every
+job would be blocked and every released job put on hold. Existing rules apply unchanged: a blocked job or a
+released job whose mapping changes goes back on hold; passing never releases a job by itself.
 
 ### Transitions
 
@@ -124,8 +137,9 @@ happens next. A confirmation of a plate that is already `clear` changes nothing.
 `textured_cool_plate`, `supertack_plate` (fixed with AP-20, B16) – is a second fact about the plate and not part
 of this state. A person sets it via `PUT /api/plate/type` (admin or panel token); since 2026-12-18 the bridge also
 takes it from a fresh plate detection of the printer when that names a known plate (`device.plate.cur_id`, never
-`00000`), and `POST /api/plate/detect` runs the printer's idle scan, only while the plate is `clear`
-(`docs/ARCHITECTURE.md`). The pre-flight check compares the plate type of a file with it. Setting it
+`00000`; fresh means stage 11 at a print start or a changed `cur_id`, never the one reported after a start of the
+bridge, which can be the plate of an earlier print), and `POST /api/plate/detect` runs the printer's idle scan,
+only while the plate is `clear` (`docs/ARCHITECTURE.md`). The pre-flight check compares the plate type of a file with it. Setting it
 leaves the state above as it is: it never leads to `clear`, and a plate that was `clear` stays `clear` – a plate
 that was just laid on the bed is empty (decided by the owner on 2026-12-14). It is stored in `plate.plate_type`
 (`migrations/0002_queue_metadata.sql`) and survives restarts of the bridge.

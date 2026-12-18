@@ -74,9 +74,15 @@ when they need it. Read the section of the area you change; keep it current in t
   from migration `0001_queue.sql`, extended with `plate.plate_type` (B16) and parsed `.gcode.3mf` metadata columns
   in `0002_queue_metadata.sql`, the release mapping in `0003_job_print_mapping.sql` and the whole release
   pre-flight result in `0004_job_preflight_result.sql`, read tolerantly like the stored lists) – one transaction per
-  change. `checkPreflight` and a release run the release pre-flight inside that transaction, over the live snapshot
-  (`docs/QUEUE.md`, "When the release pre-flight runs"); the texts of `preflight_result` are built per request in
-  `serialize.ts`. Creating the service *is* a start of the bridge: the
+  change. `checkPreflight`, `recheckQueued` and a release run the release pre-flight inside that transaction, over
+  the live snapshot (`docs/QUEUE.md`, "When the release pre-flight runs"); `preflight-recheck.ts` (stopped on
+  shutdown) watches the queue and printer state store and debounces (`RECHECK_DEBOUNCE_MS`, 500 ms) an automatic
+  re-check of all `QUEUED` jobs on the first fresh report after start, when the printer returns to sight (reconnect
+  or silent gap > `REPORT_STALE_MS`), or when `preflightInputFingerprint` changes (plate type, AMS and
+  external-spool trays, nozzle, printer model), plus any newly queued `pending` jobs while the printer is in sight –
+  never running while the printer is out of sight or its model is not known yet (no `get_version` answer), so a
+  switched-off printer or a missing model never revokes releases. The texts of `preflight_result` are built per
+  request in `serialize.ts`. Creating the service *is* a start of the bridge: the
   plate becomes `unknown` (keeping `plate_type`) and a cut-off upload has failed. Setting `plate_type`
   (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
   a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
@@ -90,9 +96,12 @@ when they need it. Read the section of the area you change; keep it current in t
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
   not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. `wiring.ts`
   also syncs `plate.type` automatically from fresh P2S build-plate camera detections (`detected_plate_type` mapped
-  from `device.plate.cur_id`: `P0101` → `textured_plate`, `P0501` → `eng_plate`) when `cur_id` changes, `plate.type`
-  is unset, or stage 11 (`stg_cur === 11`) runs – never overwriting a manual plate selection on an unreadable
-  marker (`"00000"`, e.g. Cool Plate SuperTack) or a stale startup `cur_id`, and never changing `plate.state`.
+  from `device.plate.cur_id`: `P0101` → `textured_plate`, `P0501` → `eng_plate`) only while stage 11
+  (`stg_cur === 11`) runs or just ran, or when `cur_id` differs from the baseline: the first `cur_id` after a bridge
+  start, kept across reconnects. So the `cur_id` reported after a bridge start never sets the plate type, not even
+  an unset one (it can be the plate of an earlier print), and after a reconnect only a `cur_id` that changed during
+  the outage does. An unreadable marker (`"00000"`, e.g. Cool Plate SuperTack) never overwrites a manual plate
+  selection, and `plate.state` never changes.
   REST routes live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type`,
   `POST /api/plate/detect` – admin, panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
   `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` – admin, panel;
@@ -256,7 +265,7 @@ when they need it. Read the section of the area you change; keep it current in t
   `webrtc/answer` and `webrtc/candidate`; for MSE send `{"type":"mse","value":"avc1.640029"}`, create a
   `SourceBuffer` with the MIME type of the `mse` answer and append every binary message. Close codes: 1014 the
   camera is away (retry after a growing delay), 1013 too many viewers.
-- Device page (to-do `orca-device-tab-page`, 2026-12-17): `GET /device` serves a read-only page with the camera
+- Device page (`orca-device-tab-page`, done 2026-12-18): `GET /device` serves a read-only page with the camera
   and the print status for OrcaSlicer's Device tab. In OrcaSlicer 2.5.4 a Bambu printer preset with a third-party
   print host turns the Device tab into a web view (WebView2 on Windows) of the host's "Device UI" URL
   (`print_host_webui`); the owner enters `https://<server>.<tailnet>.ts.net/device` there. Tried on 2026-12-17: the
@@ -309,9 +318,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `NOTICE` (not dependencies of the bridge; taken unchanged from the packages), through the same fixed list and
   `font-src 'self'`. German umlauts and ß are in the subset; no font CDN. A 401 (no key: opened in a plain
   browser) stops the page with one line saying that it belongs in OrcaSlicer's Device tab with the slicer key in
-  the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Not tried inside OrcaSlicer yet; in
-  Chromium through a proxy that adds `X-API-Key` as OrcaSlicer does, against the simulation.
-- Touch panel (AP-45, to-do `touch-panel-layout`, B12): `GET /panel` serves the kiosk page for the 8-inch display
+  the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Confirmed live inside OrcaSlicer's Device
+  tab on the server (2026-12-18; follow-up `device-camera-live-badge-red`).
+- Touch panel (AP-45, `touch-panel-layout` done 2026-12-18, B12): `GET /panel` serves the kiosk page for the 8-inch display
   next to the printer (Waveshare 8DP-CAPLCD, landscape `1280 × 800` at `kiosk_scale: 1.5` → `853 × 533` CSS px;
   the scale is Chromium's page zoom, the output of cage stays at 1 so that text is sharp).
   Same serving model as `/device`: outside `/api` and without a token, static files from `public/panel/` (`index.html`,

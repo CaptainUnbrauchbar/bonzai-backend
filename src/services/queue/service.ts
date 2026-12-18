@@ -105,6 +105,12 @@ export type QueueService = {
    * `setPreflight`) and the whole result. Refused (409) for a job that is not queued.
    */
   checkPreflight(id: number, check: PreflightCheck): JobRecord;
+  /**
+   * Runs the release pre-flight of queued jobs in one transaction and keeps each result by the same rules as
+   * `checkPreflight`. With `onlyPending`, checks only queued jobs whose pre-flight is still `pending`. Notifies
+   * subscribers only when at least one job was checked.
+   */
+  recheckQueued(check: PreflightCheck, options?: { onlyPending?: boolean }): JobRecord[];
   hold(id: number): JobRecord;
   move(id: number, to: Move): JobRecord;
   remove(id: number): void;
@@ -401,6 +407,16 @@ export function createQueueService({ db, log, now = isoNow }: QueueDeps): QueueS
     },
 
     checkPreflight: (id, check) => db.transaction(() => recheck(mustFind(id), check)),
+
+    recheckQueued: (check, options = {}) => {
+      const checked = db.transaction(() => {
+        const queued = listQueuedJobs(db, corrupt);
+        const targets = options.onlyPending ? queued.filter((job) => job.preflight === 'pending') : queued;
+        return targets.map((job) => recheck(job, check));
+      });
+      if (checked.length > 0) notify();
+      return checked;
+    },
 
     hold: (id) =>
       db.transaction(() => {

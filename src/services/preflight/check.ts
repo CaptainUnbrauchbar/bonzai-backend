@@ -92,6 +92,52 @@ export function preflightPrinterFromSnapshot(
   };
 }
 
+/** Whether the snapshot names a printer model the pre-flight can resolve (the answer to `get_version`). */
+export function preflightKnowsPrinterModel(snapshot: PreflightSnapshot): boolean {
+  const printer = preflightPrinterFromSnapshot(snapshot);
+  return canonicalPrinterModel(printer.printer_model_id ?? null, printer.printer_model) !== null;
+}
+
+/**
+ * Stable fingerprint of the inputs that affect release pre-flight (phase `release`): plate type, printer model,
+ * nozzle diameter, AMS trays and external spool (present, material, colour, filament id). Unrelated fields
+ * (temperatures, progress, `in_use`, `remain_percent`, `plate.state`, `usb_stick`, `gcode_state`) are excluded so
+ * routine status reports do not trigger re-checks.
+ */
+export function preflightInputFingerprint(snapshot: PreflightSnapshot): string {
+  const printerModel = snapshot.firmware.modules?.find((m) => m.name === 'ota')?.product ?? null;
+  const ams = [...snapshot.ams]
+    .sort((a, b) => a.id - b.id)
+    .map((unit) => ({
+      id: unit.id,
+      trays: [...unit.trays]
+        .sort((a, b) => a.slot - b.slot)
+        .map((tray) => ({
+          slot: tray.slot,
+          present: tray.present,
+          material: tray.material,
+          color_hex: tray.color_hex,
+          filament_id: tray.filament_id ?? null,
+        })),
+    }));
+  const ext = snapshot.external_spool;
+  const externalSpool = ext
+    ? {
+        present: ext.present,
+        material: ext.material,
+        color_hex: ext.color_hex,
+        filament_id: ext.filament_id ?? null,
+      }
+    : null;
+  return JSON.stringify({
+    plate_type: snapshot.plate.type,
+    printer_model: printerModel,
+    nozzle_diameter: snapshot.nozzle_diameter ?? null,
+    ams,
+    external_spool: externalSpool,
+  });
+}
+
 /**
  * Runs the pre-flight checks of a phase and produces the proposed (or overridden) AMS / external-spool mapping.
  * Every blocker and warning carries its scope; phase `release` leaves out those of scope `moment`.
