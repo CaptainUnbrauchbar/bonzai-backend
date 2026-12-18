@@ -78,6 +78,12 @@ export type Config = {
   /** Minutes between two refreshes of the spool copy from the app (`APP_SYNC_MINUTES`). Default 10. */
   appSyncMinutes: number;
   /**
+   * `true`: the usage of a print goes to the app as bookings, which deduct it from the spools (`APP_SEND_BOOKINGS`,
+   * AP-34). Default `false` until the owner decides how the app's deduction by hand and the bookings exclude each
+   * other (contract 1, section 5.1): the usage is then only kept on the print record, and never sent later.
+   */
+  appSendBookings: boolean;
+  /**
    * The files of ended jobs that stay on the disk (`docs/QUEUE.md`, "The files of ended jobs"): those of the newest
    * `keep` ended jobs (`ENDED_JOB_FILES_KEEP`, default 100), together at most `maxBytes`
    * (`ENDED_JOB_FILES_MAX_GIB`, default 20 GiB). The files of queued and active jobs are never removed.
@@ -217,6 +223,7 @@ const EnvSchema = z.object({
     .min(1, { error: APP_SYNC_FORM })
     .max(1440, { error: APP_SYNC_FORM })
     .default(10),
+  APP_SEND_BOOKINGS: z.enum(['true', 'false'], { error: 'must be true or false' }).default('false'),
   ENDED_JOB_FILES_KEEP: z.coerce
     .number({ error: ENDED_KEEP_FORM })
     .int({ error: ENDED_KEEP_FORM })
@@ -312,6 +319,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
           ? 'APP_URL'
           : null,
     appSyncMinutes: data.APP_SYNC_MINUTES,
+    appSendBookings: data.APP_SEND_BOOKINGS === 'true',
     endedJobFiles: { keep: data.ENDED_JOB_FILES_KEEP, maxBytes: data.ENDED_JOB_FILES_MAX_GIB * GIB },
     logLevel: data.LOG_LEVEL,
   };

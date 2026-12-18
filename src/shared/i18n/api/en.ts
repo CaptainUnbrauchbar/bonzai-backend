@@ -251,6 +251,14 @@ export const en = {
       override_filament_not_used: (filamentId: string) =>
         `Filament ${filamentId} is not used on this plate. The slot chosen for it is ignored.`,
     },
+    /** Warnings of the start itself, kept on the job beside those of its pre-flight (AP-33 step 3). */
+    startWarnings: {
+      k_profile_not_selected: (slot: string) =>
+        `The K profile of ${slot} could not be checked or selected again before the start: the printer may print this filament with its default K value.`,
+      /** The slot in the text above: `slot A2`, or the external holder. */
+      amsSlot: (label: string) => `slot ${label}`,
+      externalSpool: 'the external spool',
+    },
   },
   slicer: {
     invalidMultipart: 'The multipart upload could not be read.',

@@ -2,7 +2,13 @@
 // records. No rules here – service.ts decides when a record begins, follows and ends.
 
 import type { Database, SqlValue } from '../../db/database.ts';
-import type { RecordFilament, PrintRecord, PrintResult } from '../../shared/history.ts';
+import {
+  RecordUsageSchema,
+  type PrintRecord,
+  type PrintResult,
+  type RecordFilament,
+  type RecordUsage,
+} from '../../shared/history.ts';
 import type { FailureReason } from '../queue/machine.ts';
 import type { PrintOutcome } from '../queue/store.ts';
 
@@ -29,6 +35,7 @@ export type RecordRow = {
   filaments_json: string | null;
   energy_wh: number | null;
   price_per_kwh: number | null;
+  usage_json: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -90,6 +97,17 @@ function secondsBetween(from: string | null, to: string | null): number | null {
   return Number.isFinite(ms) ? Math.max(0, Math.round(ms / 1000)) : null;
 }
 
+/** Stored usage that cannot be read counts as none: the record stays readable. */
+function usageOf(raw: string | null): RecordUsage | null {
+  if (raw === null) return null;
+  try {
+    const parsed = RecordUsageSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A stored list that cannot be read counts as empty: the record stays readable. */
 function filamentsOf(raw: string | null): RecordFilament[] {
   if (raw === null) return [];
@@ -126,6 +144,7 @@ export function recordOf(row: RecordRow): PrintRecord {
     filaments: filamentsOf(row.filaments_json),
     energy_wh: row.energy_wh,
     price_per_kwh: row.price_per_kwh,
+    usage: usageOf(row.usage_json),
   };
 }
 
@@ -135,6 +154,32 @@ export function createRecordStore(db: Database) {
   return {
     byJob(jobId: number): RecordRow | null {
       return db.get<RecordRow>('SELECT * FROM print_records WHERE job_id = ?', jobId) ?? null;
+    },
+
+    byId(id: number): RecordRow | null {
+      return db.get<RecordRow>('SELECT * FROM print_records WHERE id = ?', id) ?? null;
+    },
+
+    /** Keeps what the print took (AP-34); `usage_json` is written by this alone. */
+    setUsage(id: number, usage: RecordUsage, at: string): void {
+      db.run(
+        'UPDATE print_records SET usage_json = ?, updated_at = ? WHERE id = ?',
+        JSON.stringify(usage),
+        at,
+        id,
+      );
+    },
+
+    /** The record that holds the booking with this id, if one does. */
+    byBooking(bookingId: string): RecordRow | null {
+      return (
+        db.get<RecordRow>(
+          `SELECT print_records.* FROM print_records, json_each(print_records.usage_json, '$.bookings') AS booking
+           WHERE print_records.usage_json IS NOT NULL AND json_extract(booking.value, '$.id') = ?
+           LIMIT 1`,
+          bookingId,
+        ) ?? null
+      );
     },
 
     /**

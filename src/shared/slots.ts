@@ -55,7 +55,8 @@ export const KProfileResultSchema = z
     status: z.enum(K_PROFILE_STATUSES).meta({
       description:
         '`set`: the one K profile for the filament ID and the nozzle was selected and the printer reported it; ' +
-        '`unchanged`: it was selected already; `default`: no single profile fits, the slot uses the printer ' +
+        '`unchanged`: it was selected already, or the slot shows one of several fitting profiles, which stays ' +
+        '(a person selected it at the printer); `default`: no single profile fits, the slot uses the printer ' +
         'default (`cali_idx` -1); `failed`: the K profile could not be read or selected – the filament values ' +
         'are written all the same',
     }),

@@ -5,6 +5,7 @@ import {
   LIVE_CLOSE,
   LIVE_DEFAULTS,
   type LiveClient,
+  type LiveQueueSource,
   type LiveSession,
   type LiveSlotSource,
   type PrinterLiveOptions,
@@ -472,5 +473,121 @@ describe('the slots in the live feed', () => {
 
     expect(slotsOf(first)).toHaveLength(2);
     expect(slotsOf(late)).toEqual([{ type: 'slots', event: null, slots: [], ...AWAITING }]);
+  });
+});
+
+describe('the queue in the live feed', () => {
+  /** A queue whose revision the test moves; `reads` counts how often the feed asked for it. */
+  function fakeQueue() {
+    let count = 1;
+    let reads = 0;
+    const markOf = () => ({
+      revision: `r-${count}`,
+      changed_at: '2026-12-17T12:00:00Z',
+      summary: {
+        plate: 'clear' as const,
+        active_job_id: null,
+        queued: count,
+        highest_job_id: count,
+        ended_total: 0,
+      },
+    });
+    const source: LiveQueueSource = {
+      current: () => {
+        reads += 1;
+        return markOf();
+      },
+    };
+    return {
+      source,
+      reads: () => reads,
+      change: () => {
+        count += 1;
+      },
+    };
+  }
+  const queueOf = (client: ReturnType<typeof fakeClient>) =>
+    client.sent.flatMap((m) => (m.type === 'queue' ? [m] : []));
+
+  it('sends the revision right after the snapshot to a client of the queue, and none to another', () => {
+    const queue = fakeQueue();
+    const { live } = setup({ queue: queue.source });
+    const panel = fakeClient();
+    const slicer = fakeClient();
+
+    live.open(panel.client, { queue: true });
+    live.open(slicer.client);
+
+    expect(panel.sent.map((m) => m.type)).toEqual(['snapshot', 'queue']);
+    expect(queueOf(panel)[0]).toMatchObject({ type: 'queue', revision: 'r-1', summary: { queued: 1 } });
+    expect(queueOf(slicer)).toEqual([]);
+  });
+
+  it('sends a new revision within a check after a quiet time, nothing while it stays', () => {
+    const queue = fakeQueue();
+    const { live } = setup({ queue: queue.source });
+    const panel = fakeClient();
+    live.open(panel.client, { queue: true });
+    vi.advanceTimersByTime(10_000);
+    expect(queueOf(panel)).toHaveLength(1);
+
+    queue.change();
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+
+    expect(queueOf(panel).map((m) => m.revision)).toEqual(['r-1', 'r-2']);
+  });
+
+  it('coalesces a burst of changes into one message per second, the last state arriving', () => {
+    const queue = fakeQueue();
+    const { live } = setup({ queue: queue.source });
+    const panel = fakeClient();
+    live.open(panel.client, { queue: true });
+    vi.advanceTimersByTime(5_000);
+
+    for (let i = 0; i < 8; i++) {
+      queue.change();
+      vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+    }
+    vi.advanceTimersByTime(LIVE_DEFAULTS.minIntervalMs);
+
+    const revisions = queueOf(panel).map((m) => m.revision);
+    expect(revisions.length).toBeLessThanOrEqual(1 + 3);
+    expect(revisions.at(-1)).toBe('r-9');
+  });
+
+  it('reads the revision once per look for all clients, and not at all without a client of the queue', () => {
+    const queue = fakeQueue();
+    const { live } = setup({ queue: queue.source });
+    const slicer = fakeClient();
+    live.open(slicer.client);
+    vi.advanceTimersByTime(10_000);
+    expect(queue.reads()).toBe(0);
+
+    const a = fakeClient();
+    const b = fakeClient();
+    live.open(a.client, { queue: true });
+    live.open(b.client, { queue: true });
+    const afterOpen = queue.reads();
+    queue.change();
+    vi.advanceTimersByTime(LIVE_DEFAULTS.minIntervalMs);
+
+    expect(queue.reads() - afterOpen).toBe(1);
+    expect(queueOf(a).at(-1)?.revision).toBe('r-2');
+    expect(queueOf(b).at(-1)?.revision).toBe('r-2');
+  });
+
+  it('cuts off a client that does not read, at the queue message', () => {
+    const queue = fakeQueue();
+    const { live } = setup({ queue: queue.source });
+    const slow = fakeClient();
+    live.open(slow.client, { queue: true });
+    vi.advanceTimersByTime(5_000);
+
+    slow.setBuffered(LIVE_DEFAULTS.maxBufferedBytes + 1);
+    queue.change();
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+
+    expect(slow.events).toContain('terminate');
+    expect(live.size).toBe(0);
   });
 });

@@ -54,9 +54,28 @@ export function createOutboxStore(db: Database) {
       );
     },
 
-    /** The next entry in line: the oldest that waits. */
-    head(): OutboxRow | null {
-      return db.get<OutboxRow>("SELECT * FROM outbox WHERE state = 'pending' ORDER BY seq LIMIT 1") ?? null;
+    /** The next entry in line: the oldest that waits, past those of a kind `held` back. */
+    head(held: readonly string[] = []): OutboxRow | null {
+      if (held.length === 0)
+        return db.get<OutboxRow>("SELECT * FROM outbox WHERE state = 'pending' ORDER BY seq LIMIT 1") ?? null;
+      return (
+        db.get<OutboxRow>(
+          `SELECT * FROM outbox WHERE state = 'pending' AND kind NOT IN (${held.map(() => '?').join(', ')})
+           ORDER BY seq LIMIT 1`,
+          ...held,
+        ) ?? null
+      );
+    },
+
+    /** How many waiting entries are of a kind `held` back. */
+    heldCount(held: readonly string[]): number {
+      if (held.length === 0) return 0;
+      return (
+        db.get<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM outbox WHERE state = 'pending' AND kind IN (${held.map(() => '?').join(', ')})`,
+          ...held,
+        )?.n ?? 0
+      );
     },
 
     /** The earliest time to live among the waiting entries. */

@@ -1,0 +1,18 @@
+{
+  "events": [
+    {
+      "id": "0193e3a2-7c1e-7b3a-9d5e-2f1d3b4c5a73",
+      "type": "hms_error",
+      "occurred_at": "2026-12-18T14:47:04Z",
+      "expires_at": "2026-12-18T15:47:04Z",
+      "job": { "id": 41, "request_id": 7, "filename": "bracket.gcode.3mf", "plate": 1 },
+      "data": {
+        "code": "0700-2000-0002-0001",
+        "message": {
+          "en": "Slot 1 of AMS A is out of filament.",
+          "de": "Slot 1 von AMS A hat kein Filament mehr."
+        }
+      }
+    }
+  ]
+}

@@ -613,6 +613,62 @@ describe('a job on its way', () => {
     });
   });
 
+  it('keeps the warnings of the start after those of the pre-flight, in place of an earlier start’s', () => {
+    const warned = {
+      code: 'k_profile_not_selected',
+      scope: 'moment',
+      target: { kind: 'ams', unit: 0, slot: 2 },
+    } as const;
+    const earlier = { ...warned, target: { kind: 'external' } } as const;
+    const lowFilament = {
+      code: 'low_filament',
+      scope: 'job',
+      required_grams: 40,
+      remaining_grams: 12,
+    } as const;
+    // The job kept its release pre-flight with a warning of its own and one of an earlier start.
+    db.run(
+      'UPDATE jobs SET preflight_result_json = ? WHERE id = 1',
+      JSON.stringify({
+        phase: 'release',
+        status: 'passed',
+        checked_at: '2026-12-14T09:00:00Z',
+        blockers: [],
+        warnings: [lowFilament, earlier],
+        print_mapping: null,
+      }),
+    );
+
+    queue.beginStart();
+    expect(queue.startSent(1, 'ref-a', null, [warned]).preflightResult).toEqual({
+      phase: 'release',
+      status: 'passed',
+      checked_at: '2026-12-14T09:00:00Z',
+      blockers: [],
+      warnings: [lowFilament, warned],
+      print_mapping: null,
+    });
+  });
+
+  it('gives a job without a kept result one of the start that carries only its warnings', () => {
+    const warned = { code: 'k_profile_not_selected', scope: 'moment', target: { kind: 'external' } } as const;
+    expect(queue.job(1).preflightResult).toBeNull();
+    queue.beginStart();
+    expect(queue.startSent(1, 'ref-a', null, [warned]).preflightResult).toMatchObject({
+      phase: 'start',
+      status: 'passed',
+      blockers: [],
+      warnings: [warned],
+      print_mapping: queue.job(1).printMapping,
+    });
+  });
+
+  it('keeps the pre-flight result as it is when the start has nothing to note', () => {
+    queue.beginStart();
+    const before = queue.job(1).preflightResult;
+    expect(queue.startSent(1, 'ref-a', null, []).preflightResult).toEqual(before);
+  });
+
   it('ends a start that timed out after a cancel as cancelled; the plate stays occupied', () => {
     start();
     queue.cancel(1);
@@ -975,5 +1031,54 @@ describe('a hook for saved jobs that throws (onJobSaved)', () => {
       expect.objectContaining({ msg: 'The hook for a saved job failed; the queue goes on', job: 1 }),
     ]);
     expect(JSON.stringify(errors)).not.toContain('gcode.3mf');
+  });
+});
+
+describe('a hook for deleted jobs (onJobDeleted)', () => {
+  it('hears of a deleted job inside the delete’s transaction, before the queue closes ranks', () => {
+    db.close();
+    db = openDatabase(':memory:');
+    migrate(db);
+    const heard: { id: number; status: string; stillThere: boolean }[] = [];
+    queue = createQueueService({
+      db,
+      log: silentLogger,
+      now,
+      onJobDeleted: (job) => {
+        const row = db.get<{ n: number }>('SELECT COUNT(*) AS n FROM jobs WHERE id = ?', job.id);
+        heard.push({ id: job.id, status: job.status, stillThere: (row?.n ?? 0) > 0 });
+      },
+    });
+    const a = ready('a');
+    ready('b');
+
+    queue.remove(a.id);
+
+    expect(heard).toEqual([{ id: a.id, status: 'QUEUED', stillThere: false }]);
+    expect(order()).toEqual(['1:b']);
+  });
+
+  it('deletes the job also when the hook throws, and logs it once', () => {
+    db.close();
+    db = openDatabase(':memory:');
+    migrate(db);
+    const { log, lines } = capturingLogger();
+    queue = createQueueService({
+      db,
+      log,
+      now,
+      onJobDeleted: () => {
+        db.run('INSERT INTO jobs (id) VALUES (1000)');
+        throw new Error('the hook failed');
+      },
+    });
+    const a = ready('a');
+    const b = ready('b');
+
+    queue.remove(a.id);
+    queue.remove(b.id);
+
+    expect(queue.jobs()).toEqual([]);
+    expect(lines.filter((line) => line.level === 'error')).toHaveLength(1);
   });
 });

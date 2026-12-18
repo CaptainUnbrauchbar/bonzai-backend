@@ -296,8 +296,13 @@ the rules of the queue and of the control in order; it has none of its own about
   Then `beginStart` takes the job (`UPLOADING`), the FTPS adapter puts its file on the stick as
   `bonzai-<id>-<stem>.gcode.3mf` (the file of the printing job and those of queued jobs are never deleted to make
   room; a free-space value is used only while it is fresh), and `control.startPrint` runs the pre-flight of phase
-  `start`, compares the mapping with the released one and sends `project_file` with a fresh 9-digit `task_id`.
-  `startSent(id, taskId, remoteName)` is the hook right before the send: the plate is `occupied` from then on.
+  `start`, compares the mapping with the released one, chooses the K profiles of the used slots again where a slot
+  shows another one than the bridge chose (at most 30 s, the control busy meanwhile), waits until no other command
+  is in flight, runs the pre-flight once more whenever it had to wait for anything, and sends `project_file` with a
+  fresh 9-digit `task_id`. `startSent(id, taskId, remoteName, warnings)` is the hook right before the send: the
+  plate is `occupied` from then on, and a K profile that could not be selected again is kept as a warning
+  `k_profile_not_selected` in the job's `preflight_result` (`docs/ARCHITECTURE.md`, "AMS slots and spool
+  assignment"). Such a warning never stops the start.
 - **A busy control is no failure:** while the control has a command sequence under way (a command waiting for its
   confirmation, a plate scan, a slot write: `control.busy()`), the runner takes no job and looks again every second.
   When the control turns busy during the upload, the job waits in `UPLOADING` with its file on the stick (nothing is
@@ -348,6 +353,9 @@ with its one row. The service changes them in transactions: a step that fails ha
   the service runs it in a savepoint of its own, and a hook that throws is undone and logged, and the change goes
   through. `print_records.failure_reason` repeats the CHECK list of `jobs.failure_reason`
   (`migrations/0008_print_records.sql`): a new failure reason of the queue needs a migration of both tables.
+- **The job events for the app** (AP-27, `docs/ARCHITECTURE.md`, "Job events and progress") come through the same
+  hook, after the print records, and through `onJobDeleted`, which `remove` calls right after the delete in its
+  transaction, guarded the same way. Neither changes these rules.
 - **Places in the queue** count from 1 without gaps. A job that starts or is deleted lets the others move up.
 - **Files and thumbnails** live under `DATA_DIR/files/` and `DATA_DIR/thumbnails/` (`src/services/queue/files.ts`,
   `intake.ts`), addressed by relative paths that never leave the bridge. Deleting a job removes its file and
