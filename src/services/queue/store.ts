@@ -209,6 +209,7 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
 }
 
 const ACTIVE = "('UPLOADING', 'STARTING', 'PRINTING', 'PAUSED')";
+const ENDED = "('COMPLETED', 'FAILED', 'CANCELLED')";
 
 export type NewJobFields = Pick<
   JobRecord,
@@ -271,15 +272,34 @@ export function listQueuedJobs(db: Database, corrupt?: CorruptColumn): JobRecord
     .map((row) => toRecord(row, corrupt));
 }
 
-/** All jobs: the active one, then the queue in its order, then the ended ones, the latest first. */
-export function listJobs(db: Database, corrupt?: CorruptColumn): JobRecord[] {
-  return db
-    .all<JobRow>(
-      `SELECT * FROM jobs
-       ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 WHEN status = 'QUEUED' THEN 1 ELSE 2 END,
-                queue_position, finished_at DESC, id DESC`,
-    )
-    .map((row) => toRecord(row, corrupt));
+/**
+ * All jobs: the active one, then the queue in its order, then the ended ones, the latest first. With `endedLimit`
+ * only that many of the ended ones, the latest.
+ */
+export function listJobs(db: Database, corrupt?: CorruptColumn, endedLimit?: number): JobRecord[] {
+  const rows =
+    endedLimit === undefined
+      ? db.all<JobRow>(
+          `SELECT * FROM jobs
+           ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 WHEN status = 'QUEUED' THEN 1 ELSE 2 END,
+                    queue_position, finished_at DESC, id DESC`,
+        )
+      : [
+          ...db.all<JobRow>(
+            `SELECT * FROM jobs WHERE status NOT IN ${ENDED}
+             ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 ELSE 1 END, queue_position`,
+          ),
+          ...db.all<JobRow>(
+            `SELECT * FROM jobs WHERE status IN ${ENDED} ORDER BY finished_at DESC, id DESC LIMIT ?`,
+            endedLimit,
+          ),
+        ];
+  return rows.map((row) => toRecord(row, corrupt));
+}
+
+/** How many jobs have ended. */
+export function countEndedJobs(db: Database): number {
+  return db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM jobs WHERE status IN ${ENDED}`)?.n ?? 0;
 }
 
 /** Writes the fields the queue changes. The row keeps everything else. */

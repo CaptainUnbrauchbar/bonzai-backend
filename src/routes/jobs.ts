@@ -27,7 +27,14 @@ import type { QueueService } from '../services/queue/service.ts';
 import type { JobRecord } from '../services/queue/store.ts';
 import { hasStoredFile } from '../services/retention/service.ts';
 import type { Language } from '../shared/i18n/core.ts';
-import { JobListSchema, JobSchema, MoveJobRequestSchema, QueueOverviewSchema } from '../shared/queue.ts';
+import {
+  DEFAULT_ENDED_JOBS,
+  JobListQuerySchema,
+  JobListSchema,
+  JobSchema,
+  MoveJobRequestSchema,
+  QueueOverviewSchema,
+} from '../shared/queue.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 
 export type JobRouteDeps = {
@@ -103,19 +110,24 @@ export function jobRoutes({
       tags: ['Queue'],
       summary: 'Queue overview',
       description:
-        'Returns the plate status, whether a job may start now (or why the queue is waiting) and all jobs ' +
-        '(active first, then queued in order, then ended latest first).',
-      responses: { 200: jsonContent(QueueOverviewSchema, 'Queue overview') },
+        'Returns the plate status, whether a job may start now (or why the queue is waiting) and the jobs: ' +
+        'active first, then all queued in order, then the newest ended ones (`ended`, default ' +
+        `${DEFAULT_ENDED_JOBS}; \`ended_total\` counts them all).`,
+      request: { query: JobListQuerySchema },
+      responses: { 200: jsonContent(QueueOverviewSchema, 'Queue overview'), 400: errorResponses[400] },
     }),
-    (c) =>
-      c.json(
+    (c) => {
+      const { ended = DEFAULT_ENDED_JOBS } = c.req.valid('query');
+      return c.json(
         {
           plate: serializePlate(queue.plate()),
           decision: serializeDecision(queue.decision()),
-          jobs: queue.jobs().map(jobOf(c)),
+          jobs: queue.jobs({ ended }).map(jobOf(c)),
+          ended_total: queue.endedJobCount(),
         },
         200,
-      ),
+      );
+    },
   );
 
   app.openapi(
@@ -125,10 +137,16 @@ export function jobRoutes({
       ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'List jobs',
-      description: 'Active job first, then queued jobs in queue order, then ended jobs latest first.',
-      responses: { 200: jsonContent(JobListSchema, 'Jobs in the queue') },
+      description:
+        'Active job first, then all queued jobs in queue order, then the newest ended jobs (`ended`, default ' +
+        `${DEFAULT_ENDED_JOBS}; \`ended_total\` counts them all).`,
+      request: { query: JobListQuerySchema },
+      responses: { 200: jsonContent(JobListSchema, 'Jobs in the queue'), 400: errorResponses[400] },
     }),
-    (c) => c.json({ jobs: queue.jobs().map(jobOf(c)) }, 200),
+    (c) => {
+      const { ended = DEFAULT_ENDED_JOBS } = c.req.valid('query');
+      return c.json({ jobs: queue.jobs({ ended }).map(jobOf(c)), ended_total: queue.endedJobCount() }, 200);
+    },
   );
 
   app.openapi(
@@ -407,13 +425,17 @@ export function jobRoutes({
       summary: 'Queue an ended job again',
       description:
         'Creates a new `QUEUED` job on hold with a fresh `pending` pre-flight from an ended job. ' +
-        'The ended job itself stays unchanged.',
+        'The ended job itself stays unchanged. Refused when the job has not ended, or when its file is no ' +
+        'longer stored on the bridge (`has_file: false`: the files of old ended jobs are removed).',
       request: { params: JobIdParams },
       responses: {
         201: jsonContent(JobSchema, 'The new queued job'),
         400: errorResponses[400],
         404: errorResponses[404],
-        409: errorResponses[409],
+        409: {
+          description: 'The job has not ended, or its file is no longer stored (`conflict`)',
+          content: errorContent,
+        },
       },
     }),
     (c) => {

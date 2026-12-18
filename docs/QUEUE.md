@@ -120,7 +120,7 @@ again (the release runs the pre-flight again), and a start that timed out and a 
 | Move in the queue | The job is `QUEUED` |
 | Cancel | The job is active |
 | Delete | The job is `QUEUED` or has ended – not while it is active |
-| Queue again | The job has ended. The result is a **new** job: on hold, with a fresh pre-flight. The ended job stays as it is |
+| Queue again | The job has ended and its file is still stored (`has_file`, next section). The result is a **new** job: on hold, with a fresh pre-flight. The ended job stays as it is |
 
 ### The files of ended jobs
 
@@ -135,11 +135,14 @@ they can be queued again (to-do `server-job-file-retention`, `src/services/reten
 - The kept files of ended jobs take at most `ENDED_JOB_FILES_MAX_GIB` together (default **20 GiB**); above that the
   oldest go first, even among the newest 100. The files of queued and active jobs do not count.
 - **The job stays:** its row, thumbnail and print record are not touched; only its file goes. The job then shows
-  `has_file: false`. A file that went missing behind the bridge's back reads the same way.
+  `has_file: false`, and queueing it again is refused with 409 `conflict` (to-do `requeue-missing-file`: the file
+  must be uploaded again) – checked in `queue.requeue` itself, so for every caller, instead of a new job whose start
+  would fail with `upload_failed`. A file that went missing behind the bridge's back reads the same way.
 
-Why these numbers: the panel's history shows the latest 20 ended jobs, so every job it shows can be queued again
-with a wide margin; a `.gcode.3mf` is usually a few MB and at most 256 MiB (the upload limit), so 100 files take a
-few GiB, and the cap of 20 GiB only bites with many very large files – a small part of the server's free disk.
+Why these numbers: the panel's history shows the latest 20 ended jobs and `GET /api/queue` the latest 50 by
+default, so every job either shows can be queued again; a `.gcode.3mf` is usually a few MB and at most 256 MiB (the
+upload limit), so 100 files take a few GiB, and the cap of 20 GiB only bites with many very large files – a small
+part of the server's free disk.
 
 **When:** at the start of the bridge and then every hour. Not while a job is `UPLOADING` or `STARTING`: that round
 is skipped and the next one does the work. A round is synchronous (the jobs, the sizes on disk, the deletions), so
@@ -147,6 +150,11 @@ no request comes between its decision and a deletion; a file being uploaded has 
 It logs each removed file with its jobs, name and size and a line with the counts and bytes, never a path or file
 contents. A file it cannot delete is logged and tried again next round; a round that fails is logged, and the
 queue goes on. A second round right after the first removes nothing.
+
+**The lists** (`GET /api/queue`, `GET /api/jobs`) hold the active job, every queued job and the newest 50 ended
+jobs, newest by their end (`?ended=0` … `1000` for another number), and `ended_total`, the count of all ended jobs.
+The panel shows the latest 20 of them, the app all it gets. **Ended job rows are not deleted:** a row is a few KB,
+the lists no longer grow with them, and the print records (`GET /api/history`) keep the long-term history anyway.
 
 ## The plate
 

@@ -142,9 +142,42 @@ export const JobSchema = z
   .meta({ id: 'Job' });
 export type Job = z.infer<typeof JobSchema>;
 
+/** How many ended jobs a list shows unless the request asks for another number (`ended`). */
+export const DEFAULT_ENDED_JOBS = 50;
+/** The most ended jobs a list shows on request. */
+export const MAX_ENDED_JOBS = 1000;
+
+const endedTotal = () =>
+  z
+    .number()
+    .int()
+    .min(0)
+    .meta({
+      description:
+        'How many ended jobs there are in all; `jobs` holds only the newest of them (`ended`, default ' +
+        `${DEFAULT_ENDED_JOBS})`,
+    });
+
+/** The query of the job lists: how many of the ended jobs, the newest. */
+export const JobListQuerySchema = z.object({
+  ended: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_ENDED_JOBS)
+    .optional()
+    .meta({
+      description:
+        `How many of the ended jobs (newest first) the list holds, 0 to ${MAX_ENDED_JOBS}; default ` +
+        `${DEFAULT_ENDED_JOBS}. The active and the queued jobs are always all there. The whole history of ` +
+        'prints is `GET /api/history`',
+    }),
+});
+
 export const JobListSchema = z
   .object({
     jobs: z.array(JobSchema),
+    ended_total: endedTotal(),
   })
   .meta({ id: 'JobList' });
 export type JobList = z.infer<typeof JobListSchema>;
@@ -177,6 +210,7 @@ export const QueueOverviewSchema = z
     plate: PlateStatusSchema,
     decision: QueueDecisionSchema,
     jobs: z.array(JobSchema),
+    ended_total: endedTotal(),
   })
   .meta({ id: 'QueueOverview' });
 export type QueueOverview = z.infer<typeof QueueOverviewSchema>;

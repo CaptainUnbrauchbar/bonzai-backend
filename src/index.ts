@@ -47,7 +47,7 @@ import { createSlotService } from './services/slots/service.ts';
 import { pollingSlotSource, slotSourceFromStore, type SlotSource } from './services/slots/source.ts';
 import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
-import { createJobFileRetention } from './services/retention/service.ts';
+import { createJobFileRetention, hasStoredFile } from './services/retention/service.ts';
 import {
   trackStickSpaceReports,
   watchSourceForQueue,
@@ -115,8 +115,15 @@ if (config.defaultLanguage === 'de') z.config(de());
 const db = openDatabase(config.dataDir, log);
 // The print records (AP-27) follow the queue's changes inside its transactions, from its opening on: first.
 const history = createPrintHistory({ db, log });
+// The uploaded files and thumbnails under DATA_DIR. A job whose file is gone cannot be queued again.
+const jobFiles = createJobFileStore(config.dataDir);
 // Opening the queue is what the rules ask for at a start: the plate is unknown until a person confirms it.
-const queue = createQueueService({ db, log, onJobSaved: history.jobSaved });
+const queue = createQueueService({
+  db,
+  log,
+  onJobSaved: history.jobSaved,
+  fileAvailable: (filePath) => hasStoredFile(jobFiles, filePath),
+});
 log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
 // The printer state: with real hardware the MQTT connection feeds the state store (reading only); with mock hardware
 // the simulation, or the replay of a recording feeding the same store. The plate always comes from the queue.
@@ -305,7 +312,6 @@ const stopHistory = history.watch({
 });
 // Changes of the snapshot, the NFC events and the changes of the slot assignment over a WebSocket (step 1.10).
 const live = createPrinterLive({ printer, log, nfc, slots });
-const jobFiles = createJobFileStore(config.dataDir);
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
 const preflightRechecker = createPreflightRechecker({
   queue,
