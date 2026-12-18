@@ -353,7 +353,12 @@ export function createOutbox(options: OutboxOptions): Outbox {
       if (paused) log.info('The app is reachable again; the outbox goes on', { after: paused.code });
       paused = null;
       streak = 0;
-      store.dueNow(isoNow(now()));
+      try {
+        store.dueNow(isoNow(now()));
+      } catch (error) {
+        // The entries then go at their own time; the caller's request to the app stays as it was.
+        log.error('The outbox could not make its waiting entries due', { err: error });
+      }
       wake();
     },
 
@@ -409,12 +414,18 @@ export function createOutbox(options: OutboxOptions): Outbox {
 
 /**
  * Wraps the app's inventory so that every request of it that succeeds tells the outbox that the app is reachable:
- * the spool refresh every few minutes, a create, a link. So waiting entries go as soon as the access is back.
+ * the spool refresh every few minutes, a create, a link. So waiting entries go as soon as the access is back. The
+ * signal never changes the request's answer: a create the app took must not look failed (a person would create the
+ * spool twice), so a failure of the signal is logged and the app's answer passed on.
  */
-export function signalReachable(inventory: AppInventory, reachable: () => void): AppInventory {
+export function signalReachable(inventory: AppInventory, reachable: () => void, log: Logger): AppInventory {
   const after = async <T>(call: Promise<T>): Promise<T> => {
     const result = await call;
-    reachable();
+    try {
+      reachable();
+    } catch (error) {
+      log.error('Telling the outbox that the app is reachable failed', { err: error });
+    }
     return result;
   };
   return {

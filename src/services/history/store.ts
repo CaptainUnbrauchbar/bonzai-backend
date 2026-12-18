@@ -18,6 +18,7 @@ export type RecordRow = {
   finished_at: string | null;
   result: PrintResult | null;
   failure_reason: FailureReason | null;
+  start_timed_out_at: string | null;
   outcome: PrintOutcome | null;
   outcome_at: string | null;
   progress_percent: number | null;
@@ -59,6 +60,7 @@ export type RecordChange = Partial<
     | 'finished_at'
     | 'result'
     | 'failure_reason'
+    | 'start_timed_out_at'
     | 'outcome'
     | 'outcome_at'
     | 'progress_percent'
@@ -74,6 +76,7 @@ const CHANGEABLE: readonly (keyof RecordChange)[] = [
   'finished_at',
   'result',
   'failure_reason',
+  'start_timed_out_at',
   'outcome',
   'outcome_at',
   'progress_percent',
@@ -112,6 +115,7 @@ export function recordOf(row: RecordRow): PrintRecord {
     duration_s: secondsBetween(row.started_at, row.finished_at),
     result: row.result,
     failure_reason: row.failure_reason,
+    start_timed_out_at: row.start_timed_out_at,
     outcome: row.outcome,
     outcome_at: row.outcome_at,
     progress_percent: row.progress_percent,
@@ -131,6 +135,21 @@ export function createRecordStore(db: Database) {
   return {
     byJob(jobId: number): RecordRow | null {
       return db.get<RecordRow>('SELECT * FROM print_records WHERE job_id = ?', jobId) ?? null;
+    },
+
+    /**
+     * The latest record of a job whose start the queue gave up on (`start_timeout`) before the printer showed its
+     * print named `printRef`.
+     */
+    timedOutStart(printRef: string): RecordRow | null {
+      return (
+        db.get<RecordRow>(
+          `SELECT * FROM print_records
+           WHERE job_id IS NOT NULL AND print_ref = ? AND failure_reason = 'start_timeout' AND started_at IS NULL
+           ORDER BY id DESC LIMIT 1`,
+          printRef,
+        ) ?? null
+      );
     },
 
     /** The record of the print that runs, if one does (at most one, by the schema). */

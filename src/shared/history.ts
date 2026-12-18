@@ -77,6 +77,14 @@ export const PrintRecordSchema = z
     }),
     result: z.enum(PRINT_RESULTS).nullable().meta({ description: '`null` while it runs' }),
     failure_reason: z.enum(FAILURE_REASONS).nullable().meta({ description: 'Why a failed print failed' }),
+    start_timed_out_at: timestamp()
+      .nullable()
+      .meta({
+        description:
+          'When the queue gave up on the start (the job ended `FAILED`, `start_timeout`). If the printer showed the ' +
+          'print afterwards all the same, the record followed it on, and `result` says how the print really ended ' +
+          '(the job keeps `start_timeout`); otherwise `result` is `failed` with `start_timeout` too',
+      }),
     outcome: z.enum(PRINT_OUTCOMES).nullable().meta({
       description:
         'What a person said with the plate confirmation: `good` or `bad`; `null` until then (addition 4)',

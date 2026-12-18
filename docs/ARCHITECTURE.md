@@ -911,9 +911,10 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Fields:** job, request, file name and plate; `sent_at` (the start command went out), `started_at` (the printer
     showed the print, the job's `startedAt`), `finished_at`, the duration between the two; `result` (`completed`,
     `failed` with the queue's `failure_reason`, `cancelled`; `null` while it runs); the `outcome` a person gave with
-    the plate confirmation (`good`, `bad`; addition 4) and when; how far it got (`progress_percent`, `layer_current`,
-    `layer_total`: the last values reported while it ran, 100 % and the last layer for a completed print – so a
-    cancelled print can be booked proportionally, AP-34); the slicer's time and weight; per filament of the file its
+    the plate confirmation (`good`, `bad`; addition 4) and when; `start_timed_out_at` (below); how far it got
+    (`progress_percent`, `layer_current`, `layer_total`: the highest values reported while it ran – a stop may report
+    lower ones before the end –, 100 % and the last layer for a completed print – so a cancelled print can be booked
+    proportionally, AP-34); the slicer's time and weight; per filament of the file its
     grams and metres and **the slot and spool at the start** (the slot from the job's released mapping,
     `ams_mapping2`, or the external holder 255/254 for a print without the AMS; the spool of `slot_assignment` there
     and its name in the copy at that moment – AP-34 books the usage per spool from it); `energy_wh` and
@@ -936,11 +937,27 @@ when they need it. Read the section of the area you change; keep it current in t
     `print_error` 50348044 (stopped) cancelled, other `FAILED` failed (`print_failed`), `IDLE` or another named print
     failed (`printer_lost_print`). It has no outcome: the plate confirmation asks only about a queue job
     (`docs/QUEUE.md`). Not for the replay of a recording (`foreignPrints: false`), whose prints are no printer's now.
+  - **A start that timed out and printed after all** (`docs/QUEUE.md`: "a start that timed out may still have
+    begun"): the job ends `FAILED` (`start_timeout`) and its record with it, `failed`/`start_timeout`, with
+    `start_timed_out_at`. When the printer then shows the print named by the job's `task_id` (the record's
+    `print_ref`), that record goes on – reopened, so the file's filaments and the spools at the start stay with the
+    print that ran, never a second record from the screen – and ends with the printer's state like a print from the
+    screen: `result` and `failure_reason` say how **the print** really ended (`completed`, `failed`/`print_failed`,
+    `cancelled`, `failed`/`printer_lost_print`), `start_timed_out_at` keeps when the queue gave up on it, and the job
+    itself keeps `FAILED`/`start_timeout` (`GET /api/jobs/{id}`): the queue's rules stand, the history never writes a
+    job. A reader sees both in the record: a `start_timed_out_at` with a `result` other than `failed`/`start_timeout`
+    is a late start. A print with another `task_id`, or none, right after it gets a record of its own.
   - **A restart in the middle of a print** changes nothing: the open record stays in the database, and the job's
-    first report afterwards ends it (or a print from the screen goes on in the same record while the printer shows
-    no other named print).
+    first report afterwards ends it (a record no active job follows – a print from the screen, a late start – goes on
+    while the printer shows no other named print).
   - **Never in the way of the queue:** every write runs in a savepoint of its own (`SAVEPOINT print_record`); one
-    that fails is undone, logged, and the queue's change is kept.
+    that fails is undone and logged – once for a run of failures of its kind (the watch runs at every printer
+    report), again after a write succeeded – and the queue's change is kept. The queue guards its hook itself as
+    well (`docs/QUEUE.md`).
+  - **No backfill:** jobs that ended before migration 0008 have no record, and an outcome given for one of them
+    goes nowhere, without an error (it is still kept on the job). **Deploy the change while no job is active:** a job
+    that is starting or printing when the bridge restarts into this version has no record yet, so it ends with a
+    record made at its end – without `sent_at`, progress or spools.
   - **API:** `GET /api/history?limit=&before=` (`allow('admin', 'panel')`, never the slicer) – `{ records,
     next_before }`, newest first by record id, `limit` 1–200 (default 50), `before` the `next_before` of the page
     before (`null` on the last page); each record as `PrintRecord` (above, snake_case, `duration_s`). 503 on a
@@ -972,7 +989,9 @@ when they need it. Read the section of the area you change; keep it current in t
     after 15 min. An entry whose **time to live** runs out before it went out is marked `expired` and never sent.
     **When the app is reached again** – any request of the spool copy that succeeds (`signalReachable` wraps the
     inventory in `src/index.ts`: the refresh every `APP_SYNC_MINUTES`, a create, a link) – a pause ends and the
-    waiting entries go at once. At the **stop** of the bridge the delivery under way is cut off (its entry stays
+    waiting entries go at once. The signal never changes the request's answer: should the outbox fail there, that is
+    logged and the app's answer passed on (a create the app took must not look failed, or a person creates the spool
+    twice). At the **stop** of the bridge the delivery under way is cut off (its entry stays
     waiting); after a restart what waited goes on, the first entry after the wait it had. Delivered entries are kept
     7 days, parked and expired ones 30, then deleted.
   - **API:** `GET /api/app-access` (admin, panel) carries the summary as `outbox`: `{ worker, pending, parked,

@@ -405,6 +405,17 @@ describe('the record of a queue job', () => {
     });
   });
 
+  it('keeps the highest progress and layer reported, also when a stop reports lower ones', () => {
+    readyJob();
+    const id = sendStart();
+    report('RUNNING', 'ref', { progress_percent: 40, layer_current: 48, layer_total: 120 });
+    report('PAUSE', 'ref', { progress_percent: 10, layer_current: 5 });
+
+    expect(history.byJob(id)).toMatchObject({ progress_percent: 40, layer_current: 48, layer_total: 120 });
+    report('RUNNING', 'ref', { progress_percent: 60, layer_current: 70 });
+    expect(history.byJob(id)).toMatchObject({ progress_percent: 60, layer_current: 70 });
+  });
+
   it('survives a restart of the bridge in the middle of a print', () => {
     readyJob();
     const id = sendStart();
@@ -450,6 +461,121 @@ describe('the record of a queue job', () => {
     expect(queue.job(id).status).toBe('PRINTING');
     expect(queue.plate().state).toBe('occupied');
     expect(lines.some((line) => line.msg === 'A print record could not be written')).toBe(true);
+  });
+});
+
+describe('a start that timed out', () => {
+  const printer = { started_at: '2026-12-18T10:05:00Z' };
+
+  it('and never printed: one closed record, failed with start_timeout', () => {
+    readyJob();
+    const id = sendStart();
+    queue.startTimedOut(id);
+    report('IDLE', null);
+
+    const job = queue.job(id);
+    expect(records()).toHaveLength(1);
+    expect(history.byJob(id)).toMatchObject({
+      result: 'failed',
+      failure_reason: 'start_timeout',
+      start_timed_out_at: job.finishedAt,
+      finished_at: job.finishedAt,
+      started_at: null,
+    });
+  });
+
+  it('and then printed to its end: the job’s record goes on, through a restart, and says how it ended', () => {
+    putSpool(0, 2, 7, 'PLA Basic White');
+    readyJob();
+    const id = sendStart();
+    queue.startTimedOut(id);
+    const timedOutAt = queue.job(id).finishedAt;
+    report('RUNNING', 'ref', { ...printer, progress_percent: 20, layer_current: 10, layer_total: 100 });
+
+    expect(records()).toHaveLength(1);
+    expect(history.byJob(id)).toMatchObject({
+      result: null,
+      finished_at: null,
+      failure_reason: null,
+      start_timed_out_at: timedOutAt,
+      started_at: '2026-12-18T10:05:00Z',
+      progress_percent: 20,
+    });
+    expect(history.byJob(id)?.filaments[0]).toMatchObject({ spool_id: 7, grams: 12.5 });
+
+    open();
+    report('RUNNING', 'ref', { progress_percent: 80, layer_current: 85 });
+    report('FINISH', 'ref');
+
+    expect(records()).toHaveLength(1);
+    expect(history.byJob(id)).toMatchObject({
+      result: 'completed',
+      failure_reason: null,
+      start_timed_out_at: timedOutAt,
+      progress_percent: 100,
+      layer_current: 100,
+    });
+    // The queue's rules stand: the job stays as the time limit ended it.
+    expect(queue.job(id)).toMatchObject({ status: 'FAILED', failureReason: 'start_timeout' });
+  });
+
+  it('and then printed and failed', () => {
+    readyJob();
+    const id = sendStart();
+    queue.startTimedOut(id);
+    report('RUNNING', 'ref', { ...printer, progress_percent: 35 });
+    report('FAILED', 'ref');
+
+    expect(records()).toHaveLength(1);
+    expect(history.byJob(id)).toMatchObject({
+      result: 'failed',
+      failure_reason: 'print_failed',
+      progress_percent: 35,
+    });
+    expect(history.byJob(id)?.start_timed_out_at).not.toBeNull();
+  });
+
+  it.each([
+    ['another task_id', 'other'],
+    ['no task_id', null],
+  ])('leaves a print from the screen right after it its own record (%s)', (_name, printRef) => {
+    readyJob();
+    const id = sendStart();
+    queue.startTimedOut(id);
+    report('RUNNING', printRef, { name: 'benchy', progress_percent: 5 });
+
+    expect(records()).toEqual([
+      expect.objectContaining({ job_id: null, file_name: 'benchy', result: null, progress_percent: 5 }),
+      expect.objectContaining({ job_id: id, result: 'failed', failure_reason: 'start_timeout' }),
+    ]);
+  });
+});
+
+describe('logging', () => {
+  it('logs a run of failures of the watch once, and again after one write succeeded', () => {
+    const { log, lines } = capturingLogger();
+    let broken = true;
+    unwatch?.();
+    history = createPrintHistory({ db, log, now });
+    queue = createQueueService({ db, log, now, onJobSaved: history.jobSaved });
+    unwatch = history.watch({
+      queue,
+      reading: () => {
+        if (broken) throw new Error('no reading');
+        return reading;
+      },
+      foreignPrints: true,
+    });
+    const errors = () => lines.filter((line) => line.msg === 'A print record could not be written');
+
+    for (let i = 0; i < 5; i += 1) report('RUNNING', null);
+    expect(errors()).toHaveLength(1);
+    broken = false;
+    report('RUNNING', null);
+    broken = true;
+    for (let i = 0; i < 5; i += 1) report('RUNNING', null);
+    expect(errors()).toHaveLength(2);
+    expect(errors().every((line) => line.what === 'watch')).toBe(true);
   });
 });
 

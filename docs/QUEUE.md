@@ -256,7 +256,10 @@ with its one row. The service changes them in transactions: a step that fails ha
   printer has no job (its print record has no outcome).
 - **The print records** (AP-27, `docs/ARCHITECTURE.md`, "Print records") follow the jobs through the hook
   `onJobSaved`, inside the transaction of each change: a record begins when the start command is sent and ends with
-  the job, for every way a job can end in the table of transitions above. The hook changes nothing in these rules.
+  the job, for every way a job can end in the table of transitions above. The hook changes nothing in these rules:
+  the service runs it in a savepoint of its own, and a hook that throws is undone and logged, and the change goes
+  through. `print_records.failure_reason` repeats the CHECK list of `jobs.failure_reason`
+  (`migrations/0008_print_records.sql`): a new failure reason of the queue needs a migration of both tables.
 - **Places in the queue** count from 1 without gaps. A job that starts or is deleted lets the others move up.
 - **Files and thumbnails** live under `DATA_DIR/files/` and `DATA_DIR/thumbnails/` (`src/services/queue/files.ts`,
   `intake.ts`), addressed by relative paths that never leave the bridge. Deleting a job removes its file and

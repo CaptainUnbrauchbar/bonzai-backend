@@ -7,6 +7,7 @@ import { createFakeApp, type FakeDeliveryOutcome } from '../../src/adapters/app/
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
+import { capturingLogger } from '../helpers.ts';
 import { createOutbox, signalReachable, type Outbox } from '../../src/services/outbox/service.ts';
 
 let db: Database;
@@ -222,7 +223,7 @@ describe('a delivery', () => {
 
   it('hears that the app is reachable from every successful request of the spool copy', async () => {
     const outbox = open();
-    const inventory = signalReachable(fake.inventory, () => outbox.appReachable());
+    const inventory = signalReachable(fake.inventory, () => outbox.appReachable(), silentLogger);
     fake.controls.setFailure('network');
     outbox.enqueue(event(1));
     await advance();
@@ -232,6 +233,37 @@ describe('a delivery', () => {
     await advance();
 
     expect(received()).toEqual([1]);
+  });
+});
+
+describe('the signal from the spool copy', () => {
+  it('never turns a request the app answered into an error', async () => {
+    const { log, lines } = capturingLogger();
+    const inventory = signalReachable(
+      fake.inventory,
+      () => {
+        throw new Error('the outbox failed');
+      },
+      log,
+    );
+
+    const item = await inventory.createItem({
+      item_type: 'filament',
+      category: 'Filament',
+      attributes: { material: 'PLA' },
+    });
+
+    expect(item).toMatchObject({ name: 'PLA', item_type: 'filament' });
+    expect(fake.controls.items()).toHaveLength(4);
+    expect(lines.map((line) => line.msg)).toEqual(['Telling the outbox that the app is reachable failed']);
+  });
+
+  it('keeps a request of the copy as it was when the outbox cannot write', async () => {
+    const outbox = open();
+    const inventory = signalReachable(fake.inventory, () => outbox.appReachable(), silentLogger);
+    db.exec('DROP TABLE outbox');
+
+    await expect(inventory.listFilaments()).resolves.toMatchObject({ skipped: 0 });
   });
 });
 

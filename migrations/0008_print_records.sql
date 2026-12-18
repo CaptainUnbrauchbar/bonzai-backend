@@ -4,6 +4,8 @@
 -- its job is deleted (no foreign key: job ids are never reused).
 -- `sent_at`: the start command went out (queue jobs only); `started_at`: the printer showed the print;
 -- `finished_at` and `result` come together. `failure_reason`: why a failed print failed (the queue's reasons).
+-- `start_timed_out_at`: the queue gave up on the job's start then (`start_timeout`, the job stays FAILED); when the
+-- printer shows the print afterwards all the same, the record goes on and `result` says how the print really ended.
 -- `outcome`: what a person said with the plate confirmation (`good`, `bad`), which comes later than the end.
 -- `progress_percent`, `layer_current`, `layer_total`: how far the print got, as last reported while it ran.
 -- `filaments_json`: per filament of the file the slicer's grams and metres and the slot and spool it was mapped to at
@@ -24,6 +26,7 @@ CREATE TABLE print_records (
     failure_reason IS NULL OR
     failure_reason IN ('upload_failed', 'start_timeout', 'print_failed', 'printer_lost_print', 'bridge_restarted')
   ),
+  start_timed_out_at TEXT CHECK (start_timed_out_at IS NULL OR job_id IS NOT NULL),
   outcome TEXT CHECK (outcome IS NULL OR outcome IN ('good', 'bad')),
   outcome_at TEXT,
   progress_percent INTEGER CHECK (progress_percent IS NULL OR progress_percent BETWEEN 0 AND 100),
