@@ -490,8 +490,19 @@ describe('the panel and the smart plug', () => {
       expect(
         view({ ...printing, power_off_after: false }, [released], { jobId: 7, value: true })?.skipped,
       ).toBe(true);
-      // A held job's details while another job is released to follow.
-      expect(view({ ...held, power_off_after: true }, [released])?.skipped).toBe(true);
+      // A queued job's details: only a released job behind it follows it; one ahead prints first, so at this job's
+      // end nothing may follow and the plug goes off.
+      const queuedOn = { id: 9, status: 'QUEUED', on_hold: true, queue_position: 2, power_off_after: true };
+      expect(view(queuedOn, [{ ...released, queue_position: 3 }])?.skipped).toBe(true);
+      expect(view(queuedOn, [{ ...released, queue_position: 1 }])?.skipped).toBe(false);
+      expect(
+        view(queuedOn, [
+          { ...released, queue_position: 1 },
+          { id: 11, status: 'QUEUED', on_hold: true, queue_position: 3 },
+        ])?.skipped,
+      ).toBe(false);
+      // The running job: every other released job follows it, whatever its place.
+      expect(view(printing, [{ ...released, queue_position: 1 }])?.skipped).toBe(true);
       expect(powerOffAfterView(printing, plug(), null, null)?.skipped).toBe(false);
       expect(TEXTS.de.powerOffAfterSkipped).toBe(
         'Wird übersprungen, solange danach ein Auftrag freigegeben ist.',

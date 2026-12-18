@@ -1280,8 +1280,9 @@ export function releaseBody(job, powerOffAfter = undefined) {
  * The switch "Power off after the print" of a job (owner, 2026-12-19): `null` when it is not shown – no plug set up
  * (`plug.configured`), no job, or the job ended –, else `{ on, busy, skipped }`: on as the job says
  * (`power_off_after`), or as the change under way for it sets it (`pending`: `{ jobId, value }`, `busy` then);
- * `skipped` while it is on and another job of `queue` is released to follow (`QUEUED`, not on hold): the bridge
- * leaves the plug on then, so the queue goes on. The bridge switches the plug off after the job completed, once the
+ * `skipped` while it is on and another job of `queue` is released to follow it (`QUEUED`, not on hold, and for a
+ * queued job behind it in the queue: `queue_position` greater – one ahead prints first and is gone by its end): the
+ * bridge leaves the plug on then, so the queue goes on. The bridge switches the plug off after the job completed, once the
  * nozzle has cooled down; it changes until the job ends, also while it prints.
  */
 export function powerOffAfterView(job, plug, pending = null, queue = null) {
@@ -1290,10 +1291,21 @@ export function powerOffAfterView(job, plug, pending = null, queue = null) {
   const mine = pending !== null && pending?.jobId === job.id;
   const on = mine ? pending.value === true : job.power_off_after === true;
   const jobs = Array.isArray(queue?.jobs) ? queue.jobs : [];
+  // The running job: every released job follows it; a queued one: only those behind it.
+  const follows = (other) =>
+    job.status !== 'QUEUED' ||
+    (Number.isInteger(job.queue_position) &&
+      Number.isInteger(other.queue_position) &&
+      other.queue_position > job.queue_position);
   const skipped =
     on &&
     jobs.some(
-      (other) => other && other.id !== job.id && other.status === 'QUEUED' && other.on_hold === false,
+      (other) =>
+        other &&
+        other.id !== job.id &&
+        other.status === 'QUEUED' &&
+        other.on_hold === false &&
+        follows(other),
     );
   return { on, busy: mine, skipped };
 }
