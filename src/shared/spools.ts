@@ -7,6 +7,8 @@
 // of the app to a create or a link. A spool is found by the UID of its NFC tag (`nfc_uid`) or, for an original
 // Bambu spool, by the spool ID the AMS reports (`bambu_tray_uuid`).
 import { z } from 'zod';
+import { APP_FAILURES } from './app-failures.ts';
+import { OutboxSummarySchema } from './outbox.ts';
 import { ErrorResponseSchema } from './schemas.ts';
 
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-18T14:03:00Z' });
@@ -216,20 +218,7 @@ export const SpoolLinkSchema = z
   .meta({ id: 'SpoolLink', example: { nfc_uid: '04A1B2C3D4E5F6' } });
 export type SpoolLink = z.infer<typeof SpoolLinkSchema>;
 
-/** Why a request to the app failed, as the status names it. */
-export const APP_FAILURES = [
-  'network',
-  'timeout',
-  'server_error',
-  'unauthorized',
-  'forbidden',
-  'not_found',
-  'conflict',
-  'rejected',
-  'invalid_response',
-  'aborted',
-] as const;
-export type AppFailure = (typeof APP_FAILURES)[number];
+export { APP_FAILURES, type AppFailure } from './app-failures.ts';
 
 export const AppAccessStatusSchema = z
   .object({
@@ -261,6 +250,11 @@ export const AppAccessStatusSchema = z
       })
       .nullable()
       .meta({ description: 'Why the last refresh failed; `null` once one succeeded again' }),
+    outbox: OutboxSummarySchema.nullable().meta({
+      description:
+        'The outbox of events and usage bookings for the app: what waits and why, and whether it is paused ' +
+        'because the app refused the token; `null` on a bridge without one',
+    }),
   })
   .meta({ id: 'AppAccessStatus' });
 export type AppAccessStatus = z.infer<typeof AppAccessStatusSchema>;

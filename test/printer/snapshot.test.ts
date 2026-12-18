@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHmsCatalogue } from '../../src/services/hms/catalogue.ts';
 import { createPrinterService } from '../../src/services/printer/snapshot.ts';
 import { emptyReading, notConnectedSource } from '../../src/services/printer/source.ts';
 import {
@@ -6,6 +7,8 @@ import {
   PrinterSnapshotSchema,
   type PrinterSnapshot,
 } from '../../src/shared/printer.ts';
+import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
+import { HMS_READING, readingSource, TEST_TEXTS, testHmsFile } from '../hms/fixtures.ts';
 import { as, testApp, testPrinter } from '../helpers.ts';
 
 const plate = { state: 'occupied' as const, since: '2026-12-16T11:00:00Z', type: null };
@@ -106,6 +109,7 @@ describe('GET /api/printer', () => {
       'AmsUnit',
       'AmsTray',
       'Plate',
+      'HmsMessage',
     ]) {
       expect(doc.components.schemas, name).toHaveProperty(name);
     }
@@ -121,5 +125,77 @@ describe('GET /api/printer', () => {
       'supertack_plate',
       null,
     ]);
+  });
+});
+
+describe('the texts of the printer codes in the snapshot (AP-43)', () => {
+  const service = (defaultLanguage: 'en' | 'de' = 'en') =>
+    createPrinterService({
+      source: readingSource(HMS_READING),
+      plate: () => plate,
+      now: () => '2026-12-18T12:00:00Z',
+      hms: createHmsCatalogue(testHmsFile()),
+      defaultLanguage,
+    });
+
+  it('gives every HMS entry its text in the language asked for, and null where there is none', () => {
+    const snapshot = service().snapshot('de');
+
+    expect(PrinterSnapshotSchema.safeParse(snapshot).success).toBe(true);
+    expect(snapshot.hms).toEqual([
+      { code: '0300-9600-0003-0001', severity: 'common', message: TEST_TEXTS.door.de },
+      // No German text in the catalogue: the English one.
+      { code: '07FF-2000-0002-0002', severity: 'serious', message: TEST_TEXTS.externalEmpty.en },
+      // Unknown: the code alone.
+      { code: '0C00-0300-0002-0001', severity: 'serious', message: null },
+    ]);
+    expect(service().snapshot('en').hms?.[0]?.message).toBe(TEST_TEXTS.door.en);
+  });
+
+  it('says what print_error means, next to the code, which stays as it was', () => {
+    const snapshot = service().snapshot('de');
+
+    expect(snapshot.print_error).toBe(83_918_929);
+    expect(snapshot.print_error_message).toBe(TEST_TEXTS.wrongPlate.de);
+  });
+
+  it('takes the default language of the instance when none is asked for', () => {
+    expect(service('de').snapshot().print_error_message).toBe(TEST_TEXTS.wrongPlate.de);
+    expect(service('en').snapshot().print_error_message).toBe(TEST_TEXTS.wrongPlate.en);
+  });
+
+  it('has an empty list and no print_error text when the printer reports neither', () => {
+    const quiet = createPrinterService({ source: readingSource(), plate: () => plate });
+
+    expect(quiet.snapshot()).toMatchObject({ hms: [], print_error_message: null });
+    expect(quiet.snapshot().print_error ?? null).toBeNull();
+    // The simulation reports no HMS list at all.
+    expect(testPrinter().snapshot()).toMatchObject({ hms: [], print_error_message: null });
+  });
+
+  it('knows our own texts of the codes confirmed on the P2S without a catalogue file', () => {
+    const own = createPrinterService({
+      source: readingSource({ print_error: 50_348_044 }),
+      plate: () => plate,
+    });
+
+    expect(own.snapshot('de').print_error_message).toBe(API_MESSAGES.de.hms.printErrors['0300400C']);
+  });
+
+  it('answers GET /api/printer in the language of Accept-Language, else the default of the instance', async () => {
+    const app = (defaultLanguage: 'en' | 'de') =>
+      testApp({ defaultLanguage }, undefined, service(defaultLanguage));
+    const read = async (res: Response) => PrinterSnapshotSchema.parse(await res.json());
+
+    const german = await read(
+      await app('en').request('/api/printer', { headers: as('admin', { 'Accept-Language': 'de-DE' }) }),
+    );
+    const plain = await read(await app('en').request('/api/printer', { headers: as('panel') }));
+    const germanInstance = await read(await app('de').request('/api/printer', { headers: as('slicer') }));
+
+    expect(german.hms?.[0]?.message).toBe(TEST_TEXTS.door.de);
+    expect(german.print_error_message).toBe(TEST_TEXTS.wrongPlate.de);
+    expect(plain.hms?.[0]?.message).toBe(TEST_TEXTS.door.en);
+    expect(germanInstance.print_error_message).toBe(TEST_TEXTS.wrongPlate.de);
   });
 });

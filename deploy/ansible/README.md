@@ -193,7 +193,12 @@ Decision B11: the bridge is built on the server from the checkout the playbook r
   compiled by node-gyp during `npm ci`) `build-essential`, `python3`, `libpcsclite-dev` (`bridge_build_packages`).
   node-gyp fetches the headers of the running Node.js from nodejs.org on the first build, as `npm ci` fetches the
   packages.
-- `/var/lib/bruno-bridge` (`bruno`, 0750): the data folder with `bridge.sqlite`.
+- `/var/lib/bruno-bridge` (`bruno`, 0750): the data folder with `bridge.sqlite` and `hms-catalogue.json`
+  (root:`bruno`, 0640), the texts of the printer's HMS and error codes (AP-43). Bambu Lab's texts may not be
+  committed, so every run fetches them with the release's `scripts/fetch-hms-catalogue.mjs` as `bruno-build` (from
+  GitHub: ha-bambulab's copy at a pinned commit) and copies the file in; the same commit gives the same file, so the
+  bridge restarts only when the texts change. A failed fetch keeps the file there was and only says so;
+  `-e bridge_hms_texts=false` fetches nothing (the bridge then shows the codes alone).
 - `/etc/bruno-bridge/` (root:`bruno`, 0750) with `bridge.env` (above). The role never writes `APP_URL` or
   `APP_API_TOKEN`; `set-app-access.sh` does, by hand on the server ("Connect the bridge to the app").
 - `/opt/bruno-bridge/releases/<commit>/`: the version `bridge_version` (default `HEAD`, the commit of the checkout;

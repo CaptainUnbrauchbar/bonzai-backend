@@ -39,6 +39,8 @@ export const de = {
     invalidFormField: (field: string) => `Das Formularfeld \`${field}\` muss eine positive ganze Zahl sein.`,
     mappingChanged:
       'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+    fileGone:
+      'Die Datei dieses Jobs ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
     refusals: {
       job_not_queued: 'Dieser Job wartet nicht mehr in der Warteschlange.',
       job_is_active: 'Dieser Job wird gerade gestartet oder gedruckt. Brich ihn zuerst ab.',
@@ -119,6 +121,8 @@ export const de = {
     unknownSlot: (amsId: number, trayId: number) => `Der Drucker meldet kein Fach ${trayId} am AMS ${amsId}.`,
     printerUnknown:
       'Die Bridge hat keinen aktuellen Bericht vom Drucker und weiß deshalb gerade nicht, was in den Fächern steckt.',
+    awaitingSlots:
+      'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau noch nicht gemeldet, was im AMS und auf dem externen Halter steckt. Bis dahin macht die Bridge nichts mit den Fächern. Versuch es gleich noch einmal.',
     bambuSpool:
       'In diesem Fach steckt eine Original-Bambu-Spule. Die Bridge ändert ihre Werte nie: Der Drucker liest sie vom Tag der Spule.',
     bambuMismatch:
@@ -261,6 +265,8 @@ export const de = {
       `Die Spule „${name}“ hat schon einen anderen Tag oder eine andere Bambu-Spulen-ID. Bestätige, um sie zu ersetzen.`,
     conflict: 'Die App hat die Änderung wegen eines Widerspruchs zu ihren Daten abgelehnt.',
     rejected: (reason: string) => `Die App hat die Werte abgelehnt: ${reason}`,
+    appOutdated:
+      'Die App ist zu alt, um Spulen zu verknüpfen: Sie braucht Version 1.8.1 oder neuer. Aktualisiere die App; es wurde nichts geändert.',
     failures: {
       network: 'Die Bridge erreicht die App nicht.',
       timeout: 'Die App hat nicht rechtzeitig geantwortet.',
@@ -273,6 +279,63 @@ export const de = {
       rejected: 'Die App hat die Anfrage abgelehnt.',
       invalid_response: 'Die Antwort der App ließ sich nicht lesen. Prüfe APP_URL.',
       aborted: 'Die Bridge wird gerade beendet.',
+    },
+  },
+  printer: {
+    stages: {
+      none: 'Kein Druckschritt',
+      printing: 'Druckt',
+      auto_bed_leveling: 'Automatische Bettnivellierung',
+      heatbed_preheating: 'Heizbett vorheizen',
+      sweeping_xy_mech_mode: 'X- und Y-Achse abfahren',
+      changing_filament: 'Filament wechseln',
+      heating_hotend: 'Düse aufheizen',
+      calibrating_extrusion: 'Extrusion kalibrieren',
+      identifying_build_plate_type: 'Druckplatte erkennen',
+      homing_toolhead: 'Druckkopf referenzieren',
+      cleaning_nozzle_tip: 'Düsenspitze reinigen',
+      print_calibration_lines: 'Kalibrierlinien drucken',
+      waiting_for_heatbed_temperature: 'Auf Betttemperatur warten',
+      purifying_chamber_air: 'Kammerluft reinigen',
+    },
+    unknownStage: (code: number) => `Unbekannter Schritt (${code})`,
+    airductModes: {
+      cooling: 'Kühlen',
+      heating: 'Heizen',
+    },
+    unknownAirductMode: (code: number) => `Unbekannter Modus (${code})`,
+  },
+  hms: {
+    printErrors: {
+      '0300400C': 'Der Druck wurde beendet, bevor er fertig war.',
+      '05008051': 'Die Druckplatte auf dem Bett ist nicht die, für die die Datei gesliced wurde.',
+      '05008062': 'Der Drucker konnte die Markierung der Druckplatte nicht lesen.',
+    },
+  },
+  history: {
+    off: 'Der Druckverlauf ist auf dieser Bridge nicht verfügbar.',
+  },
+  outbox: {
+    off: 'Der Ausgang zur App ist auf dieser Bridge nicht verfügbar.',
+    unknownEntry: (id) => `Im Ausgang gibt es keinen Eintrag ${id}.`,
+    notParked: {
+      pending: 'Dieser Eintrag wartet schon auf seine Zustellung.',
+      delivered: 'Die App hat diesen Eintrag schon angenommen.',
+      expired: 'Die Lebensdauer dieses Eintrags ist abgelaufen; er wird nicht mehr gesendet.',
+    },
+    gate: {
+      no_endpoints:
+        'Die App bietet den Kanal für die Bridge nicht an (eine App von vor Vertrag 1, oder APP_URL zeigt woandershin). Ereignisse und Buchungen warten; solange welche warten, fragt die Bridge jede Stunde erneut.',
+      contract:
+        'Die App spricht den Vertrag 1 der Bridge nicht. Ereignisse und Buchungen warten; solange welche warten, fragt die Bridge jede Stunde erneut.',
+      invalid_answer:
+        'Die Antwort der App auf das Hallo der Bridge ließ sich nicht lesen. Ereignisse und Buchungen warten; solange welche warten, fragt die Bridge jede Stunde erneut.',
+      unauthorized:
+        'Die App nimmt das Token der Bridge (APP_API_TOKEN) nicht an. Ereignisse und Buchungen warten; solange welche warten, fragt die Bridge nach 15 Minuten erneut.',
+      forbidden:
+        'Die App lässt das Token der Bridge den Kanal nicht nutzen. Ereignisse und Buchungen warten; solange welche warten, fragt die Bridge nach 15 Minuten erneut.',
+      unreachable:
+        'Die Bridge erreicht die App gerade nicht. Ereignisse und Buchungen warten und gehen raus, sobald sie antwortet.',
     },
   },
   validation: {
