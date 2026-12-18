@@ -1,0 +1,36 @@
+---
+# BlueZ (bluetoothd, bluetoothctl, btmon). Debian's package has no recommendations.
+bluetooth_packages:
+  - bluez
+
+# Firmware of the server's Bluetooth chip: Intel 8087:0026 loads intel/ibt-0040-4150.sfi, which Debian 13 ships in
+# firmware-iwlwifi (non-free-firmware; the installer already put it there for the Wi-Fi). On a machine without that
+# component in its package sources: -e '{"bluetooth_firmware_packages": []}'.
+bluetooth_firmware_packages:
+  - firmware-iwlwifi
+
+# The controller the role keeps powered, as BlueZ names it (/org/bluez/<name>).
+bluetooth_adapter: hci0
+
+# Seconds the role waits for BlueZ to report the controller after the service started.
+bluetooth_adapter_wait_seconds: 15
+
+# Debian 13 lets every local account send method calls to BlueZ (its D-Bus policy allows send_destination
+# org.bluez in the default context). With this on, a D-Bus policy of this role narrows that to root and the
+# members of bluetooth_access_group; off leaves Debian's policy alone.
+bluetooth_restrict_dbus: true
+
+# Group whose members may talk to BlueZ when bluetooth_restrict_dbus is on. Debian's bluez package creates it.
+bluetooth_access_group: bluetooth
+
+# Extra login names to add to that group, e.g. the owner's login for the plug's spike.
+# Each must exist already, otherwise the play stops with a message. The bridge's service account (bridge_user) is
+# added whenever it exists.
+bluetooth_access_users: []
+
+# Name of the D-Bus policy file in /etc/dbus-1/system.d. It is read after Debian's policy in
+# /usr/share/dbus-1/system.d, so its rules for the default context win.
+bluetooth_dbus_policy_file: bruno-bluetooth.conf
+
+# Seconds an apt cache refresh stays valid (same meaning as base_apt_cache_valid_time).
+bluetooth_apt_cache_valid_time: 3600

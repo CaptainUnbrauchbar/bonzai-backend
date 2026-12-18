@@ -4,8 +4,8 @@ Sets up the home server at the printer: a Debian 13 "trixie" amd64 machine witho
 **on the server itself** against localhost (`ansible_connection=local`); the Windows development machine cannot be
 an Ansible control node. Services are plain systemd services, no containers.
 
-Roles, in the order of `site.yml`: `base`, `nfc`, `node`, `bridge`, `tailscale_serve`, `backup`, `go2rtc`, `kiosk`.
-Still to come as a further role: Bluetooth.
+Roles, in the order of `site.yml`: `base`, `nfc`, `node`, `bridge`, `bluetooth`, `tailscale_serve`, `backup`,
+`go2rtc`, `kiosk`.
 
 ## Get the checkout onto the server
 
@@ -45,8 +45,9 @@ The play uses `become: true`; add `-K` (`--ask-become-pass`) if sudo asks for a 
 `changed=0` (exception: the apt cache refresh counts as a change when the cache is older than an hour).
 
 Check mode cannot see what an earlier task would install. On a fresh system it shows errors marked `...ignoring`
-for units that do not exist yet (`pcscd.socket`, `bruno-bridge`, the backup timer, `go2rtc`) and for the go2rtc
-download into a folder not yet created; the real run creates them first. Check mode does not build the bridge: it
+for units that do not exist yet (`pcscd.socket`, `bruno-bridge`, the backup timer, `go2rtc`, `bluetooth`), for the
+go2rtc download into a folder not yet created, and for BlueZ's configuration and answers before BlueZ is installed;
+the real run creates them first. Check mode does not build the bridge: it
 says which commit a real run would build.
 
 Variables are documented in `roles/<role>/defaults/main.yml`; shared ones in `group_vars/all.yml`. Override with
@@ -222,6 +223,56 @@ the bridge refuses to start on a database from a newer version: then restore the
 
 To undo: `systemctl disable --now bruno-bridge`, remove the unit, `/opt/bruno-bridge`, `/etc/bruno-bridge`, the
 two accounts, and `/var/lib/bruno-bridge` only if the data may go; `apt remove` the build packages if wanted.
+
+### bluetooth
+
+Work package AP-44 (the smart plug): BlueZ for the server's own Bluetooth controller, so that the plug's spike
+(spike F in `spikes/README.md`) and later the bridge reach the Voltcraft SEM6000. The plug needs no pairing: it signs
+in with its PIN over GATT. After `bridge` in `site.yml`, because it adds the bridge's service account to its group.
+
+- Packages, without recommendations: `bluez`, and `firmware-iwlwifi` (`bluetooth_firmware_packages`), which in
+  Debian 13 carries the firmware of the Intel controller `8087:0026` (`intel/ibt-0040-4150.sfi`; non-free-firmware,
+  already installed by the Debian installer for the Wi-Fi).
+- Service `bluetooth`: enabled and started.
+- Group `bluetooth` (Debian's package creates it; ensured here). Members: the bridge's service account when it
+  exists, and the logins in `bluetooth_access_users` (default none; a login that does not exist stops the play). The
+  running bridge gets the group with its next restart; the role does not restart it (the bridge does not use
+  Bluetooth yet, and a restart during a print locks the queue).
+- `/etc/dbus-1/system.d/bruno-bluetooth.conf` (`bluetooth_restrict_dbus`, on): Debian 13 lets **every** local
+  account call bluetoothd over D-Bus (`<allow send_destination="org.bluez"/>` in the default context of
+  `/usr/share/dbus-1/system.d/bluetooth.conf` of `bluez` 5.82), the kiosk's Chromium included. This file is read
+  after Debian's and narrows that to root and the group `bluetooth`; replies and signals are not affected. bluetoothd
+  asks polkit nothing, so no polkit rule is needed. The file is parsed as XML before it is installed, and D-Bus
+  reloads. `-e bluetooth_restrict_dbus=false` removes it and leaves Debian's policy.
+- `/etc/bluetooth/main.conf` stays as Debian ships it: it is a conffile, and an edited one would make
+  unattended-upgrades hold back BlueZ updates. The role relies on BlueZ 5.82's defaults and stops with a message when
+  the file overrides one of them: `AutoEnable=true` (the controller is switched on at every start of bluetoothd),
+  `AlwaysPairable=false` (pairing is refused while no agent is registered; none runs on the server),
+  `DiscoverableTimeout=180` (a discoverable mode ends after 3 minutes).
+- rfkill: a soft block of the Bluetooth radio is lifted (`/sys/class/rfkill/*/soft`, no `rfkill` package needed);
+  `systemd-rfkill` saves the state on every change and restores it at boot. A hard block stops the play.
+- The controller `hci0` (`bluetooth_adapter`): the play stops when the kernel has none (`/sys/class/bluetooth`);
+  otherwise it waits up to `bluetooth_adapter_wait_seconds` (15) for BlueZ, switches the controller on, makes it not
+  discoverable and not pairable if needed, and checks the result. It asks BlueZ with `busctl` (systemd), which,
+  unlike `bluetoothctl`, registers no pairing agent and prints no address. The last task says
+  `Bluetooth controller hci0: on, not discoverable, not pairable.`
+
+Check on the server:
+
+```sh
+busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered Discoverable Pairable
+# b true
+# b false
+# b false
+id bruno   # the groups include bluetooth
+```
+
+`bluetoothctl show` tells more, but prints the controller's address and the host name: never paste its output
+unedited (main repository, `docs/HARDWARE.md`, "Recording the hardware").
+
+To undo: remove `/etc/dbus-1/system.d/bruno-bluetooth.conf` and `sudo systemctl reload dbus`;
+`sudo gpasswd -d bruno bluetooth` (and each listed login); `sudo systemctl disable --now bluetooth`; `apt remove bluez`
+if wanted (`firmware-iwlwifi` stays: the Wi-Fi needs it).
 
 ### tailscale_serve
 
@@ -423,6 +474,21 @@ with its status). Not yet run on the server: `--tags kiosk --check --diff` again
 run (it must report only the differences explained there) and a reboot into the kiosk. *Later:* the role runs on the server since
 2026-12-17 (PR #46 checked there live on the display); the scale fix of PR #52 was tried by hand on the display
 first (2026-12-18).
+
+Role `bluetooth`, 2026-12-18, not yet run on the server. On the development machine (ansible-core 2.19.15 in a
+throw-away venv in WSL): `ansible-playbook --syntax-check`, `yamllint` (line length 120, as the other roles) and
+`ansible-lint` 26.11.1 (production profile) pass for the role; `ansible-lint` on all of `site.yml` reports one line
+of 172 characters in `roles/kiosk/defaults/main.yml`, which this role does not touch. In a Debian 13 container with
+systemd (ansible-core 2.19 from Debian, non-free-firmware in the sources, no Bluetooth controller): `bluez` 5.82 and
+`firmware-iwlwifi` installed, the service enabled, the group with the listed login and `bruno`, the D-Bus policy
+validated and installed, Debian's own `main.conf` accepted by the check, the rfkill look-up run by `dash`; then the
+play stopped as intended at "the kernel shows no Bluetooth controller". A second run changed only the service start,
+which systemd skips without a controller (`ConditionPathIsDirectory=/sys/class/bluetooth`); a login that does not
+exist stopped the play with its message; `-e bluetooth_restrict_dbus=false` removed the policy. The policy itself was
+tried with a private `dbus-daemon` (1.14) that loaded Debian 13's `bluetooth.conf` and then this file, and a
+stand-in owning `org.bluez`: without this file a call to `org.bluez` passed (Debian's default), with it a member of
+the named group passed and anyone else got `AccessDenied`. Not tried: the controller part (power, discoverable,
+pairable over `busctl`) and a reboot – on the server.
 
 Checked on the development machine (2026-12-14), roles `base` and `nfc`: `ansible-playbook --syntax-check`,
 `yamllint` and `ansible-lint` pass. Checked in the Debian 13 sources: `pcscd` depends on `polkitd`; its policy
