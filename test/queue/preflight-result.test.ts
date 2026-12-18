@@ -209,7 +209,8 @@ describe('POST /api/jobs/{id}/preflight', () => {
 
     expect(res.status).toBe(200);
     const job = JobSchema.parse(await res.json());
-    expect(job).toMatchObject({ status: 'QUEUED', on_hold: true, preflight: 'passed' });
+    // It was never released: on hold, but not put back on hold by the bridge.
+    expect(job).toMatchObject({ status: 'QUEUED', on_hold: true, preflight: 'passed', hold_reason: null });
     expect(job.preflight_result).toEqual({
       phase: 'release',
       status: 'passed',
@@ -229,7 +230,7 @@ describe('POST /api/jobs/{id}/preflight', () => {
 
     const job = JobSchema.parse(await (await post(`/api/jobs/${uploaded.id}/preflight`)).json());
 
-    expect(job).toMatchObject({ on_hold: true, preflight: 'blocked' });
+    expect(job).toMatchObject({ on_hold: true, preflight: 'blocked', hold_reason: 'preflight_blocked' });
     expect(job.preflight_result?.blockers.map((b) => b.code)).toEqual(['plate_type_mismatch']);
   });
 
@@ -244,9 +245,13 @@ describe('POST /api/jobs/{id}/preflight', () => {
 
     expect(res.status).toBe(200);
     const job = JobSchema.parse(await res.json());
-    expect(job).toMatchObject({ on_hold: true, preflight: 'passed' });
+    expect(job).toMatchObject({ on_hold: true, preflight: 'passed', hold_reason: 'mapping_changed' });
     expect(job.preflight_result?.print_mapping).toEqual(SLOT_2);
     expect(queue.job(uploaded.id).printMapping).toEqual(SLOT_2);
+
+    // Released again, the new mapping is the released one and the reason is gone.
+    const again = JobSchema.parse(await (await post(`/api/jobs/${uploaded.id}/release`)).json());
+    expect(again).toMatchObject({ on_hold: false, preflight: 'passed', hold_reason: null });
   });
 
   it('is for admin and panel, never for the slicer', async () => {

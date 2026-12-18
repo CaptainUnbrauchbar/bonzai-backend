@@ -53,6 +53,11 @@ A queued job also has:
 - **the whole result of that pre-flight** (`preflightResult`, served as `preflight_result`): phase, status, when it
   ran, the blockers and warnings with their parameters and the mapping. The texts are built per request, in the
   language of `Accept-Language`. `null` until a pre-flight ran.
+- **why the bridge put it back on hold** (`holdReason`, served as `hold_reason`), if it did: a start that failed
+  before the send (table below), or a pre-flight that took a release back – `preflight_blocked` when its result
+  did not pass, `mapping_changed` when it passed with another filament mapping (since 2026-12-18; the automatic
+  re-check and `POST /api/jobs/{id}/preflight` alike). A job that was on hold already keeps its reason, or none:
+  such a pre-flight took no release back. Only a release clears it (and the start of the job).
 
 **When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), automatically by the bridge
 (`src/services/queue/preflight-recheck.ts`) whenever a release input changes while the printer is in sight, on
@@ -75,7 +80,8 @@ job would be blocked and every released job put on hold. And it waits while the 
 AMS slot being read (`tray_reading_bits`, tray state 1, 5, 17 or 21), during which the AMS reports the slot without
 its filament for about 20 s, or a slot command of the control under way (`busy()`); the first report after that
 decides, so a tag re-read with unchanged values takes no release back. Existing rules apply unchanged: a blocked job or a
-released job whose mapping changes goes back on hold; passing never releases a job by itself.
+released job whose mapping changes goes back on hold, a released one with its `hold_reason` (`preflight_blocked`,
+`mapping_changed`); passing never releases a job by itself.
 
 ### Transitions
 
@@ -140,8 +146,10 @@ happens next. A confirmation of a plate that is already `clear` changes nothing.
 `textured_cool_plate`, `supertack_plate` (fixed with AP-20, B16) – is a second fact about the plate and not part
 of this state. A person sets it via `PUT /api/plate/type` (admin or panel token); since 2026-12-18 the bridge also
 takes it from a fresh plate detection of the printer when that names a known plate (`device.plate.cur_id`, never
-`00000`; fresh means stage 11 at a print start or a changed `cur_id`, never the one reported after a start of the
-bridge, which can be the plate of an earlier print), and `POST /api/plate/detect` runs the printer's idle scan,
+`00000`; fresh means a `cur_id` that changed since the report before, never the one reported after a start of the
+bridge, which can be the plate of an earlier print, and never an unchanged one during stage 11 at a print start:
+until the camera has answered, the printer still reports the plate of the previous print, and a report cannot tell
+that from a confirmation of the same plate), and `POST /api/plate/detect` runs the printer's idle scan,
 only while the plate is `clear` (`docs/ARCHITECTURE.md`). The pre-flight check compares the plate type of a file with it. Setting it
 leaves the state above as it is: it never leads to `clear`, and a plate that was `clear` stays `clear` – a plate
 that was just laid on the bed is empty (decided by the owner on 2026-12-14). It is stored in `plate.plate_type`
@@ -266,8 +274,8 @@ with its one row. The service changes them in transactions: a step that fails ha
     release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases).
   - Every job carries `preflight_result`: `null`, or `{ phase, status, checked_at, blockers, warnings,
     print_mapping }`, each blocker and warning with `code`, `scope`, its parameters and `message` in the language
-    of the request; and `hold_reason` (`null`, or why the bridge put a queued job back on hold after its start
-    failed before the send).
+    of the request; and `hold_reason` (`null`, or why the bridge put a queued job back on hold: its start failed
+    before the send, or a release pre-flight took its release back).
   - `admin` only: `POST /api/jobs` (`multipart/form-data`, read in memory up to a limit of 256 MiB for the file
     plus 64 KiB for the form – refused with 413 at the limit, also when sent chunked –, parsed with AP-20, always
     queued on hold), `POST /api/jobs/{id}/release` (runs the release pre-flight first and keeps its result; 409
