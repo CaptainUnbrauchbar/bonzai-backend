@@ -113,6 +113,8 @@ export const en = {
     unknownSlot: (amsId: number, trayId: number) => `The printer reports no slot ${trayId} on AMS ${amsId}.`,
     printerUnknown:
       'The bridge has no recent report of the printer, so it does not know what is in the slots right now.',
+    awaitingSlots:
+      'The printer is connected, but since the connection was made it has not yet reported what is in the AMS and on the external holder. The bridge does nothing with the slots until it has. Try again in a moment.',
     bambuSpool:
       "This slot holds an original Bambu spool. The bridge never changes its values: the printer reads them from the spool's tag.",
     bambuMismatch:
