@@ -1,7 +1,7 @@
 /* Touch panel (/panel) in "Konsole" with the OrcaSlicer look (docs/DESIGN.md variant A, always dark) – matching
    printing-queue-app v1.5+/v1.6: Orca's neutral greys (#242428 / #2D2D31) and teal accent (#00675B / #4DB6AC),
    Inter for the interface and JetBrains Mono for figures, codes and [state] tags, radii 4 / 6 / 8 / 12 px.
-   Sized for the Waveshare 8DP-CAPLCD 8-inch display (1280x800 at kiosk_scale 1.5 -> 853x533 CSS px), focused on
+   Sized for the Waveshare 8DP-CAPLCD 8-inch display (1280x800 at a page zoom of kiosk_scale 1.5 -> 853x533 CSS px), focused on
    AMS management (left) and the bridge's print queue & plate clearance gate (right). No inline styles: only custom
    properties (--p, --c, --hold) are set through the CSSOM. */
 

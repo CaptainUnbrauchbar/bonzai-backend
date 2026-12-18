@@ -22,12 +22,17 @@ kiosk_home: /var/lib/kiosk
 kiosk_i2c_group: i2c
 kiosk_groups: [video, render, input, '{{ kiosk_i2c_group }}']
 
-# Scale of the display's output (wlr-randr --scale), set by session.sh. The display-idle daemon checks it every 15 s
-# and on every wake and restores it when cage recreated the output at scale 1 (after an HDMI hotplug). 1.5 on the 8 inch 1280x800 panel gives
-# about 853 x 533 CSS pixels ("like a tablet"). A new value: change it here, run the playbook with --tags kiosk.
-# Do not use Chromium's --force-device-scale-factor instead: under cage the page then fills a quarter of the
-# screen (tried on 2026-12-17).
+# Size of the UI: Chromium's page zoom, which session.sh writes into the kiosk profile before every start (like
+# Ctrl+plus, so Chromium renders text at that size and it stays sharp). 1.5 on the 8 inch 1280x800 panel gives about
+# 853 x 533 CSS pixels ("like a tablet"). A new value: change it here, run the playbook with --tags kiosk.
 kiosk_scale: 1.5
+
+# Scale of the display's output (wlr-randr --scale), set by session.sh; keep it a whole number. cage 0.2 has no
+# fractional-scale protocol, so an output scale of 1.5 made Chromium render at 2 and cage scale the picture down:
+# blurry text (seen on 2026-12-18). The display-idle daemon checks it every 15 s and on every wake and restores it
+# when cage recreated the output after an HDMI hotplug. Do not use Chromium's --force-device-scale-factor either:
+# under cage the page then fills a quarter of the screen (tried on 2026-12-17).
+kiosk_output_scale: 1
 
 # The page Chromium opens. It goes through the proxy below, never to the bridge directly. lang is de or en;
 # dim and off keep the page's pure-black wake shield aligned with the display-idle daemon below. In wlr-randr mode
