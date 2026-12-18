@@ -29,6 +29,7 @@ export function outboxSummary(status: OutboxStatus, m: ApiMessages): OutboxSumma
   return {
     worker: status.worker,
     pending: status.pending,
+    held: status.held,
     parked: status.parked,
     expired: status.expired,
     oldest_pending_at: status.oldestPendingAt,
@@ -48,6 +49,7 @@ export function outboxSummary(status: OutboxStatus, m: ApiMessages): OutboxSumma
     last_error: status.lastError
       ? { ...status.lastError, message: m.spools.failures[status.lastError.code] }
       : null,
+    lost: { count: status.lost.count, last_at: status.lost.lastAt, last_kind: status.lost.lastKind },
   };
 }
 

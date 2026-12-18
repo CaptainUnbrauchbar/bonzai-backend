@@ -1,0 +1,16 @@
+{
+  "bookings": [
+    {
+      "id": "0193e3a2-7c1e-7b3a-9d5e-2f1d3b4c5a6e",
+      "job_id": 41,
+      "request_id": 7,
+      "spool_id": 12,
+      "grams": 23.4,
+      "occurred_at": "2026-12-18T14:03:00Z",
+      "cause": "completed",
+      "share": 1,
+      "filament": { "index": 1, "material": "PETG", "color_hex": "#1A1A1A" },
+      "slot": { "ams_id": 0, "tray_id": 2 }
+    }
+  ]
+}

@@ -5,6 +5,7 @@
 // may appear without notice. The snapshot inside a `snapshot` message is the same contract as the REST answer, with
 // its own `schema_version`.
 import { z } from 'zod';
+import { PLATE_STATES } from '../services/queue/machine.ts';
 import { NfcEventSchema, NfcStateSchema } from './nfc.ts';
 import { PrinterSnapshotSchema } from './printer.ts';
 import { SlotEventSchema, SlotFreshnessSchema, SlotSchema } from './slots.ts';
@@ -93,6 +94,48 @@ export const PrinterLiveSlotsMessageSchema = z
       'reports of a slot sends no message: the snapshot shows the AMS',
   });
 
+// --- The queue (to-do `live-queue-message`) -------------------------------------------------------------------------
+
+export const PrinterLiveQueueMessageSchema = z
+  .object({
+    type: z.literal('queue'),
+    revision: z.string().meta({
+      description:
+        'Names the state of the queue – what `GET /api/queue` answers. A different value than the one a client ' +
+        'fetched for means: fetch `GET /api/queue` again. Opaque: compare for equality only (it is new after every ' +
+        'start of the bridge)',
+      example: 'mjb2x1c0-17',
+    }),
+    changed_at: timestamp().meta({ description: 'When the bridge saw the queue take this state' }),
+    summary: z
+      .object({
+        plate: z.enum(PLATE_STATES),
+        active_job_id: z.number().int().positive().nullable().meta({
+          description: 'The job being uploaded, started or printed; `null` when none is',
+        }),
+        queued: z.number().int().min(0).meta({ description: 'Queued jobs, on hold or released' }),
+        highest_job_id: z.number().int().positive().nullable().meta({
+          description:
+            'The newest job: a higher one than before is a new job (ids only grow); `null` without jobs',
+        }),
+        ended_total: z
+          .number()
+          .int()
+          .min(0)
+          .meta({ description: 'Ended jobs, as `ended_total` of `GET /api/queue`' }),
+      })
+      .meta({ description: 'A few counts of that state, for a client that needs no more than these' }),
+  })
+  .meta({
+    id: 'PrinterLiveQueueMessage',
+    description:
+      'The queue changed (admin and panel only): its revision right after the snapshot when the connection opens ' +
+      '(after the NFC state and the slots), then whenever what `GET /api/queue` answers changed – a job added, ' +
+      'released, held, moved, started, ended or removed, the plate, the decision, a stored pre-flight result, a ' +
+      'file of an ended job removed –, at most one per second. A change marker, not the list: fetch ' +
+      '`GET /api/queue` with your own `ended` and language when `revision` differs from the one you have',
+  });
+
 export const PrinterLiveSpoolLoadMessageSchema = z
   .object({
     type: z.literal('spool_load'),
@@ -117,7 +160,9 @@ export const PrinterLiveMessageSchema = z
     PrinterLiveHeartbeatMessageSchema,
     PrinterLiveNfcMessageSchema,
     PrinterLiveSlotsMessageSchema,
+    PrinterLiveQueueMessageSchema,
     PrinterLiveSpoolLoadMessageSchema,
   ])
   .meta({ id: 'PrinterLiveMessage' });
 export type PrinterLiveMessage = z.infer<typeof PrinterLiveMessageSchema>;
+export type PrinterLiveQueueMessage = z.infer<typeof PrinterLiveQueueMessageSchema>;

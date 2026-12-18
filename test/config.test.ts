@@ -46,9 +46,19 @@ describe('loadConfig', () => {
       app: null,
       appMissing: null,
       appSyncMinutes: 10,
+      appSendBookings: false,
       endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
       logLevel: 'info',
     });
+  });
+
+  it('sends no bookings unless APP_SEND_BOOKINGS=true', () => {
+    expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'true' }).appSendBookings).toBe(true);
+    expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: 'false' }).appSendBookings).toBe(false);
+    expect(loadConfig({ ...PRINTER, APP_SEND_BOOKINGS: '' }).appSendBookings).toBe(false);
+    expect(problemsOf({ ...PRINTER, APP_SEND_BOOKINGS: 'yes' })).toEqual([
+      'APP_SEND_BOOKINGS: must be true or false',
+    ]);
   });
 
   it('keeps the files of the newest 100 ended jobs, up to 20 GiB, unless told otherwise', () => {

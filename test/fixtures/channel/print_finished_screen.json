@@ -1,0 +1,12 @@
+{
+  "events": [
+    {
+      "id": "0193e3a2-7c1e-7b3a-9d5e-2f1d3b4c5a71",
+      "type": "print_finished",
+      "occurred_at": "2026-12-18T17:02:10Z",
+      "expires_at": "2026-12-18T23:02:10Z",
+      "job": null,
+      "data": { "name": "benchy" }
+    }
+  ]
+}

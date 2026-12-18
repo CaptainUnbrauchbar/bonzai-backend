@@ -1,0 +1,10 @@
+{
+  "job_id": 41,
+  "state": "printing",
+  "percent": 42,
+  "layer": 120,
+  "total_layers": 300,
+  "remaining_minutes": 95,
+  "expected_end_at": "2026-12-18T15:38:00Z",
+  "captured_at": "2026-12-18T14:03:00Z"
+}

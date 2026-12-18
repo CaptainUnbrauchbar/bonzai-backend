@@ -6,7 +6,8 @@
 // reports is the work of the queue runner (`runner.ts`) and the printer wiring; they call `beginStart`,
 // `startSent`, `printerObserved` and the others, and the runner acts on a cancel that `cancel` only notes. Every
 // change is told to the listeners of `subscribe` after its transaction, so that the runner can look again; and every
-// job written is told to `onJobSaved` inside the transaction (the print records, AP-27).
+// job written is told to `onJobSaved` inside the transaction (the print records and the job events, AP-27), and a
+// deleted one to `onJobDeleted`.
 
 import type { Database } from '../../db/database.ts';
 import { AppError, conflict, notFound } from '../../lib/errors.ts';
@@ -186,11 +187,15 @@ export type QueueService = {
  */
 export type JobSavedHook = (before: JobRecord, after: JobRecord) => void;
 
+/** Told inside the transaction of a delete, right after the job was deleted (the job events); guarded the same way. */
+export type JobDeletedHook = (job: JobRecord) => void;
+
 export type QueueDeps = {
   db: Database;
   log: Logger;
   now?: () => string;
   onJobSaved?: JobSavedHook;
+  onJobDeleted?: JobDeletedHook;
   /**
    * Whether a job's file is still stored (`src/index.ts`: on disk; the files of old ended jobs are removed). A
    * requeue of a job whose file is gone is refused. Default: every file counts as stored.
@@ -305,6 +310,7 @@ export function createQueueService({
   log,
   now = isoNow,
   onJobSaved,
+  onJobDeleted,
   fileAvailable = () => true,
 }: QueueDeps): QueueService {
   /** What the printer was last seen doing. Not stored: after a restart nothing is known. */
@@ -322,8 +328,8 @@ export function createQueueService({
   /** The hook failed on its last call: the next failure of the row is not logged again. */
   let hookFailing = false;
   /**
-   * Tells `onJobSaved` of a written job, in a savepoint of its own, so that the hook can never stop the queue's
-   * change. When it throws – a JavaScript error, or a statement of its own that SQLite refused – the queue's
+   * Runs a hook of the queue (`onJobSaved` for a written job, `onJobDeleted`) in a savepoint of its own, so that the
+   * hook can never stop the queue's change. When it throws – a JavaScript error, or a statement of its own that SQLite refused – the queue's
    * transaction is still open and holds the queue's writes and whatever the hook wrote before it failed (SQLite undoes
    * only the refused statement, not the transaction); `ROLLBACK TO` takes the hook's writes back, so the transaction
    * is as it was before the call, and the queue's own writes after it commit with the change. Only an error after
@@ -331,11 +337,10 @@ export function createQueueService({
    * it: then `ROLLBACK TO` fails, the change could not be kept anyway, and the hook's error goes to the caller as any
    * failed write of the queue would.
    */
-  const jobSaved = (before: JobRecord, after: JobRecord): void => {
-    if (!onJobSaved) return;
+  const hooked = (jobId: number, hook: () => void): void => {
     db.exec('SAVEPOINT queue_job_saved');
     try {
-      onJobSaved(before, after);
+      hook();
       db.exec('RELEASE queue_job_saved');
       hookFailing = false;
     } catch (error) {
@@ -346,9 +351,15 @@ export function createQueueService({
         throw error;
       }
       if (!hookFailing)
-        log.error('The hook for a saved job failed; the queue goes on', { job: after.id, err: error });
+        log.error('The hook for a saved job failed; the queue goes on', { job: jobId, err: error });
       hookFailing = true;
     }
+  };
+  const jobSaved = (before: JobRecord, after: JobRecord): void => {
+    if (onJobSaved) hooked(after.id, () => onJobSaved(before, after));
+  };
+  const jobDeleted = (job: JobRecord): void => {
+    if (onJobDeleted) hooked(job.id, () => onJobDeleted(job));
   };
 
   const mustFind = (id: number): JobRecord => {
@@ -429,7 +440,8 @@ export function createQueueService({
 
   const currentDecision = (): Decision<number> =>
     decide({
-      jobs: listJobs(db, corrupt)
+      // The jobs that have not ended, in the same order; no ended one is read (there are thousands in time).
+      jobs: listJobs(db, corrupt, 0)
         .filter((job) => !isFinal(job.status))
         .map((job) => ({ id: job.id, job: core(job) })),
       plate: readPlate(db).state,
@@ -597,6 +609,7 @@ export function createQueueService({
         const job = mustFind(id);
         allowed(canDelete(core(job)));
         deleteJob(db, id);
+        jobDeleted(job);
         if (job.status === 'QUEUED') closeRanks();
         log.info('Job deleted', { job: id, status: job.status });
       }),
