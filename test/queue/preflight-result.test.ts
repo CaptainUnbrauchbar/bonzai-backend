@@ -188,6 +188,7 @@ describe('preflight_result on jobs', () => {
       [8, 'print_records'],
       [9, 'outbox'],
       [10, 'outbox_app_error'],
+      [11, 'notice_memory'],
     ]);
     openApp();
 

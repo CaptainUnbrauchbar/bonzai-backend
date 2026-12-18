@@ -1163,8 +1163,8 @@ when they need it. Read the section of the area you change; keep it current in t
     request that are `QUEUED`, `UPLOADING`, `STARTING`, `PRINTING` or `PAUSED`, in the same transaction. A job's
     `filename` and `plate` stay as they were when it is queued again (`requeue`), so the app knows the reprint of a
     failed plate. **A job without a request sends none** (the owner's own prints): the contract has no job event
-    without one; the notices for push messages (`print_finished`, `print_paused`, `hms_error`), which go for every
-    print, come with AP-40 (to-do `push-event-detectors-bridge`). The bridge cannot set or change a job's request
+    without one; the notices for push messages (`print_finished`, `print_paused`, `hms_error`) go for every print
+    (below). The bridge cannot set or change a job's request
     after its upload, so the contract's `job_started` for a request set on an active job and `job_removed` for a
     request taken away never arise. A job event never expires (no `expires_at`): however long the app lacked the
     channel, the events go in their order once the gate opens – how the app keeps weeks-old events from becoming
@@ -1187,5 +1187,48 @@ when they need it. Read the section of the area you change; keep it current in t
     does not fit `src/shared/channel.ts` with 400, as the app does, and keeps the progress snapshots
     (`controls.progress()`, answered `stored`, `older` for an older `captured_at`, or as `queueProgressOutcomes`
     says); `test/app/fake-app-server.ts` serves `PUT /api/bridge/requests/{id}/progress`. The contract's examples are
-    fixtures in `test/fixtures/channel/` (`hello.json`, `progress.json`, one events body per job event type): the
-    bodies the bridge sends equal them but for the ids and the time, and the app's tests should assert the same files.
+    fixtures in `test/fixtures/channel/` (`hello.json`, `progress.json`, one events body per job event type and per
+    notice type, `print_finished_screen.json` for a print without a job): the bodies the bridge sends equal them but
+    for the ids and the time, and the app's tests should assert the same files.
+- Notices (AP-40, to-do `push-event-detectors-bridge`; built 2026-12-18 against the fake app): what a person wants to
+  hear about at the printer, for the admins' devices, by section 4.3 of the contract. `src/services/channel/notices.ts`
+  (no Hono): the detectors as pure functions over one look at the printer and what they remember, and the watch that
+  runs them after every change of the queue (which hears of every fresh printer report) and writes their notices into
+  the outbox – `kind` is the notice's type, `expires_at` its `occurred_at` plus the time to live, which is also the
+  entry's: a late notice is dropped, never delivered hours late. **Off without app access and in the replay** (its
+  prints are no printer's now).
+
+  | Notice | Fires | Lives |
+  | --- | --- | --- |
+  | `print_finished` | once per print: `FINISH` of a print the bridge saw running or paused – a queue job's (with or without a request) or one from the printer's screen (`job: null`, `data.name` the printer's name of it) | 6 h |
+  | `print_paused` | once per pause, again after a resume; `cause` and `print_error` (below) | 1 h |
+  | `hms_error` | once per code of severity `fatal` or `serious` while it is active, again when it comes back after it was gone for a minute or more (a shorter gap is the same error flickering); `message` the catalogue's text in English and German, `null` without one | 1 h |
+
+  - **A look** is the printer's state, how it names the print (the queue's `printRef`, the `task_id`; a print from
+    the screen by its name), `print_error`, the HMS list and, from the MQTT state store where there is one, whether
+    the AMS is in a filament change and when the printer last confirmed a `pause` command. No look while the queue
+    sees the printer out of sight – it hears of a new connection only from its first report that names
+    `gcode_state` – nor while the state is unknown: a reconnect never reports from stale values.
+  - **Once per occurrence, also across a restart:** what the detectors remember – the print last seen and how far it
+    was told (`active`, `paused`, `ended`), the HMS errors told and since when they are gone – is kept in
+    `notice_memory` (migration 0011), written in one savepoint with the notices it led to; a write that fails is
+    undone, logged once for a run of failures, and tried again at the next look. A `FINISH` of a print the bridge
+    never saw running is no news (the first look after a start, a print from the screen that came and went out of
+    sight) – unless the queue completed the print's job within the last minute, so that every `job_completed` has its
+    `print_finished`; a finish or
+    a pause that happened while the printer was out of sight or the bridge was down, of a print it saw running, is
+    told when it is seen, `occurred_at` then being that moment.
+  - **No pause for the queue's own filament changes:** the printer stays `RUNNING` while the AMS changes (recordings
+    `print-ams`, `pause-resume-stop`); only `PAUSE` counts.
+  - **The cause of a pause:** a runout by `print_error` (`xxxx-8011`, `xxxx-801A` of the AMS and the external spool,
+    `0300-8004`, `0300-8015`; every code of that shape says so in Bambu Lab's lists) or an HMS runout entry
+    (`07xx-2s00-0002-0001`); another code of the AMS or the external spool `filament_change` (a filament change that
+    waits for a person); any other code `error` (the plate warnings among them); without a code `user` when the
+    printer confirmed a `pause` at most 30 s before (from the panel, the app or the slicer in the network), then
+    `filament_change` while the AMS is in one, else `unknown`. The codes go to the app, which picks the words. The
+    simulation has no state store: its pauses are `unknown`.
+  - **The job of a notice** is the queue job that printed the print (`printRef`), with its `request_id` (`null` for a
+    job without a request), `null` for a print from the screen; an HMS error names the job only while the printer
+    works on it. For a job with a request, `job_completed` is written inside the queue's transaction before the
+    `print_finished` of the same job, and the outbox keeps the order: the app tells the request's owner from the job
+    event and the admins from the notice, and an admin who owns the request hears it once (the app's rule).
