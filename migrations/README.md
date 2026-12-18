@@ -24,4 +24,4 @@ applies the ones a database has not seen yet at every start, in order, each in o
 | `0009_outbox.sql` | The outbox to the app (`outbox`, AP-27): entries with a UUID as idempotency key, target, payload, state (`pending`, `delivered`, `parked`, `expired`), attempts, next try, time to live, last error |
 | `0010_outbox_app_error.sql` | The app's own error code and message of an outbox entry's last failed try (`outbox.app_error_code`, `app_error_message`), shown before a parked entry is sent again |
 | `0011_spool_copy_slicer_preset.sql` | The OrcaSlicer filament preset name of each spool in the copy (`spool_copy.slicer_preset`, from the app's item), passed on per AMS slot in the snapshot |
-| `0012_job_edit.sql` | What a person sets on a job before its release: the slots chosen by hand (`jobs.filament_overrides_json`) and the print options of `project_file` (`bed_leveling`, `flow_cali`, `timelapse`) |
+| `0014_job_edit.sql` | What a person sets on a job before its release: the slots chosen by hand (`jobs.filament_overrides_json`) and the print options of `project_file` (`bed_leveling`, `flow_cali`, `timelapse`) |

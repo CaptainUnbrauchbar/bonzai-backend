@@ -783,7 +783,7 @@ when they need it. Read the section of the area you change; keep it current in t
   `url: "ftp:///<name>"`, `md5` from `Metadata/plate_N.gcode.md5`, `bed_type` = the plate type on the bed, and
   `use_ams`, `ams_mapping`, `ams_mapping2` exactly as the pre-flight built them (the builder never maps by
   itself). Bed levelling and flow calibration (`auto` by default) and timelapse (off by default) are the job's
-  print options (`jobs.bed_leveling`, `flow_cali`, `timelapse`, migration `0012_job_edit.sql`); layer inspection
+  print options (`jobs.bed_leveling`, `flow_cali`, `timelapse`, migration `0014_job_edit.sql`); layer inspection
   on, vibration calibration off and `nozzle_offset_cali` 2 are fixed. `task_id` is a decimal number of 1 to 9 digits (`newTaskId()`, random; spike B used 9 digits): the
   printer echoes it in every report of the print, and it is the queue's `printRef`.
   `createMqttPrinterConnection` exposes `PrinterCommandTransport.publish(...)` alongside its read loop, and

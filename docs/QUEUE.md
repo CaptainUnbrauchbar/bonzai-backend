@@ -356,7 +356,7 @@ the rules of the queue and of the control in order; it has none of its own about
 
 Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql` and
 `migrations/0003_job_print_mapping.sql`, `migrations/0004_job_preflight_result.sql`, `0005_job_start.sql` and
-`0012_job_edit.sql` – the slots chosen by hand and the print options): `jobs`, and `plate`
+`0014_job_edit.sql` – the slots chosen by hand and the print options): `jobs`, and `plate`
 with its one row. The service changes them in transactions: a step that fails half-way leaves nothing behind.
 
 - **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate

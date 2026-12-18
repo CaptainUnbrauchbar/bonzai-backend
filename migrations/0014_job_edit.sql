@@ -1,6 +1,5 @@
--- What a person sets on a job before it is released (to-do `bridge-job-edit-api`, docs/QUEUE.md "Editing a job").
--- Numbered after the last migration of `main` at the time of writing (0011); another open branch may take 0012
--- first, so this file may be renumbered at merge (the runner wants the numbers without gaps).
+-- What a person sets on a job before it is released (to-do `bridge-job-edit-api`; docs/QUEUE.md, "Editing a job
+-- on hold").
 -- `filament_overrides_json`: the slots chosen by hand, a JSON list of `{ filament_id, target }` (target
 -- `{ kind: 'ams', unit, slot }` or `{ kind: 'external' }`), passed as overrides to every pre-flight of the job;
 -- NULL when every filament is mapped automatically.
