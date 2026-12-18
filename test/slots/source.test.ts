@@ -17,11 +17,14 @@ import {
   type WriteSlotInput,
 } from '../../src/services/printer/control.ts';
 import type { JsonObject } from '../../src/services/printer/report.ts';
+import { createPrinterService } from '../../src/services/printer/snapshot.ts';
 import { createPrinterStateStore } from '../../src/services/printer/state.ts';
 import { createSlotService } from '../../src/services/slots/service.ts';
 import { slotSourceFromStore, type SlotObservation } from '../../src/services/slots/source.ts';
 import { createSpoolService } from '../../src/services/spools/service.ts';
-import type { SlotEvent } from '../../src/shared/slots.ts';
+import type { ErrorResponse } from '../../src/shared/schemas.ts';
+import { SlotListSchema, type SlotEvent } from '../../src/shared/slots.ts';
+import { as, testApp } from '../helpers.ts';
 import { readRecording, recordingFile } from '../printer/recordings.ts';
 
 const ZEROS_UUID = '00000000000000000000000000000000';
@@ -184,6 +187,35 @@ describe('the slot source of the state store', () => {
     expect(r.source.current()).toMatchObject({ fresh: false });
   });
 
+  it('says why its list is not fresh, and as of when it was', () => {
+    const r = rig();
+    const said = () => {
+      const current = r.source.current();
+      return current && [current.fresh, current.staleReason, current.staleSince];
+    };
+    expect(said()).toBeNull();
+    r.connect();
+    expect(said()).toBeNull();
+    r.report(full([thirdParty(0), empty(1)]));
+    expect(said()).toEqual([true, null, null]);
+    const asOf = '2026-12-18T10:00:02.000Z';
+
+    // The printer goes quiet: connected, but no report for more than 10 s.
+    r.advance(REPORT_STALE_MS + 1);
+    expect(said()).toEqual([false, 'printer_silent', asOf]);
+    r.disconnect();
+    expect(said()).toEqual([false, 'printer_unreachable', asOf]);
+    // Connected again, nothing heard yet.
+    r.connect();
+    expect(said()).toEqual([false, 'printer_silent', asOf]);
+    // Reports arrive, but none has carried the slots: the list is still the one as of before the outage.
+    r.report(temperatureOnly);
+    r.report(temperatureOnly);
+    expect(said()).toEqual([false, 'awaiting_slots', asOf]);
+    r.report(full([thirdParty(0), thirdParty(1)]));
+    expect(said()).toEqual([true, null, null]);
+  });
+
   it('stops telling a listener that unsubscribed', () => {
     const r = rig();
     const off = r.listen();
@@ -294,7 +326,17 @@ describe('the slot assignment on the store’s source', () => {
         .list()
         .slots.filter((slot) => slot.assignment)
         .map((slot) => [slot.ams_id, slot.tray_id, slot.assignment?.spool_id]);
-    return { ...r, service, events, writes, learn, assigned };
+    return { ...r, service, spools, events, writes, learn, assigned };
+  }
+
+  /** The routes over that slot assignment, as the panel asks them. */
+  function routes(a: Awaited<ReturnType<typeof assignment>>) {
+    const printer = createPrinterService({
+      source: a.store,
+      plate: () => ({ state: 'unknown', since: '2026-12-18T10:00:00Z', type: null }),
+      now: () => '2026-12-18T10:00:00Z',
+    });
+    return testApp({}, silentLogger, printer, { spools: a.spools, slots: a.service });
   }
 
   it('assigns nothing from the slot list of before an outage', async () => {
@@ -357,5 +399,83 @@ describe('the slot assignment on the store’s source', () => {
     a.report(full([thirdParty(0), empty(1)]));
     await a.service.assign({ ams_id: 0, tray_id: 0 }, 2);
     expect(a.writes).toHaveLength(1);
+  });
+
+  it('says in its list whether the slots are the printer’s now, and if not why and as of when', async () => {
+    const a = await assignment();
+    const said = () => {
+      const { slots: _slots, ...freshness } = a.service.list();
+      expect(a.service.freshness()).toEqual(freshness);
+      return freshness;
+    };
+    expect(said()).toEqual({ fresh: false, stale_since: null, stale_reason: 'no_report' });
+
+    a.connect();
+    a.report(full([thirdParty(0), empty(1)]));
+    expect(said()).toEqual({ fresh: true, stale_since: null, stale_reason: null });
+
+    a.disconnect();
+    expect(said()).toEqual({
+      fresh: false,
+      stale_since: '2026-12-18T10:00:02.000Z',
+      stale_reason: 'printer_unreachable',
+    });
+    a.connect();
+    a.report(temperatureOnly);
+    expect(said()).toEqual({
+      fresh: false,
+      stale_since: '2026-12-18T10:00:02.000Z',
+      stale_reason: 'awaiting_slots',
+    });
+    // The list still shows what was there, for whoever marks it as old.
+    expect(a.service.list().slots.map((slot) => slot.present)).toEqual([true, false, null]);
+    a.report(full([thirdParty(0), thirdParty(1)]));
+    expect(said()).toEqual({ fresh: true, stale_since: null, stale_reason: null });
+  });
+
+  it('answers the panel with the mark in `GET /api/slots`, and a 503 with a code and a text of its own', async () => {
+    const a = await assignment();
+    const app = routes(a);
+    const list = async () =>
+      SlotListSchema.parse(await (await app.request('/api/slots', { headers: as('panel') })).json());
+    const put = (language: string) =>
+      app.request('/api/slots/0/0', {
+        method: 'PUT',
+        headers: as('panel', { 'Content-Type': 'application/json', 'Accept-Language': language }),
+        body: JSON.stringify({ spool_id: 2 }),
+      });
+    a.connect();
+    a.report(full([thirdParty(0), empty(1)]));
+    expect(await list()).toMatchObject({ fresh: true, stale_since: null, stale_reason: null });
+
+    a.disconnect();
+    a.connect();
+    a.report(temperatureOnly);
+
+    expect(await list()).toMatchObject({
+      fresh: false,
+      stale_since: '2026-12-18T10:00:02.000Z',
+      stale_reason: 'awaiting_slots',
+      slots: [{ ams_id: 0, tray_id: 0, present: true }, { tray_id: 1 }, { external: true }],
+    });
+    const refused = await put('en');
+    expect(refused.status).toBe(503);
+    const body = (await refused.json()) as ErrorResponse;
+    expect(body.error.code).toBe('unavailable');
+    expect(body.error.message).toBe(
+      'The printer is connected, but since the connection was made it has not yet reported what is in the AMS and ' +
+        'on the external holder. The bridge does nothing with the slots until it has. Try again in a moment.',
+    );
+    expect(body.error.details).toEqual([{ path: 'slots.awaiting_slots', message: body.error.message }]);
+    const german = ((await (await put('de')).json()) as ErrorResponse).error;
+    expect(german.message).toContain('hat aber seit dem Verbindungsaufbau noch nicht gemeldet, was im AMS');
+    expect(german.details?.[0]?.path).toBe('slots.awaiting_slots');
+    expect(a.writes).toEqual([]);
+
+    // A printer out of reach keeps the text it had, without that code.
+    a.disconnect();
+    const away = (await (await put('en')).json()) as ErrorResponse;
+    expect(away.error.message).toContain('has no recent report of the printer');
+    expect(away.error.details).toBeUndefined();
   });
 });

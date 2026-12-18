@@ -40,6 +40,7 @@ import { nodeTimers, type PrinterCommandTransport, type Timers } from '../../ada
 import { AppError, conflict, gatewayTimeout, notFound, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
+import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type {
   DetectPlateResult,
   LightControlResult,
@@ -361,6 +362,16 @@ export type PrinterControlOptions = {
 const ACTIVE_STATES: ReadonlySet<PrinterStateName> = new Set(['preparing', 'printing', 'paused']);
 
 /**
+ * The refusal while the printer is connected and reports, but its reports since the connection was made have not
+ * yet carried what the bridge acts on the slots by (`slotPartsMissing`): 503 like an unreachable printer, with a
+ * text of its own and `details[0].path` `slots.awaiting_slots`, so that a client can tell the two apart.
+ */
+export function slotsAwaitedError(): AppError {
+  const text = (m: ApiMessages) => m.slots.awaitingSlots;
+  return new AppError('unavailable', 503, text, [{ path: 'slots.awaiting_slots', message: text }]);
+}
+
+/**
  * Whether the printer may take a command by its connection: reachable, and a status report since the connection was
  * made and within `REPORT_STALE_MS`. The queue runner starts nothing from an older look either.
  */
@@ -522,15 +533,16 @@ export function createPrinterControlService({
 
   /**
    * The printer for a slot command, which decides on slot values (a Bambu spool, the slot that feeds, an empty
-   * slot): those must be the printer's of this connection, not what the merged report keeps from before an outage
-   * (`slotPartsMissing`). After a (re)connect that takes until the answer to `pushall`.
+   * slot), on whether a filament change is under way and, for the K profile, on the nozzle: those must be the
+   * printer's of this connection, not what the merged report keeps from before an outage (`slotPartsMissing`).
+   * After a (re)connect that takes until the answer to `pushall`.
    */
   function requireSlotValues(): PrinterState {
     const current = requireReachable();
     const missing = slotPartsMissing(current);
     if (missing.length > 0) {
       log.warn('Slot command refused: no report since the connect has carried the slot values', { missing });
-      throw unavailable((m) => m.slots.printerUnknown);
+      throw slotsAwaitedError();
     }
     return current;
   }

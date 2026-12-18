@@ -766,7 +766,7 @@ describe('loading and unloading a slot', () => {
       await expect(attempt()).rejects.toMatchObject({
         status: 503,
         code: 'unavailable',
-        message: expect.stringContaining('does not know what is in the slots') as unknown,
+        message: expect.stringContaining('has not yet reported what is in the AMS') as unknown,
       });
     }
     // The other commands wait too: no report of this connection has carried the state yet.

@@ -647,8 +647,9 @@ function positiveNum(value: Json | undefined): number | null {
 }
 
 /**
- * The pieces of a report's `print` object the slot details are decoded from – everything `decodeUnits`,
- * `externalHolder` and `decodeFeed` read:
+ * The pieces of a report's `print` object the bridge acts on the slots by: what the slot details are decoded from
+ * – everything `decodeUnits`, `externalHolder` and `decodeFeed` read – and what else the guards of the slot
+ * commands read (../printer/control.ts):
  *
  *   units               p.ams.ams (an array): the AMS units with their trays
  *   tray_exist_bits     p.ams.tray_exist_bits: `present`
@@ -658,6 +659,12 @@ function positiveNum(value: Json | undefined): number | null {
  *   tray_now            p.ams.tray_now: `in_use` without `snow`
  *   gcode_state         p.gcode_state: a print is active, so a slot named as the feed is not merely being read
  *   vir_slot, vt_tray   the external holder
+ *   ams_status          p.ams_status: a filament change is under way. No slot value, but the only thing that keeps
+ *                       a write, a feed check or a re-read away from an AMS that loads or unloads while the printer
+ *                       is idle (started at its screen: `gcode_state` IDLE)
+ *   nozzle_diameter,    p.nozzle_diameter and p.device.nozzle.info (an array; `diameter` of its first entry): the
+ *   nozzle_info         nozzle the K profile of a written slot is chosen for. With the nozzle of before an outage
+ *                       the wrong profile would be selected without a word
  *
  * A piece is one value of the merge (./report.ts): an array or a plain value, which a report replaces whole, or –
  * `vt_tray`, and `vir_slot` where it is no array – an object, which a report may also change key by key.
@@ -672,6 +679,9 @@ export const SLOT_PARTS = [
   'gcode_state',
   'vir_slot',
   'vt_tray',
+  'ams_status',
+  'nozzle_diameter',
+  'nozzle_info',
 ] as const;
 export type SlotPart = (typeof SLOT_PARTS)[number];
 
@@ -689,6 +699,9 @@ const SLOT_PART_VALUE: Record<SlotPart, (p: JsonObject) => Json | undefined> = {
   gcode_state: (p) => p.gcode_state,
   vir_slot: (p) => p.vir_slot,
   vt_tray: (p) => p.vt_tray,
+  ams_status: (p) => p.ams_status,
+  nozzle_diameter: (p) => p.nozzle_diameter,
+  nozzle_info: (p) => arrayOnly(at(p, 'device', 'nozzle', 'info')),
 };
 
 /** The slot parts a `print` object holds: a merged report, or one report alone. */

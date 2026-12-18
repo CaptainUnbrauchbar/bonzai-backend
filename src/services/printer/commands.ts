@@ -649,3 +649,12 @@ export function buildUnloadFilamentCommand(
     },
   };
 }
+
+/**
+ * `pushall`: asks the printer for one full status report – `{ pushing: { sequence_id, command: "pushall",
+ * version: 1, push_target: 1 } }`, as the connection sends it after every connect (src/adapters/printer/mqtt.ts).
+ * Not a command with a confirmation: its answer is the report itself.
+ */
+export function buildPushAllPayload(sequenceId: string): Record<string, Record<string, unknown>> {
+  return { pushing: { sequence_id: sequenceId, command: 'pushall', version: 1, push_target: 1 } };
+}

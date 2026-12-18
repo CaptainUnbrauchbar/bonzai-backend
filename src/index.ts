@@ -38,6 +38,7 @@ import {
   type PrinterControlService,
 } from './services/printer/control.ts';
 import { createPrinterLive } from './services/printer/live.ts';
+import { watchSlotValues } from './services/printer/slot-resync.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
@@ -171,6 +172,8 @@ function openPrinter(): {
       queueActive: () => queue.activeJob() !== null,
       log,
     });
+    // Says so and asks again when the reports of a connection do not carry the slot values.
+    watchSlotValues({ store, transport: connection, log });
     const uploader = createFtpsUploader({ printer: config.printer, log });
     const look = () => ({ reading: store.current(), stickReportedAt: stickReportedAt() });
     return {
@@ -236,17 +239,6 @@ const {
   slotSource,
   slotsReadOnly,
 } = openPrinter();
-// What the printer's codes mean (AP-43): read once from the data folder, where `npm run hms:fetch` puts it.
-const hms = loadHmsCatalogue(join(config.dataDir, HMS_CATALOGUE_FILE), log);
-const printer = createPrinterService({
-  source: printerSource,
-  plate: () => {
-    const { state, since, type } = queue.plate();
-    return { state, since, type };
-  },
-  hms,
-  defaultLanguage: config.defaultLanguage,
-});
 /** The NFC reader (AP-30): PC/SC with real hardware, the mock reader with mock hardware; none when off. */
 function openNfc(): { nfc: NfcService | null; nfcMock: MockNfcControls | null } {
   if (!config.nfc) return { nfc: null, nfcMock: null };
@@ -315,6 +307,19 @@ const slots = createSlotService({
   readOnly: slotsReadOnly,
 });
 slots.start();
+// What the printer's codes mean (AP-43): read once from the data folder, where `npm run hms:fetch` puts it.
+const hms = loadHmsCatalogue(join(config.dataDir, HMS_CATALOGUE_FILE), log);
+const printer = createPrinterService({
+  source: printerSource,
+  plate: () => {
+    const { state, since, type } = queue.plate();
+    return { state, since, type };
+  },
+  hms,
+  defaultLanguage: config.defaultLanguage,
+  // The OrcaSlicer preset of the spool in each slot (AP-37), for the plug-in.
+  slicerPresets: () => slots.slicerPresets(),
+});
 // Running prints and prints from the printer's screen for the print records. The replay's prints are no printer's now.
 const stopHistory = history.watch({
   queue,
