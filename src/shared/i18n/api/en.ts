@@ -260,6 +260,39 @@ export const en = {
       aborted: 'The bridge is stopping.',
     },
   },
+  /**
+   * Our own texts of printer codes confirmed on the P2S, used when the HMS catalogue (src/services/hms/) has none for
+   * them. Keys: the `print_error` code as 8 hex digits (`XXXX-XXXX` without the dash). Our own wording: no sentence
+   * here may equal one of Bambu Lab's (checked against its lists, en and de, on 2026-12-18).
+   */
+  hms: {
+    printErrors: {
+      '0300400C': 'The print was stopped before it was finished.',
+      '05008051': 'The build plate on the bed is not the one the file was sliced for.',
+      '05008062': 'The printer could not read the marker of the build plate.',
+    },
+  },
+  history: {
+    off: 'The print history is not available on this bridge.',
+  },
+  outbox: {
+    off: 'The outbox to the app is not available on this bridge.',
+    /** Why the gate is closed: nothing is delivered, nothing is lost. */
+    gate: {
+      no_endpoints:
+        'The app does not offer the channel for the bridge (an app from before contract 1, or APP_URL points elsewhere). Events and bookings wait; while any wait, the bridge asks again every hour.',
+      contract:
+        "The app does not speak the bridge's contract 1. Events and bookings wait; while any wait, the bridge asks again every hour.",
+      invalid_answer:
+        "The app's answer to the bridge's hello could not be read. Events and bookings wait; while any wait, the bridge asks again every hour.",
+      unauthorized:
+        "The app does not accept the bridge's token (APP_API_TOKEN). Events and bookings wait; while any wait, the bridge asks again after 15 minutes.",
+      forbidden:
+        "The app does not let the bridge's token use the channel. Events and bookings wait; while any wait, the bridge asks again after 15 minutes.",
+      unreachable:
+        'The bridge cannot reach the app right now. Events and bookings wait and go once it answers.',
+    },
+  },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {
     nfcUid: 'Must be a UID of 4, 7 or 10 bytes in hex.',
