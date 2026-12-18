@@ -30,3 +30,10 @@ bridge_start_timeout: 30
 
 # Group of the card reader (role nfc). If it exists, the service account is added to it.
 bridge_nfc_group: pcsc-access
+
+# What the native part of the NFC library (nfc-pcsc → @pokusew/pcsclite) needs to build with node-gyp.
+bridge_build_packages: [build-essential, python3, libpcsclite-dev]
+
+# Stop the play if the NFC library did not build. false: install a bridge without NFC (it reports the reader as
+# unavailable).
+bridge_nfc_required: true

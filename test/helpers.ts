@@ -7,6 +7,8 @@ import type { Config } from '../src/config.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { migrate } from '../src/db/migrate.ts';
 import { createLogger, silentLogger, type LogFields, type Logger } from '../src/lib/log.ts';
+import { createMockNfcHardware, type MockNfcControls } from '../src/adapters/nfc/mock.ts';
+import { createNfcService, type NfcService } from '../src/services/nfc/service.ts';
 import { createPrinterLive, type PrinterLive } from '../src/services/printer/live.ts';
 import { createPrinterService } from '../src/services/printer/snapshot.ts';
 import { createJobFileStore, type JobFileStore } from '../src/services/queue/files.ts';
@@ -35,6 +37,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     tokens: TEST_TOKENS,
     appOrigins: [APP_ORIGIN],
     camera: null,
+    nfc: { readerMatch: 'PICC' },
     queueAutostart: true,
     logLevel: 'info',
     ...overrides,
@@ -73,6 +76,19 @@ export function testPrinter(
   });
 }
 
+/** The NFC service on the mock reader, started: the reader is plugged in, no tag on it. */
+export function testNfc(log: Logger = silentLogger): { nfc: NfcService; mock: MockNfcControls } {
+  const { hardware, controls } = createMockNfcHardware();
+  const nfc = createNfcService({
+    hardware,
+    readerMatch: 'PICC',
+    log,
+    now: () => new Date('2026-12-18T12:00:00Z'),
+  });
+  nfc.start();
+  return { nfc, mock: controls };
+}
+
 /** The app with the test configuration. Logs nothing unless a logger is given. */
 export function testApp(
   overrides: Partial<Config> = {},
@@ -86,8 +102,12 @@ export function testApp(
     queue?: QueueService;
     jobFiles?: JobFileStore;
     runner?: AppDeps['runner'];
+    /** `null`: NFC off. Default: the mock reader (with its routes). */
+    nfc?: { nfc: NfcService; mock: MockNfcControls | null } | null;
   } = {},
 ) {
+  // Silent: tests of the log look at the lines of the request alone.
+  const nfc = extra.nfc === undefined ? testNfc() : extra.nfc;
   const queue = extra.queue ?? testQueue(log);
   const resolvedPrinter =
     printer ??
@@ -95,7 +115,7 @@ export function testApp(
       const { state, since, type } = queue.plate();
       return { state, since, type };
     });
-  const live = extra.live ?? createPrinterLive({ printer: resolvedPrinter, log });
+  const live = extra.live ?? createPrinterLive({ printer: resolvedPrinter, log, nfc: nfc?.nfc ?? null });
   const control =
     extra.control ??
     createSimulatedPrinterControl({
@@ -116,6 +136,8 @@ export function testApp(
     tickets: extra.tickets,
     camera: extra.camera,
     runner: extra.runner,
+    nfc: nfc?.nfc ?? null,
+    nfcMock: nfc?.mock ?? null,
   });
 }
 

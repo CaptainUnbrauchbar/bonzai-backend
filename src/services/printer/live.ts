@@ -13,10 +13,15 @@
 // is cut off. A client that got nothing else in that time gets a `heartbeat` message, so that a browser – which
 // never sees pings – can tell a quiet printer from a dead connection. A client that does not read (more than
 // `maxBufferedBytes` waiting to be sent) is cut off too.
+//
+// NFC (AP-30): a client the route lets see the reader (admin and panel, not the slicer) gets an `nfc` message with
+// the NFC state right after the first snapshot, and one for every event of the NFC service at once, unthrottled –
+// a tag placed is something a person waits for, and such events are rare.
 
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { PrinterLiveMessage } from '../../shared/live.ts';
+import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
 import type { PrinterService } from './snapshot.ts';
 
@@ -62,9 +67,20 @@ export interface LiveSession {
   closed(): void;
 }
 
+/** What the feed needs of the NFC service. */
+export interface LiveNfcSource {
+  state(): NfcState;
+  subscribe(listener: (event: NfcEvent | null, state: NfcState) => void): () => void;
+}
+
+export type LiveOpenOptions = {
+  /** Whether this client gets the NFC messages (admin and panel). */
+  nfc?: boolean;
+};
+
 export interface PrinterLive {
   /** Registers a connection and sends it the snapshot; `null` when full or stopping (the route closes it then). */
-  open(client: LiveClient): LiveSession | null;
+  open(client: LiveClient, options?: LiveOpenOptions): LiveSession | null;
   /** Whether a new connection would be accepted. */
   accepting(): boolean;
   /** Connections open now. */
@@ -75,6 +91,8 @@ export interface PrinterLive {
 
 export type PrinterLiveOptions = Partial<typeof LIVE_DEFAULTS> & {
   printer: PrinterService;
+  /** The NFC service; without one no client gets NFC messages. */
+  nfc?: LiveNfcSource | null;
   log: Logger;
   now?: () => number;
 };
@@ -87,6 +105,8 @@ type Entry = {
   lastSentAt: number;
   /** Answered the last ping. */
   alive: boolean;
+  /** Gets the NFC messages. */
+  nfc: boolean;
   onGone?: () => void;
 };
 
@@ -97,7 +117,7 @@ function keyOf(snapshot: PrinterSnapshot): string {
 }
 
 export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
-  const { printer, log, now = Date.now } = options;
+  const { printer, log, now = Date.now, nfc = null } = options;
   // A limit given as `undefined` keeps its default.
   const given = Object.entries(options).filter(([key, value]) => key in LIVE_DEFAULTS && value !== undefined);
   const o: typeof LIVE_DEFAULTS = { ...LIVE_DEFAULTS, ...Object.fromEntries(given) };
@@ -177,6 +197,20 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     }
   }
 
+  function nfcText(event: NfcEvent | null, state: NfcState): string {
+    return JSON.stringify({ type: 'nfc', event, state } satisfies PrinterLiveMessage);
+  }
+
+  // Serialised once for all clients that see the reader.
+  const unsubscribeNfc = nfc?.subscribe((event, state) => {
+    let text: string | undefined;
+    for (const entry of entries) {
+      if (!entry.nfc) continue;
+      text ??= nfcText(event, state);
+      deliver(entry, text);
+    }
+  });
+
   function heartbeat() {
     const at = now();
     const message: PrinterLiveMessage = { type: 'heartbeat', sent_at: isoNow(new Date(at)) };
@@ -197,14 +231,22 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
   }
 
   return {
-    open(client) {
+    open(client, openOptions = {}) {
       if (stopping || entries.size >= o.maxClients) return null;
-      const entry: Entry = { client, lastKey: null, lastSnapshotAt: 0, lastSentAt: 0, alive: true };
+      const entry: Entry = {
+        client,
+        lastKey: null,
+        lastSnapshotAt: 0,
+        lastSentAt: 0,
+        alive: true,
+        nfc: nfc !== null && openOptions.nfc === true,
+      };
       entries.add(entry);
       startTimers();
       log.debug('Live client connected', { clients: entries.size });
       const snapshot = printer.snapshot();
       sendSnapshot(entry, snapshot, keyOf(snapshot));
+      if (entry.nfc && nfc && entries.has(entry)) deliver(entry, nfcText(null, nfc.state()));
       return {
         pong: () => {
           entry.alive = true;
@@ -222,6 +264,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     async close() {
       stopping = true;
       stopTimers();
+      unsubscribeNfc?.();
       const open = [...entries];
       if (open.length === 0) return;
       log.info('Closing live connections', { clients: open.length });
