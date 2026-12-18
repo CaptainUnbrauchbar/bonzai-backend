@@ -697,6 +697,12 @@ describe('the spools in the slots (AP-33)', () => {
         primary: 'assign',
         enabled: true,
       });
+      // Not read since it went in: its spool ID may be the spool before, the bridge refuses until a re-read.
+      expect(slotActions(slot({ reported: bambu, unverified: true }), ready)).toMatchObject({
+        primary: 'assign',
+        enabled: false,
+        reason: 'unverified',
+      });
     });
   });
 

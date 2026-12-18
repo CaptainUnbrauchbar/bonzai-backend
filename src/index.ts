@@ -34,6 +34,7 @@ import {
   type PrinterControlService,
 } from './services/printer/control.ts';
 import { createPrinterLive } from './services/printer/live.ts';
+import { TRAY_READ_STATES } from './services/printer/model.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
 import { createPrinterStateStore, type PrinterStateStore } from './services/printer/state.ts';
@@ -283,7 +284,21 @@ slots.start();
 const live = createPrinterLive({ printer, log, nfc, slots });
 const jobFiles = createJobFileStore(config.dataDir);
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
-const preflightRechecker = createPreflightRechecker({ queue, printer, store: printerStore, log });
+const preflightRechecker = createPreflightRechecker({
+  queue,
+  printer,
+  store: printerStore,
+  log,
+  // A slot being read reports no filament for a while; a slot command of the control changes the trays: wait.
+  inFlux: () =>
+    printerControl.busy() ||
+    (printerStore
+      ?.state()
+      .status?.slots.some(
+        (slot) => slot.reading === true || (slot.state !== null && TRAY_READ_STATES.has(slot.state)),
+      ) ??
+      false),
+});
 // The queue runner starts released jobs (AP-24). The replay is read-only: it starts nothing there.
 const runner = runnerPrinter
   ? createQueueRunner({

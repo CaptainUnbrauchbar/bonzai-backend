@@ -468,6 +468,11 @@ describe('the watcher', () => {
     expect(events).toEqual([]);
     expect(slot1()).toMatchObject({ unverified: true, unknown_bambu_spool: false, assignment: null });
 
+    // Nor by hand: its spool ID proves nothing until the tag is read again.
+    const refused = await rejection(service.assign(at(0, 1), WHITE));
+    expect(refused.status).toBe(409);
+    expect(text(refused)).toContain('Re-read the tag');
+
     // The same with a spool ID the copy does not know: no offer to create it either.
     report(11, { bambu: true, tray_uuid: OTHER_UUID });
     expect(slot1()).toMatchObject({ unverified: true, unknown_bambu_spool: false });

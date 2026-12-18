@@ -801,7 +801,9 @@ when they need it. Read the section of the area you change; keep it current in t
     later report shows the slot being read (1, 5, 17, 21 or its read bit; 10 s,
     `DEFAULT_SLOT_READ_START_TIMEOUT_MS`), done when the slot is back at 11 without the read bit and with its tag
     fields reported (60 s, `DEFAULT_SLOT_READ_TIMEOUT_MS`; about 21 s for a third-party spool, 37 s for a Bambu
-    spool, whose fill level is estimated again at 27 before 11); 409 when the spool is pulled out meanwhile. The
+    spool, whose fill level is estimated again at 27 before 11); a Bambu spool is done only once it reports its fill
+    level (`remain` ≥ 0) as well – it is ready with its tag fields about 18 s before (`slot-insert`) – and if that
+    never comes, the answer is the slot as last read when the 60 s are up; 409 when the spool is pulled out meanwhile. The
     answer carries the slot as read. Tested with synthetic reports and against the re-read the printer's screen
     started in `slot-insert` (`ams_get_rfid` at 23:43:18: 1 at 23:43:19, ready at 23:43:39). That recording also
     holds four `ams_select_slot` from the screen (23:38–23:43) with no hall bit or `state` change in the reports –
@@ -837,7 +839,8 @@ when they need it. Read the section of the area you change; keep it current in t
     with `spool: null`. It survives a restart.
     - **Assign** (`PUT`): needs a fresh report (503), a slot the report names (404), the app access (503) and the
       spool in the copy (404). A slot with an original Bambu spool is never written: it takes only the spool whose
-      `bambu_tray_uuid` is the slot's `tray_uuid` (otherwise 409), with `k_profile: null`. A spool with a Bambu
+      `bambu_tray_uuid` is the slot's `tray_uuid` (otherwise 409), with `k_profile: null`, and not while the slot
+      is `unverified` (409 `bambuUnverified`: the spool ID may be the spool before; re-read the tag). A spool with a Bambu
       spool ID goes by hand only onto the external holder (409 `bambuSpoolElsewhere` for any other AMS slot: the
       AMS recognises it itself, and the watcher would take it back to the slot that shows its ID). Any other slot is
       written first and assigned only when the write was confirmed; a spool assigned elsewhere moves (the other

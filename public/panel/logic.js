@@ -232,6 +232,7 @@ export const TEXTS = {
       in_use: 'Printer feeds from this slot. Unload it first.',
       empty: 'Slot empty.',
       reading: 'AMS is reading the slot.',
+      unverified: 'Not read since the spool went in. Re-read the tag first.',
       not_reported: 'Printer does not report this slot.',
       app_off: 'App access off: no spools.',
       slots_off: 'Slot assignment unavailable.',
@@ -510,6 +511,7 @@ export const TEXTS = {
       in_use: 'Der Drucker zieht aus diesem Fach. Erst entladen.',
       empty: 'Fach leer.',
       reading: 'Das AMS liest das Fach.',
+      unverified: 'Seit dem Einschieben nicht gelesen. Lies zuerst den Tag neu.',
       not_reported: 'Der Drucker meldet dieses Fach nicht.',
       app_off: 'App-Zugang aus: keine Spulen.',
       slots_off: 'Fachzuordnung nicht verfügbar.',
@@ -1143,8 +1145,8 @@ function actionBlock(slot, action, ctx) {
   if (action === 'link') return null;
   if (!ctx.reachable) return 'printer_offline';
   if (!slot.reported) return 'not_reported';
-  // An original Bambu spool is never written: the bridge only compares its spool ID.
-  if (slot.reported.bambu === true) return null;
+  // An original Bambu spool is never written: the bridge only compares its spool ID – once the AMS read the slot.
+  if (slot.reported.bambu === true) return slot.unverified === true ? 'unverified' : null;
   if (slot.in_use) return 'in_use';
   if (!slot.external) {
     if (slot.present !== true) return 'empty';

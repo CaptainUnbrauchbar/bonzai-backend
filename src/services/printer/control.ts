@@ -974,6 +974,10 @@ export function createPrinterControlService({
             return slot && slotIsReading(slot) ? at : null;
           },
         );
+        // Read: ready with its tag fields reported. A Bambu spool is ready about 18 s before its fill level: the
+        // AMS rotates it (state 27, `remain` -1) and only then reports `remain` (recording `slot-insert`), so the
+        // re-read waits for that too; if the fill level never comes, the slot as last read when the time is up.
+        let lastRead: { at: string; slot: SlotDetail; emptied: false } | null = null;
         const done = await awaitReport(
           cmd.command,
           slotReadTimeoutMs,
@@ -982,12 +986,14 @@ export function createPrinterControlService({
             const slot = findSlot(status.slots, address);
             if (!slot) return null;
             if (slot.present === false) return { at, slot, emptied: true };
-            // Ready with its tag fields reported (a Bambu spool's fill level is estimated by then, spike B).
-            return slot.state === TRAY_READY && slot.reading !== true && slot.bambu !== null
-              ? { at, slot, emptied: false }
-              : null;
+            if (slot.state !== TRAY_READY || slot.reading === true || slot.bambu === null) return null;
+            lastRead = { at, slot, emptied: false };
+            return slot.bambu === false || (slot.remain !== null && slot.remain >= 0) ? lastRead : null;
           },
-        );
+        ).catch((error: unknown) => {
+          if (lastRead !== null) return lastRead;
+          throw error;
+        });
         if (done.emptied) throw conflict((m) => m.slots.emptiedDuringRead);
         log.info('Read a slot again', {
           ams_id: address.amsId,

@@ -824,6 +824,48 @@ describe('rereadSlot', () => {
     expect((await pending).slot).toMatchObject({ bambu: true, tray_uuid: BAMBU_UUID, remain: 69 });
   });
 
+  it('does not stop at a Bambu spool ready before its fill level, and answers the last read when none comes', async () => {
+    // As in `slot-insert`: ready with the tag fields and remain -1, then rotating (27), then the fill level.
+    const h = harness();
+    let done = false;
+    const pending = h.control.rereadSlot({ amsId: 0, trayId: 1 }).finally(() => {
+      done = true;
+    });
+    await flush();
+    h.setTray(1, { state: 5 });
+    h.setAms({ tray_reading_bits: '2' });
+    h.report();
+    await flush();
+    h.setTray(1, { state: 11, remain: -1 });
+    h.setAms({ tray_reading_bits: '0' });
+    h.report();
+    await flush();
+    expect(done).toBe(false);
+    expect(h.control.busy()).toBe(true);
+    h.setTray(1, { state: 27, remain: -1 });
+    h.report();
+    await flush();
+    h.setTray(1, { state: 11, remain: 73 });
+    h.report();
+    expect((await pending).slot).toMatchObject({ bambu: true, remain: 73 });
+
+    // No fill level within the time: the slot as last read, not a time-out.
+    const h2 = harness();
+    const late = h2.control.rereadSlot({ amsId: 0, trayId: 1 });
+    await flush();
+    h2.setTray(1, { state: 5 });
+    h2.setAms({ tray_reading_bits: '2' });
+    h2.report();
+    await flush();
+    h2.setTray(1, { state: 11, remain: -1 });
+    h2.setAms({ tray_reading_bits: '0' });
+    h2.report();
+    await flush();
+    h2.clock.fireNext();
+    expect((await late).slot).toMatchObject({ bambu: true, remain: -1 });
+    expect(h2.control.busy()).toBe(false);
+  });
+
   it('times out when the read does not begin and when it does not end', async () => {
     const h = harness();
     const notStarted = rejection(h.control.rereadSlot(SLOT_0));

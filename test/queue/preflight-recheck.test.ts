@@ -86,7 +86,7 @@ let rechecker: PreflightRechecker | null;
 let nowMs: number;
 let monoMs: number;
 
-function setup(options: { debounceMs?: number; startRechecker?: boolean } = {}) {
+function setup(options: { debounceMs?: number; startRechecker?: boolean; inFlux?: () => boolean } = {}) {
   const { log, lines } = capturingLogger();
   nowMs = Date.parse('2026-12-18T10:00:00Z');
   monoMs = 1_000;
@@ -113,6 +113,7 @@ function setup(options: { debounceMs?: number; startRechecker?: boolean } = {}) 
           log,
           nowMs: () => nowMs,
           debounceMs: options.debounceMs ?? 200,
+          inFlux: options.inFlux,
         });
   return { log, lines };
 }
@@ -319,6 +320,45 @@ describe('automatic release pre-flight re-check', () => {
 
     expect(queue.job(plaJob.id)).toMatchObject({ onHold: true, preflight: 'passed', printMapping: SLOT_2 });
     expect(queue.job(petgJob.id)).toMatchObject({ onHold: false, preflight: 'passed' });
+  });
+
+  it('waits while the inputs are in flux (a slot being read), so a re-read takes no release back', () => {
+    let reading = false;
+    setup({ inFlux: () => reading });
+    queue.setPlateType('textured_plate');
+    connect();
+    send(P2S_VERSION);
+    send(statusReport());
+    advance(200);
+    const job = addJob('pla', { filaments: [WHITE_PLA] });
+    advance(200);
+    queue.release(job.id);
+
+    // `ams_get_rfid` on slot 0: the AMS reports the slot without its filament for about 20 s.
+    reading = true;
+    send(statusReport({ ams: amsWith([{ id: '0', state: 5 }], '1') }));
+    advance(200);
+    send(statusReport({ ams: amsWith([{ id: '0', state: 21 }], '1') }));
+    advance(1_000);
+    expect(queue.job(job.id)).toMatchObject({ onHold: false, preflight: 'passed' });
+
+    // Read again with the same values: nothing to decide, the release stands.
+    reading = false;
+    send(statusReport());
+    advance(200);
+    expect(queue.job(job.id)).toMatchObject({ onHold: false, preflight: 'passed' });
+
+    // A real change after the read is still decided.
+    send(
+      statusReport({
+        ams: amsWith(
+          [{ id: '0', tray_type: 'PETG', tray_color: 'FFFFFFFF', tray_info_idx: 'GFG03', state: 11 }],
+          '1',
+        ),
+      }),
+    );
+    advance(200);
+    expect(queue.job(job.id)).toMatchObject({ onHold: true });
   });
 
   it('re-checks when nozzle, external spool, filament id or printer model changes, and ignores unrelated status updates', () => {

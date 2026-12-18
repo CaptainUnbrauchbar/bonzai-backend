@@ -276,6 +276,9 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       if (!spool) throw notFound((m) => m.spools.notFound(spoolId));
 
       if (slot.bambu === true) {
+        // A slot filled again without a read may still show the spool before it (`unverified`): its spool ID proves
+        // nothing until the tag is read again.
+        if (unverified.has(key(amsId, trayId))) throw conflict((m) => m.slots.bambuUnverified);
         // An original Bambu spool: never written, only recognised by its spool ID.
         if (slot.tray_uuid === null || spool.bambu_tray_uuid !== slot.tray_uuid) {
           throw conflict((m) => m.slots.bambuMismatch);

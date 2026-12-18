@@ -123,6 +123,8 @@ export const de = {
       'In diesem Fach steckt eine Original-Bambu-Spule. Die Bridge ändert ihre Werte nie: Der Drucker liest sie vom Tag der Spule.',
     bambuMismatch:
       'In diesem Fach steckt eine Original-Bambu-Spule, aber nicht diese. Wähl die Spule mit ihrer Bambu-Spulen-ID oder verknüpf die ID zuerst mit der Spule.',
+    bambuUnverified:
+      'Das AMS hat dieses Fach seit dem Einschieben nicht gelesen: Die Bambu-Spulen-ID kann noch die der Spule davor sein. Lies zuerst den Tag neu.',
     bambuSpoolElsewhere:
       'Das ist eine Original-Bambu-Spule: Das AMS liest sie selbst, sie kommt also nur durch Einschieben in ein Fach. Von Hand geht sie nur auf den externen Spulenhalter.',
     slotInUse: 'Der Drucker zieht gerade Filament aus diesem Fach. Entlade es zuerst.',

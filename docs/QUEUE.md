@@ -71,7 +71,10 @@ whenever a fingerprint of the release inputs changes: plate type on the bed, AMS
 (`present`, `material`, `color_hex`, `filament_id`), nozzle diameter, and printer model. It never runs while the
 printer is out of sight (disconnected or no fresh report), so a printer that is switched off never takes back
 existing releases. It also waits until the printer's model is known (the answer to `get_version`): without it every
-job would be blocked and every released job put on hold. Existing rules apply unchanged: a blocked job or a
+job would be blocked and every released job put on hold. And it waits while the inputs are in flux (`inFlux`): an
+AMS slot being read (`tray_reading_bits`, tray state 1, 5, 17 or 21), during which the AMS reports the slot without
+its filament for about 20 s, or a slot command of the control under way (`busy()`); the first report after that
+decides, so a tag re-read with unchanged values takes no release back. Existing rules apply unchanged: a blocked job or a
 released job whose mapping changes goes back on hold; passing never releases a job by itself.
 
 ### Transitions
