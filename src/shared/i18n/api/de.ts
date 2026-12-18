@@ -168,5 +168,39 @@ export const de = {
     invalidMultipart: 'Der Multipart-Upload konnte nicht gelesen werden.',
     tooManyFiles: 'Sende pro Upload genau eine .gcode.3mf-Datei.',
   },
-  validation: {},
+  nfc: {
+    off: 'NFC ist an dieser Bridge ausgeschaltet (NFC_ENABLED=false).',
+    mockTagInvalid:
+      'Dieser Mock-Tag lässt sich nicht anlegen: Ein NTAG hat eine UID aus 7 Bytes, und seine Daten müssen draufpassen.',
+    noReader: 'An der Bridge ist kein NFC-Leser angeschlossen.',
+    busy: 'Gerade wird ein anderer Tag beschrieben. Warte, bis das fertig ist, oder brich es ab.',
+    writeInProgress:
+      'Der Tag wird gerade beschrieben; das lässt sich nicht abbrechen. Es dauert nur einen Moment.',
+    timedOut: 'Es wurde nicht rechtzeitig ein Tag auf den Leser gelegt.',
+    cancelled: 'Der Schreibauftrag wurde abgebrochen.',
+    invalidRecord: 'Diese OpenSpool-Werte lassen sich nicht auf einen Tag schreiben.',
+    failures: {
+      foreign:
+        'Dieser Chip ist kein NTAG-Sticker, zum Beispiel der Tag einer originalen Bambu-Spule. Die Bridge beschreibt ihn nie.',
+      locked: 'Dieser Tag ist gesperrt. Die Bridge beschreibt nie einen gesperrten Tag.',
+      read_only: 'Dieser Tag ist schreibgeschützt.',
+      not_formatted: 'Dieser Tag ist nicht für NDEF formatiert. Formatiere ihn zuerst mit einer Handy-App.',
+      too_small: 'Die OpenSpool-Daten passen nicht auf diesen Tag. Nimm einen NTAG215 oder NTAG216.',
+      unreadable: 'Der Tag ließ sich nicht lesen. Leg ihn flach auf den Leser und versuch es noch einmal.',
+      uid_mismatch: 'Das ist nicht der Tag, nach dem der Auftrag gefragt hat.',
+      tag_removed:
+        'Der Tag wurde vom Leser genommen, bevor das Schreiben fertig war. Leg ihn wieder auf und wiederhole es.',
+      verify_failed: 'Der Tag liest nicht zurück, was geschrieben wurde. Versuch es noch einmal.',
+      io_error:
+        'Das Beschreiben des Tags ist fehlgeschlagen. Leg ihn flach auf den Leser und versuch es noch einmal.',
+      stopping: 'Die Bridge wird gerade beendet.',
+    },
+  },
+  validation: {
+    nfcUid: 'Muss eine UID aus 4, 7 oder 10 Bytes in Hex sein.',
+    openSpoolType: 'Muss aus 1 bis 20 Buchstaben, Ziffern, Leerzeichen, + oder - bestehen.',
+    openSpoolColor: 'Muss eine Farbe als RRGGBB in Hex sein.',
+    openSpoolBrand: 'Muss aus 1 bis 40 druckbaren ASCII-Zeichen bestehen.',
+    openSpoolTemperatures: 'Die niedrigste Temperatur darf nicht über der höchsten liegen.',
+  },
 } satisfies ApiMessages;
