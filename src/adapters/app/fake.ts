@@ -1,7 +1,8 @@
 // A fake of the app's inventory in memory, for `MOCK_HARDWARE=true` without `APP_URL` and for tests: the bridge's
 // app access runs without the internet. It follows the app's rules as far as the bridge depends on them – filament
-// items only, the name built from material, variant and colour, the quantity from the empty and gross weight,
-// `attributes` replaced as a whole by an update, and 409 for an `nfc_uid` or `bambu_tray_uuid` another item has.
+// items only, the name built from material, variant and colour, the quantity from the empty and gross weight, the
+// key-only route that changes only the spool fields sent (app v1.8.1; it can play an older app without it), and 409
+// for an `nfc_uid` or `bambu_tray_uuid` another item has.
 //
 // Its generic receiver takes the outbox's deliveries (AP-27) on any path, as the app's intake for the bridge will:
 // an entry counts once per idempotency key, a repeat of the key is recognised and has no second effect. It can be
@@ -19,6 +20,7 @@ import {
   type AppInventory,
   type AppItem,
   type AppItemCreate,
+  type AppSpoolFields,
   type AttributeValue,
   type CallOptions,
 } from './client.ts';
@@ -132,6 +134,8 @@ export type FakeAppControls = {
   setHello(mode: FakeHelloMode): void;
   /** How often `hello` was asked. */
   helloCalls(): number;
+  /** `false`: plays an app older than v1.8.1, without the key-only route for spool fields (404). Default `true`. */
+  setSpoolFieldsRoute(available: boolean): void;
   /** The next deliveries are answered so, one each, in order; afterwards they are taken. */
   queueDeliveryOutcomes(...outcomes: FakeDeliveryOutcome[]): void;
   /** The entries taken, each once, in the order the fake took them. */
@@ -205,6 +209,7 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
   let maxInFlight = 0;
   let helloMode: FakeHelloMode = 'ok';
   let helloCount = 0;
+  let spoolFieldsRoute = true;
   const noEndpoint = () =>
     new AppRequestError('not_found', 404, { code: 'not_found', message: 'Unknown path.' });
 
@@ -309,16 +314,30 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
       return clone(add({ name, quantity, attributes }));
     },
 
-    async updateItem(id, patch) {
+    async setSpoolFields(id, fields: AppSpoolFields) {
       check();
+      if (!spoolFieldsRoute) throw noEndpoint();
       const item = found(id);
-      checkUnique(patch.attributes, id);
-      const empty = numberOf(patch.attributes.leergewicht_g);
-      const gross = numberOf(patch.attributes.bruttogewicht_g);
-      const grossChanged = gross !== undefined && gross !== numberOf(item.attributes.bruttogewicht_g);
-      item.attributes = { ...patch.attributes };
-      if (grossChanged && empty !== undefined) item.quantity = Math.max(0, gross - empty);
-      item.updated_at = isoNow(now());
+      const sent = Object.entries(fields).filter(
+        (entry): entry is [string, string | null] => entry[1] !== undefined,
+      );
+      if (item.item_type !== 'filament' && sent.length > 0) {
+        const key = sent[0]?.[0] ?? 'nfc_uid';
+        throw new AppRequestError('rejected', 400, {
+          code: 'validation_error',
+          message: `Only filament can carry ${key}.`,
+          details: [{ path: `attributes.${key}`, message: 'filament only' }],
+        });
+      }
+      const values: Record<string, string> = {};
+      for (const [key, value] of sent) if (value !== null && value !== '') values[key] = value;
+      checkUnique(values, id);
+      // Only these keys change: a weight or any other attribute set meanwhile stays.
+      for (const [key, value] of sent) {
+        if (value === null || value === '') delete item.attributes[key];
+        else item.attributes[key] = value;
+      }
+      if (sent.length > 0) item.updated_at = isoNow(now());
       return clone(item);
     },
   };
@@ -417,6 +436,9 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
       helloMode = mode;
     },
     helloCalls: () => helloCount,
+    setSpoolFieldsRoute(available) {
+      spoolFieldsRoute = available;
+    },
     queueDeliveryOutcomes(...next) {
       outcomes.push(...next);
     },
