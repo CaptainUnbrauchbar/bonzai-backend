@@ -23,10 +23,13 @@
 // whether the list is the printer's right now (`fresh`); that can change without any event – a printer that goes
 // quiet – so every tick compares it with what each client was told and sends the list again when it differs.
 //
+// Load window (AP-33, step 2): the same again – a `spool_load` message with its state after the slots, and one at
+// every event of the window (opened, slot detected, set up, ended), for admin and panel.
+//
 // Queue (to-do `live-queue-message`): for admin and panel, a `queue` message with the queue's revision right after the
-// slots, and again whenever the revision changed – a change marker, the client fetches `GET /api/queue` itself (with
-// its own `ended` and language). The revision is read at most once per `minIntervalMs` for all clients, and only reads
-// the queue after it notified (`src/services/queue/revision.ts`), so a quiet queue costs nothing and a burst of
+// load window, and again whenever the revision changed – a change marker, the client fetches `GET /api/queue` itself
+// (with its own `ended` and language). The revision is read at most once per `minIntervalMs` for all clients, and only
+// reads the queue after it notified (`src/services/queue/revision.ts`), so a quiet queue costs nothing and a burst of
 // changes is one message per second, the last state always arriving.
 //
 // Language (AP-43): the snapshot carries the texts of the printer's codes, so each client has a language (the route
@@ -42,6 +45,7 @@ import type { PrinterLiveMessage } from '../../shared/live.ts';
 import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
 import type { SlotEvent, SlotFreshness, SlotList } from '../../shared/slots.ts';
+import type { SpoolLoadEvent, SpoolLoadState } from '../../shared/spool-load.ts';
 import type { QueueMark } from '../queue/revision.ts';
 import type { PrinterService } from './snapshot.ts';
 
@@ -101,6 +105,12 @@ export interface LiveSlotSource {
   freshness?(): SlotFreshness;
 }
 
+/** What the feed needs of the load window. */
+export interface LiveSpoolLoadSource {
+  state(): SpoolLoadState;
+  subscribe(listener: (event: SpoolLoadEvent | null, state: SpoolLoadState) => void): () => void;
+}
+
 /** What the feed needs of the queue: its revision, read when the feed looks (to-do `live-queue-message`). */
 export interface LiveQueueSource {
   current(): QueueMark;
@@ -111,6 +121,8 @@ export type LiveOpenOptions = {
   nfc?: boolean;
   /** Whether this client gets the `slots` messages (admin and panel). */
   slots?: boolean;
+  /** Whether this client gets the `spool_load` messages (admin and panel). */
+  spoolLoad?: boolean;
   /** Whether this client gets the `queue` messages (admin and panel). */
   queue?: boolean;
   /** The language of the snapshot's texts for this client; the snapshot service's default unless given. */
@@ -134,6 +146,8 @@ export type PrinterLiveOptions = Partial<typeof LIVE_DEFAULTS> & {
   nfc?: LiveNfcSource | null;
   /** The slot assignment; without one no client gets `slots` messages. */
   slots?: LiveSlotSource | null;
+  /** The load window; without one no client gets `spool_load` messages. */
+  spoolLoad?: LiveSpoolLoadSource | null;
   /** The queue's revision; without one no client gets `queue` messages. */
   queue?: LiveQueueSource | null;
   log: Logger;
@@ -154,6 +168,8 @@ type Entry = {
   nfc: boolean;
   /** Gets the `slots` messages. */
   slots: boolean;
+  /** Gets the `spool_load` messages. */
+  spoolLoad: boolean;
   /** Gets the `queue` messages. */
   queue: boolean;
   /** The queue's revision the last `queue` message told this client; `null` before the first one. */
@@ -173,7 +189,7 @@ function keyOf(snapshot: PrinterSnapshot): string {
 }
 
 export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
-  const { printer, log, now = Date.now, nfc = null, slots = null, queue = null } = options;
+  const { printer, log, now = Date.now, nfc = null, slots = null, spoolLoad = null, queue = null } = options;
   // A limit given as `undefined` keeps its default.
   const given = Object.entries(options).filter(([key, value]) => key in LIVE_DEFAULTS && value !== undefined);
   const o: typeof LIVE_DEFAULTS = { ...LIVE_DEFAULTS, ...Object.fromEntries(given) };
@@ -322,6 +338,20 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     }
   }
 
+  function spoolLoadText(event: SpoolLoadEvent | null, state: SpoolLoadState): string {
+    return JSON.stringify({ type: 'spool_load', event, state } satisfies PrinterLiveMessage);
+  }
+
+  // Serialised once for all clients that see the load window.
+  const unsubscribeSpoolLoad = spoolLoad?.subscribe((event, state) => {
+    let text: string | undefined;
+    for (const entry of entries) {
+      if (!entry.spoolLoad) continue;
+      text ??= spoolLoadText(event, state);
+      deliver(entry, text);
+    }
+  });
+
   // --- The queue ---------------------------------------------------------------------------------------------------
 
   /** When the queue's revision was last read for the clients; at most once per `minIntervalMs`. */
@@ -400,6 +430,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         alive: true,
         nfc: nfc !== null && openOptions.nfc === true,
         slots: slots !== null && openOptions.slots === true,
+        spoolLoad: spoolLoad !== null && openOptions.spoolLoad === true,
         queue: queue !== null && openOptions.queue === true,
         queueRevision: null,
         language: openOptions.language,
@@ -413,6 +444,9 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       if (entry.slots && slots && entries.has(entry)) {
         const list = slots.list();
         sendSlots(entry, list, slotsText(null, list));
+      }
+      if (entry.spoolLoad && spoolLoad && entries.has(entry)) {
+        deliver(entry, spoolLoadText(null, spoolLoad.state()));
       }
       if (entry.queue && entries.has(entry)) {
         const mark = readQueue();
@@ -437,6 +471,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       stopTimers();
       unsubscribeNfc?.();
       unsubscribeSlots?.();
+      unsubscribeSpoolLoad?.();
       const open = [...entries];
       if (open.length === 0) return;
       log.info('Closing live connections', { clients: open.length });

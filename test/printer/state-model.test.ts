@@ -160,6 +160,15 @@ describe('the state model', () => {
     });
   });
 
+  it("keeps the spool's tag ids in the slot details and out of the reading, which the slicer's key reads", () => {
+    const state = run({ type: 'connected', at: '2026-12-17T10:00:00.000Z' }, report(base));
+
+    expect(state.status?.slots[0]).toMatchObject({ tray_uuid: 'TAG-2', tag_uid: 'TAG-1' });
+    const reading = JSON.stringify(readingOf(state));
+    expect(reading).not.toContain('TAG-2');
+    expect(reading).not.toContain('TAG-1');
+  });
+
   it('gives no remaining filament while a Bambu spool is still estimated (-1)', () => {
     const status = decodeStatus({
       ...base,

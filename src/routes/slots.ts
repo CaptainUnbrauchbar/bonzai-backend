@@ -1,12 +1,15 @@
 // The spools in the AMS slots and the external holder (AP-33): which spool sits where, putting a spool into a slot
 // (the bridge writes the slot and selects its K profile) and forgetting one, and two actions of the AMS on one slot:
 // the feed check and reading the tag again. For the touch panel and the app (admin); not for the slicer. The live
-// WebSocket sends the list again whenever an assignment changes (`slots`).
+// WebSocket sends the list again whenever an assignment changes (`slots`). With mock hardware two more routes, admin
+// only, take a spool out of a slot of the simulated AMS and push one in – so that the load window after an NFC scan
+// (`/api/spool-load`) can be tried without the printer.
 
 import { createRoute } from '@hono/zod-openapi';
 import { allow } from '../lib/auth.ts';
 import { unavailable } from '../lib/errors.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
+import type { MockSlotControls } from '../adapters/printer/control-mock.ts';
 import type { SlotService } from '../services/slots/service.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 import {
@@ -14,6 +17,7 @@ import {
   SlotAssignResultSchema,
   SlotFeedCheckResultSchema,
   SlotListSchema,
+  SlotMockInsertSchema,
   SlotParamSchema,
   SlotRereadResultSchema,
   SlotSchema,
@@ -25,11 +29,13 @@ export const SLOT_ROLES = ['admin', 'panel'] as const;
 export type SlotRouteDeps = {
   /** `null`: no slot assignment (tests of other areas). */
   slots: SlotService | null;
+  /** The simulated AMS's controls (`MOCK_HARDWARE=true`, simulation); without them the mock routes do not exist. */
+  mock?: MockSlotControls | null;
 };
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
-export function slotRoutes({ slots }: SlotRouteDeps) {
+export function slotRoutes({ slots, mock = null }: SlotRouteDeps) {
   const app = createRouter();
   const service = () => {
     if (!slots) throw unavailable((m) => m.slots.off);
@@ -183,6 +189,89 @@ export function slotRoutes({ slots }: SlotRouteDeps) {
       },
     }),
     async (c) => c.json(await service().reread(c.req.valid('param')), 200),
+  );
+
+  if (!mock) return app;
+
+  /** The slot right after the mock changed it; the slot assignment follows with its next look at the slots. */
+  const viewOf = ({ ams_id: amsId, tray_id: trayId }: { ams_id: number; tray_id: number }) => {
+    const slot = service()
+      .list()
+      .slots.find((s) => s.ams_id === amsId && s.tray_id === trayId);
+    if (!slot) throw unavailable((m) => m.slots.printerUnknown);
+    return slot;
+  };
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/slots/mock/{ams_id}/{tray_id}/insert',
+      ...allow('admin'),
+      tags: ['Slots'],
+      summary: 'Simulated AMS: push a spool into a slot',
+      description:
+        'Only with mock hardware. Pushes a spool into an empty slot of the simulated AMS, which then shows what ' +
+        'the real one shows: a read for a few seconds (`state` 5, the values gone), then the slot ready – an ' +
+        'original Bambu spool with its spool ID and tag UID, a third-party spool with the slot’s old values. ' +
+        'While the simulated printer prints or has filament loaded the AMS reads no tag, and the slot is back at ' +
+        'once with the values of before. After a scan at the mock reader (`POST /api/nfc/mock/tag`) this is the ' +
+        'insertion the load window waits for (`GET /api/spool-load`). 409 for a slot that holds a spool.',
+      request: { params: SlotParamSchema, body: jsonBody(SlotMockInsertSchema) },
+      responses: {
+        200: jsonContent(SlotSchema, 'The slot right afterwards'),
+        400: errorResponses[400],
+        404: { description: 'The simulated AMS has no such slot (`not_found`)', content: errorContent },
+        409: errorResponses[409],
+        503: errorResponses[503],
+      },
+    }),
+    (c) => {
+      const slot = c.req.valid('param');
+      const body = c.req.valid('json');
+      service();
+      mock.insert(
+        { amsId: slot.ams_id, trayId: slot.tray_id },
+        {
+          bambu: body.bambu,
+          trayUuid: body.tray_uuid,
+          tagUid: body.tag_uid,
+          material: body.material,
+          colorHex:
+            body.color_hex === undefined ? undefined : `#${body.color_hex.replace(/^#/, '').toUpperCase()}`,
+          filamentId: body.filament_id,
+          remainPercent: body.remain_percent,
+        },
+      );
+      return c.json(viewOf(slot), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/slots/mock/{ams_id}/{tray_id}/remove',
+      ...allow('admin'),
+      tags: ['Slots'],
+      summary: 'Simulated AMS: take the spool out of a slot',
+      description:
+        'Only with mock hardware. The slot of the simulated AMS reports empty from then on, and the bridge forgets ' +
+        'its spool with its next look at the slots. An empty slot stays empty. 409 for the slot the simulated ' +
+        'printer feeds from.',
+      request: { params: SlotParamSchema },
+      responses: {
+        200: jsonContent(SlotSchema, 'The slot right afterwards'),
+        400: errorResponses[400],
+        404: { description: 'The simulated AMS has no such slot (`not_found`)', content: errorContent },
+        409: errorResponses[409],
+        503: errorResponses[503],
+      },
+    }),
+    (c) => {
+      const slot = c.req.valid('param');
+      service();
+      mock.remove({ amsId: slot.ams_id, trayId: slot.tray_id });
+      return c.json(viewOf(slot), 200);
+    },
   );
 
   return app;

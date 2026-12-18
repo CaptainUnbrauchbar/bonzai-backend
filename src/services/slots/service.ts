@@ -9,6 +9,8 @@
 //   - Any other slot is written first (`writeSlot`: confirmed by a report) and assigned only once that succeeded;
 //     a K profile that could not be selected does not undo it.
 //   - Forgetting an assignment sends nothing to the printer.
+//   - The load window after an NFC scan (../spool-load/) assigns through `assign` too, with the source `scan`: the
+//     same rules, the same write.
 //   - The feed check and the re-read of an AMS slot go through the control service (`checkSlotFeed`, `rereadSlot`).
 //     A re-read is the way out for an unverified slot: the watcher sees its read states like those of a push, so the
 //     slot is verified, an original Bambu spool the copy knows is assigned by its spool ID, and any other slot keeps
@@ -36,7 +38,9 @@ import type {
 import type { Database } from '../../db/database.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
 import { findSlot, slotsAwaitedError, type PrinterControlService } from '../printer/control.ts';
+import { normalizeMaterial } from '../preflight/mapping.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
+import type { SlicerPresetLookup } from '../printer/snapshot.ts';
 import type { SpoolService } from '../spools/service.ts';
 import { bambuSpoolIdOf, releaseReason, verificationOf } from './rules.ts';
 import { slotSettingOfSpool } from './setting.ts';
@@ -48,8 +52,16 @@ export type SlotListener = (event: SlotEvent, list: SlotList) => void;
 export interface SlotService {
   /** Every slot the printer reports and the external holder, with its assignment and spool. */
   list(): SlotList;
-  /** Puts a spool of the copy into a slot (see the rules above). */
-  assign(slot: SlotParam, spoolId: number): Promise<SlotAssignResult>;
+  /**
+   * Puts a spool of the copy into a slot (see the rules above). `source` says how a written slot's assignment is
+   * kept: `manual` (the default) or `scan` (the load window after an NFC scan); a slot with an original Bambu spool
+   * is always kept as `bambu`.
+   */
+  assign(
+    slot: SlotParam,
+    spoolId: number,
+    options?: { source?: 'manual' | 'scan' },
+  ): Promise<SlotAssignResult>;
   /** Forgets the assignment of a slot; nothing is sent to the printer. */
   release(slot: SlotParam): Slot;
   /** The feed check of an AMS slot (`ams_select_slot`), with the slot afterwards. */
@@ -61,6 +73,15 @@ export interface SlotService {
   stop(): void;
   /** Every change of an assignment, with the list afterwards. */
   subscribe(listener: SlotListener): () => void;
+  /**
+   * The OrcaSlicer preset names of the spools in the slots now, for the printer snapshot: per slot the
+   * `slicer_preset` of the assigned spool's copy. `null` for a slot without an assignment, an AMS slot the latest
+   * report does not show occupied (the external holder: one known empty), a spool whose material is not the one
+   * the slot reports (or either is unknown), a spool without a name, whenever the slot values are not fresh
+   * (`freshness()`: an old name could belong to a spool that left meanwhile), and always in the replay (its slots
+   * are no printer's now). Only the name leaves the copy.
+   */
+  slicerPresets(): SlicerPresetLookup;
   /** Whether the slot values are the printer's right now, and if not why and since when; `list()` carries the same. */
   freshness(): SlotFreshness;
 }
@@ -129,8 +150,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       assignment: row
         ? {
             spool_id: row.spool_id,
-            // `scan` is not used yet; such a row would read as a manual one.
-            source: row.source === 'bambu' ? 'bambu' : 'manual',
+            source: row.source,
             assigned_at: row.assigned_at,
             cali_idx: row.cali_idx,
           }
@@ -223,7 +243,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       ams_id: row.ams_id,
       tray_id: row.tray_id,
       spool_id: row.spool_id,
-      source: row.source === 'bambu' ? 'bambu' : 'manual',
+      source: row.source,
       reason: null,
     });
   }
@@ -280,7 +300,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   return {
     list,
 
-    async assign({ ams_id: amsId, tray_id: trayId }, spoolId) {
+    async assign({ ams_id: amsId, tray_id: trayId }, spoolId, { source: writtenAs = 'manual' } = {}) {
       requireWritable();
       validateSlotAddress({ amsId, trayId });
       const observation = source.current();
@@ -327,7 +347,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         ams_id: amsId,
         tray_id: trayId,
         spool_id: spool.id,
-        source: 'manual',
+        source: writtenAs,
         tray_uuid: null,
         assigned_at: isoNow(now()),
         cali_idx: written.k_profile.status === 'failed' ? null : written.k_profile.cali_idx,
@@ -363,6 +383,29 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         if (latest) observe(latest);
       }
       return { started_at: read.started_at, finished_at: read.finished_at, slot: currentView(amsId, trayId) };
+    },
+
+    slicerPresets() {
+      const none: SlicerPresetLookup = () => null;
+      if (options.readOnly) return none;
+      const observation = source.current();
+      if (!observation || !freshnessOf(observation).fresh) return none;
+      const names = new Map<string, string>();
+      for (const row of store.all()) {
+        const slot = findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id });
+        // An AMS slot must be reported occupied. The external holder has no sensor (present only while it feeds,
+        // else unknown) and its assignment is never released by a report: only a holder known empty has no name.
+        const empty = isExternal(row.ams_id, row.tray_id) ? slot?.present === false : slot?.present !== true;
+        if (empty || !slot) continue;
+        const spool = spools.find(row.spool_id);
+        // The slot must report the spool's material, as the pre-flight compares them: a stale assignment (above all
+        // the holder's, which no report ends) must not hand the slicer a preset of another material.
+        const material = normalizeMaterial(spool?.material);
+        if (material === null || material !== normalizeMaterial(slot.tray_type)) continue;
+        const name = spool?.slicer_preset;
+        if (name) names.set(key(row.ams_id, row.tray_id), name);
+      }
+      return (amsId, trayId) => names.get(key(amsId, trayId)) ?? null;
     },
 
     start() {

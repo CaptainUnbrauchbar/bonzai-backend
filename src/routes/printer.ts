@@ -30,6 +30,7 @@ import { ErrorResponseSchema } from '../shared/schemas.ts';
 import { QUEUE_ROLES } from './jobs.ts';
 import { NFC_ROLES } from './nfc.ts';
 import { SLOT_ROLES } from './slots.ts';
+import { SPOOL_LOAD_ROLES } from './spool-load.ts';
 
 export type PrinterRouteDeps = {
   printer: PrinterService;
@@ -51,6 +52,8 @@ const READERS = ['admin', 'panel', 'slicer'] as const;
 const NFC_READERS: readonly Role[] = NFC_ROLES;
 /** Who gets the `slots` messages on the live WebSocket: the kinds `GET /api/slots` is open to. */
 const SLOT_READERS: readonly Role[] = SLOT_ROLES;
+/** Who gets the `spool_load` messages on the live WebSocket: the kinds `GET /api/spool-load` is open to. */
+const SPOOL_LOAD_READERS: readonly Role[] = SPOOL_LOAD_ROLES;
 /** Who gets the `queue` messages on the live WebSocket: the kinds `GET /api/queue` is open to. */
 const QUEUE_READERS: readonly Role[] = QUEUE_ROLES;
 
@@ -127,6 +130,8 @@ export function printerRoutes({
         'the panel `{"type":"nfc","event":…,"state":{…}}` with the NFC state right after the first snapshot and ' +
         'then at every NFC event (`GET /api/nfc`); for the admin and the panel `{"type":"slots","event":…,"slots":[…]}` ' +
         'with the spools in the slots right after that and then at every change of an assignment (`GET /api/slots`); ' +
+        'for the admin and the panel `{"type":"spool_load","event":…,"state":{…}}` with the load window after an NFC ' +
+        'scan right after that and then at every event of it (`GET /api/spool-load`). ' +
         'for the admin and the panel `{"type":"queue","revision":…,"summary":{…}}` with the queue\'s revision right ' +
         'after that and then whenever `GET /api/queue` would answer something else, at most one per second (fetch ' +
         'it when `revision` differs from the one you have). ' +
@@ -159,6 +164,7 @@ export function printerRoutes({
       // The NFC messages go to the kinds the NFC routes are open to, not to the slicer's page.
       const nfc = NFC_READERS.includes(c.get('role'));
       const slots = SLOT_READERS.includes(c.get('role'));
+      const spoolLoad = SPOOL_LOAD_READERS.includes(c.get('role'));
       const queue = QUEUE_READERS.includes(c.get('role'));
       // A browser's handshake carries the browser's languages, not the page's: the ticket's language first.
       const language = c.get('ticketLanguage') ?? requestLanguage(c, defaultLanguage);
@@ -178,7 +184,7 @@ export function printerRoutes({
                 terminate: () => socket.terminate(),
                 buffered: () => socket.bufferedAmount,
               },
-              { nfc, slots, queue, language },
+              { nfc, slots, spoolLoad, queue, language },
             );
             // Full since the check above (another handshake was faster), or stopping.
             if (!session) return socket.close(LIVE_CLOSE.tryAgainLater, 'Too many connections');

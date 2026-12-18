@@ -674,3 +674,112 @@ describe('a restart', () => {
     expect(service.list().slots[0]).toMatchObject({ assignment: { spool_id: PETG }, spool: null });
   });
 });
+
+describe('the OrcaSlicer preset per slot', () => {
+  // The fake app's presets: White 'Bambu PLA Basic @BBL P2S', PETG 'eSUN PETG @BBL P2S', Grey none.
+  const presets = (service: Awaited<ReturnType<typeof setup>>['service']) => {
+    const lookup = service.slicerPresets();
+    return SLOTS.map((s) => lookup(s.ams_id, s.tray_id));
+  };
+  /** The slots once PETG was written to slot 0 and the holder: the report shows the written material. */
+  const WRITTEN = SLOTS.map((s) =>
+    (s.ams_id === 0 && s.tray_id === 0) || s.ams_id === 255 ? { ...s, tray_type: 'PETG' } : s,
+  );
+  /** The slots with one slot's reported values changed. */
+  const changed = (base: SlotDetail[], amsId: number, change: Partial<SlotDetail>) =>
+    base.map((s) => (s.ams_id === amsId && (amsId === 255 || s.tray_id === 0) ? { ...s, ...change } : s));
+
+  it('names the preset of the spool assigned to each slot, and none for a slot without one', async () => {
+    const { service } = await setup({ slots: changed(WRITTEN, 255, { tray_type: 'PLA' }) });
+    service.start(); // assigns the White Bambu spool to slot 1 by its spool ID
+    await service.assign(at(0, 0), PETG);
+    await service.assign(at(255, 254), GREY);
+
+    expect(presets(service)).toEqual([
+      'eSUN PETG @BBL P2S',
+      'Bambu PLA Basic @BBL P2S',
+      null, // an unknown Bambu spool: no assignment
+      null, // empty
+      null, // Grey's type names no preset
+    ]);
+  });
+
+  it('names none after the release, for an emptied slot, without fresh values and in the replay', async () => {
+    const { service, feed, db } = await setup({ slots: WRITTEN });
+    await service.assign(at(0, 0), PETG);
+    expect(presets(service)[0]).toBe('eSUN PETG @BBL P2S');
+
+    // The values are not the printer's now: an old name could be a spool's that left meanwhile.
+    feed.report(WRITTEN, false);
+    expect(service.freshness().fresh).toBe(false);
+    expect(presets(service)[0]).toBeNull();
+    // A fresh report shows the slot empty before the watcher released it (it is not started here).
+    feed.report(changed(WRITTEN, 0, { present: false, state: 10 }));
+    expect(presets(service)[0]).toBeNull();
+    feed.report(WRITTEN);
+    expect(presets(service)[0]).toBe('eSUN PETG @BBL P2S');
+    service.release(at(0, 0));
+    expect(presets(service)[0]).toBeNull();
+
+    // The replay of a recording over the same database: its slots are no printer's now.
+    await service.assign(at(0, 0), PETG);
+    const replay = await setup({ db, readOnly: true });
+    expect(presets(replay.service)[0]).toBeNull();
+  });
+
+  it('names the external holder unless it is known empty: it has no sensor', async () => {
+    const { service, feed } = await setup({ slots: WRITTEN });
+    await service.assign(at(255, 254), PETG);
+    expect(presets(service)[4]).toBe('eSUN PETG @BBL P2S'); // presence unknown, as the P2S reports it
+    feed.report(changed(WRITTEN, 255, { present: false }));
+    expect(presets(service)[4]).toBeNull();
+  });
+
+  it("names none where the slot reports another material than the spool's, or either is unknown", async () => {
+    const { service, feed, fake, spools } = await setup({ slots: WRITTEN });
+    await service.assign(at(0, 0), PETG);
+    await service.assign(at(255, 254), WHITE); // the external holder takes an original Bambu spool by hand
+
+    // A stale holder assignment: no report ends it, and while the holder feeds PETG a PLA name would reach the
+    // slicer as the bridge's choice.
+    feed.report(changed(WRITTEN, 255, { present: true }));
+    expect(presets(service)[4]).toBeNull();
+    feed.report(changed(WRITTEN, 255, { present: true, tray_type: 'PLA' }));
+    expect(presets(service)[4]).toBe('Bambu PLA Basic @BBL P2S');
+    feed.report(changed(WRITTEN, 255, { tray_type: null }));
+    expect(presets(service)[4]).toBeNull();
+
+    // An AMS slot: compared as the pre-flight compares them (case and spaces do not count).
+    feed.report(changed(WRITTEN, 0, { tray_type: 'PLA' }));
+    expect(presets(service)[0]).toBeNull();
+    feed.report(changed(WRITTEN, 0, { tray_type: ' petg ' }));
+    expect(presets(service)[0]).toBe('eSUN PETG @BBL P2S');
+    feed.report(changed(WRITTEN, 0, { tray_type: null }));
+    expect(presets(service)[0]).toBeNull();
+
+    // The spool's material unknown in the copy.
+    feed.report(WRITTEN);
+    fake.controls.edit(PETG, { attributes: { farbe_name: 'Black' } });
+    await spools.refresh();
+    expect(spools.find(PETG)?.material).toBeNull();
+    expect(presets(service)[0]).toBeNull();
+  });
+
+  it('follows a name changed in the app at the next refresh, and an app without the field names none', async () => {
+    const { service, fake, spools } = await setup({ slots: WRITTEN });
+    await service.assign(at(0, 0), PETG);
+
+    // A property of the spool's category in the app: the item's updated_at stays.
+    const before = fake.controls.items().find((item) => item.id === PETG)?.updated_at;
+    fake.controls.setSlicerPreset(PETG, 'eSUN PETG+ @BBL P2S');
+    expect(fake.controls.items().find((item) => item.id === PETG)?.updated_at).toBe(before);
+    expect(presets(service)[0]).toBe('eSUN PETG @BBL P2S');
+    await spools.refresh();
+    expect(presets(service)[0]).toBe('eSUN PETG+ @BBL P2S');
+
+    fake.controls.setSlicerPresetField(false); // an app of v1.9.0
+    await spools.refresh();
+    expect(presets(service)[0]).toBeNull();
+    expect(spools.find(PETG)).toMatchObject({ name: 'PETG Black', slicer_preset: null });
+  });
+});
