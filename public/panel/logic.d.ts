@@ -155,7 +155,15 @@ export function jobActionFailure(
   t: Record<string, unknown>,
 ): { status: number; message: string | null; details: unknown[] | null; job: PanelJob | null };
 export function refusedReleaseJob(error: unknown): PanelJob | null;
-export function releaseBody(job: unknown): { preflight_fingerprint: string } | undefined;
+export function releaseBody(
+  job: unknown,
+  powerOffAfter?: boolean,
+): { preflight_fingerprint?: string; power_off_after?: boolean } | undefined;
+export function powerOffAfterView(
+  job: unknown,
+  plug: unknown,
+  pending?: { jobId: number; value: boolean } | null,
+): { on: boolean; busy: boolean } | null;
 export function canRequeue(job: unknown): boolean;
 export const RELEASE_REFUSED_INERT_MS: number;
 export function releaseInert(untilMs: number | null | undefined, nowMs: number): boolean;

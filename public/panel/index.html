@@ -148,6 +148,17 @@
               </div>
               <div class="layer-bar" id="active-bar"><i></i></div>
               <p class="active-warn" id="active-warn" hidden></p>
+              <button
+                class="switch-row"
+                id="active-power-off"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                hidden
+              >
+                <span class="switch-label" data-t="powerOffAfter">Power off after the print</span>
+                <span class="switch-track" aria-hidden="true"></span>
+              </button>
               <div class="top-actions">
                 <button class="btn btn-secondary top-btn" id="btn-pause-resume" type="button">Pause</button>
                 <button class="btn btn-tonal top-btn" id="btn-ignore" type="button" hidden>Ignore</button>
@@ -458,6 +469,18 @@
           <div class="job-rail">
             <button class="btn btn-primary job-rail-main" id="btn-job-main" type="button" hidden></button>
             <p class="muted modal-hint job-rail-hint" id="mj-main-hint" hidden></p>
+            <!-- "Power off after the print" (owner, 2026-12-19): only with a plug set up, beside the release -->
+            <button
+              class="switch-row"
+              id="mj-power-off"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              hidden
+            >
+              <span class="switch-label" data-t="powerOffAfter">Power off after the print</span>
+              <span class="switch-track" aria-hidden="true"></span>
+            </button>
             <div class="job-rail-pair" id="mj-move" hidden>
               <button class="btn btn-secondary job-rail-btn" id="btn-job-up" type="button" data-t="moveUp">
                 Move up

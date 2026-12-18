@@ -177,6 +177,7 @@ export const TEXTS = {
     historyTab: 'History',
     startJob: 'Start',
     releaseJob: 'Release',
+    powerOffAfter: 'Power off after the print',
     holdJob: 'Hold',
     reviewWarnings: 'See warnings',
     moveUp: 'Move up',
@@ -555,6 +556,7 @@ export const TEXTS = {
     historyTab: 'Verlauf',
     startJob: 'Starten',
     releaseJob: 'Freigeben',
+    powerOffAfter: 'Nach dem Druck ausschalten',
     holdJob: 'Zurückhalten',
     reviewWarnings: 'Warnungen ansehen',
     moveUp: 'Nach oben',
@@ -1259,14 +1261,30 @@ export function refusedReleaseJob(error) {
 
 /**
  * The body of a release (`POST /api/jobs/{id}/release`): the job's `preflight_fingerprint` as the person was shown
- * it – the same job object the card or the details drew – so the bridge releases only what was seen; `undefined`
- * (no body, as before) for a job without one.
+ * it – the same job object the card or the details drew – so the bridge releases only what was seen, and
+ * `power_off_after` as the details' switch showed it (`powerOffAfter` a boolean; left out from a card, which keeps
+ * the job's value); `undefined` (no body, as before) with neither.
  */
-export function releaseBody(job) {
+export function releaseBody(job, powerOffAfter = undefined) {
   const value = job?.preflight_fingerprint;
-  return typeof value === 'string' && value.length > 0 && value.length <= 400
-    ? { preflight_fingerprint: value }
-    : undefined;
+  const body = {};
+  if (typeof value === 'string' && value.length > 0 && value.length <= 400)
+    body.preflight_fingerprint = value;
+  if (typeof powerOffAfter === 'boolean') body.power_off_after = powerOffAfter;
+  return Object.keys(body).length > 0 ? body : undefined;
+}
+
+/**
+ * The switch "Power off after the print" of a job (owner, 2026-12-19): `null` when it is not shown – no plug set up
+ * (`plug.configured`), no job, or the job ended –, else `{ on, busy }`: on as the job says (`power_off_after`), or
+ * as the change under way for it sets it (`pending`: `{ jobId, value }`, `busy` then). The bridge switches the plug
+ * off after the job completed, once the nozzle has cooled down; it changes until the job ends, also while it prints.
+ */
+export function powerOffAfterView(job, plug, pending = null) {
+  if (plug?.configured !== true || !job || !Number.isInteger(job.id)) return null;
+  if (job.status !== 'QUEUED' && !ACTIVE_JOB_STATUSES.has(job.status)) return null;
+  const mine = pending !== null && pending?.jobId === job.id;
+  return { on: mine ? pending.value === true : job.power_off_after === true, busy: mine };
 }
 
 /**

@@ -642,7 +642,10 @@ when they need it. Read the section of the area you change; keep it current in t
   "Switch the printer off" whenever the plug is on – a hold of 2 s, of 10 s while the printer prints (`switch.off_hold`
   `emergency`, sent with `"emergency": true`) – and lists `switch.off_warnings` under it as hints, never as a lock
   (owner, 2026-12-19). The plate types keep their English original names in both languages (`PLATE_NAMES`), as the
-  printer and the slicer name them.
+  printer and the slicer name them. With a plug set up, a job that has not ended shows the toggle row "Power off
+  after the print" (`powerOffAfterView`, owner 2026-12-19): in the job details under Release (sent with the release
+  as `power_off_after`) and in the running job's view; a tap sets it on the job at once
+  (`PUT /api/jobs/{id}/power-off-after`), also while the job prints, and the tap guard counts the row and its state.
 - Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
   wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
   snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`) or a new job arrives (the highest id in

@@ -101,6 +101,7 @@ import {
   releaseAction,
   releaseReasonText,
   releaseBody,
+  powerOffAfterView,
   releaseRefusal,
   refusedReleaseJob,
   RELEASE_REFUSED_INERT_MS,
@@ -329,6 +330,8 @@ let plugOnSinceMs = null;
 let plugSheetOpen = false;
 /** The bridge's text of the last switch that failed, shown in the plug sheet or the off view; `null` when none. */
 let plugFailure = null;
+/** The change of a job's "Power off after the print" under way: `{ jobId, value }`, or `null`. */
+let powerOffWork = null;
 /** The slot whose details are open: `{ amsId, trayId }` (the external holder 255/254), or `null`. */
 let inspectedSlot = null;
 
@@ -582,19 +585,28 @@ const SLOT_PARTS = [
   'ms-feeder',
   'btn-slot-release',
 ];
-const JOB_PARTS = ['mj-notice', 'btn-job-main', 'mj-main-hint', 'mj-move'];
+const JOB_PARTS = ['mj-notice', 'btn-job-main', 'mj-main-hint', 'mj-power-off', 'mj-move'];
+/** A toggle row's part of the layout: hidden, or its state (a change from elsewhere flips it under the finger). */
+const switchPart = (id) => ($(id).hidden ? '-' : $(id).getAttribute('aria-checked'));
 const shownParts = (ids) => ids.filter((id) => !$(id).hidden).join(',');
+
+/** The top area's view, and in the running job's view its switch "Power off after the print". */
+function topLayout() {
+  const top = TOP_VIEWS.find((id) => !$(id).hidden) ?? null;
+  return top === 'top-printing' ? `${top}|${switchPart('active-power-off')}` : top;
+}
 
 /** The layout under the finger as it is shown now (`layoutKey`). */
 function currentLayout() {
   const jobOpen = !$('modal-job').hidden;
   const slotOpen = !$('modal-slot').hidden;
   return layoutKey({
-    top: TOP_VIEWS.find((id) => !$(id).hidden) ?? null,
+    top: topLayout(),
     sheets: [...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
     jobId: jobOpen ? inspectedJobId : null,
     jobView: jobOpen
-      ? (jobWork?.kind ?? `details:${shownParts(JOB_PARTS)}:${$('btn-job-main').dataset.action ?? ''}`)
+      ? (jobWork?.kind ??
+        `details:${shownParts(JOB_PARTS)}:${$('btn-job-main').dataset.action ?? ''}:${switchPart('mj-power-off')}`)
       : null,
     slotView: slotOpen ? (slotWork?.kind ?? `facts:${shownParts(SLOT_PARTS)}`) : null,
     view: queueView,
@@ -646,7 +658,8 @@ new MutationObserver(noteLayout).observe(document.body, {
   attributes: true,
   // `data-action`: the job rail's main button changes its action in place (Hold, Release, Start).
   // `data-hold`: the switch-off turns from the 2 s hold to the 10 s emergency hold in place.
-  attributeFilter: ['hidden', 'data-action', 'data-hold'],
+  // `aria-checked`: a toggle row ("Power off after the print") turned over from elsewhere.
+  attributeFilter: ['hidden', 'data-action', 'data-hold', 'aria-checked'],
 });
 
 $('wake-shield').addEventListener('pointerdown', dismissWakeShield);
@@ -1105,6 +1118,8 @@ function renderActivePrintStrip(box, snapshot, queue) {
   $('active-title').textContent = activeJob
     ? jobDisplayName(activeJob, t)
     : snapshot.job?.name || t.unnamedPrint;
+  // A job of the queue: whether the plug goes off after it, changeable while it prints.
+  renderPowerOffSwitch($('active-power-off'), activeJob, false);
 
   const bar = $('active-bar');
   bar.className = paused ? 'layer-bar is-paused' : 'layer-bar';
@@ -2292,6 +2307,8 @@ function renderJobModal() {
     locked ||
     (ended && !canRequeue(job)) ||
     ((main.dataset.action === 'start' || main.dataset.action === 'release') && releaseHeldBack());
+  // Beside the release: "Power off after the print", for any job that has not ended (a plug set up).
+  renderPowerOffSwitch($('mj-power-off'), queued ? job : null, locked);
 
   const moves = moveOptions(job, latestQueue);
   $('mj-move').hidden = !queued;
@@ -2311,6 +2328,45 @@ function renderJobModal() {
   deleteBtn.textContent = t.deleteJob;
   deleteBtn.disabled = locked;
   // Close stays usable while an action runs: it gives the action up (`abandonShownJobAction`).
+}
+
+/**
+ * A job's switch "Power off after the print" (`powerOffAfterView`): hidden without a plug or for an ended job; the
+ * job it stands for in `data-job-id`; waits while a change of it or (`locked`) a job action runs.
+ */
+function renderPowerOffSwitch(row, job, locked) {
+  const view = powerOffAfterView(job, latestPlug, powerOffWork);
+  row.hidden = view === null;
+  if (view === null) {
+    delete row.dataset.jobId;
+    return;
+  }
+  row.dataset.jobId = String(job.id);
+  row.setAttribute('aria-checked', view.on ? 'true' : 'false');
+  row.disabled = stopped || locked || powerOffWork !== null;
+}
+
+/**
+ * Turns a job's "Power off after the print" over (`PUT /api/jobs/{id}/power-off-after`): the switch shows the new
+ * state at once and waits for the answer; a refusal (the job ended meanwhile) shows the bridge's message in the
+ * banner and the switch goes back to what the job says.
+ */
+async function togglePowerOffAfter(row) {
+  const jobId = Number(row.dataset.jobId);
+  if (stopped || powerOffWork !== null || row.disabled || !Number.isInteger(jobId)) return;
+  const value = row.getAttribute('aria-checked') !== 'true';
+  powerOffWork = { jobId, value };
+  renderAll();
+  try {
+    const job = await apiPut(`/api/jobs/${jobId}/power-off-after`, { value });
+    if (Number.isInteger(job?.id)) latestQueue = withJob(latestQueue, job);
+  } catch (error) {
+    if (!refusal(error)) showActionError(error);
+    void refreshQueue();
+  } finally {
+    powerOffWork = null;
+    renderAll();
+  }
 }
 
 /** The work view of the job details: the delete confirmation, or a failed action with "Try again". */
@@ -2911,7 +2967,10 @@ async function runJobAction(jobId, action, shownJob = null) {
  */
 function jobActionRequest(jobId, action, shownJob = null) {
   if (action === 'start' || action === 'release') {
-    const body = releaseBody(shownJob);
+    // From the details: "Power off after the print" as their switch shows it; from a card the job keeps its value.
+    const fromDetails = shownJob !== null && inspectedJobId === jobId;
+    const view = fromDetails ? powerOffAfterView(shownJob, latestPlug, powerOffWork) : null;
+    const body = releaseBody(shownJob, view?.on);
     return (signal) => apiPost(`/api/jobs/${jobId}/release`, body, { signal });
   }
   if (action === 'hold') return (signal) => apiPost(`/api/jobs/${jobId}/hold`, undefined, { signal });
@@ -3271,6 +3330,9 @@ $('modal-job').addEventListener('click', (event) => {
 $('btn-job-recheck').addEventListener('click', () => {
   if (inspectedJobId !== null && busy.job === null) void recheckJob(inspectedJobId);
 });
+for (const id of ['mj-power-off', 'active-power-off']) {
+  $(id).addEventListener('click', () => void togglePowerOffAfter($(id)));
+}
 $('btn-job-main').addEventListener('click', () => {
   const action = $('btn-job-main').dataset.action;
   if (inspectedJobId !== null && action) void runJobAction(inspectedJobId, action, shownDetailsJob);

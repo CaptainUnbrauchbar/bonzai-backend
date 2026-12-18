@@ -21,6 +21,7 @@ import {
   plugUnavailable,
   plugWentOn,
   PLUG_HOLD_MS,
+  powerOffAfterView,
   powerOffView,
   powerReasonText,
   PRINTER_BOOT_MS,
@@ -433,6 +434,44 @@ describe('the panel and the smart plug', () => {
         'en',
       );
       expect(due.facts.at(-1)?.value).toMatch(/^at \d\d:30$/);
+    });
+  });
+
+  describe('power off after the print', () => {
+    const queued = { id: 7, status: 'QUEUED', on_hold: true, power_off_after: false };
+
+    it('shows only with a plug set up and for a job that has not ended, off by default', () => {
+      expect(powerOffAfterView(queued, plug())).toEqual({ on: false, busy: false });
+      expect(powerOffAfterView({ ...queued, power_off_after: true }, plug())).toEqual({
+        on: true,
+        busy: false,
+      });
+      // A job of an older bridge without the field: off.
+      expect(powerOffAfterView({ id: 7, status: 'QUEUED' }, plug())).toEqual({ on: false, busy: false });
+      for (const status of ['UPLOADING', 'STARTING', 'PRINTING', 'PAUSED']) {
+        expect(powerOffAfterView({ ...queued, status }, plug()), status).not.toBeNull();
+      }
+      for (const status of ['COMPLETED', 'FAILED', 'CANCELLED']) {
+        expect(powerOffAfterView({ ...queued, status }, plug()), status).toBeNull();
+      }
+      expect(powerOffAfterView(queued, offPlugStatus())).toBeNull();
+      expect(powerOffAfterView(queued, null)).toBeNull();
+      // A plug that is off or offline is still set up: the switch stays.
+      expect(powerOffAfterView(queued, plug({ state: 'off', available: false }))).not.toBeNull();
+      expect(powerOffAfterView(null, plug())).toBeNull();
+    });
+
+    it('shows a change under way at once, for its own job only', () => {
+      expect(powerOffAfterView(queued, plug(), { jobId: 7, value: true })).toEqual({ on: true, busy: true });
+      expect(powerOffAfterView(queued, plug(), { jobId: 8, value: true })).toEqual({
+        on: false,
+        busy: false,
+      });
+    });
+
+    it('is named in both languages', () => {
+      expect(TEXTS.en.powerOffAfter).toBe('Power off after the print');
+      expect(TEXTS.de.powerOffAfter).toBe('Nach dem Druck ausschalten');
     });
   });
 

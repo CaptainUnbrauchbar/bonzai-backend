@@ -1754,6 +1754,15 @@ describe('the panel follow-ups of 2026-12-18', () => {
     expect(releaseBody(null)).toBeUndefined();
   });
 
+  it('send "Power off after the print" with a release from the details, as their switch shows it', () => {
+    const job = { id: 1, preflight_fingerprint: 'abc' };
+    expect(releaseBody(job, true)).toEqual({ preflight_fingerprint: 'abc', power_off_after: true });
+    expect(releaseBody(job, false)).toEqual({ preflight_fingerprint: 'abc', power_off_after: false });
+    // From a card (no switch shown) the job keeps its value: nothing is sent.
+    expect(releaseBody(job, undefined)).toEqual({ preflight_fingerprint: 'abc' });
+    expect(releaseBody({ id: 1 }, true)).toEqual({ power_off_after: true });
+  });
+
   it('take the job of a refused release as it is now, and keep the blocked and gone cases', () => {
     const now = { id: 4, status: 'QUEUED', on_hold: true, preflight: 'passed', preflight_fingerprint: 'new' };
     const conflict = { status: 409, message: 'The mapping changed.', job: now };

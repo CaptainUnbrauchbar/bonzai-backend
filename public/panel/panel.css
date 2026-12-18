@@ -1639,6 +1639,77 @@ svg.i {
   font-size: 12px;
 }
 
+/* A toggle row (DESIGN: the toggle's track with a strong-line ring, on = mark, white thumb; larger for the finger):
+   flat on its surface with a hairline, the whole row is the target. "Power off after the print" in the job details'
+   rail and in the running job's view. */
+.switch-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 10px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.switch-row:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.switch-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.switch-track {
+  flex: none;
+  position: relative;
+  width: 48px;
+  height: 28px;
+  border-radius: 14px;
+  background: var(--track);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.switch-track::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 120ms ease-out;
+}
+
+.switch-row[aria-checked='true'] .switch-track {
+  background: var(--mark);
+  box-shadow: none;
+}
+
+.switch-row[aria-checked='true'] .switch-track::after {
+  transform: translateX(20px);
+}
+
+/* In the running job's view: one line, the same height as the buttons below */
+#active-power-off {
+  min-height: 44px;
+  padding-block: 4px;
+}
+
 .job-notice-text {
   margin: 0;
 }
