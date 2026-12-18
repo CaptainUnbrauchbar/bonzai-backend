@@ -41,6 +41,7 @@ import { createPrinterLive } from './services/printer/live.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
+import { watchFirmware } from './services/printer/firmware.ts';
 import { createPrinterStateStore, type PrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
 import { createPreflightRechecker } from './services/queue/preflight-recheck.ts';
@@ -50,6 +51,7 @@ import { pollingSlotSource, slotSourceFromStore, type SlotSource } from './servi
 import { controlHeldByLoadWindow, createSpoolLoadService } from './services/spool-load/service.ts';
 import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
+import { createJobFileRetention, hasStoredFile } from './services/retention/service.ts';
 import {
   trackStickSpaceReports,
   watchSourceForQueue,
@@ -117,8 +119,15 @@ if (config.defaultLanguage === 'de') z.config(de());
 const db = openDatabase(config.dataDir, log);
 // The print records (AP-27) follow the queue's changes inside its transactions, from its opening on: first.
 const history = createPrintHistory({ db, log });
+// The uploaded files and thumbnails under DATA_DIR. A job whose file is gone cannot be queued again.
+const jobFiles = createJobFileStore(config.dataDir);
 // Opening the queue is what the rules ask for at a start: the plate is unknown until a person confirms it.
-const queue = createQueueService({ db, log, onJobSaved: history.jobSaved });
+const queue = createQueueService({
+  db,
+  log,
+  onJobSaved: history.jobSaved,
+  fileAvailable: (filePath) => hasStoredFile(jobFiles, filePath),
+});
 log.info('Queue opened', { plate: queue.plate().state, jobs: queue.jobs().length });
 // The printer state: with real hardware the MQTT connection feeds the state store (reading only); with mock hardware
 // the simulation, or the replay of a recording feeding the same store. The plate always comes from the queue.
@@ -153,6 +162,7 @@ function openPrinter(): {
   const startedAt = isoNow();
   if (config.printer) {
     const store = createPrinterStateStore({ kind: 'printer', startedAt });
+    watchFirmware(store, log);
     const onEvent = wirePrinterStoreToQueue(store, queue, { log });
     const stickReportedAt = trackStickSpaceReports(store);
     const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent });
@@ -181,6 +191,7 @@ function openPrinter(): {
     const { recording, speed } = config.mockPrinter;
     const messages = loadRecording(recording);
     const store = createPrinterStateStore({ kind: 'replay', startedAt });
+    watchFirmware(store, log);
     const onEvent = wirePrinterStoreToQueue(store, queue, { log });
     const connection = createPrinterReplay({ messages, speed, onEvent });
     log.info('Replaying a printer recording', { messages: messages.length, speed });
@@ -325,7 +336,6 @@ const stopHistory = history.watch({
 // Changes of the snapshot, the NFC events, the changes of the slot assignment and the load window over a WebSocket
 // (step 1.10).
 const live = createPrinterLive({ printer, log, nfc, slots, spoolLoad });
-const jobFiles = createJobFileStore(config.dataDir);
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
 const preflightRechecker = createPreflightRechecker({
   queue,
@@ -361,6 +371,9 @@ const runner = runnerPrinter
     })
   : null;
 if (!runner) log.info('The queue runner is off: the replay of a recording is read-only');
+// The files of ended jobs beyond ENDED_JOB_FILES_KEEP and ENDED_JOB_FILES_MAX_GIB go: now and every hour.
+const retention = createJobFileRetention({ queue, db, files: jobFiles, limits: config.endedJobFiles, log });
+retention.start();
 const app = createApp(config, {
   log,
   printer,
@@ -411,6 +424,7 @@ const shutdown = createShutdown({
     ...(spoolLoad ? [{ name: 'load window', run: () => spoolLoad.close() }] : []),
     { name: 'slot assignment', run: () => slots.stop() },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
+    { name: 'job file retention', run: () => retention.stop() },
     { name: 'preflight re-check', run: () => preflightRechecker.close() },
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),

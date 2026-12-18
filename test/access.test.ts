@@ -370,17 +370,45 @@ describe('the camera, its WebSocket and its ticket', () => {
   });
 });
 
+describe('the touch panel', () => {
+  // The panel token sits behind the kiosk proxy on the server: it runs the queue, the plate and the slots at the
+  // printer, and never uploads a file, sends G-code, changes settings or the print speed. A route that adds the
+  // panel belongs on this list.
+  it('may do what it needs at the printer and nothing else', async () => {
+    const panel = (await operations())
+      .filter(({ roles }) => roles.includes('panel'))
+      .map(({ method, path }) => `${method} ${path}`);
+
+    expect(panel).not.toContain('POST /api/jobs');
+    expect(panel).not.toContain('POST /api/files/local');
+    expect(panel).not.toContain('POST /api/printer/speed');
+    for (const operation of [
+      'DELETE /api/jobs/{id}',
+      'POST /api/jobs/{id}/release',
+      'POST /api/jobs/{id}/hold',
+      'POST /api/jobs/{id}/move',
+      'POST /api/jobs/{id}/requeue',
+    ]) {
+      expect(panel).toContain(operation);
+    }
+  });
+});
+
 describe('queue and plate routes', () => {
-  it('never grant the panel file upload or queue management, and never grant the slicer queue access', async () => {
+  it('let the panel run the queue but never upload a file, and never grant the slicer queue access', async () => {
     const doc = await documentOf(testApp());
 
-    // Admin only: upload and queue management
+    // Admin only: the upload of a file (the slicer uploads through POST /api/files/local), the print speed
     expect(doc.paths['/api/jobs']?.post?.['x-roles']).toEqual(['admin']);
-    expect(doc.paths['/api/jobs/{id}']?.delete?.['x-roles']).toEqual(['admin']);
-    expect(doc.paths['/api/jobs/{id}/release']?.post?.['x-roles']).toEqual(['admin']);
-    expect(doc.paths['/api/jobs/{id}/hold']?.post?.['x-roles']).toEqual(['admin']);
-    expect(doc.paths['/api/jobs/{id}/move']?.post?.['x-roles']).toEqual(['admin']);
-    expect(doc.paths['/api/jobs/{id}/requeue']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/files/local']?.post?.['x-roles']).toEqual(['slicer', 'admin']);
+    expect(doc.paths['/api/printer/speed']?.post?.['x-roles']).toEqual(['admin']);
+
+    // Admin and panel: queue management at the printer (owner, 2026-12-18); releasing never touches the plate
+    expect(doc.paths['/api/jobs/{id}']?.delete?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/jobs/{id}/release']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/jobs/{id}/hold']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/jobs/{id}/move']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/jobs/{id}/requeue']?.post?.['x-roles']).toEqual(['admin', 'panel']);
 
     // Admin and panel: reading queue/jobs/plate, confirming plate, setting/detecting plate type, ignoring warnings, cancelling active job
     expect(doc.paths['/api/plate']?.get?.['x-roles']).toEqual(['admin', 'panel']);
