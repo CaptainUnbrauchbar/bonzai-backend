@@ -146,8 +146,10 @@ happens next. A confirmation of a plate that is already `clear` changes nothing.
 `textured_cool_plate`, `supertack_plate` (fixed with AP-20, B16) – is a second fact about the plate and not part
 of this state. A person sets it via `PUT /api/plate/type` (admin or panel token); since 2026-12-18 the bridge also
 takes it from a fresh plate detection of the printer when that names a known plate (`device.plate.cur_id`, never
-`00000`; fresh means stage 11 at a print start or a changed `cur_id`, never the one reported after a start of the
-bridge, which can be the plate of an earlier print), and `POST /api/plate/detect` runs the printer's idle scan,
+`00000`; fresh means a `cur_id` that changed since the report before, never the one reported after a start of the
+bridge, which can be the plate of an earlier print, and never an unchanged one during stage 11 at a print start:
+until the camera has answered, the printer still reports the plate of the previous print, and a report cannot tell
+that from a confirmation of the same plate), and `POST /api/plate/detect` runs the printer's idle scan,
 only while the plate is `clear` (`docs/ARCHITECTURE.md`). The pre-flight check compares the plate type of a file with it. Setting it
 leaves the state above as it is: it never leads to `clear`, and a plate that was `clear` stays `clear` – a plate
 that was just laid on the bed is empty (decided by the owner on 2026-12-14). It is stored in `plate.plate_type`
