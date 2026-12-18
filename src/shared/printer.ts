@@ -231,6 +231,18 @@ const filamentFields = {
         `for the slot on the printer or by the bridge. Added after schema_version 1. ${unknownNote}`,
       example: 'GFG97',
     }),
+  slicer_preset: z
+    .string()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'The name of the OrcaSlicer filament preset for the spool the bridge has assigned to this position: the ' +
+        "preset of the spool's filament type in the app, as typed there. `null` for an empty position, one " +
+        'without an assigned spool, a spool whose type names no preset, and while the slot values are not fresh. ' +
+        'For the OrcaSlicer plug-in (AP-37). Added after schema_version 1.',
+      example: 'Sunlu PLA+ @BBL P2S',
+    }),
 };
 
 export const AmsTraySchema = z
