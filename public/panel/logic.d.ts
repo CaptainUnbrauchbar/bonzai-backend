@@ -6,6 +6,8 @@ export const HOLD_CANCEL_MS: number;
 export const WARM_BED_C: number;
 export const DEFAULT_IDLE_DIM_S: number;
 export const DEFAULT_IDLE_OFF_S: number;
+export const PRINT_ERROR_PLATE_MISMATCH: number;
+export const PRINT_ERROR_PLATE_MARKER_MISSING: number;
 export const PLATE_TYPES: readonly string[];
 export const TEXTS: Record<'en' | 'de', Record<string, unknown>>;
 
@@ -85,6 +87,11 @@ export function plateTypeName(
   t: Record<string, unknown>,
   short?: boolean,
 ): string | null;
+export function formatPrintErrorCode(code: number | null | undefined): string | null;
+export function describePrintWarning(
+  snapshot: unknown,
+  t: Record<string, unknown>,
+): { codeText: string; text: string; ignorable: boolean } | null;
 export type JobFilamentChip = {
   material: string;
   colorHex: string | null;

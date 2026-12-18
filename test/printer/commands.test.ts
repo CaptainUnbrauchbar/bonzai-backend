@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../../src/lib/errors.ts';
 import {
+  buildDetectPlateCommand,
   buildLightCommand,
   buildPrintControlCommand,
   buildPrintSpeedCommand,
   buildProjectFileCommand,
+  DETECT_PLATE_GCODE,
   encodePrinterCommand,
   newTaskId,
   type ProjectFileParams,
@@ -171,6 +173,18 @@ describe('MQTT command builders (AP-24)', () => {
     expect(buildPrintControlCommand('12', 'stop').payload).toEqual({
       print: { sequence_id: '12', command: 'stop', param: '' },
     });
+    expect(buildPrintControlCommand('12b', 'ignore').payload).toEqual({
+      print: { sequence_id: '12b', command: 'ignore', param: '' },
+    });
+    expect(buildDetectPlateCommand('12c')).toEqual({
+      namespace: 'print',
+      command: 'gcode_line',
+      sequenceId: '12c',
+      payload: {
+        print: { sequence_id: '12c', command: 'gcode_line', param: DETECT_PLATE_GCODE },
+      },
+    });
+    expect(DETECT_PLATE_GCODE).toBe('G28 A\nG90\nM83\nG1 Z50 F1800\nM400 P400\nM972 S19 P1 T50000\n');
     expect(buildPrintSpeedCommand('13', 'silent').payload).toEqual({
       print: { sequence_id: '13', command: 'print_speed', param: '1' },
     });

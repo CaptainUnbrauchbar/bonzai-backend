@@ -1,5 +1,6 @@
 // Schemas and types for printer control and print start (AP-24). Pure zod, no Hono.
 import { z } from 'zod';
+import { PlateTypeSchema } from './plate.ts';
 import { PRINTER_STATES, SpeedLevelSchema, type SpeedLevel } from './printer.ts';
 
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-17T16:00:00Z' });
@@ -45,12 +46,31 @@ export const LightControlResultSchema = z
   .meta({ id: 'LightControlResult' });
 export type LightControlResult = z.infer<typeof LightControlResultSchema>;
 
+export const DetectPlateResultSchema = z
+  .object({
+    detected_plate_id: z.string().nullable().meta({
+      description: 'Raw `device.plate.cur_id` reported after the scan (`"00000"` when unreadable)',
+      example: 'P0101',
+    }),
+    detected_plate_type: PlateTypeSchema.nullable().meta({
+      description: 'Recognised canonical plate type, or `null` when the plate marker was not recognised',
+    }),
+    plate_type: PlateTypeSchema.nullable().meta({
+      description:
+        'Effective plate type stored on the bridge after the scan (updated when recognised, kept otherwise)',
+    }),
+    confirmed_at: timestamp().meta({ description: 'When the printer reported the scan result' }),
+  })
+  .meta({ id: 'DetectPlateResult' });
+export type DetectPlateResult = z.infer<typeof DetectPlateResultSchema>;
+
 export type StartPrintResult = {
   state: 'preparing' | 'printing';
   task_id: string;
   confirmed_at: string;
 };
 
-export type ControlActionName = 'start' | 'pause' | 'resume' | 'stop' | 'speed' | 'light';
+export type ControlActionName =
+  'start' | 'pause' | 'resume' | 'ignore' | 'stop' | 'speed' | 'light' | 'detect_plate';
 
 export type { SpeedLevel };

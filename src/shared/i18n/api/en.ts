@@ -80,6 +80,9 @@ export const en = {
     alreadyPaused: 'The print is already paused.',
     notPaused: 'The print is not paused.',
     nothingToStop: 'There is no active print to stop.',
+    plateNotClearForDetect:
+      'Confirm that the build plate is clear before running plate detection (the printer homes and moves the bed).',
+    printerBusyForDetect: 'Cannot detect the build plate while a print is active.',
     invalidPlate: 'The plate number must be an integer of 1 or higher.',
     invalidFileName: 'The file name on the USB stick must be a plain name in its root directory.',
     invalidMd5: 'The plate MD5 must be 32 hexadecimal characters.',
@@ -88,9 +91,11 @@ export const en = {
     timeoutStart: 'The printer did not confirm starting the print in time.',
     timeoutPause: 'The printer did not confirm pausing the print in time.',
     timeoutResume: 'The printer did not confirm resuming the print in time.',
+    timeoutIgnore: 'The printer did not confirm ignoring the warning in time.',
     timeoutStop: 'The printer did not confirm stopping the print in time.',
     timeoutSpeed: 'The printer did not confirm the new speed level in time.',
     timeoutLight: 'The printer did not confirm switching the chamber light in time.',
+    timeoutDetectPlate: 'The printer did not finish build plate detection in time.',
   },
   ftps: {
     invalidRemoteName: 'The remote file name must be a plain name in the root of the USB stick.',

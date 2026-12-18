@@ -143,6 +143,9 @@ export function readingOf(state: PrinterState): PrinterReading {
     speed_level: status.speed_level,
     chamber_light: status.chamber_light,
     nozzle_diameter: status.nozzle_diameter,
+    print_error: status.print_error !== null && status.print_error > 0 ? status.print_error : null,
+    detected_plate_id: status.detected_plate_id,
+    detected_plate_type: status.detected_plate_type,
   };
 }
 

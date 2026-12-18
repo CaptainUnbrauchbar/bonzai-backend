@@ -61,6 +61,7 @@ export function createSimulatedPrinterControl({
   let stateOverride: PrinterStateName | null = null;
   let speedOverride: SpeedLevel | null = null;
   let lightOverride: boolean | null = null;
+  let detectedPlateOverride: { id: string; type: PlateView['type'] } | null = null;
   let print: MockPrint | null = null;
 
   /** Milliseconds the mock's print has been running, pauses left out. */
@@ -83,6 +84,12 @@ export function createSimulatedPrinterControl({
         ...reading,
         speed_level: speedOverride ?? reading.speed_level ?? 'standard',
         chamber_light: lightOverride ?? reading.chamber_light ?? true,
+        ...(detectedPlateOverride
+          ? {
+              detected_plate_id: detectedPlateOverride.id,
+              detected_plate_type: detectedPlateOverride.type,
+            }
+          : {}),
       };
       if (print === null) return { ...base, state: stateOverride ?? reading.state };
 
@@ -147,6 +154,19 @@ export function createSimulatedPrinterControl({
       return { state: 'printing', confirmed_at: now() };
     },
 
+    async ignore() {
+      const reading = requireReachable();
+      if (reading.state !== 'paused') throw conflict((m) => m.control.notPaused);
+      if (print && print.pausedAt !== null) {
+        print.pausedMs += nowMs() - print.pausedAt;
+        print.pausedAt = null;
+      } else {
+        stateOverride = 'printing';
+      }
+      log.info('Simulated printer confirmed command', { command: 'ignore' });
+      return { state: 'printing', confirmed_at: now() };
+    },
+
     async stop() {
       const reading = requireReachable();
       if (!ACTIVE_STATES.has(reading.state)) throw conflict((m) => m.control.nothingToStop);
@@ -170,6 +190,28 @@ export function createSimulatedPrinterControl({
       lightOverride = on;
       log.info('Simulated printer confirmed command', { command: 'ledctrl', on });
       return { chamber_light: on, confirmed_at: now() };
+    },
+
+    async detectPlate() {
+      const reading = requireReachable();
+      if (ACTIVE_STATES.has(reading.state)) throw conflict((m) => m.control.printerBusyForDetect);
+      if (plate().state !== 'clear') throw conflict((m) => m.control.plateNotClearForDetect);
+      const detectedType = plate().type ?? 'textured_plate';
+      const detectedId =
+        detectedType === 'eng_plate' ? 'P0501' : detectedType === 'textured_plate' ? 'P0101' : '00000';
+      const resolvedType = detectedId === '00000' ? null : detectedType;
+      lightOverride = true;
+      detectedPlateOverride = { id: detectedId, type: resolvedType };
+      log.info('Simulated printer confirmed command', {
+        command: 'gcode_line',
+        detected_plate_id: detectedId,
+      });
+      return {
+        detected_plate_id: detectedId,
+        detected_plate_type: resolvedType,
+        plate_type: resolvedType ?? plate().type,
+        confirmed_at: now(),
+      };
     },
 
     async startPrint(input, beforeSend) {

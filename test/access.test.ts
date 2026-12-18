@@ -382,10 +382,12 @@ describe('queue and plate routes', () => {
     expect(doc.paths['/api/jobs/{id}/move']?.post?.['x-roles']).toEqual(['admin']);
     expect(doc.paths['/api/jobs/{id}/requeue']?.post?.['x-roles']).toEqual(['admin']);
 
-    // Admin and panel: reading queue/jobs/plate, confirming plate, setting plate type, cancelling active job
+    // Admin and panel: reading queue/jobs/plate, confirming plate, setting/detecting plate type, ignoring warnings, cancelling active job
     expect(doc.paths['/api/plate']?.get?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/plate/confirm']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/plate/type']?.put?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/plate/detect']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/printer/ignore']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/queue']?.get?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs']?.get?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/jobs/{id}']?.get?.['x-roles']).toEqual(['admin', 'panel']);

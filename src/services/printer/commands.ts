@@ -7,7 +7,10 @@
 //     `Metadata/plate_N.gcode.md5`, `ams_mapping` + `ams_mapping2` exactly as the pre-flight built them
 //     (`print_mapping`, docs/ARCHITECTURE.md "AMS filament mapping rule"); the builder never maps by itself.
 //   - External spool: `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.
-//   - `pause`, `resume`, `stop`: `{ print: { sequence_id, command, param: "" } }`.
+//   - `pause`, `resume`, `ignore`, `stop`: `{ print: { sequence_id, command, param: "" } }`. `ignore` skips a
+//     build-plate warning pause (0500-8051 mismatch / 0500-8062 unread marker; confirmed on P2S, 2026-12-18).
+//   - `gcode_line` for plate detection: fixed P2S firmware macro (`G28 A`, `G1 Z50 F1800`, `M972 S19 P1 T50000`,
+//     captured 2026-12-18); never accepts arbitrary caller G-code.
 //   - `print_speed`: `{ print: { sequence_id, command: "print_speed", param: "1"|"2"|"3"|"4" } }` (OpenBambuAPI;
 //     to confirm on the real P2S).
 //   - `ledctrl`: `{ system: { sequence_id, command: "ledctrl", led_node, led_mode, ... } }` (confirmed for
@@ -50,7 +53,7 @@ export function encodePrinterCommand(payload: Record<string, unknown>): string {
 
 export function buildPrintControlCommand(
   sequenceId: string,
-  action: 'pause' | 'resume' | 'stop',
+  action: 'pause' | 'resume' | 'ignore' | 'stop',
 ): PrinterCommand {
   return {
     namespace: 'print',
@@ -61,6 +64,28 @@ export function buildPrintControlCommand(
         sequence_id: sequenceId,
         command: action,
         param: '',
+      },
+    },
+  };
+}
+
+/** Exact P2S build-plate detection macro captured from the printer's camera subsystem (2026-12-18). */
+export const DETECT_PLATE_GCODE = 'G28 A\nG90\nM83\nG1 Z50 F1800\nM400 P400\nM972 S19 P1 T50000\n';
+
+/**
+ * Builds the fixed `gcode_line` command that homes the printer, moves the bed into the camera's field of view
+ * (`Z = 50 mm`) and triggers `M972` plate marker detection. Must only be sent when the plate is confirmed `clear`.
+ */
+export function buildDetectPlateCommand(sequenceId: string): PrinterCommand {
+  return {
+    namespace: 'print',
+    command: 'gcode_line',
+    sequenceId,
+    payload: {
+      print: {
+        sequence_id: sequenceId,
+        command: 'gcode_line',
+        param: DETECT_PLATE_GCODE,
       },
     },
   };

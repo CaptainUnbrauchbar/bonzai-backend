@@ -22,6 +22,7 @@ import { AppError, conflict, gatewayTimeout, unavailable } from '../../lib/error
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type {
+  DetectPlateResult,
   LightControlResult,
   PrinterControlResult,
   SpeedControlResult,
@@ -40,6 +41,7 @@ import { samePrintMapping, type SpoolRemainingInfo } from '../preflight/mapping.
 import type { PlateState } from '../queue/machine.ts';
 import type { JobRecord } from '../queue/store.ts';
 import {
+  buildDetectPlateCommand,
   buildLightCommand,
   buildPrintControlCommand,
   buildPrintSpeedCommand,
@@ -52,6 +54,10 @@ import { readingOf, type PrinterState, type PrinterStateListener, type PrinterSt
 
 export const DEFAULT_COMMAND_TIMEOUT_MS = 10_000;
 export const DEFAULT_START_TIMEOUT_MS = 20_000;
+/** Full idle plate scan (`G28 A` + `G1 Z50` + `M972`) takes ~46 s from halfway down on the P2S. */
+export const DEFAULT_DETECT_PLATE_TIMEOUT_MS = 90_000;
+/** Time at `Z ≈ 50 mm` after homing before confirming an unchanged plate ID (`M972` takes ~2.5 s). */
+export const DEFAULT_DETECT_PLATE_SETTLE_MS = 5_000;
 /** A printer without a status report for longer than this takes no commands (to-do `printer-half-open-connection`). */
 export const REPORT_STALE_MS = 10_000;
 
@@ -113,9 +119,16 @@ export type BeforeStartSent = () => void;
 export interface PrinterControlService {
   pause(): Promise<PrinterControlResult>;
   resume(): Promise<PrinterControlResult>;
+  /** Sends `ignore` to skip a recoverable warning pause (e.g. build-plate mismatch 0500-8051 / unread 0500-8062). */
+  ignore(): Promise<PrinterControlResult>;
   stop(): Promise<PrinterControlResult>;
   setSpeed(level: SpeedLevel): Promise<SpeedControlResult>;
   setLight(on: boolean): Promise<LightControlResult>;
+  /**
+   * Runs the fixed P2S build-plate detection macro (`G28 A`, `G1 Z50`, `M972 S19 P1 T50000`) while idle.
+   * Refused unless `plate.state === 'clear'` and no print is active.
+   */
+  detectPlate(): Promise<DetectPlateResult>;
   /**
    * Sends `project_file` and waits until a status report shows the print `preparing` or `printing` under its
    * `task_id`. No HTTP route calls it: the queue's start does (release, upload, start), and the rules above hold
@@ -144,6 +157,8 @@ export type PrinterControlOptions = {
   nowMs?: () => number;
   commandTimeoutMs?: number;
   startTimeoutMs?: number;
+  detectPlateTimeoutMs?: number;
+  detectPlateSettleMs?: number;
 };
 
 const ACTIVE_STATES = new Set(['preparing', 'printing', 'paused']);
@@ -243,6 +258,8 @@ export function createPrinterControlService({
   nowMs = () => Date.now(),
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
   startTimeoutMs = DEFAULT_START_TIMEOUT_MS,
+  detectPlateTimeoutMs = DEFAULT_DETECT_PLATE_TIMEOUT_MS,
+  detectPlateSettleMs = DEFAULT_DETECT_PLATE_SETTLE_MS,
 }: PrinterControlOptions): PrinterControlService {
   let sequence = 20_000;
   const nextSequenceId = () => {
@@ -251,6 +268,8 @@ export function createPrinterControlService({
   };
   /** Commands published and not yet confirmed, refused or timed out. */
   let inFlight = 0;
+  /** True while an idle plate detection scan (light + macro) is under way. */
+  let detectingPlate = false;
 
   /** The printer, if it may take a command now: connected, and a report since the connect within the limit. */
   function requireReachable(): PrinterState {
@@ -270,17 +289,31 @@ export function createPrinterControlService({
     timeoutMs: number,
     timeoutError: () => AppError,
     matchStatus: (status: PrinterStatus, confirmedAt: string) => T | null,
+    settle?: {
+      ms: number;
+      isReady: (status: PrinterStatus) => boolean;
+      value: (status: PrinterStatus, confirmedAt: string) => T;
+    },
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       let settled = false;
       let timer: unknown = null;
+      let settleTimer: unknown = null;
       inFlight += 1;
+
+      const clearSettleTimer = () => {
+        if (settleTimer !== null) {
+          timers.clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+      };
 
       const finish = (outcome: { ok: true; value: T } | { ok: false; error: AppError }) => {
         if (settled) return;
         settled = true;
         inFlight -= 1;
         if (timer !== null) timers.clearTimeout(timer);
+        clearSettleTimer();
         unsubscribe();
         if (outcome.ok) resolve(outcome.value);
         else reject(outcome.error);
@@ -327,6 +360,22 @@ export function createPrinterControlService({
           if (matched !== null) {
             log.info('Printer confirmed command', { command: command.command });
             finish({ ok: true, value: matched });
+            return;
+          }
+          if (settle) {
+            if (settle.isReady(update.state.status)) {
+              if (settleTimer === null) {
+                settleTimer = timers.setTimeout(() => {
+                  settleTimer = null;
+                  const latest = store.state().status;
+                  if (!latest) return;
+                  log.info('Printer confirmed command', { command: command.command });
+                  finish({ ok: true, value: settle.value(latest, now()) });
+                }, settle.ms);
+              }
+            } else {
+              clearSettleTimer();
+            }
           }
         }
       };
@@ -390,6 +439,25 @@ export function createPrinterControlService({
       );
     },
 
+    async ignore() {
+      const current = requireReachable();
+      const state = current.status?.state ?? 'unknown';
+      if (state !== 'paused') {
+        throw conflict((m) => m.control.notPaused);
+      }
+      const cmd = buildPrintControlCommand(nextSequenceId(), 'ignore');
+      return sendAndConfirm(
+        cmd,
+        commandTimeoutMs,
+        () => gatewayTimeout((m) => m.control.timeoutIgnore),
+        (status, confirmedAt) =>
+          (status.state === 'printing' || status.state === 'preparing') &&
+          (status.print_error === null || status.print_error === 0)
+            ? { state: status.state, confirmed_at: confirmedAt }
+            : null,
+      );
+    },
+
     async stop() {
       const current = requireReachable();
       const state = current.status?.state ?? 'unknown';
@@ -437,10 +505,62 @@ export function createPrinterControlService({
       );
     },
 
+    async detectPlate() {
+      const current = requireReachable();
+      if (inFlight > 0 || detectingPlate) throw conflict((m) => m.control.commandInProgress);
+      const state = current.status?.state ?? 'unknown';
+      if (ACTIVE_STATES.has(state)) throw conflict((m) => m.control.printerBusyForDetect);
+      if (current.status?.filament_changing) throw conflict((m) => m.control.filamentChanging);
+      if (plate().state !== 'clear') throw conflict((m) => m.control.plateNotClearForDetect);
+
+      detectingPlate = true;
+      try {
+        // The chamber camera needs the chamber light on to read the front-left plate marker.
+        if (current.status?.chamber_light !== true) {
+          try {
+            const lightCmd = buildLightCommand(nextSequenceId(), true, 'chamber_light');
+            await sendAndConfirm(
+              lightCmd,
+              commandTimeoutMs,
+              () => gatewayTimeout((m) => m.control.timeoutLight),
+              (status, confirmedAt) =>
+                status.chamber_light === true ? { chamber_light: true, confirmed_at: confirmedAt } : null,
+            );
+          } catch {
+            // Proceed anyway; the macro itself is authoritative.
+          }
+        }
+
+        const initialPlateId = store.state().status?.detected_plate_id ?? null;
+        const cmd = buildDetectPlateCommand(nextSequenceId());
+        const toResult = (status: PrinterStatus, confirmedAt: string) => ({
+          detected_plate_id: status.detected_plate_id,
+          detected_plate_type: status.detected_plate_type,
+          plate_type: status.detected_plate_type ?? plate().type,
+          confirmed_at: confirmedAt,
+        });
+        return await sendAndConfirm(
+          cmd,
+          detectPlateTimeoutMs,
+          () => gatewayTimeout((m) => m.control.timeoutDetectPlate),
+          (status, confirmedAt) =>
+            status.detected_plate_id !== initialPlateId ? toResult(status, confirmedAt) : null,
+          {
+            ms: detectPlateSettleMs,
+            isReady: (status) =>
+              status.toolhead_z_mm !== null && Math.abs(status.toolhead_z_mm - 50) <= 2 && !status.homing,
+            value: toResult,
+          },
+        );
+      } finally {
+        detectingPlate = false;
+      }
+    },
+
     async startPrint(input, beforeSend) {
       const current = requireReachable();
-      // Two starts at once would both pass the checks before either is confirmed.
-      if (inFlight > 0) throw conflict((m) => m.control.commandInProgress);
+      // Two starts at once (or a start during a plate scan) would race against the printer state.
+      if (inFlight > 0 || detectingPlate) throw conflict((m) => m.control.commandInProgress);
       const cmd = prepareStart(input, nextSequenceId(), {
         reading: readingOf(current),
         plate: plate(),
@@ -471,9 +591,11 @@ export function createReadOnlyPrinterControl(log: Logger): PrinterControlService
   return {
     pause: () => refuse('pause'),
     resume: () => refuse('resume'),
+    ignore: () => refuse('ignore'),
     stop: () => refuse('stop'),
     setSpeed: () => refuse('speed'),
     setLight: () => refuse('light'),
+    detectPlate: () => refuse('detect_plate'),
     startPrint: () => refuse('start'),
   };
 }

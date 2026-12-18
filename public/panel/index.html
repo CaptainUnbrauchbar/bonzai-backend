@@ -106,8 +106,10 @@
                 </div>
               </div>
               <div class="layer-bar" id="active-bar"><i></i></div>
+              <p class="active-warn" id="active-warn" hidden></p>
               <div class="top-actions">
                 <button class="btn btn-secondary top-btn" id="btn-pause-resume" type="button">Pause</button>
+                <button class="btn btn-tonal top-btn" id="btn-ignore" type="button" hidden>Ignore</button>
                 <button class="btn btn-danger-line top-btn hold-btn" id="btn-cancel" type="button">
                   <span id="cancel-label">Cancel</span>
                   <span class="hold-hint" id="cancel-hint">hold</span>
@@ -185,9 +187,13 @@
           <p class="muted modal-hint" data-t="platePickerHint">
             Only records the plate type. Never confirms the plate clear.
           </p>
+          <p class="muted modal-hint mono" id="mp-detected" hidden></p>
         </div>
         <div class="plate-picker-grid" id="plate-picker-grid"></div>
         <div class="modal-actions">
+          <button class="btn btn-tonal modal-btn" id="btn-plate-detect" type="button" data-t="plateDetectBtn">
+            Detect plate
+          </button>
           <button
             class="btn btn-secondary modal-btn"
             id="btn-plate-clear-type"

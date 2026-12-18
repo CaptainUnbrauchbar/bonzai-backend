@@ -102,6 +102,9 @@ function namesGcodeState(payload: unknown): boolean {
  * outage off as fresh. An error of the queue is logged and the bridge keeps running: one bad report must not stop
  * the printer connection.
  */
+/** P2S `stg_cur` while identifying the build plate marker at print start (`plate-detection-spike`). */
+const STAGE_BUILD_PLATE_DETECTION = 11;
+
 export function wirePrinterStoreToQueue(
   store: PrinterStateStore,
   queue: QueueService,
@@ -113,17 +116,50 @@ export function wirePrinterStoreToQueue(
   let fresh = false;
   /** The last call of the queue failed: the next failure is not logged again. */
   let failing = false;
+  /** Last `device.plate.cur_id` observed on this connection; `undefined` until the first fresh report. */
+  let lastSeenPlateId: string | null | undefined = undefined;
+  /** True while the printer is (or just was) in stage 11 build-plate detection. */
+  let inPlateCheckStage = false;
 
   return (event) => {
     store.handle(event);
-    if (event.type !== 'message') fresh = false;
-    else if (namesGcodeState(event.payload)) fresh = true;
+    if (event.type !== 'message') {
+      fresh = false;
+      inPlateCheckStage = false;
+    } else if (namesGcodeState(event.payload)) {
+      fresh = true;
+    }
     if (event.type === 'message' && !fresh) return;
 
-    const observation = observationFromPrinterEvent(event, store.state(), monotonicMs());
+    const state = store.state();
+    const observation = observationFromPrinterEvent(event, state, monotonicMs());
     if (!observation) return;
     try {
       queue.printerObserved(observation);
+      // Sync build plate type from fresh printer camera detections without overwriting a manual selection
+      // (e.g. Cool Plate SuperTack) with a stale `cur_id` on startup/reconnect. Never changes `plate.state`.
+      if (state.status && observation.connected) {
+        const plateId = state.status.detected_plate_id;
+        const detectedType = state.status.detected_plate_type;
+        const nowInCheck = state.status.stage === STAGE_BUILD_PLATE_DETECTION;
+        const plateIdChanged = lastSeenPlateId !== undefined && plateId !== lastSeenPlateId;
+        const currentPlateType = queue.plate().type;
+        if (
+          detectedType !== null &&
+          (plateIdChanged || currentPlateType === null || nowInCheck || inPlateCheckStage)
+        ) {
+          if (currentPlateType !== detectedType) {
+            queue.setPlateType(detectedType);
+            log.info('Updated build plate type from printer detection', {
+              plate_id: plateId,
+              from: currentPlateType,
+              to: detectedType,
+            });
+          }
+        }
+        lastSeenPlateId = plateId;
+        inPlateCheckStage = nowInCheck;
+      }
       failing = false;
     } catch (error) {
       if (!failing) log.error('The queue could not take a printer report', { err: error });

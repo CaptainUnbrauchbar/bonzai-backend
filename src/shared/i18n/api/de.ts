@@ -84,6 +84,9 @@ export const de = {
     alreadyPaused: 'Der Druck ist bereits pausiert.',
     notPaused: 'Der Druck ist nicht pausiert.',
     nothingToStop: 'Es gibt keinen aktiven Druck, der abgebrochen werden könnte.',
+    plateNotClearForDetect:
+      'Bestätige zuerst, dass die Druckplatte leer ist, bevor die Plattenerkennung startet (der Drucker führt ein Homing aus und verfährt das Bett).',
+    printerBusyForDetect: 'Während eines aktiven Drucks kann die Druckplatte nicht erkannt werden.',
     invalidPlate: 'Die Plattennummer muss eine ganze Zahl ab 1 sein.',
     invalidFileName: 'Der Dateiname auf dem USB-Stick muss ein einfacher Name im Stammverzeichnis sein.',
     invalidMd5: 'Die MD5-Prüfsumme der Platte muss genau 32 Hex-Zeichen lang sein.',
@@ -93,9 +96,11 @@ export const de = {
     timeoutStart: 'Der Drucker hat den Druckstart nicht rechtzeitig bestätigt.',
     timeoutPause: 'Der Drucker hat das Pausieren nicht rechtzeitig bestätigt.',
     timeoutResume: 'Der Drucker hat das Fortsetzen nicht rechtzeitig bestätigt.',
+    timeoutIgnore: 'Der Drucker hat das Überspringen der Warnung nicht rechtzeitig bestätigt.',
     timeoutStop: 'Der Drucker hat das Abbrechen nicht rechtzeitig bestätigt.',
     timeoutSpeed: 'Der Drucker hat die neue Geschwindigkeitsstufe nicht rechtzeitig bestätigt.',
     timeoutLight: 'Der Drucker hat das Umschalten der Kammerbeleuchtung nicht rechtzeitig bestätigt.',
+    timeoutDetectPlate: 'Die Plattenerkennung am Drucker wurde nicht rechtzeitig abgeschlossen.',
   },
   ftps: {
     invalidRemoteName:

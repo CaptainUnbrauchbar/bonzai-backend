@@ -7,12 +7,14 @@ import {
   DEFAULT_IDLE_DIM_S,
   DEFAULT_IDLE_OFF_S,
   derivePanelMode,
+  describePrintWarning,
   expectedEnd,
   formatClock,
   formatDuration,
   formatGrams,
   formatMappingTarget,
   formatPercent,
+  formatPrintErrorCode,
   formatSeconds,
   formatTemperature,
   HOLD_CANCEL_MS,
@@ -24,6 +26,8 @@ import {
   pickLanguage,
   PLATE_TYPES as PANEL_PLATE_TYPES,
   plateTypeName,
+  PRINT_ERROR_PLATE_MARKER_MISSING,
+  PRINT_ERROR_PLATE_MISMATCH,
   printerDisplayName,
   reconnectDelay,
   selectActiveJob,
@@ -435,5 +439,58 @@ describe('panel mode derivation and queue selectors', () => {
       { tone: 'fail', text: 'Blocker 4', colorHex: null },
       { tone: 'fail', text: '+1 more', colorHex: null },
     ]);
+  });
+
+  it('formats Bambu print_error codes and describes ignorable build-plate warnings in EN and DE', () => {
+    expect(formatPrintErrorCode(PRINT_ERROR_PLATE_MISMATCH)).toBe('0500-8051');
+    expect(formatPrintErrorCode(PRINT_ERROR_PLATE_MARKER_MISSING)).toBe('0500-8062');
+    expect(formatPrintErrorCode(0)).toBeNull();
+    expect(formatPrintErrorCode(null)).toBeNull();
+
+    // Non-paused or error-free snapshots return null.
+    expect(
+      describePrintWarning({ state: 'printing', print_error: PRINT_ERROR_PLATE_MISMATCH }, TEXTS.en),
+    ).toBeNull();
+    expect(describePrintWarning({ state: 'paused', print_error: null }, TEXTS.en)).toBeNull();
+    expect(describePrintWarning({ state: 'paused', print_error: 0 }, TEXTS.en)).toBeNull();
+
+    // 0500-8051 mismatch with detected plate (ignorable)
+    const mismatchDe = describePrintWarning(
+      { state: 'paused', print_error: PRINT_ERROR_PLATE_MISMATCH, detected_plate_type: 'eng_plate' },
+      TEXTS.de,
+    );
+    expect(mismatchDe).toEqual({
+      codeText: '0500-8051',
+      text: 'Platte passt nicht (0500-8051): erkannt Engineering. Platte wechseln und fortsetzen, oder ignorieren.',
+      ignorable: true,
+    });
+    const mismatchEnNoPlate = describePrintWarning(
+      { state: 'paused', print_error: PRINT_ERROR_PLATE_MISMATCH, detected_plate_type: null },
+      TEXTS.en,
+    );
+    expect(mismatchEnNoPlate).toEqual({
+      codeText: '0500-8051',
+      text: 'Build plate mismatch (0500-8051). Swap plate and resume, or ignore.',
+      ignorable: true,
+    });
+
+    // 0500-8062 marker missing (ignorable)
+    expect(
+      describePrintWarning(
+        { state: 'paused', print_error: PRINT_ERROR_PLATE_MARKER_MISSING, detected_plate_type: null },
+        TEXTS.de,
+      ),
+    ).toEqual({
+      codeText: '0500-8062',
+      text: 'Plattenmarker nicht erkannt (0500-8062). Platte prüfen und fortsetzen, oder ignorieren.',
+      ignorable: true,
+    });
+
+    // Other paused warning codes are shown but not marked ignorable.
+    expect(describePrintWarning({ state: 'paused', print_error: 0x0500_0001 }, TEXTS.en)).toEqual({
+      codeText: '0500-0001',
+      text: 'Paused with warning 0500-0001.',
+      ignorable: false,
+    });
   });
 });

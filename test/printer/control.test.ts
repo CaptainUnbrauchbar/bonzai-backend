@@ -556,6 +556,152 @@ describe('basic control over MQTT (fake printer)', () => {
     expect(await stopPromise).toMatchObject({ state: 'failed' });
   });
 
+  it('confirms ignore only when paused printer resumes RUNNING and clears print_error', async () => {
+    const { fake, store, control } = await connectHarness();
+
+    await expect(control.ignore()).rejects.toMatchObject({ status: 409 });
+
+    fake.report({
+      print: { command: 'push_status', gcode_state: 'PAUSE', print_error: 83_918_929, stg_cur: 11 },
+    });
+    await waitFor(() => expect(store.current().state).toBe('paused'));
+
+    const ignorePromise = control.ignore();
+    await waitFor(() => expect(fake.requests.length).toBe(3));
+    expect(fake.requests[2]).toMatchObject({ print: { command: 'ignore', param: '' } });
+
+    let resolved = false;
+    void ignorePromise.then(() => {
+      resolved = true;
+    });
+    // Still carrying print_error does not confirm ignore yet.
+    fake.report({ print: { command: 'push_status', gcode_state: 'RUNNING', print_error: 83_918_929 } });
+    await settle();
+    expect(resolved).toBe(false);
+
+    fake.report({ print: { command: 'push_status', gcode_state: 'RUNNING', print_error: 0 } });
+    expect(await ignorePromise).toMatchObject({ state: 'printing' });
+  });
+
+  it('gates detectPlate on clear plate and idle printer, turns on light, and resolves on cur_id change or settle', async () => {
+    const { fake, store, control, clock, setPlate } = await connectHarness({
+      state: 'unknown',
+      type: 'textured_plate',
+    });
+
+    // Refused when plate is unknown or occupied.
+    await expect(control.detectPlate()).rejects.toMatchObject({ status: 409 });
+    setPlate({ state: 'occupied', type: 'textured_plate' });
+    await expect(control.detectPlate()).rejects.toMatchObject({ status: 409 });
+
+    // Refused while printing or changing filament.
+    setPlate({ state: 'clear', type: 'textured_plate' });
+    fake.report(readyReport({ gcode_state: 'RUNNING' }));
+    await waitFor(() => expect(store.current().state).toBe('printing'));
+    await expect(control.detectPlate()).rejects.toMatchObject({ status: 409 });
+
+    fake.report(readyReport({ gcode_state: 'IDLE', ams_status: 263 }));
+    await waitFor(() => expect(store.state().status?.filament_changing).toBe(true));
+    await expect(control.detectPlate()).rejects.toMatchObject({ status: 409 });
+
+    // Idle with chamber light off and previous cur_id = P0101 -> turns on light, runs macro, resolves on P0501.
+    fake.report(
+      readyReport({
+        gcode_state: 'IDLE',
+        ams_status: 768,
+        lights_report: [{ node: 'chamber_light', mode: 'off' }],
+        device: { plate: { cur_id: 'P0101' }, toolhead: { pos_z: 0.15 } },
+      }),
+    );
+    await waitFor(() => expect(store.current().chamber_light).toBe(false));
+
+    const scan1 = control.detectPlate();
+    await waitFor(() => expect(fake.requests.length).toBe(3));
+    expect(fake.requests[2]).toMatchObject({
+      system: { command: 'ledctrl', led_node: 'chamber_light', led_mode: 'on' },
+    });
+    fake.report(readyReport({ lights_report: [{ node: 'chamber_light', mode: 'on' }] }));
+
+    await waitFor(() => expect(fake.requests.length).toBe(4));
+    expect(fake.requests[3]).toMatchObject({
+      print: { command: 'gcode_line', param: expect.stringContaining('M972 S19 P1 T50000') as unknown },
+    });
+
+    // Concurrent startPrint is refused while scan is running.
+    await expect(control.startPrint(sampleStart, () => undefined)).rejects.toMatchObject({ status: 409 });
+
+    fake.report(
+      readyReport({
+        lights_report: [{ node: 'chamber_light', mode: 'on' }],
+        print_real_action: 0,
+        device: { plate: { cur_id: 'P0501' }, toolhead: { pos_z: 0.05 } },
+      }),
+    );
+    expect(await scan1).toMatchObject({
+      detected_plate_id: 'P0501',
+      detected_plate_type: 'eng_plate',
+      plate_type: 'eng_plate',
+    });
+
+    // Second scan where cur_id stays unchanged (P0501) and Z was already at 50 mm:
+    // pre-motion report arms settle, homing cancels it, Z=50 + !homing re-arms settle and confirms it.
+    setPlate({ state: 'clear', type: 'eng_plate' });
+    const scan2 = control.detectPlate();
+    await waitFor(() => expect(fake.requests.length).toBe(5));
+    // Pre-motion report at Z=50 arms settle timer (index 1, after main timeout at index 0).
+    fake.report(
+      readyReport({
+        lights_report: [{ node: 'chamber_light', mode: 'on' }],
+        print_real_action: 0,
+        device: { plate: { cur_id: 'P0501' }, toolhead: { pos_z: 0.05 } },
+      }),
+    );
+    await waitFor(() => expect(clock.pending).toHaveLength(2));
+    // Homing starts: settle timer is cleared.
+    fake.report(
+      readyReport({
+        lights_report: [{ node: 'chamber_light', mode: 'on' }],
+        print_real_action: 1,
+        device: { plate: { cur_id: 'P0501' }, toolhead: { pos_z: 0.0 } },
+      }),
+    );
+    await waitFor(() => expect(clock.pending).toHaveLength(1));
+    // Homing ends and bed reaches Z=50 mm: settle timer re-arms.
+    fake.report(
+      readyReport({
+        lights_report: [{ node: 'chamber_light', mode: 'on' }],
+        print_real_action: 0,
+        device: { plate: { cur_id: 'P0501' }, toolhead: { pos_z: 0.05 } },
+      }),
+    );
+    await waitFor(() => expect(clock.pending).toHaveLength(2));
+    // Fire settle timer (second pending timer).
+    const settleTimer = clock.pending.pop();
+    settleTimer?.run();
+    expect(await scan2).toMatchObject({
+      detected_plate_id: 'P0501',
+      detected_plate_type: 'eng_plate',
+      plate_type: 'eng_plate',
+    });
+
+    // Unreadable plate ("00000", e.g. Cool Plate SuperTack) preserves the stored manual plate type.
+    setPlate({ state: 'clear', type: 'supertack_plate' });
+    const scan3 = control.detectPlate();
+    await waitFor(() => expect(fake.requests.length).toBe(6));
+    fake.report(
+      readyReport({
+        lights_report: [{ node: 'chamber_light', mode: 'on' }],
+        print_real_action: 0,
+        device: { plate: { cur_id: '00000' }, toolhead: { pos_z: 0.05 } },
+      }),
+    );
+    expect(await scan3).toMatchObject({
+      detected_plate_id: '00000',
+      detected_plate_type: null,
+      plate_type: 'supertack_plate',
+    });
+  });
+
   it('counts a stop as confirmed when the print finished on its own meanwhile', async () => {
     const { fake, store, control } = await connectHarness();
     fake.report({ print: { command: 'push_status', gcode_state: 'RUNNING' } });
@@ -653,9 +799,11 @@ describe('HTTP printer control routes and access rules', () => {
     for (const [path, body] of [
       ['/api/printer/pause', undefined],
       ['/api/printer/resume', undefined],
+      ['/api/printer/ignore', undefined],
       ['/api/printer/stop', undefined],
       ['/api/printer/speed', JSON.stringify({ level: 'sport' })],
       ['/api/printer/light', JSON.stringify({ on: false })],
+      ['/api/plate/detect', undefined],
     ] as const) {
       const res = await app.request(path, {
         method: 'POST',
@@ -706,6 +854,11 @@ describe('HTTP printer control routes and access rules', () => {
     const resumed = await app.request('/api/printer/resume', { method: 'POST', headers: as('panel') });
     expect(resumed.status).toBe(200);
     expect(await resumed.json()).toEqual({ state: 'printing', confirmed_at: '2026-12-16T12:02:00Z' });
+
+    await app.request('/api/printer/pause', { method: 'POST', headers: as('panel') });
+    const ignored = await app.request('/api/printer/ignore', { method: 'POST', headers: as('panel') });
+    expect(ignored.status).toBe(200);
+    expect(await ignored.json()).toEqual({ state: 'printing', confirmed_at: '2026-12-16T12:02:00Z' });
 
     const stopped = await app.request('/api/printer/stop', { method: 'POST', headers: as('admin') });
     expect(stopped.status).toBe(200);
@@ -808,16 +961,82 @@ describe('HTTP printer control routes and access rules', () => {
     });
   });
 
-  it('documents the five control routes in OpenAPI and never exposes an unguarded print-start route', async () => {
+  it('persists detected plate type on POST /api/plate/detect without touching plate state and blocks during active job', async () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    try {
+      const queue = createQueueService({ db, log: silentLogger });
+      queue.printerObserved({ at: 1000, connected: true, gcodeState: 'IDLE', printRef: null });
+
+      const baseSource = createPrinterSimulation({ now: () => new Date('2026-12-16T12:00:00Z') });
+      const simulated = createSimulatedPrinterControl({
+        source: baseSource,
+        plate: () => queue.plate(),
+        log: silentLogger,
+        now: () => '2026-12-16T12:00:00Z',
+      });
+      const printer = createPrinterService({
+        source: simulated.source,
+        plate: () => queue.plate(),
+        now: () => '2026-12-16T12:00:00Z',
+      });
+      const app = testApp({}, silentLogger, printer, { queue, control: simulated.control });
+
+      // Plate unknown -> 409
+      expect((await app.request('/api/plate/detect', { method: 'POST', headers: as('panel') })).status).toBe(
+        409,
+      );
+
+      // Plate clear, type unset -> detects Textured PEI and saves it without altering plate.state.
+      queue.confirmPlate();
+      const detected = await app.request('/api/plate/detect', { method: 'POST', headers: as('panel') });
+      expect(detected.status).toBe(200);
+      expect(await detected.json()).toEqual({
+        detected_plate_id: 'P0101',
+        detected_plate_type: 'textured_plate',
+        plate_type: 'textured_plate',
+        confirmed_at: '2026-12-16T12:00:00Z',
+      });
+      expect(queue.plate()).toMatchObject({ state: 'clear', type: 'textured_plate' });
+
+      // Unreadable SuperTack -> keeps stored plate type untouched.
+      queue.setPlateType('supertack_plate');
+      const unread = await app.request('/api/plate/detect', { method: 'POST', headers: as('admin') });
+      expect(unread.status).toBe(200);
+      expect(await unread.json()).toEqual({
+        detected_plate_id: '00000',
+        detected_plate_type: null,
+        plate_type: 'supertack_plate',
+        confirmed_at: '2026-12-16T12:00:00Z',
+      });
+      expect(queue.plate()).toMatchObject({ state: 'clear', type: 'supertack_plate' });
+
+      // Active UPLOADING job -> 409 even though plate.state is still clear.
+      const job = queue.add({ filename: 'box.gcode.3mf', filePath: 'files/box.gcode.3mf', plate: 1 });
+      queue.setPreflight(job.id, 'passed');
+      queue.release(job.id);
+      queue.beginStart();
+      expect(queue.plate().state).toBe('clear');
+      expect((await app.request('/api/plate/detect', { method: 'POST', headers: as('panel') })).status).toBe(
+        409,
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('documents the control routes in OpenAPI and never exposes an unguarded print-start route', async () => {
     const doc = (await (await testApp().request('/api/openapi.json', { headers: as() })).json()) as {
       paths: Record<string, Record<string, { 'x-roles'?: string[] }>>;
     };
 
     expect(doc.paths['/api/printer/pause']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/printer/resume']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/printer/ignore']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/printer/stop']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/printer/speed']?.post?.['x-roles']).toEqual(['admin']);
     expect(doc.paths['/api/printer/light']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/plate/detect']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/printer/start']).toBeUndefined();
   });
 });

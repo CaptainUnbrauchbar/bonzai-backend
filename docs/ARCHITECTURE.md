@@ -87,9 +87,13 @@ when they need it. Read the section of the area you change; keep it current in t
   internal paths never leave the bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
   `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
-  not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. REST routes
-  live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type` – admin,
-  panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
+  not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. `wiring.ts`
+  also syncs `plate.type` automatically from fresh P2S build-plate camera detections (`detected_plate_type` mapped
+  from `device.plate.cur_id`: `P0101` → `textured_plate`, `P0501` → `eng_plate`) when `cur_id` changes, `plate.type`
+  is unset, or stage 11 (`stg_cur === 11`) runs – never overwriting a manual plate selection on an unreadable
+  marker (`"00000"`, e.g. Cool Plate SuperTack) or a stale startup `cur_id`, and never changing `plate.state`.
+  REST routes live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type`,
+  `POST /api/plate/detect` – admin, panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
   `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` – admin, panel;
   `POST /api/jobs`, `release` (runs the pre-flight first),
   `hold`, `move`, `requeue`, `DELETE` – admin only). `plate.type` flows into `GET /api/printer` and
@@ -117,9 +121,11 @@ when they need it. Read the section of the area you change; keep it current in t
   (objects key by key, arrays whole, so a pulled tray loses its spool); `model.ts` decodes the merged report into
   typed values and its header names the report field behind each one (Bambu spool by a non-zero `tag_uid` or
   `tray_uuid`; feed position by `device.extruder.info[0].snow`, because with the external spool loaded the P2S
-  reports `tray_now` "0"; door by bit 0x00800000 of `stat`, confirmed at the printer on 2026-12-17). Values read but not
-  confirmed (the detected plate, a probable chamber temperature) stay in the model under `unverified` and never
-  reach the snapshot. `state.ts` is the reducer over time: events `connected`, `disconnected` and `message`, each
+  reports `tray_now` "0"; door by bit 0x00800000 of `stat`, confirmed at the printer on 2026-12-17; build plate
+  marker by `device.plate.cur_id`, confirmed on 2026-12-17/18). Additive snapshot fields `print_error` (positive
+  Bambu error/warning code, e.g. `83918929` = `0500-8051` mismatch, `83918946` = `0500-8062` unread marker),
+  `detected_plate_id` and `detected_plate_type` surface on `PrinterSnapshot` without raising `schema_version`;
+  unconfirmed values (probable chamber temperature) stay in `unverified` and never reach the snapshot. `state.ts` is the reducer over time: events `connected`, `disconnected` and `message`, each
   with its own time; it keeps reachable since / unreachable since, the time of the last report, the start of a
   print the bridge saw begin (`null` for one already running at the first report) and the firmware from the answer
   to `get_version`. While the printer is unreachable the last values stay and the state is `unknown`.
@@ -313,12 +319,14 @@ when they need it. Read the section of the area you change; keep it current in t
   Because the printer's own screen stands right beside the display, the layout focuses on what only the bridge knows:
   the left column is dedicated to **AMS management** (full-width slot cards with spool rings, preset/material/RFID
   metadata, remaining fill bars, multi-AMS/AMS-HT tabs, tap-for-details sheet, and external spool); the right column
-  is dedicated to the **print queue and plate clearance** (compact active-print bar with pause/resume and 1.5 s
-  hold-to-cancel when printing, prominent two-step plate clearance gate with warm-bed alert and optional outcome when
-  needed, and the scrollable list of all queued jobs with thumbnails, released/on-hold badges, filament→slot chips,
-  blockers, per-job pre-flight re-check and tap-for-details). The header keeps the build plate type picker always
-  visible (`PUT /api/plate/type`, never confirming the plate clear) beside the chamber light toggle
-  (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
+  is dedicated to the **print queue and plate clearance** (compact active-print bar with pause/resume, warning
+  banner + "Ignore issue" action on ignorable build-plate warnings `0500-8051` / `0500-8062` via
+  `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent two-step plate clearance gate with
+  warm-bed alert and optional outcome when needed, and the scrollable list of all queued jobs with thumbnails,
+  released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details). The
+  header keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
+  `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear) beside the chamber
+  light toggle (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
   fallback) plus `GET /api/queue` on start, on state/plate/job transitions, after every panel action and every 10 s.
   **Auto-dim, standby lockscreen and screen-off:** `bonzai-kiosk-idle.service`
   (`deploy/ansible/roles/kiosk/files/display-idle.mjs`, pure logic tested in `test/kiosk-idle.test.ts`) watches
@@ -441,8 +449,9 @@ when they need it. Read the section of the area you change; keep it current in t
      `queue.setPreflight`; a released job whose release pre-flight passes with another mapping goes back on hold),
      and blocks when they differ (a spool changed after the release).
 - Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
-  (`project_file`, `pause`, `resume`, `stop`, `print_speed`, `ledctrl`, compact JSON without whitespace per scope
-  section 4 item 2; never importing from `spikes/`). `project_file` sends `param: "Metadata/plate_N.gcode"`,
+  (`project_file`, `pause`, `resume`, `ignore`, `stop`, `print_speed`, `ledctrl`, plus the fixed idle build-plate
+  scan macro `DETECT_PLATE_GCODE` = `G28 A` → `G1 Z50 F1800` → `M400 P400` → `M972 S19 P1 T50000`, compact JSON
+  without whitespace per scope section 4 item 2; never importing from `spikes/`). `project_file` sends `param: "Metadata/plate_N.gcode"`,
   `url: "ftp:///<name>"`, `md5` from `Metadata/plate_N.gcode.md5`, `bed_type` = the plate type on the bed, and
   `use_ams`, `ams_mapping`, `ams_mapping2` exactly as the pre-flight built them (the builder never maps by
   itself). `task_id` is a decimal number of 1 to 9 digits (`newTaskId()`, random; spike B used 9 digits): the
@@ -475,9 +484,12 @@ when they need it. Read the section of the area you change; keep it current in t
     "The queue runner"), which also sends the stop after a cancel. `QUEUE_AUTOSTART=false` keeps it from starting
     anything.
 
-  HTTP routes in `src/routes/printer.ts`: `POST /api/printer/pause`, `resume`, `stop`, `light`
-  (`allow('admin', 'panel')`) and `POST /api/printer/speed` (`allow('admin')`); the slicer gets none, and none
-  sends G-code. With `MOCK_HARDWARE=true`, simulation uses `createSimulatedPrinterControl`
+  HTTP routes in `src/routes/printer.ts`: `POST /api/printer/pause`, `resume`, `ignore`, `stop`, `light`
+  (`allow('admin', 'panel')`) and `POST /api/printer/speed` (`allow('admin')`); `POST /api/plate/detect` in
+  `src/routes/plate.ts` (`allow('admin', 'panel')`, strictly gated on `plate.state === 'clear'`, printer idle, and
+  no active queue job because homing moves the bed; turns on `chamber_light`, sends only the fixed scan macro –
+  never arbitrary G-code – and persists `plate.type` when recognised without changing `plate.state`). The slicer
+  gets none, and no route accepts arbitrary G-code. With `MOCK_HARDWARE=true`, simulation uses `createSimulatedPrinterControl`
   (`src/adapters/printer/control-mock.ts`) with the same rules and the same start gate (`prepareStart`), and the
   queue watches the simulation through it; replay uses `createReadOnlyPrinterControl` (503). Tested against the
   in-process aedes MQTT broker (`test/printer/commands.test.ts`, `test/printer/control.test.ts`).
