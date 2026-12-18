@@ -20,7 +20,8 @@ import {
 //   - the AMS's own reports in test/fixtures/printer (`161616FF`, `FFFFFFFF`, `FFAA00FF`);
 //   - the slicer's defaults: OrcaSlicer's default filament colour `#F2754E` (src/libslic3r/PrintConfig.cpp,
 //     `filament_colour`), the pure colours a person types (`#FF0000`), and `#000000` for a clear slot, which OrcaSlicer
-//     writes when it syncs the AMS (src/slic3r/GUI/Plater.cpp writes the colour without its alpha).
+//     writes when it syncs the AMS: read from its source (src/slic3r/GUI/Plater.cpp writes the colour without its
+//     alpha; main branch, 2026-12-18), not yet seen in a sliced file (to-do `threemf-real-fixtures`).
 // The review of pull request 77 named the pairs of its first block: each is a fixed point here.
 const PAIRS: readonly [string | null, string | null, ColorJudgement, string][] = [
   // The review's pairs (first the colour, then what a person says)

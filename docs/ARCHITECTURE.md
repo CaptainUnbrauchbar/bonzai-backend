@@ -647,28 +647,43 @@ when they need it. Read the section of the area you change; keep it current in t
      prints only, the external spool **only when proven loaded (`present === true`)** – never from stale
      `vir_slot` settings while unloaded. A tray chosen by a manual override is taken out of the pool.
      **A slot being read** (`reading: true` on the snapshot's tray: its bit of `tray_reading_bits` or a read
-     state, as the automatic re-check waits for) could hold any material in any colour: while one is read, no
-     filament is mapped automatically and a manual choice of that slot waits too (`ams_reading`, scope `job`, "the
-     AMS is still reading a spool; try again in a moment"). A release then is refused with that reason; a released
-     job whose start pre-flight meets a read goes back on hold with `preflight_blocked` and is released again
-     after it (the automatic re-check does not run during a read, so only the start can meet one).
+     state, as the automatic re-check waits for) could hold any material in any colour: while one is read, a
+     filament that needs an automatic choice – by colour (also the clear slot that only `#000000` matches), as "the
+     only slot of the material", or with no slot of the material yet – waits, and so does a manual choice of that
+     very slot (`ams_reading`, scope `job`, "the AMS is still reading a spool; try again in a moment"). A filament
+     settled without any choice – one equal RGB, or chosen by hand on another slot – is not held up by a read
+     elsewhere, so a job mapped entirely by exact matches starts during a read (the runner does not wait for a read
+     the AMS starts itself after an insert, and one insert would otherwise put every released job on hold, also
+     those that do not use the slot). A release meeting a read that holds a filament up is refused with that
+     reason; a released job whose start pre-flight meets one goes back on hold with `preflight_blocked` and is
+     released again after it (the automatic re-check does not run during a read, so only the start can meet one).
   4. **Resolution & ambiguity:**
      - Zero matching-material candidates → blocked (`filament_no_matching_material`).
      - Exactly one equal RGB colour match → mapped automatically (`auto_exact`, no warning). A clear slot equal only
-       by its RGB (OrcaSlicer's `#000000` for `00000000`) wins only while no other slot of the material is `same`
-       (otherwise it could as well be a black: **ambiguous**).
+       by its RGB (OrcaSlicer's `#000000` for `00000000` – read from its source, `src/slic3r/GUI/Plater.cpp` on its
+       main branch on 2026-12-18, not yet seen in a sliced file, to-do `threemf-real-fixtures`) wins only while no
+       other slot of the material is `same` (otherwise it could as well be a black: **ambiguous**), and with a
+       `color_mismatch` warning (`#000000` against `#00000000`) until a sliced file proves the premise: black on
+       clear is a strong deviation should it be wrong.
      - Multiple equal RGB colour matches → **ambiguous** (`filament_ambiguous`, listing all candidates): not
        started, waits in the queue until a person chooses a slot by hand.
-     - No equal colour, but slots of the pool whose colour is `same` → the nearest of them is mapped
-       automatically (`auto_color`, no warning) when it is clearly nearer than every other slot of the material
-       whose colour is `same` or `similar`: that one is at least twice as far and at least 0.02 (one just
+     - No equal colour, and exactly one slot of the pool whose colour is `same` or `similar` while every other
+       loaded slot of the material (also one an override took) is `different` → that slot is mapped automatically,
+       without a warning (`auto_color` when it is `same`, `auto_similar` when it is `similar`): "matching a green on
+       a green is fine" (owner). The review measured it on real colours: it picks 79 % of the pairs within one colour
+       family (greens 68 %, blues 93 %), 3 % go to a `similar` neighbour (black → dark grey, mandarin → yellow; the
+       material is right and the colour near), and the costly cases stay ambiguous, because a pale tint is
+       `different`. A slot without a colour (`unknown`) is not `different`, so beside it nothing is picked this way.
+     - No equal colour, several slots of the pool whose colour is `same` or `similar`, among them `same` ones → the
+       nearest `same` slot is mapped automatically (`auto_color`, no warning) when it is clearly nearer than every
+       other slot of the material whose colour is `same` or `similar`: that one is at least twice as far and at least 0.02 (one just
        noticeable difference) farther (`CLEARLY_NEARER_RATIO`, `CLEARLY_NEARER_GAP`). Otherwise → **ambiguous**,
        listing the `same` and `similar` slots (the spools' remaining weight is to decide there later, to-do
-       `preflight-spool-remaining`). A `similar` slot is never picked among several, and a slot without a colour
-       is never `same`, so it never wins over one that fits.
-     - No slot of the pool in the `same` colour and exactly one loaded slot with the material, not taken by an
-       override → mapped automatically (`auto_material`), with a non-blocking `color_mismatch` warning when its
-       colour is `different` (`color_unknown` when it reports none).
+       `preflight-spool-remaining`). A `similar` slot is never picked among several (they are listed as the choice),
+       and a slot without a colour is never `same`, so it never wins over one that fits.
+     - Exactly one loaded slot with the material, not taken by an override, in a `different` colour or none →
+       mapped automatically (`auto_material`), with a non-blocking `color_mismatch` warning when its colour is
+       `different` (`color_unknown` when it reports none).
      - No slot of the pool in the `same` colour and several loaded slots with the material (counting those taken
        by overrides) → **ambiguous** (`filament_ambiguous`): the nearest is never guessed, since none fits, and a
        slot left over after an override is a guess, not a match.

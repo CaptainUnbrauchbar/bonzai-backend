@@ -6,17 +6,24 @@
 //   - Match strictly by material type (case-insensitive exact match), then by colour: the colour is chosen for the
 //     look only, so it is compared as a person names it (`color.ts`: `same`, `similar`, `different`, `unknown`).
 //   - Wrong material ALWAYS blocks (including on manual overrides).
-//   - While the AMS reads a spool (a slot's tag, after an insert) that slot could hold anything: no filament is
-//     mapped automatically until the read ends, and a manual choice of that slot waits too (`ams_reading`).
+//   - While the AMS reads a spool (a slot's tag, after an insert) that slot could hold anything: a filament that
+//     needs an automatic choice – by colour, or as "the only slot of the material" – waits until the read ends
+//     (`ams_reading`), and so does a manual choice of that very slot. A filament settled without any choice (one
+//     equal RGB, or chosen by hand on another slot) is not held up by a read elsewhere: a job mapped entirely by exact
+//     matches starts during a read.
 //   - Among the loaded slots of the material, in this order: one equal RGB wins (`auto_exact`; a clear slot equal
-//     only by its RGB – OrcaSlicer writes `#000000` for `00000000` – only while no other slot is `same`);
-//     otherwise the slots whose colour is `same` are the candidates and the nearest wins when it is clearly nearer
-//     than every other `same` or `similar` slot (`auto_color`, no warning); with none of them, the only loaded slot
-//     with the material is taken (`auto_material`) with a `color_mismatch` warning when its colour is `different`.
+//     only by its RGB – OrcaSlicer writes `#000000` for `00000000`, read from its source, not yet seen in a sliced
+//     file – only while no other slot is `same`, and with a
+//     `color_mismatch` warning until a sliced file proves that premise); otherwise, when exactly one slot of the
+//     material is `same` or `similar` and every other slot of it (also one an override took) is `different`, that
+//     slot wins (`auto_color` or `auto_similar`, no warning: a green for a green is what the person wants); with
+//     several `same` or `similar` slots the nearest `same` one wins when it is clearly nearer than every other of
+//     them (`auto_color`); with none of them, the only loaded slot with the material is taken (`auto_material`)
+//     with a `color_mismatch` warning when its colour is `different`.
 //   - A tray chosen by a manual override is taken out of the automatic pool.
 //   - Anything ambiguous (multiple equal-RGB matches, a `same` slot not clearly nearer than the next `same` or
-//     `similar` one, several slots of the material none of them `same` – a `similar` or the nearest colour is never
-//     guessed –, or an auto-mapped filament sharing a physical tray with any other filament) blocks with
+//     `similar` one, several `similar` slots, a `similar` one beside a slot without a colour or beside an equally
+//     unfit one, or an auto-mapped filament sharing a physical tray with any other filament) blocks with
 //     `filament_ambiguous` so the job waits in the queue until a person chooses the slot by hand.
 //   - External spool is auto-selected only for single-filament prints when it is proven loaded (`present === true`),
 //     never from stale `vir_slot` settings while unloaded. Manual override to `{ kind: 'external' }` is allowed
@@ -553,9 +560,10 @@ export function mapFilaments({
 
     // Automatic mapping: match by material type, then colour ONLY (never by tray_info_idx / filament_id).
     // (When every slot with the material is taken by an override, the filament falls through to "ambiguous".)
+    // A slot being read: the filament waits wherever it needs a choice (`waitForRead`), not for one equal RGB.
     const readingTarget = readingForAuto[0];
-    if (readingTarget !== undefined) {
-      blockers.push({ code: 'ams_reading', filament_id: filament.id, target: readingTarget });
+    const waitForRead = (target: FilamentTarget): void => {
+      blockers.push({ code: 'ams_reading', filament_id: filament.id, target });
       entries.push({
         filament_id: filament.id,
         type: filament.type,
@@ -566,6 +574,11 @@ export function mapFilaments({
         target: null,
         candidates: candidateTargets,
       });
+    };
+
+    if (candidateTargets.length === 0 && readingTarget !== undefined) {
+      // The spool being read may be the material.
+      waitForRead(readingTarget);
       continue;
     }
 
@@ -591,17 +604,35 @@ export function mapFilaments({
     let exactColorMatches = matchingCandidates.filter((slot) =>
       isEqualColor(filament.color_hex, slot.color_hex),
     );
-    // OrcaSlicer writes a clear slot's colour without its alpha (`#000000` for `00000000`), so a clear slot equal
-    // only by its RGB could as well be meant as black: it wins only while no other slot of the material is the same
-    // colour; with one, a person chooses between them.
+    // OrcaSlicer writes a clear slot's colour without its alpha (`#000000` for `00000000`) – read from its source
+    // (src/slic3r/GUI/Plater.cpp on its main branch, 2026-12-18; the slicer here is 2.5.4), not yet seen in a sliced
+    // file (to-do `threemf-real-fixtures`) – so a clear slot equal only by its RGB could as well be meant as black:
+    // it wins only while no other slot of the material is the same colour (with one, a person chooses), and it is
+    // warned about, as black on clear is a strong deviation should the premise be wrong. That choice depends on the
+    // colours of the other slots, so it waits for a read like any choice by colour.
     const onlyExact = exactColorMatches.length === 1 ? exactColorMatches[0] : undefined;
-    if (onlyExact !== undefined && isClear(onlyExact.color_hex) && !isClear(filament.color_hex)) {
+    const clearForBlack =
+      onlyExact !== undefined && isClear(onlyExact.color_hex) && !isClear(filament.color_hex);
+    if (clearForBlack && readingTarget !== undefined) {
+      waitForRead(readingTarget);
+      continue;
+    }
+    if (clearForBlack) {
       const alike = new Set(colorSlots(filament.color_hex, matchingCandidates).same.map((s) => s.slot));
       exactColorMatches = matchingCandidates.filter((slot) => slot === onlyExact || alike.has(slot));
     }
 
     if (exactColorMatches.length === 1) {
       const winner = exactColorMatches[0] as LoadedSlot;
+      if (clearForBlack) {
+        warnings.push({
+          code: 'color_mismatch',
+          filament_id: filament.id,
+          target: winner.target,
+          expected: colorLabel(filament.color_hex) ?? '?',
+          actual: colorLabel(winner.color_hex) ?? '?',
+        });
+      }
       entries.push({
         filament_id: filament.id,
         type: filament.type,
@@ -636,9 +667,39 @@ export function mapFilaments({
       continue;
     }
 
-    // No equal colour: the slots whose colour a person calls the same are the candidates (a slot without a colour
-    // never is one), and the nearest wins when it is clearly nearer than every other `same` or `similar` slot.
+    // Everything below chooses by colour or as "the only slot of the material": not while a spool is being read.
+    if (readingTarget !== undefined) {
+      waitForRead(readingTarget);
+      continue;
+    }
+
+    // No equal colour. The one slot of the material near the colour (`same` or `similar`) wins while every other
+    // slot of the material – also one an override took – is a different colour: a green for a green.
     const { same: sameColor, related } = colorSlots(filament.color_hex, matchingCandidates);
+    const materialSlots = loadedPool.filter((slot) => slot.material === requiredMaterial);
+    const sole = related.length === 1 ? related[0] : undefined;
+    if (
+      sole !== undefined &&
+      materialSlots.every(
+        (slot) =>
+          slot === sole.slot || compareColors(filament.color_hex, slot.color_hex).judgement === 'different',
+      )
+    ) {
+      entries.push({
+        filament_id: filament.id,
+        type: filament.type,
+        color_hex: filament.color_hex,
+        used_grams: filament.used_grams,
+        status: 'mapped',
+        match_kind: sameColor.length === 1 ? 'auto_color' : 'auto_similar',
+        target: sole.slot.target,
+        candidates: candidateTargets,
+      });
+      continue;
+    }
+
+    // Several near: the slots whose colour a person calls the same are the candidates (a slot without a colour never
+    // is one), and the nearest wins when it is clearly nearer than every other `same` or `similar` slot.
     if (sameColor.length > 0) {
       const winner = clearlyNearest(sameColor, related);
       if (winner !== null) {
@@ -694,12 +755,14 @@ export function mapFilaments({
       continue;
     }
 
-    // Several slots hold the material, none of them in the same colour -> ambiguous.
+    // Several slots hold the material, none of them in the same colour -> ambiguous. The choice shown: the slots in a
+    // similar colour when there are several, else every slot of the material.
+    const choice = related.length > 1 ? related.map((s) => s.slot.target) : candidateTargets;
     blockers.push({
       code: 'filament_ambiguous',
       filament_id: filament.id,
       expected: requiredMaterial ?? filament.type,
-      candidates: candidateTargets,
+      candidates: choice,
     });
     entries.push({
       filament_id: filament.id,
@@ -709,7 +772,7 @@ export function mapFilaments({
       status: 'ambiguous',
       match_kind: 'unmapped',
       target: null,
-      candidates: candidateTargets,
+      candidates: choice,
     });
   }
 

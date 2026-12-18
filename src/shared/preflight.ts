@@ -50,13 +50,16 @@ export type PrintAmsMapping = z.infer<typeof PrintAmsMappingSchema>;
 
 /**
  * How a filament found its slot: `manual` (chosen by a person), `auto_exact` (the one slot of the material with an
- * equal RGB), `auto_color` (the slot of the material whose colour a person calls the same, clearly the nearest),
- * `auto_material` (the only loaded slot of the material, whatever its colour), `unmapped`.
+ * equal RGB), `auto_color` (the slot of the material whose colour a person calls the same: the only one near the
+ * colour, or clearly the nearest), `auto_similar` (the only slot of the material in a similar colour – a darker
+ * green for a green – while every other slot of it is a different colour), `auto_material` (the only loaded slot of
+ * the material, whatever its colour), `unmapped`.
  */
 export const FILAMENT_MATCH_KINDS = [
   'manual',
   'auto_exact',
   'auto_color',
+  'auto_similar',
   'auto_material',
   'unmapped',
 ] as const;
