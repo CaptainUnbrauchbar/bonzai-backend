@@ -605,8 +605,9 @@ when they need it. Read the section of the area you change; keep it current in t
 - Extended control (AP-42; built without the printer, its steps there in `docs/PRINTER_TESTS.md`): temperatures,
   fans, the airduct mode, axis moves and homing, one G-code line, loading and unloading an AMS slot.
   - **Payloads** in `src/services/printer/commands.ts`, each with its source in the file's header (licence rule:
-    OpenBambuAPI, GFDL, for the fields; ha-bambulab, MIT, for the jog macro, `set_airduct` and the `M106` fan
-    indexes; the screen's own `ams_change_filament` echoes in the recording `filament-change`). Temperatures, fans,
+    OpenBambuAPI, GFDL, for the fields; ha-bambulab, MIT, for the jog sequence, `set_airduct` and the `M106` fan
+    indexes, as commands and fields only, listed in `THIRD_PARTY_NOTICES.md`; the screen's own `ams_change_filament`
+    echoes in the recording `filament-change`). Temperatures, fans,
     moves and homing are `gcode_line`s (`M104`/`M140` up to 300/110 °C, 0 = off; `M106 P1` part cooling and `P2`
     auxiliary fan, 0–100 % as 0–255; relative steps of 0.1–10 mm inside the soft limits; `G28`); the free line is
     printable ASCII, at most 120 characters, sent as it is with the line end added. Load and unload are

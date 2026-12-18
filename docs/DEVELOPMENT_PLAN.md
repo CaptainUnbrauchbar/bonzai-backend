@@ -569,9 +569,10 @@ or the tailnet, personal names, local paths.
 
 - [ ] The history scanned for secrets and identifiers (`gitleaks`); fixtures and recordings read once more
 - [ ] `CONTRIBUTING.md`, `SECURITY.md`, templates for issues and pull requests
-- [ ] `THIRD_PARTY_NOTICES.md` for code and data taken from MIT or Apache-2.0 projects (anything from
-      BambuLab-P2S-Automation or OpenSpoolMan; the HMS texts are not in the repository, the fetch script names their
-      source, see `docs/ARCHITECTURE.md`, "HMS texts")
+- [ ] `THIRD_PARTY_NOTICES.md` complete for code and data taken from MIT or Apache-2.0 projects (begun on
+      2026-12-18 with ha-bambulab's printer commands for AP-42; anything from BambuLab-P2S-Automation or OpenSpoolMan;
+      the HMS texts are not in the repository, the fetch script names their source, see `docs/ARCHITECTURE.md`, "HMS
+      texts")
 - [ ] A note that the project is not affiliated with Bambu Lab
 - [ ] CI switched on again (`gh workflow enable ci.yml`), secret scanning with push protection, code scanning,
       protection for `main`

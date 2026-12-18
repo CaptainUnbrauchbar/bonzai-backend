@@ -35,7 +35,8 @@
 //     the address check but is not tried (no AMS HT here).
 //
 // Extended control (AP-42). NONE OF IT IS TRIED AT THE PRINTER YET: docs/PRINTER_TESTS.md lists what the owner's
-// session has to confirm. Sources – documented fields are facts we use; no code of an AGPL/GPL project is copied:
+// session has to confirm. Sources – documented fields are facts we use; no code of an AGPL/GPL project is copied, and
+// of ha-bambulab only the commands and fields (THIRD_PARTY_NOTICES.md says which, at which commit):
 //   - `gcode_line`: `{ print: { sequence_id, command: "gcode_line", param } }`, "can use \n for multiple lines"
 //     (OpenBambuAPI `mqtt.md`, GFDL-1.3). Every line ends with "\n", as every line the P2S itself sent in the
 //     recordings does; the plate scan sent it from the bridge with success (2026-12-18).
@@ -600,7 +601,7 @@ export function validateMoveDistance(distanceMm: number): void {
 
 /**
  * A relative move of one axis, within the printer's soft limits, leaving the printer's absolute or relative mode as
- * it was (ha-bambulab's jog macro, MIT).
+ * it was (the command sequence ha-bambulab sends for a jog; THIRD_PARTY_NOTICES.md).
  */
 export function buildMoveCommand(sequenceId: string, axis: Axis, distanceMm: number): PrinterCommand {
   if (!Object.hasOwn(MOVE_FEED_MM_MIN, axis)) throw validationError((m) => m.extended.invalidAxis);

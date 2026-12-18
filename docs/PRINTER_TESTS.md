@@ -118,7 +118,7 @@ AMS whose material is set, and for step 8 one AMS slot loaded (from the screen, 
 - **Send, one at a time**, waiting until the head stands still: `/api/printer/move` with
   `{"axis":"z","distance_mm":10}` (the bed 10 mm down: the safe direction first), `{"axis":"x","distance_mm":10}`,
   `{"axis":"x","distance_mm":-10}`, `{"axis":"y","distance_mm":10}`, `{"axis":"y","distance_mm":-10}`,
-  `{"axis":"z","distance_mm":-10}`. The bridge sends ha-bambulab's jog macro: `M211 S`, `M211 X1 Y1 Z1`,
+  `{"axis":"z","distance_mm":-10}`. The bridge sends the jog sequence ha-bambulab uses: `M211 S`, `M211 X1 Y1 Z1`,
   `M1002 push_ref_mode`, `G91`, `G1 <axis><step> F3000` (Z: `F600`), `M1002 pop_ref_mode`, `M211 R`.
 - **At the printer:** each step moves 10 mm; a positive Z step lowers the bed.
 - **Expected answer:** 202 `sent`.

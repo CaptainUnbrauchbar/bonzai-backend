@@ -113,7 +113,7 @@ describe('fans', () => {
     expect(paramOf(buildFanCommand(SEQ, fan, percent))).toBe(param);
   });
 
-  it('maps percent to 0–255 the way ha-bambulab does (rounding up)', () => {
+  it('maps percent to 0–255, rounding up', () => {
     expect([0, 1, 10, 50, 99, 100].map(fanPwm)).toEqual([0, 3, 26, 128, 253, 255]);
   });
 
