@@ -55,6 +55,7 @@ curl -H "X-API-Key: <SLICER_TOKEN>" http://127.0.0.1:8787/api/printer
 | Command | |
 | --- | --- |
 | `npm run env:init` | Create `.env` from `.env.example` with random tokens (never overwrites one) |
+| `npm run hms:fetch` | Fetch the texts of the printer's HMS and error codes into `data/hms-catalogue.json` (`--out` elsewhere); without them the bridge shows the codes alone |
 | `npm run dev` | Run from source with reload on change |
 | `npm run typecheck` | TypeScript for source and tests |
 | `npm run test` | Unit tests (Vitest) |

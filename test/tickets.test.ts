@@ -25,15 +25,25 @@ describe('tickets for WebSockets', () => {
   it('gives back the kind of token that fetched it', () => {
     const store = createTicketStore();
 
-    expect(store.redeem(store.issue('panel', PATH).ticket, PATH)).toBe('panel');
-    expect(store.redeem(store.issue('admin', PATH).ticket, PATH)).toBe('admin');
+    expect(store.redeem(store.issue('panel', PATH).ticket, PATH)?.role).toBe('panel');
+    expect(store.redeem(store.issue('admin', PATH).ticket, PATH)?.role).toBe('admin');
+  });
+
+  it('keeps the language of the request that fetched it, if one was given', () => {
+    const store = createTicketStore();
+
+    expect(store.redeem(store.issue('panel', PATH, 'de').ticket, PATH)).toEqual({
+      role: 'panel',
+      language: 'de',
+    });
+    expect(store.redeem(store.issue('admin', PATH).ticket, PATH)).toEqual({ role: 'admin', language: null });
   });
 
   it('is valid once', () => {
     const store = createTicketStore();
     const { ticket } = store.issue('admin', PATH);
 
-    expect(store.redeem(ticket, PATH)).toBe('admin');
+    expect(store.redeem(ticket, PATH)?.role).toBe('admin');
     expect(store.redeem(ticket, PATH)).toBeNull();
     expect(store.size).toBe(0);
   });
@@ -45,7 +55,7 @@ describe('tickets for WebSockets', () => {
     const late = store.issue('admin', PATH);
 
     time.advance(TICKET_TTL_MS - 1);
-    expect(store.redeem(early.ticket, PATH)).toBe('admin');
+    expect(store.redeem(early.ticket, PATH)?.role).toBe('admin');
     time.advance(1);
     expect(store.redeem(late.ticket, PATH)).toBeNull();
   });
@@ -68,7 +78,7 @@ describe('tickets for WebSockets', () => {
 
     expect(store.size).toBe(3);
     expect(store.redeem(tickets[0] ?? '', PATH)).toBeNull();
-    expect(store.redeem(tickets[3] ?? '', PATH)).toBe('admin');
+    expect(store.redeem(tickets[3] ?? '', PATH)?.role).toBe('admin');
   });
 
   it('forgets expired tickets', () => {

@@ -13,7 +13,7 @@
 // A WebSocket handshake from a browser cannot carry a header token. It may carry a ticket instead (`?ticket=…`,
 // `src/lib/tickets.ts`): fetched over REST with a token, valid once and for its path only, and of the kind of the
 // token that fetched it, so `allow(...)` decides as on any other route. Only a handshake is accepted with a
-// ticket, and a header token (either header) wins over one.
+// ticket, and a header token (either header) wins over one. The ticket's language goes to `ticketLanguage`.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Context } from 'hono';
@@ -63,9 +63,10 @@ export function authenticate(tokens: Config['tokens'], tickets?: Pick<TicketStor
     if (bearer === undefined && apiKey === undefined) {
       const ticket = tickets && isWebSocketHandshake(c) ? c.req.query('ticket') : undefined;
       if (ticket === undefined) throw unauthorized((m) => m.errors.tokenRequired);
-      const role = tickets?.redeem(ticket, c.req.path);
-      if (!role) throw unauthorized((m) => m.errors.invalidTicket);
-      c.set('role', role);
+      const redeemed = tickets?.redeem(ticket, c.req.path);
+      if (!redeemed) throw unauthorized((m) => m.errors.invalidTicket);
+      c.set('role', redeemed.role);
+      if (redeemed.language) c.set('ticketLanguage', redeemed.language);
       return next();
     }
 
