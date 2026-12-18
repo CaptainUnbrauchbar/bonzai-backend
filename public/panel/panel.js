@@ -27,6 +27,7 @@
 
 import {
   absorbUntil,
+  BUILD_CHECK_MS,
   actualPrintDurationSeconds,
   cardAction,
   checkVersion,
@@ -63,6 +64,7 @@ import {
   layoutKey,
   materialChips,
   moveOptions,
+  pageBuildFromHtml,
   parseLiveMessage,
   pickIdleTimeouts,
   pickLanguage,
@@ -81,6 +83,9 @@ import {
   releaseAction,
   releaseReasonText,
   releaseRefusal,
+  RELOAD_RECHECK_MS,
+  reloadDecision,
+  reloadAsleepState,
   rereadOutcome,
   selectActiveJob,
   selectHistoryJobs,
@@ -102,6 +107,7 @@ import {
   TAP_ABSORB_MS,
   TEXTS,
   unitLabel,
+  validBuild,
   WARM_BED_C,
   willStartAfterConfirm,
 } from './logic.js';
@@ -303,6 +309,8 @@ let offTimer = 0;
 let wakeReleaseTimer = 0;
 let shieldActive = false;
 let kioskIdleManaged = false;
+/** The kiosk helper has reported the display's state at least once: the page runs at the kiosk, not on a desk. */
+let kioskHelperSeen = false;
 /** The kiosk display's power state from `bruno-kiosk-idle` (`active`, `dimmed`, `standby`, `off`). */
 let kioskPowerState = 'active';
 const isSleeping = () => document.body.classList.contains('is-sleeping');
@@ -345,6 +353,7 @@ function applyKioskPowerState(nextState) {
     return;
   }
   kioskIdleManaged = true;
+  kioskHelperSeen = true;
   kioskPowerState = nextState;
   clearTimeout(offTimer);
   const shield = $('wake-shield');
@@ -2959,7 +2968,10 @@ async function pollLoop(generation) {
     try {
       const snapshot = await apiRequest('/api/printer');
       if (!current()) return;
+      const wasDown = feed.bridgeDown;
       applySnapshot(snapshot);
+      // While polling: every BUILD_CHECK_MS, and at once when the bridge is back.
+      maybeCheckBuild(wasDown);
     } catch (error) {
       if (!refusal(error) && current()) {
         feed.bridgeDown = true;
@@ -3034,6 +3046,8 @@ async function connectFeed() {
       feed.live = true;
       feed.attempt = 0;
       stopPolling();
+      // Every (re)connect: does the bridge serve another build of the panel now?
+      maybeCheckBuild(true);
     }
     applySnapshot(message.snapshot);
   };
@@ -3054,8 +3068,185 @@ setInterval(() => {
   if (!stopped && !isSleeping()) void refreshAppAccess();
 }, APP_ACCESS_REFRESH_MS);
 
+// --- reloading after a deploy ---------------------------------------------------------------------------------
+//
+// The page carries the build it was served with (`<meta name="panel-build">`); the bridge names the build it serves
+// now (`panel_build` of `GET /api/health`), asked at every (re)connect of the live feed and every BUILD_CHECK_MS while
+// polling (and after a check that failed). A new build is noted and the page works on; it reloads once, when nobody
+// can be about to touch it (`reloadDecision`): at the kiosk only while the display is in standby or off, or behind the
+// standby shield after the helper's stream was lost – never while it is active or dimmed; in a browser without the
+// helper with no sheet open and RELOAD_IDLE_MS without a touch. It reloads only into a page that carries the new
+// build. A reload that brought the old page back is not tried again for that build (`sessionStorage`), so it never
+// loops; the log says so once. The reloaded page starts in the state it was reloaded in (no frame of its loading
+// view on a display in standby), until the helper names the state again.
+
+const RELOAD_KEY = 'bruno.panel.reloadFor';
+/** The display state the page was reloaded in (`reloadAsleepState`), for the fresh page's first frame. */
+const RELOAD_ASLEEP_KEY = 'bruno.panel.reloadAsleep';
+const loadedBuild = validBuild(document.querySelector('meta[name="panel-build"]')?.getAttribute('content'));
+/** The build the bridge serves, from its last health answer; `null` until one came. */
+let bridgeBuild = null;
+let lastBuildCheck = Number.NEGATIVE_INFINITY;
+let reloadTimer = 0;
+let lastTouchMs = performance.now();
+let buildRetryTimer = 0;
+/** A build the page will not reload for (the old page came back, or the attempt could not be recorded). */
+let reloadGivenUp = null;
+/** The build the log named already as not reloaded into. */
+let reloadNoted = null;
+
+// A touch is its start and its end: a finger that rested a while counts from its lift.
+for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
+  window.addEventListener(
+    type,
+    () => {
+      lastTouchMs = performance.now();
+    },
+    true,
+  );
+}
+
+function reloadAttempted() {
+  try {
+    return sessionStorage.getItem(RELOAD_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Records the one attempt for `build`; `false` when it cannot be recorded (then the page does not reload at all). */
+function recordReloadAttempt(build) {
+  try {
+    sessionStorage.setItem(RELOAD_KEY, build);
+    return sessionStorage.getItem(RELOAD_KEY) === build;
+  } catch {
+    return false;
+  }
+}
+
+function maybeCheckBuild(force = false) {
+  if (loadedBuild === null || stopped) return;
+  if (!force && performance.now() - lastBuildCheck < BUILD_CHECK_MS) return;
+  lastBuildCheck = performance.now();
+  void checkBuild();
+}
+
+async function checkBuild() {
+  clearTimeout(buildRetryTimer);
+  try {
+    const health = await apiRequest('/api/health', { signal: timeLimit(5_000) });
+    bridgeBuild = validBuild(health?.panel_build);
+  } catch {
+    // While the live feed stays up nothing else asks again: try with the rhythm of the polling.
+    buildRetryTimer = setTimeout(() => maybeCheckBuild(true), BUILD_CHECK_MS);
+    return;
+  }
+  considerReload();
+}
+
+/** Whether nobody can be about to touch the display, and how the page looks then (`reloadAsleepState`). */
+function asleepState() {
+  const shield = $('wake-shield');
+  const shieldUp = shieldActive && !shield.hidden && !shield.classList.contains('is-waking');
+  if (kioskIdleManaged)
+    return kioskPowerState === 'off' ? 'off' : kioskPowerState === 'standby' && shieldUp ? 'standby' : null;
+  return shieldUp ? 'shield' : null;
+}
+
+function reloadContext() {
+  return {
+    loaded: loadedBuild,
+    current: bridgeBuild,
+    attempted: reloadGivenUp === bridgeBuild ? bridgeBuild : reloadAttempted(),
+    // The bridge answered the health check, and its snapshot is back: a reload into a bridge that is still starting
+    // would show an error page.
+    bridgeHealthy: latestSnapshot !== null && !feed.bridgeDown,
+    sheetOpen: [...document.querySelectorAll('.modal-backdrop')].some((m) => !m.hidden),
+    busy: Object.values(busy).some((value) => value !== false && value !== null) || holdPointerId !== null,
+    pointerDown: tapGuard.downCount() > 0,
+    inputFocused: document.activeElement?.matches?.('input, textarea, select, [contenteditable]') ?? false,
+    idleMs: performance.now() - lastTouchMs,
+    kiosk: kioskHelperSeen,
+    asleep: asleepState() !== null,
+  };
+}
+
+function considerReload() {
+  clearTimeout(reloadTimer);
+  reloadTimer = 0;
+  const decision = reloadDecision(reloadContext());
+  if (decision === 'wait') reloadTimer = setTimeout(considerReload, RELOAD_RECHECK_MS);
+  else if (decision === 'given_up') noteReloadGivenUp(bridgeBuild);
+  else if (decision === 'reload') void reloadIntoBuild(bridgeBuild);
+}
+
+/** Reloads the page, but only into one that carries `build`, and only once for it. */
+async function reloadIntoBuild(build) {
+  let served = null;
+  try {
+    const res = await fetch(location.pathname, { cache: 'no-store', signal: timeLimit(5_000) });
+    if (res.ok) served = pageBuildFromHtml(await res.text());
+  } catch {
+    // The bridge went away again: look later.
+  }
+  if (served === null) {
+    reloadTimer = setTimeout(considerReload, RELOAD_RECHECK_MS);
+    return;
+  }
+  // The moment may have passed while the page was read.
+  if (reloadDecision(reloadContext()) !== 'reload' || bridgeBuild !== build) {
+    considerReload();
+    return;
+  }
+  if (served !== build) {
+    noteReloadGivenUp(build);
+    return;
+  }
+  if (!recordReloadAttempt(build)) {
+    noteReloadGivenUp(build, 'storage');
+    return;
+  }
+  try {
+    const asleep = reloadAsleepState(asleepState());
+    if (asleep) sessionStorage.setItem(RELOAD_ASLEEP_KEY, asleep);
+  } catch {
+    // The fresh page then shows its loading view for a moment before the shield.
+  }
+  location.reload();
+}
+
+/**
+ * The page does not reload for `build`: the reload brought the old page (`served`: a cache or a proxy), or – before
+ * any try – the one attempt cannot be noted (`storage`: no `sessionStorage`), so a reload could loop. Said once.
+ */
+function noteReloadGivenUp(build, why = 'served') {
+  reloadGivenUp = build;
+  if (reloadNoted === build) return;
+  reloadNoted = build;
+  console.warn(
+    why === 'storage'
+      ? 'Panel: the bridge serves a new panel build, but the page cannot note a reload (no sessionStorage) and so does not reload; restart the kiosk to load it.'
+      : 'Panel: the bridge serves a new panel build, but reloading did not bring it; restart the kiosk.',
+  );
+}
+
+/** A page reloaded while the display slept starts asleep, before its first frame; the helper's state follows. */
+function resumeAsleep() {
+  let asleep = null;
+  try {
+    asleep = reloadAsleepState(sessionStorage.getItem(RELOAD_ASLEEP_KEY));
+    sessionStorage.removeItem(RELOAD_ASLEEP_KEY);
+  } catch {
+    asleep = null;
+  }
+  if (asleep === 'standby' || asleep === 'off') applyKioskPowerState(asleep);
+  else if (asleep === 'shield') coverWithShield();
+  document.documentElement.classList.remove('is-booting');
+}
+
 // --- start ----------------------------------------------------------------------------------------------------
 
+resumeAsleep();
 renderAll();
 startPolling();
 void connectFeed();
