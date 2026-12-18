@@ -167,6 +167,8 @@ export const en = {
       read_timeout: 'The AMS did not finish reading the slot in time. Nothing was written.',
       printer_unreachable:
         'The bridge lost sight of the printer before the slot was set up. Nothing was written.',
+      awaiting_slots:
+        'The printer is connected, but since the connection was made it has not yet reported what is in the AMS, so the bridge could not set the slot up. Nothing was written. Scan the spool again in a moment, or assign it to the slot by hand.',
       control_busy:
         'Another printer command stayed under way for too long. Nothing was written: assign the spool to the slot by hand.',
       internal: 'The bridge failed while setting up the slot. Nothing more was done.',

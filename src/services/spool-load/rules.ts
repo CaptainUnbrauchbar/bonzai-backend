@@ -67,6 +67,14 @@ export const LOAD_SETTLE_MS = 3_000;
 export const LOAD_LEVEL_TIMEOUT_MS = 45_000;
 /** How often the wait looks at the busy control again. */
 export const LOAD_BUSY_POLL_MS = 1_000;
+/**
+ * For how long after the window's own tag left the reader a card that could not be read at all is taken for that
+ * tag: the reader lost it and cannot connect to it again. The adapter reports such a card half a second after the
+ * refused connect (`CONNECT_RETRY_MS` in src/adapters/nfc/pcsc.ts; seen with the MIFARE tags of Bambu spools just
+ * placed), and a window cancelled after one honest scan helps nobody. A person who puts the spool away and holds
+ * another one to the reader takes longer than this.
+ */
+export const LOAD_OWN_TAG_BACK_MS = 2_000;
 
 export const slotKey = (amsId: number, trayId: number) => `${amsId}/${trayId}`;
 

@@ -175,6 +175,8 @@ export const de = {
         'Das AMS ist nicht rechtzeitig mit dem Lesen des Fachs fertig geworden. Es wurde nichts geschrieben.',
       printer_unreachable:
         'Die Bridge hat den Drucker aus dem Blick verloren, bevor das Fach eingerichtet war. Es wurde nichts geschrieben.',
+      awaiting_slots:
+        'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau noch nicht gemeldet, was im AMS steckt, deshalb konnte die Bridge das Fach nicht einrichten. Es wurde nichts geschrieben. Scanne die Spule gleich noch einmal oder ordne sie dem Fach von Hand zu.',
       control_busy:
         'Ein anderer Druckerbefehl war zu lange unterwegs. Es wurde nichts geschrieben: Ordne die Spule dem Fach von Hand zu.',
       internal: 'Die Bridge ist beim Einrichten des Fachs gescheitert. Es wurde nichts weiter getan.',

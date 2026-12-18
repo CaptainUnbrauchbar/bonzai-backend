@@ -1275,7 +1275,8 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Hold limit** (`LOAD_HOLD_LIMIT_MS`, 75 s): from the moment a window gets its slot, everything it waits for
     before the set-up is sent shares one time – the AMS reading the slot (21 s for a third-party spool, 37 s with
     the fill level of a Bambu spool), a read that begins again, and the wait for a busy control. When it is up
-    while the AMS still reads, the window fails (`read_timeout`, or `printer_unreachable` without a fresh report);
+    while the AMS still reads, the window fails (`read_timeout`; without a fresh report `printer_unreachable`, or
+    `awaiting_slots` where the slot source says the printer is connected but has not reported the slots again);
     while the AMS measures a Bambu spool, the slot is set up as last read; while the control is busy,
     `control_busy`. A spool pulled out again ends the hold (the window waits, and holds nothing); pushed in
     again, a new one begins; the scanned Bambu spool turning up in another slot than the one first filled keeps
@@ -1349,6 +1350,14 @@ when they need it. Read the section of the area you change; keep it current in t
       opens nothing; the `no_window` of that card follows with its own reason. That is a tag the reader has held
       and shows again (`back_on_reader`), a tag found when the reader came up (`already_on_reader`), and a card
       that could not be read at all, placed or back (`unreadable`): nobody knows whose it is.
+    - **But a card not read at all right after the window's own tag left is that tag:** within 2 s
+      (`LOAD_OWN_TAG_BACK_MS`) of the own tag, read as such, being taken off the reader, a card without a UID
+      leaves the window as it is. That is the reader losing the tag and failing to connect to it again – the
+      adapter reports such a card half a second after the refused connect (see NFC, "Failed connect"; seen with the
+      MIFARE tags of Bambu spools just placed) – and a window cancelled after one honest scan would be the first
+      thing a person meets. Later than the 2 s, or when the card that left before was any other one (another tag,
+      or a card not read), it ends the window as above. A person who puts the spool away and holds another one
+      askew to the reader within those 2 s is not told from this: the price of the patience.
     Why the middle case cannot be kept: **X, Y, X in quick succession** – grey scanned, PETG scanned, grey scanned
     again, 2 s of an empty reader between them – a person who picks the wrong spool, then the other, then the first
     again. The third scan is `back_on_reader`, as the reader has held that tag; were the PETG window kept, the grey
@@ -1394,9 +1403,12 @@ when they need it. Read the section of the area you change; keep it current in t
     `DELETE /api/spool-load` – `{ cancelled, state }` (409 while `writing`: a slot half set up helps nobody).
     `PUT /api/spool-load/slot` with `{ ams_id, tray_id }` – the state at once (`reading` or `writing`); 409 without
     a waiting window, for an empty slot, for the slot the printer feeds from, for one that is neither ready nor
-    being read, and for `learn`; 404 for a slot the report does not name; 503 without a fresh report. Failure
-    codes: `not_read`, `bambu_mismatch`, `bambu_not_recognised`, `read_timeout`,
-    `printer_unreachable`, `control_busy`, `write_failed` (with `error_code`), `internal`. **Texts of a window
+    being read, and for `learn`; 404 for a slot the report does not name; 503 without a fresh report (with
+    `details[0].path` `slots.awaiting_slots` and its text where the printer is connected but has not reported the
+    slots again, as `PUT /api/slots/…` answers then). Failure codes: `not_read`, `bambu_mismatch`,
+    `bambu_not_recognised`, `read_timeout`, `printer_unreachable`, `awaiting_slots` (connected, the slots not
+    reported again since: the same text only for the reason, nothing was written either way), `control_busy`,
+    `write_failed` (with `error_code`), `internal`. **Texts of a window
     (`failure.message`, `teach.message`, `cancel_message`) carry both languages** – `{ en, de }` from the catalog
     (`spoolLoad`) –
     because the WebSocket has no language of a request; the errors of the routes follow `Accept-Language` as usual.
@@ -1482,8 +1494,16 @@ when they need it. Read the section of the area you change; keep it current in t
     before (nothing written), `GET /api/slots` no assignment; then take everything off the reader for 10 s, scan A
     and push it into another empty slot: A's material and colour on the screen; (14) scan one spool and leave it on
     the reader for the 60 s: the window must end `expired` – `cancelled` with `other_tag` would mean the real
-    reader lost the tag and read it as another or not at all, and how often that happens decides whether the
-    window's own tag needs more patience.
+    reader lost the tag and read it as another, or not at all later than 2 s after it lost it (within the 2 s the
+    window stays, `LOAD_OWN_TAG_BACK_MS`), and how often that happens decides whether the window's own tag needs
+    more patience. **Known and left as they are:** (15) a tag whose first read gives its UID and nothing more
+    (`no_window`, `unreadable`, with a `uid`) and that is read in full when held to the reader again a moment
+    later counts as back on it – the reader has held that UID – and opens nothing until the reader was empty for
+    10 s or `POST /api/spool-load` asks for it (only a card without a UID keeps the person's scan going for a
+    minute); if that shows up at the reader, note how often; (16) two cards at once: a card that could not be read
+    is left on the reader, another spool is scanned on top of it within the minute (a scan, and the unread card's
+    mark goes with it), and when that spool is lifted the lower card reads after all – it counts as placed and
+    opens its own window. The condition "nothing rests on the reader" covers it.
 - Print records (AP-27, to-do `bridge-print-records-outbox`; built 2026-12-18): the print history of the scope's
   `PrintRecord`, one record per print, in SQLite (`print_records`, migration `0008_print_records.sql`), so it survives
   a restart of the bridge and the deletion of its job (no foreign key; job ids are never reused).

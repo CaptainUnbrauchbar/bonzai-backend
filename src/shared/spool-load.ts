@@ -32,6 +32,7 @@ export const SPOOL_LOAD_FAILURES = [
   'bambu_not_recognised',
   'read_timeout',
   'printer_unreachable',
+  'awaiting_slots',
   'control_busy',
   'write_failed',
   'internal',
@@ -126,9 +127,10 @@ export const SpoolLoadFailureSchema = z
         'tell an original Bambu spool – re-read the tag later. `bambu_mismatch`: the slot holds an original Bambu ' +
         'spool that is not the scanned spool; never written. `bambu_not_recognised`: the AMS found no original ' +
         'Bambu spool where one was expected. `read_timeout`: the AMS did not finish reading the slot in time. ' +
-        '`printer_unreachable`: no fresh report of the printer. `control_busy`: another printer command stayed ' +
-        'under way. `write_failed`: writing or assigning the slot failed – `error_code` and `message` are those ' +
-        'of `PUT /api/slots/{ams_id}/{tray_id}`. `internal`: an unexpected error',
+        '`printer_unreachable`: no fresh report of the printer. `awaiting_slots`: the printer is connected but ' +
+        'has not reported the slots again since the connection was made. `control_busy`: another printer ' +
+        'command stayed under way. `write_failed`: writing or assigning the slot failed – `error_code` and ' +
+        '`message` are those of `PUT /api/slots/{ams_id}/{tray_id}`. `internal`: an unexpected error',
     }),
     error_code: z.string().nullable().meta({
       description:

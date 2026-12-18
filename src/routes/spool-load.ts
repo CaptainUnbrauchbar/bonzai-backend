@@ -47,7 +47,8 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         'the bridge, the reader plugged in again) opens nothing by itself (`no_window`, `already_on_reader`), nor ' +
         'does one the reader lost for a moment, that was lifted for less than 10 s or that lay under the ' +
         'scanned tag (`back_on_reader`). While a window waits, such a tag that is not the window’s own – and a ' +
-        'card that could not be read – ends it (`cancelled`, `cancel_reason` `other_tag`, `cancel_message`): the ' +
+        'card that could not be read, unless it shows within 2 s after the window’s own tag left the reader – ends ' +
+        'it (`cancelled`, `cancel_reason` `other_tag`, `cancel_message`): the ' +
         'bridge never writes values for a spool it is not sure of, so the spool is scanned again. The window ' +
         'waits `window_seconds` (`expires_in_seconds` counts down) for the AMS to report filament pushed into a ' +
         'slot that was empty – or for a slot chosen by hand – then until the AMS has read the slot and, with an ' +
@@ -135,7 +136,9 @@ export function spoolLoadRoutes({ spoolLoad }: SpoolLoadRouteDeps) {
         404: { description: 'The printer reports no such slot (`not_found`)', content: errorContent },
         409: errorResponses[409],
         503: {
-          description: 'No recent report of the printer, or no load window on this bridge (`unavailable`)',
+          description:
+            'No recent report of the printer – with `details[0].path` `slots.awaiting_slots` while it is connected ' +
+            'but has not reported the slots again –, or no load window on this bridge (`unavailable`)',
           content: errorContent,
         },
       },

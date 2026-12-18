@@ -113,8 +113,9 @@ function fakeSource(initial: SlotObservation | null) {
   return {
     source,
     listeners,
-    report(slots: SlotDetail[], fresh = true) {
-      current = { slots, fresh };
+    /** `staleReason`: why a report that is not fresh is none, as the real source names it. */
+    report(slots: SlotDetail[], fresh = true, staleReason?: SlotObservation['staleReason']) {
+      current = fresh || staleReason === undefined ? { slots, fresh } : { slots, fresh, staleReason };
       for (const listener of [...listeners]) listener(current);
     },
   };
@@ -171,7 +172,8 @@ function fakeNfc() {
         });
       }
     },
-    remove(uid: string) {
+    /** The card leaves the reader; `null` for one whose UID was not read. */
+    remove(uid: string | null) {
       onReader = null;
       for (const listener of [...listeners]) listener({ kind: 'tag_removed', at: START, uid });
     },
@@ -804,6 +806,81 @@ describe('another scan during a window', () => {
     expect(assignments()).toEqual([[0, 3, PETG, 'scan']]);
   });
 
+  it('takes a card not read right after its own tag left for that tag, for 2 s and no longer', async () => {
+    const nobody = () => tag(null as unknown as string, { kind: 'unreadable', uid: null });
+    for (const show of ['comeBackWith', 'place', 'comeUpWith'] as const) {
+      const soon = await setup();
+      soon.nfc.place(tag(PETG_TAG));
+      await vi.advanceTimersByTimeAsync(10_000);
+      // The reader loses the tag and reports a card it cannot connect to, 1.999 s later.
+      soon.nfc.remove(PETG_TAG);
+      await vi.advanceTimersByTimeAsync(1_999);
+      soon.nfc[show](nobody());
+      expect(soon.kinds()).toEqual(['opened', 'no_window']);
+      expect(soon.win()).toMatchObject({ id: 1, status: 'waiting', cancel_reason: null });
+      // The window keeps the time it had, and its spool pushed in gets its values.
+      expect(soon.win().expires_in_seconds).toBe(49);
+      soon.push(3);
+      await soon.load.idle();
+      expect(soon.assignments()).toEqual([[0, 3, PETG, 'scan']]);
+
+      const late = await setup();
+      late.nfc.place(tag(PETG_TAG));
+      late.nfc.remove(PETG_TAG);
+      await vi.advanceTimersByTimeAsync(2_000);
+      late.nfc[show](nobody());
+      expect(late.kinds()).toEqual(['opened', 'cancelled', 'no_window']);
+      expect(late.win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'other_tag' });
+    }
+  });
+
+  it('takes a card not read for its own tag only when that tag, read as such, was the last to leave', async () => {
+    const nobody = () => tag(null as unknown as string, { kind: 'unreadable', uid: null });
+
+    // The own tag never left: the card is on top of it, or the window was asked for on purpose.
+    const never = await setup();
+    never.nfc.place(tag(PETG_TAG));
+    never.nfc.comeBackWith(nobody());
+    expect(never.win()).toMatchObject({ status: 'cancelled', cancel_reason: 'other_tag' });
+
+    // Another card left after it: a card not read that was taken for the own tag, then lifted.
+    const twice = await setup();
+    twice.nfc.place(tag(PETG_TAG));
+    twice.nfc.remove(PETG_TAG);
+    await vi.advanceTimersByTimeAsync(500);
+    twice.nfc.comeBackWith(nobody());
+    expect(twice.win().status).toBe('waiting');
+    twice.nfc.remove(null);
+    await vi.advanceTimersByTimeAsync(500);
+    twice.nfc.comeBackWith(nobody());
+    expect(twice.win()).toMatchObject({ status: 'cancelled', cancel_reason: 'other_tag' });
+
+    // A card shown in between, though the window stayed: the own tag back on the reader and still there.
+    const back = await setup();
+    back.nfc.place(tag(PETG_TAG));
+    back.nfc.remove(PETG_TAG);
+    await vi.advanceTimersByTimeAsync(500);
+    back.nfc.comeBackWith(tag(PETG_TAG));
+    await vi.advanceTimersByTimeAsync(500);
+    back.nfc.comeBackWith(nobody());
+    expect(back.win()).toMatchObject({ status: 'cancelled', cancel_reason: 'other_tag' });
+
+    // Another tag's leaving says nothing about the own one, however short ago.
+    const other = await setup();
+    other.nfc.place(tag(PETG_TAG));
+    other.nfc.remove(PETG_TAG);
+    other.nfc.remove('04FFFFFFFFFFFF');
+    other.nfc.comeBackWith(nobody());
+    expect(other.win()).toMatchObject({ status: 'cancelled', cancel_reason: 'other_tag' });
+
+    // And a card read by its UID as another tag is another tag, also within the 2 s.
+    const named = await setup();
+    named.nfc.place(tag(PETG_TAG));
+    named.nfc.remove(PETG_TAG);
+    named.nfc.comeBackWith(tag('04FFFFFFFFFFFF', { kind: 'unreadable' }));
+    expect(named.win()).toMatchObject({ status: 'cancelled', cancel_reason: 'other_tag' });
+  });
+
   it('lets no tag that shows without a scan end a window whose slot is being read', async () => {
     const { nfc, feed, events, win, push, load, assignments } = await setup({ whiteTag: BAMBU_TAG });
     nfc.place(tag(PETG_TAG));
@@ -1141,7 +1218,18 @@ describe('a slot chosen by hand', () => {
     expect((await rejection(choose(1, 0))).status).toBe(404);
     expect((await rejection(choose(9, 0))).status).toBe(400);
     feed.report(BASE, false);
-    expect((await rejection(choose(0, 0))).status).toBe(503);
+    const unknown = await rejection(choose(0, 0));
+    expect(unknown.status).toBe(503);
+    expect(unknown.text(API_MESSAGES.en)).toBe(API_MESSAGES.en.slots.printerUnknown);
+    feed.report(BASE, false, 'printer_unreachable');
+    expect((await rejection(choose(0, 0))).text(API_MESSAGES.en)).toBe(API_MESSAGES.en.slots.printerUnknown);
+    // Connected, but the slots not reported again since: the refusal of the slot assignment, with its own reason.
+    feed.report(BASE, false, 'awaiting_slots');
+    const awaited = await rejection(choose(0, 0));
+    expect(awaited.status).toBe(503);
+    expect(awaited.code).toBe('unavailable');
+    expect(awaited.details?.[0]?.path).toBe('slots.awaiting_slots');
+    expect(awaited.text(API_MESSAGES.de)).toBe(API_MESSAGES.de.slots.awaitingSlots);
     feed.report(BASE);
 
     feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
@@ -1256,6 +1344,40 @@ describe('the read that does not end', () => {
     expect(gone.win().failure?.message.de).toContain('aus dem Blick verloren');
     expect(gone.writes).toEqual([]);
   });
+
+  it('names the slots that are awaited when the printer is connected but has not reported them again', async () => {
+    const awaited = await setup();
+    awaited.nfc.place(tag(PETG_TAG));
+    const reading = withSlots(slot(0, 3, { state: 1, ...unread }));
+    awaited.feed.report(reading);
+    awaited.feed.report(reading, false, 'awaiting_slots');
+    await vi.advanceTimersByTimeAsync(75_000);
+
+    expect(awaited.win()).toMatchObject({
+      status: 'failed',
+      failure: {
+        code: 'awaiting_slots',
+        error_code: null,
+        message: {
+          en: API_MESSAGES.en.spoolLoad.failures.awaiting_slots,
+          de: API_MESSAGES.de.spoolLoad.failures.awaiting_slots,
+        },
+      },
+    });
+    expect(awaited.win().failure?.message.en).toContain('has not yet reported');
+    expect(awaited.win().failure?.message.de).toContain('noch nicht gemeldet');
+    expect(awaited.writes).toEqual([]);
+
+    // Any other reason the source gives is the printer out of sight, as before.
+    for (const reason of ['printer_unreachable', 'printer_silent', 'no_report', null] as const) {
+      const gone = await setup();
+      gone.nfc.place(tag(PETG_TAG));
+      gone.feed.report(reading);
+      gone.feed.report(reading, false, reason);
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(gone.win().failure?.code).toBe('printer_unreachable');
+    }
+  });
 });
 
 describe('the printer out of sight', () => {
@@ -1299,6 +1421,23 @@ describe('the printer out of sight', () => {
     await load.idle();
 
     expect(win()).toMatchObject({ status: 'failed', failure: { code: 'printer_unreachable' } });
+    expect(writes).toEqual([]);
+  });
+
+  it('fails the set-up with the slots awaited when that is why the reports are none', async () => {
+    const { nfc, feed, load, win, printer, writes } = await setup();
+    nfc.place(tag(PETG_TAG));
+    printer.busy = true;
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    feed.report(withSlots(slot(0, 3)));
+    expect(win().status).toBe('writing');
+
+    feed.report(withSlots(slot(0, 3)), false, 'awaiting_slots');
+    printer.busy = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await load.idle();
+
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'awaiting_slots' } });
     expect(writes).toEqual([]);
   });
 });
@@ -2110,6 +2249,80 @@ describe('with the real NFC service on the mock reader', () => {
     expect(writes).toEqual([]);
     expect(assignments()).toEqual([]);
     expect(win()).toMatchObject({ id: 1, status: 'cancelled', slot: null });
+  });
+
+  it('keeps the window when the reader loses the scanned tag and cannot connect to it again', async () => {
+    const silent = () => {
+      const card = petgNtag();
+      card.remove();
+      return card;
+    };
+    const { reader, mock, load, win, kinds, events, push, writes, assignments } = await bridge(null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    mock.placeTag(petgNtag());
+    await reader.idle();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    // The reader reports the card off; half a second later the adapter reports one that answers no command, as
+    // after two refused connects.
+    mock.removeTag();
+    await vi.advanceTimersByTimeAsync(500);
+    mock.placeTag(silent());
+    await reader.idle();
+
+    expect(reader.state().tag).toMatchObject({ uid: null, kind: 'unreadable' });
+    expect(kinds()).toEqual(['opened', 'no_window']);
+    expect(events.at(-1)?.event).toMatchObject({ uid: null, reason: 'back_on_reader' });
+    expect(win()).toMatchObject({ id: 1, status: 'waiting', uid: PETG_TAG, cancel_reason: null });
+
+    // The person carries the spool to the AMS and pushes it in: its values.
+    mock.removeTag();
+    push(3);
+    await load.idle();
+    expect(win()).toMatchObject({ id: 1, status: 'assigned', spool: { id: PETG }, source: 'scan' });
+    expect(writes.map((write) => write.setting.tray_type)).toEqual(['PETG']);
+    expect(assignments()).toEqual([[0, 3, PETG, 'scan']]);
+  });
+
+  it('ends the window for a card not read later than 2 s after its tag left, or after another card left', async () => {
+    const silent = () => {
+      const card = petgNtag();
+      card.remove();
+      return card;
+    };
+    const late = await bridge(null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    late.mock.placeTag(petgNtag());
+    await late.reader.idle();
+    late.mock.removeTag();
+    await vi.advanceTimersByTimeAsync(2_000);
+    late.mock.placeTag(silent());
+    await late.reader.idle();
+    expect(late.kinds()).toEqual(['opened', 'cancelled', 'no_window']);
+    expect(late.win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'other_tag' });
+    late.mock.removeTag();
+    late.push(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await late.load.idle();
+    expect(late.writes).toEqual([]);
+    expect(late.assignments()).toEqual([]);
+
+    // Taken for the own tag once; lifted and reported unread again, it is a card nobody can name.
+    const twice = await bridge(null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    twice.mock.placeTag(petgNtag());
+    await twice.reader.idle();
+    twice.mock.removeTag();
+    await vi.advanceTimersByTimeAsync(500);
+    twice.mock.placeTag(silent());
+    await twice.reader.idle();
+    expect(twice.win().status).toBe('waiting');
+    twice.mock.removeTag();
+    await vi.advanceTimersByTimeAsync(500);
+    twice.mock.placeTag(silent());
+    await twice.reader.idle();
+    expect(twice.kinds()).toEqual(['opened', 'no_window', 'cancelled', 'no_window']);
+    expect(twice.win()).toMatchObject({ id: 1, status: 'cancelled', cancel_reason: 'other_tag' });
   });
 
   it('writes nothing when a spool scanned before is picked up again within seconds: grey, PETG, grey', async () => {

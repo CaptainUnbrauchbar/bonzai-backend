@@ -26,17 +26,23 @@
 //     (`cancelled`, `replaced`) and opens its own if it has one. Any other card that shows ends it too
 //     (`cancelled`, `other_tag`, with a text for the person) and opens nothing: a tag back on the reader or found
 //     when it came up that is not the window's own, and a card that could not be read, of which nobody knows
-//     whose it is. The reader cannot tell a spool picked up again (white, black, white within seconds) from a
-//     parked tag that shows when the scanned one leaves, so both end the window: what is pushed in then gets
-//     nothing written, and the person scans again – after 10 s of an empty reader, or through `rescan`. The price:
-//     while a tag rests on the reader, no window outlives its spool being lifted off.
+//     whose it is – but for one: a card not read at all that shows within `LOAD_OWN_TAG_BACK_MS` (2 s) after the
+//     window's own tag, read as such, left the reader is that tag, which the reader lost and cannot connect to
+//     again (the adapter reports it half a second after the refused connect); the window stays. Later than that,
+//     or after any other card left, such a card ends the window. The reader cannot tell a spool picked up again
+//     (white, black, white within seconds) from a parked tag that shows when the scanned one leaves, so both end
+//     the window: what is pushed in then gets nothing written, and the person scans again – after 10 s of an empty
+//     reader, or through `rescan`. The price: while a tag rests on the reader, no window outlives its spool being
+//     lifted off.
 //   - While a slot is being read or written, no card on the reader changes anything (`no_window`, `busy` for a
 //     scan): what was pushed in is finished first. That holds for the window's own tag too, which `rescan` answers
 //     with `busy`, not with a window opened.
 //   - The first slot filled after the scan is the slot; a second one filled later is not looked at. Several filled in
 //     the same report are `candidates`: the detection stops, the time starts anew, a person chooses.
 //   - Detection needs fresh reports. While the printer is out of sight nothing is detected; a slot seen empty before
-//     and filled when the reports come back counts.
+//     and filled when the reports come back counts. Where the slot source says why its values are not the printer's
+//     and that is `awaiting_slots` – connected, but the slots not reported again since – the window says so too
+//     (failure `awaiting_slots`, the 503 of a slot choice), not `printer_unreachable`.
 //   - The spool of the window assigned to a slot by hand meanwhile (`PUT /api/slots/…`) ends the window as
 //     `assigned`. The slot assignment recognising the scanned original Bambu spool by its spool ID does not end it
 //     yet: the AMS still turns that spool to measure what is left, so the window goes on – on that slot – until the
@@ -88,7 +94,7 @@ import type {
   SpoolLoadWindow,
 } from '../../shared/spool-load.ts';
 import { validateSlotAddress } from '../printer/commands.ts';
-import { findSlot, type PrinterControlService } from '../printer/control.ts';
+import { findSlot, slotsAwaitedError, type PrinterControlService } from '../printer/control.ts';
 import { EXTERNAL_AMS_ID } from '../printer/model.ts';
 import type { SlotService } from '../slots/service.ts';
 import type { SlotObservation, SlotSource } from '../slots/source.ts';
@@ -101,6 +107,7 @@ import {
   LOAD_BUSY_POLL_MS,
   LOAD_HOLD_LIMIT_MS,
   LOAD_LEVEL_TIMEOUT_MS,
+  LOAD_OWN_TAG_BACK_MS,
   LOAD_SETTLE_MS,
   LOAD_WINDOW_MS,
   manualChoice,
@@ -214,6 +221,11 @@ type Window = {
   /** AMS slots a fresh report of this window showed empty. */
   seenEmpty: Set<string>;
   watch: ReadWatch;
+  /**
+   * When the window's own tag, read as such, was taken off the reader (monotonic ms), while no card has shown
+   * since; `null` otherwise.
+   */
+  ownTagLeftAtMs: number | null;
 };
 
 const OPEN = new Set<SpoolLoadWindow['status']>(['waiting', 'reading', 'writing']);
@@ -314,7 +326,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     w.timer = timers.setTimeout(() => {
       w.timer = null;
       if (current !== w || w.view.status !== 'reading') return;
-      fail(w, source.current()?.fresh ? 'read_timeout' : 'printer_unreachable');
+      const observation = source.current();
+      fail(w, observation?.fresh ? 'read_timeout' : outOfSight(observation));
     }, holdLeftMs(w));
   }
 
@@ -401,6 +414,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       timer: null,
       seenEmpty: new Set(),
       watch: NEW_READ_WATCH,
+      ownTagLeftAtMs: null,
     };
     // What the latest fresh report shows empty is where this window starts from.
     const observation = source.current();
@@ -410,6 +424,20 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     log.info('Load window opened', { id: w.view.id, mode, spool_id: spool?.id ?? null });
     emit('opened', w);
   }
+
+  /**
+   * Why the slot values cannot be acted on: connected but the slots not reported again since (`awaiting_slots`, as
+   * the slot source names it), else out of sight.
+   */
+  const outOfSight = (observation: SlotObservation | null): 'awaiting_slots' | 'printer_unreachable' =>
+    observation?.staleReason === 'awaiting_slots' ? 'awaiting_slots' : 'printer_unreachable';
+
+  /**
+   * A card that could not be read at all shows right after the window's own tag left the reader: it is that tag,
+   * which the reader lost and cannot connect to again (`LOAD_OWN_TAG_BACK_MS`).
+   */
+  const isOwnTagUnread = (w: Window, uid: string | null): boolean =>
+    uid === null && w.ownTagLeftAtMs !== null && nowMs() - w.ownTagLeftAtMs < LOAD_OWN_TAG_BACK_MS;
 
   /**
    * Another card than the window's own tag showed while the window waited: the bridge no longer knows which spool
@@ -445,9 +473,10 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
         return null;
       }
       if (scan.opens === null && scan.reason === 'unreadable') {
-        // Not read beyond its UID, the window's own tag changes nothing. Any other card that could not be read may
-        // be another spool's: the window ends, and nothing opens for a card nobody can name.
-        if (scan.uid !== w.view.uid) endForOtherTag(w);
+        // Not read beyond its UID, the window's own tag changes nothing; nor does it not read at all right after it
+        // left. Any other card that could not be read may be another spool's: the window ends, and nothing opens
+        // for a card nobody can name.
+        if (scan.uid !== w.view.uid && !isOwnTagUnread(w, scan.uid)) endForOtherTag(w);
         noWindow(scan.uid, 'unreadable');
         return 'unreadable';
       }
@@ -470,8 +499,11 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
    */
   function shown(tag: NfcTag, reason: 'already_on_reader' | 'back_on_reader'): void {
     const w = current;
-    // A card that was not read has no UID: it is not known to be the window's own either.
-    if (isOpen(w) && w.view.status === 'waiting' && tag.uid !== w.view.uid) endForOtherTag(w);
+    // A card that was not read has no UID: it is not known to be the window's own either, unless that one has just
+    // left the reader.
+    if (isOpen(w) && w.view.status === 'waiting' && tag.uid !== w.view.uid && !isOwnTagUnread(w, tag.uid)) {
+      endForOtherTag(w);
+    }
     noWindow(tag.uid, reason);
   }
 
@@ -655,7 +687,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
         if (stopped) return;
       }
       const observation = source.current();
-      if (!observation?.fresh) return fail(w, 'printer_unreachable');
+      if (!observation?.fresh) return fail(w, outOfSight(observation));
       const detail = findSlot(observation.slots, address);
       if (!detail) return fail(w, 'printer_unreachable');
       // The slot changed while the control was busy: pulled out, or being read again.
@@ -827,7 +859,11 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       // An unknown tag is learned only from what the AMS reads after an insertion, never from a choice.
       if (w.view.mode === 'learn' && !candidate) throw conflict((m) => m.spoolLoad.learnNeedsInsertion);
       const observation = source.current();
-      if (!observation?.fresh) throw unavailable((m) => m.slots.printerUnknown);
+      if (!observation?.fresh) {
+        throw observation?.staleReason === 'awaiting_slots'
+          ? slotsAwaitedError()
+          : unavailable((m) => m.slots.printerUnknown);
+      }
       const detail = findSlot(observation.slots, address);
       if (!detail) throw notFound((m) => m.slots.unknownSlot(slot.ams_id, slot.tray_id));
       if (detail.ams_id !== EXTERNAL_AMS_ID && detail.present !== true) {
@@ -864,7 +900,13 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       if (unsubscribe.length > 0 || stopped) return;
       unsubscribe = [
         nfc.subscribe((event) => {
-          if (stopped || event?.kind !== 'tag_placed') return;
+          if (stopped || !event) return;
+          if (event.kind === 'tag_removed') {
+            // Only the window's own tag, read as such, leaves a mark: any other card that leaves takes it away.
+            if (current) current.ownTagLeftAtMs = event.uid === current.view.uid ? nowMs() : null;
+            return;
+          }
+          if (event.kind !== 'tag_placed') return;
           try {
             // Found on a reader that came up, or one the reader has held: not placed by a person, so no scan,
             // whatever lies there.
@@ -874,6 +916,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
           } catch (err) {
             log.error('The load window could not take a scan', { err });
           }
+          // A card is on the reader now: whatever comes next does not come right after the window's own tag left.
+          if (current) current.ownTagLeftAtMs = null;
         }),
         source.subscribe(observe),
         slots.subscribe(onSlotEvent),
