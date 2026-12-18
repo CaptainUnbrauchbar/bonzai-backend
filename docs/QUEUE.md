@@ -70,8 +70,9 @@ whenever the printer comes back in sight (after a disconnect or a silent gap lon
 whenever a fingerprint of the release inputs changes: plate type on the bed, AMS and external-spool trays
 (`present`, `material`, `color_hex`, `filament_id`), nozzle diameter, and printer model. It never runs while the
 printer is out of sight (disconnected or no fresh report), so a printer that is switched off never takes back
-existing releases. Existing rules apply unchanged: a blocked job or a released job whose mapping changes goes back
-on hold; passing never releases a job by itself.
+existing releases. It also waits until the printer's model is known (the answer to `get_version`): without it every
+job would be blocked and every released job put on hold. Existing rules apply unchanged: a blocked job or a
+released job whose mapping changes goes back on hold; passing never releases a job by itself.
 
 ### Transitions
 

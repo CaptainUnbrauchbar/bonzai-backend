@@ -10,14 +10,15 @@
 // "run pre-flight again" after an admin upload or requeue.
 //
 // Only runs while the printer is in sight (`queue.printerView()?.connected === true` and `reportIsFresh`), so a
-// printer that is switched off or silently unreachable never revokes existing releases. Existing queue rules
-// (`setPreflight`) apply unchanged: a blocked job or a released job whose filament mapping shifted goes back on
-// hold; a passing check never releases a job by itself.
+// printer that is switched off or silently unreachable never revokes existing releases. It also waits until the
+// printer's model is known (the answer to `get_version`), since without it every job is blocked and every released
+// job would go back on hold. Existing queue rules (`setPreflight`) apply unchanged: a blocked job or a released
+// job whose filament mapping shifted goes back on hold; a passing check never releases a job by itself.
 
 import { nodeTimers, type Timers } from '../../adapters/printer/connection.ts';
 import type { Logger } from '../../lib/log.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
-import { preflightInputFingerprint } from '../preflight/index.ts';
+import { preflightInputFingerprint, preflightKnowsPrinterModel } from '../preflight/index.ts';
 import { REPORT_STALE_MS, reportIsFresh } from '../printer/control.ts';
 import type { PrinterService } from '../printer/snapshot.ts';
 import type { PrinterStateStore } from '../printer/state.ts';
@@ -64,6 +65,7 @@ export function createPreflightRechecker({
   let rechecking = false;
   let dirty = false;
   let failing = false;
+  let waitingForModel = false;
   let timer: unknown = null;
   let pendingMode: RecheckMode | null = null;
   let scheduledFingerprint: string | null = null;
@@ -88,6 +90,20 @@ export function createPreflightRechecker({
 
   function isInSight(snapshot: PrinterSnapshot): boolean {
     return queue.printerView()?.connected === true && reportIsFresh(snapshot.connection, nowMs());
+  }
+
+  /** In sight with a known printer model; otherwise forgets the tracked state, as after leaving sight. */
+  function isReady(snapshot: PrinterSnapshot): boolean {
+    const inSight = isInSight(snapshot);
+    if (inSight && preflightKnowsPrinterModel(snapshot)) {
+      waitingForModel = false;
+      return true;
+    }
+    if (inSight && !waitingForModel) log.info('Automatic pre-flight re-check waits for the printer model');
+    waitingForModel = inSight;
+    lastCheckedFingerprint = null;
+    lastSeenConnection = null;
+    return false;
   }
 
   function hasPendingQueuedJob(): boolean {
@@ -125,13 +141,11 @@ export function createPreflightRechecker({
       failing = true;
       return;
     }
-    if (!isInSight(snapshot)) {
-      lastCheckedFingerprint = null;
-      lastSeenConnection = null;
-      return;
-    }
+    if (!isReady(snapshot)) return;
 
     const fingerprint = preflightInputFingerprint(snapshot);
+    // A `pending` run checks only some jobs: inputs that changed since it was scheduled need every job checked.
+    const runMode = fingerprint === lastCheckedFingerprint ? mode : 'all';
     const reportMs = Date.parse(snapshot.connection.last_report_at ?? '');
     lastSeenConnection = { since: snapshot.connection.since, reportMs };
 
@@ -144,7 +158,7 @@ export function createPreflightRechecker({
           .map((job) => [job.id, { preflight: job.preflight, onHold: job.onHold }]),
       );
       const check = releasePreflightCheck(() => printer.snapshot());
-      const checked = queue.recheckQueued(check, { onlyPending: mode === 'pending' });
+      const checked = queue.recheckQueued(check, { onlyPending: runMode === 'pending' });
       lastCheckedFingerprint = fingerprint;
       failing = false;
 
@@ -184,9 +198,7 @@ export function createPreflightRechecker({
     }
     try {
       const snapshot = printer.snapshot();
-      if (!isInSight(snapshot)) {
-        lastCheckedFingerprint = null;
-        lastSeenConnection = null;
+      if (!isReady(snapshot)) {
         if (timer !== null) {
           clearPending();
           flushWaiters();

@@ -80,8 +80,9 @@ when they need it. Read the section of the area you change; keep it current in t
   re-check of all `QUEUED` jobs on the first fresh report after start, when the printer returns to sight (reconnect
   or silent gap > `REPORT_STALE_MS`), or when `preflightInputFingerprint` changes (plate type, AMS and
   external-spool trays, nozzle, printer model), plus any newly queued `pending` jobs while the printer is in sight –
-  never running while the printer is out of sight so a switched-off printer never revokes releases. The texts of
-  `preflight_result` are built per request in `serialize.ts`. Creating the service *is* a start of the bridge: the
+  never running while the printer is out of sight or its model is not known yet (no `get_version` answer), so a
+  switched-off printer or a missing model never revokes releases. The texts of `preflight_result` are built per
+  request in `serialize.ts`. Creating the service *is* a start of the bridge: the
   plate becomes `unknown` (keeping `plate_type`) and a cut-off upload has failed. Setting `plate_type`
   (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
   a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema

@@ -212,6 +212,45 @@ describe('automatic release pre-flight re-check', () => {
     expect(queue.job(pending.id)).toMatchObject({ onHold: true, preflight: 'passed', printMapping: SLOT_0 });
   });
 
+  it('waits for the printer model after a start of the bridge, then checks every queued job once it is known', () => {
+    const { lines } = setup();
+    queue.setPlateType('textured_plate');
+    const released = addJob('released');
+    queue.setPreflight(released.id, 'passed', SLOT_0);
+    queue.release(released.id);
+    const pending = addJob('pending');
+
+    // In sight, but the answer to get_version has not arrived: no check runs and the release stands.
+    connect();
+    send(statusReport());
+    for (let i = 0; i < 5; i += 1) {
+      advance(2_000);
+      send(statusReport());
+    }
+    advance(1_000);
+    expect(queue.job(released.id)).toMatchObject({
+      onHold: false,
+      preflight: 'passed',
+      preflightResult: null,
+    });
+    expect(queue.job(pending.id).preflight).toBe('pending');
+    const waiting = lines.filter(
+      (line) => line.level === 'info' && line.msg.includes('waits for the printer model'),
+    );
+    expect(waiting).toHaveLength(1);
+
+    // The model arrives: every queued job is checked once, and the released job stays released.
+    send(P2S_VERSION);
+    advance(200);
+    expect(queue.job(released.id)).toMatchObject({
+      onHold: false,
+      preflight: 'passed',
+      printMapping: SLOT_0,
+    });
+    expect(queue.job(released.id).preflightResult).not.toBeNull();
+    expect(queue.job(pending.id)).toMatchObject({ onHold: true, preflight: 'passed', printMapping: SLOT_0 });
+  });
+
   it('re-checks when the plate type changes, unblocking matching jobs without releasing them and holding mismatched released jobs', () => {
     setup();
     connect();
@@ -478,6 +517,37 @@ describe('automatic release pre-flight re-check', () => {
 
     expect(queue.job(second.id)).toMatchObject({ onHold: true, preflight: 'passed', printMapping: SLOT_0 });
     expect(queue.job(first.id).preflightResult?.checked_at).toBe(firstCheckedAt);
+  });
+
+  it('checks every queued job when the inputs changed unheard while a run for pending jobs waited', () => {
+    const { log } = setup({ startRechecker: false });
+    // Without the store the re-checker hears only the queue, like the simulation.
+    rechecker = createPreflightRechecker({ queue, printer, log, nowMs: () => nowMs, debounceMs: 200 });
+    queue.setPlateType('textured_plate');
+    connect();
+    send(P2S_VERSION);
+    send(statusReport());
+    advance(200);
+
+    const first = addJob('first');
+    advance(200);
+    expect(queue.job(first.id).preflight).toBe('passed');
+
+    advance(1_000);
+    const second = addJob('second');
+    advance(100);
+    // The nozzle changes in the store without notifying the queue or the re-checker.
+    store.handle({
+      type: 'message',
+      at: isoNow(new Date(nowMs)),
+      payload: statusReport({ nozzle_diameter: 0.6 }),
+    });
+    advance(100);
+
+    for (const job of [first, second]) {
+      expect(queue.job(job.id).preflight).toBe('blocked');
+      expect(queue.job(job.id).preflightResult?.blockers.map((b) => b.code)).toEqual(['nozzle_mismatch']);
+    }
   });
 
   it('tracks spool pull and Bambu RFID read in the real P2S slot-insert recording', () => {

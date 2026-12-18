@@ -92,6 +92,12 @@ export function preflightPrinterFromSnapshot(
   };
 }
 
+/** Whether the snapshot names a printer model the pre-flight can resolve (the answer to `get_version`). */
+export function preflightKnowsPrinterModel(snapshot: PreflightSnapshot): boolean {
+  const printer = preflightPrinterFromSnapshot(snapshot);
+  return canonicalPrinterModel(printer.printer_model_id ?? null, printer.printer_model) !== null;
+}
+
 /**
  * Stable fingerprint of the inputs that affect release pre-flight (phase `release`): plate type, printer model,
  * nozzle diameter, AMS trays and external spool (present, material, colour, filament id). Unrelated fields
