@@ -17,6 +17,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "env:init": "node scripts/init-env.mjs",
+    "hms:fetch": "node scripts/fetch-hms-catalogue.mjs",
     "check": "npm run format:check && npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {

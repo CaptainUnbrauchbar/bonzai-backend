@@ -37,3 +37,8 @@ bridge_build_packages: [build-essential, python3, libpcsclite-dev]
 # Stop the play if the NFC library did not build. false: install a bridge without NFC (it reports the reader as
 # unavailable).
 bridge_nfc_required: true
+
+# Fetch the texts of the printer's HMS and error codes (AP-43) at every run: Bambu Lab's texts as ha-bambulab keeps
+# them on GitHub, at the commit scripts/fetch-hms-catalogue.mjs pins. false: fetch nothing; the bridge keeps a file
+# it has, and without one shows the codes alone.
+bridge_hms_texts: true
