@@ -1045,8 +1045,8 @@ when they need it. Read the section of the area you change; keep it current in t
     bridge without print records (tests of other areas). The panel's own history view still lists ended jobs from
     `GET /api/jobs`.
 - Outbox (AP-27, choice B14, to-do `bridge-print-records-outbox`; built 2026-12-18 against the fake app; the job
-  events go through it since to-do `bridge-events-progress-wiring`, see "Job events and progress" below,
-  the usage bookings with AP-34): the scope's `Outbox`, events and usage bookings waiting for the app, each delivered
+  events go through it since to-do `bridge-events-progress-wiring` – see "Job events and progress" below –, the
+  usage bookings will with AP-34): the scope's `Outbox`, events and usage bookings waiting for the app, each delivered
   exactly once, also across an outage of the internet and a restart of the bridge. `src/services/outbox/` (no Hono):
   `service.ts` (the worker), `store.ts` (the SQL, table `outbox`, migrations `0009_outbox.sql` and
   `0010_outbox_app_error.sql`);
