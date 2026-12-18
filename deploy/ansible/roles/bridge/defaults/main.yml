@@ -9,18 +9,18 @@ bridge_version: HEAD
 bridge_source_dir: '{{ playbook_dir }}/../..'
 
 # Code: one folder per commit under releases/, the running one linked as current. Owned by root after the build.
-bridge_install_dir: /opt/bonzai-bridge
+bridge_install_dir: /opt/bruno-bridge
 
 # How many releases to keep besides the current one, for a quick way back.
 bridge_keep_releases: 3
 
 # Unprivileged account that runs `npm ci` and the build, so that the install scripts of dependencies run neither
 # as root nor as the service account that can read the tokens and the database. Its home holds the npm cache.
-bridge_build_user: bonzai-build
-bridge_build_home: /var/cache/bonzai-build
+bridge_build_user: bruno-build
+bridge_build_home: /var/cache/bruno-build
 
 # Folder of the environment file (bridge_env_file in group_vars/all.yml).
-bridge_config_dir: /etc/bonzai-bridge
+bridge_config_dir: /etc/bruno-bridge
 
 # Upper limit of the service's memory; systemd stops it beyond (and starts it again).
 bridge_memory_max: 512M

@@ -45,7 +45,7 @@ The play uses `become: true`; add `-K` (`--ask-become-pass`) if sudo asks for a 
 `changed=0` (exception: the apt cache refresh counts as a change when the cache is older than an hour).
 
 Check mode cannot see what an earlier task would install. On a fresh system it shows errors marked `...ignoring`
-for units that do not exist yet (`pcscd.socket`, `bonzai-bridge`, the backup timer, `go2rtc`) and for the go2rtc
+for units that do not exist yet (`pcscd.socket`, `bruno-bridge`, the backup timer, `go2rtc`) and for the go2rtc
 download into a folder not yet created; the real run creates them first. Check mode does not build the bridge: it
 says which commit a real run would build.
 
@@ -61,7 +61,7 @@ roles in this order, each checked before the next:
 1. `ansible-playbook site.yml --tags node`: Node.js from NodeSource replaces `/opt/node` (see the role below).
    `node --version` prints `v24.…` and `command -v node` prints `/usr/bin/node`.
 2. `ansible-playbook site.yml --tags bridge`: the bridge runs with `MOCK_HARDWARE=true` and fresh tokens. Enter
-   the printer's values (next section), then `sudo systemctl restart bonzai-bridge`.
+   the printer's values (next section), then `sudo systemctl restart bruno-bridge`.
 3. `ansible-playbook site.yml --tags tailscale_serve`: the bridge in the tailnet over HTTPS.
 4. `ansible-playbook site.yml --tags backup,go2rtc`: the nightly backup and the camera, which takes the printer's
    values from the env file.
@@ -69,7 +69,7 @@ roles in this order, each checked before the next:
 
 ## The bridge's env file
 
-`/etc/bonzai-bridge/bridge.env` (owner root, group `bonzai`, mode 0640). The `bridge` role creates it once from the
+`/etc/bruno-bridge/bridge.env` (owner root, group `bruno`, mode 0640). The `bridge` role creates it once from the
 release's `.env.example` with three random tokens (43 letters and digits each) and never overwrites it. It keeps
 three lines in it: `HOST`, `PORT` and `DATA_DIR` (from `group_vars/all.yml`), because Tailscale Serve, the backup
 and the unit's write permissions depend on them. systemd reads the file (`EnvironmentFile=`): one `KEY=value` per
@@ -78,7 +78,7 @@ line, no `export`, no spaces around `=`; `#` starts a comment.
 The owner enters, on the server:
 
 ```sh
-sudo nano /etc/bonzai-bridge/bridge.env
+sudo nano /etc/bruno-bridge/bridge.env
 ```
 
 - `MOCK_HARDWARE=false`, and `PRINTER_HOST` (the printer's fixed IP address), `PRINTER_SERIAL`,
@@ -86,12 +86,12 @@ sudo nano /etc/bonzai-bridge/bridge.env
 - `APP_ORIGINS`: the origin of the app, for example `https://<app-domain>`, and the bridge's own address in the
   tailnet, `https://<server>.<tailnet>.ts.net`, for the page in OrcaSlicer's Device tab (`/device`), comma-separated.
 
-Then `sudo systemctl restart bonzai-bridge`, and `ansible-playbook site.yml --tags go2rtc` so that the camera gets
+Then `sudo systemctl restart bruno-bridge`, and `ansible-playbook site.yml --tags go2rtc` so that the camera gets
 the new address and access code. In OrcaSlicer, the bridge's printer preset takes `SLICER_TOKEN` as its API key and
 `https://<server>.<tailnet>.ts.net/device?theme=dark` as its "Device UI" (`theme=light` for OrcaSlicer's light
 theme: the page cannot see OrcaSlicer's theme and otherwise follows Windows; `&lang=en` or `&lang=de` sets the
 language). Read a token for the app or the slicer with
-`sudo grep ^ADMIN_TOKEN= /etc/bonzai-bridge/bridge.env`; never paste it into a repository, an issue or a chat.
+`sudo grep ^ADMIN_TOKEN= /etc/bruno-bridge/bridge.env`; never paste it into a repository, an issue or a chat.
 
 ## Connect the bridge to the app
 
@@ -114,13 +114,13 @@ not appear on the screen, in the shell history, on a command line or in a reposi
    It asks for the app's address (`https://<app-domain>`, without a path) and then for the token, which it reads
    without showing it (paste it and press Enter; nothing appears). It checks the form of both (`https://`, no path;
    `pq_` and 43 characters) and changes nothing if one is wrong. It then replaces the two lines in
-   `/etc/bonzai-bridge/bridge.env` (adding them the first time; every other line stays, owner root, group
-   `bonzai`, mode 0640) and restarts `bonzai-bridge`. The token never stands on a command line: `read -s` takes it,
+   `/etc/bruno-bridge/bridge.env` (adding them the first time; every other line stays, owner root, group
+   `bruno`, mode 0640) and restarts `bruno-bridge`. The token never stands on a command line: `read -s` takes it,
    and bash's builtin `printf` writes it.
 4. Check:
 
    ```sh
-   journalctl -u bonzai-bridge -n 30 --no-pager | grep -E 'Listening|spool|app'
+   journalctl -u bruno-bridge -n 30 --no-pager | grep -E 'Listening|spool|app'
    ```
 
    `"app_access":"app"` in the line `Listening` and a line `Spool copy refreshed from the app` with the number of
@@ -132,7 +132,7 @@ not appear on the screen, in the shell history, on a command line or in a reposi
 5. Clear the clipboard (copy something else), and close the app's page with the token.
 
 A new token later (the old one deleted in the app): step 3 again. To switch the access off, delete both lines with
-`sudoedit /etc/bonzai-bridge/bridge.env` and `sudo systemctl restart bonzai-bridge`. `APP_SYNC_MINUTES` (default 10)
+`sudoedit /etc/bruno-bridge/bridge.env` and `sudo systemctl restart bruno-bridge`. `APP_SYNC_MINUTES` (default 10)
 sets how often the copy is refreshed; it is no secret and can be set with `sudoedit` as well.
 
 ## What the roles change
@@ -186,42 +186,42 @@ To undo: remove the four files above, `apt remove nodejs`.
 
 Decision B11: the bridge is built on the server from the checkout the playbook runs from.
 
-- Accounts: `bonzai` (the service; no login, home is the data folder) and `bonzai-build` (runs `npm ci` and the
-  build, home `/var/cache/bonzai-build` with the npm cache), both system accounts. `bonzai` joins `pcsc-access` if
+- Accounts: `bruno` (the service; no login, home is the data folder) and `bruno-build` (runs `npm ci` and the
+  build, home `/var/cache/bruno-build` with the npm cache), both system accounts. `bruno` joins `pcsc-access` if
   the group exists.
 - Packages: `acl`, `git`, `tar`, and for the native part of the NFC library (`nfc-pcsc` → `@pokusew/pcsclite`,
   compiled by node-gyp during `npm ci`) `build-essential`, `python3`, `libpcsclite-dev` (`bridge_build_packages`).
   node-gyp fetches the headers of the running Node.js from nodejs.org on the first build, as `npm ci` fetches the
   packages.
-- `/var/lib/bonzai-bridge` (`bonzai`, 0750): the data folder with `bridge.sqlite`.
-- `/etc/bonzai-bridge/` (root:`bonzai`, 0750) with `bridge.env` (above). The role never writes `APP_URL` or
+- `/var/lib/bruno-bridge` (`bruno`, 0750): the data folder with `bridge.sqlite`.
+- `/etc/bruno-bridge/` (root:`bruno`, 0750) with `bridge.env` (above). The role never writes `APP_URL` or
   `APP_API_TOKEN`; `set-app-access.sh` does, by hand on the server ("Connect the bridge to the app").
-- `/opt/bonzai-bridge/releases/<commit>/`: the version `bridge_version` (default `HEAD`, the commit of the checkout;
+- `/opt/bruno-bridge/releases/<commit>/`: the version `bridge_version` (default `HEAD`, the commit of the checkout;
   a tag or commit works as well), exported with `git archive`, then `npm ci`, `npm run build` and
-  `npm prune --omit=dev` as `bonzai-build` (TypeScript is a development dependency, so the build needs the full
+  `npm prune --omit=dev` as `bruno-build` (TypeScript is a development dependency, so the build needs the full
   install), then handed to root. `nfc-pcsc` is an optional dependency, so a failed native build would not stop
   `npm ci`; the play checks that it loads and stops otherwise (`bridge_nfc_required`, default `true`;
   `-e bridge_nfc_required=false` installs a bridge that reports the reader as unavailable). A file
   `.release-complete` marks a finished build; a commit that has one is not built again.
-  `/opt/bonzai-bridge/current` links the running release. The newest `bridge_keep_releases` (3) releases besides
+  `/opt/bruno-bridge/current` links the running release. The newest `bridge_keep_releases` (3) releases besides
   the current one stay, older ones are removed.
-- `/etc/systemd/system/bonzai-bridge.service`, enabled and started: `node --enable-source-maps dist/index.js` as
-  `bonzai`, on `127.0.0.1:8787` only. It restarts after any exit (2 s, growing to 60 s, never giving up). Limits
+- `/etc/systemd/system/bruno-bridge.service`, enabled and started: `node --enable-source-maps dist/index.js` as
+  `bruno`, on `127.0.0.1:8787` only. It restarts after any exit (2 s, growing to 60 s, never giving up). Limits
   and hardening: `MemoryMax=512M`, `NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths` for the data
   folder only, `PrivateTmp`, `PrivateDevices`, `ProtectHome`, no capabilities, a system call filter
-  (`systemd-analyze security bonzai-bridge`: 1.4, "OK"). `MemoryDenyWriteExecute` is off: V8 needs it off.
-- Logs: JSON lines on stdout into the journal (`journalctl -u bonzai-bridge`), size limit from `base`.
+  (`systemd-analyze security bruno-bridge`: 1.4, "OK"). `MemoryDenyWriteExecute` is off: V8 needs it off.
+- Logs: JSON lines on stdout into the journal (`journalctl -u bruno-bridge`), size limit from `base`.
 
 The play waits until the bridge listens; if it does not, a value in the env file is missing or wrong and
-`journalctl -u bonzai-bridge` names it.
+`journalctl -u bruno-bridge` names it.
 
 **Update:** bring a new bundle over and reset the checkout (above), then `ansible-playbook site.yml --tags bridge`.
 **Back to an earlier version:** `ansible-playbook site.yml --tags bridge -e bridge_version=<commit or tag>`; a
 release that is still there is only linked, not built again. A newer version may have migrated the database, and
 the bridge refuses to start on a database from a newer version: then restore the backup taken before the update.
 
-To undo: `systemctl disable --now bonzai-bridge`, remove the unit, `/opt/bonzai-bridge`, `/etc/bonzai-bridge`, the
-two accounts, and `/var/lib/bonzai-bridge` only if the data may go; `apt remove` the build packages if wanted.
+To undo: `systemctl disable --now bruno-bridge`, remove the unit, `/opt/bruno-bridge`, `/etc/bruno-bridge`, the
+two accounts, and `/var/lib/bruno-bridge` only if the data may go; `apt remove` the build packages if wanted.
 
 ### tailscale_serve
 
@@ -238,26 +238,26 @@ its place without a change to the bridge. To undo: `sudo tailscale serve --https
 ### backup
 
 - Packages: `sqlite3`, `gzip`.
-- `/var/backups/bonzai-bridge` (`bonzai`, 0750).
-- `/usr/local/libexec/bonzai-bridge-backup`: SQLite's online backup of `bridge.sqlite` (consistent while the bridge
+- `/var/backups/bruno-bridge` (`bruno`, 0750).
+- `/usr/local/libexec/bruno-bridge-backup`: SQLite's online backup of `bridge.sqlite` (consistent while the bridge
   writes), `PRAGMA integrity_check` on the copy, gzip, then all but the newest `backup_keep` (14) copies deleted.
   Named `bridge-<UTC time>.sqlite.gz`.
-- `bonzai-bridge-backup.service` (as `bonzai`, no network, read-only except the data and backup folders) and
-  `bonzai-bridge-backup.timer`: nightly at 03:30 with up to 15 minutes' random delay; a run missed while the server
+- `bruno-bridge-backup.service` (as `bruno`, no network, read-only except the data and backup folders) and
+  `bruno-bridge-backup.timer`: nightly at 03:30 with up to 15 minutes' random delay; a run missed while the server
   was off follows at the next start.
 
 **Local only.** A copy off the server (another disk, another machine) is not part of this role; the copies are lost
 with the server's disk. Only the database is copied, not the uploaded files that will come later.
 
-Run one now: `sudo systemctl start bonzai-bridge-backup`, then `journalctl -u bonzai-bridge-backup`.
+Run one now: `sudo systemctl start bruno-bridge-backup`, then `journalctl -u bruno-bridge-backup`.
 Restore:
 
 ```sh
-sudo systemctl stop bonzai-bridge
-sudo rm -f /var/lib/bonzai-bridge/bridge.sqlite-wal /var/lib/bonzai-bridge/bridge.sqlite-shm
-sudo sh -c 'gunzip -c /var/backups/bonzai-bridge/bridge-<time>.sqlite.gz > /var/lib/bonzai-bridge/bridge.sqlite'
-sudo chown bonzai:bonzai /var/lib/bonzai-bridge/bridge.sqlite
-sudo systemctl start bonzai-bridge
+sudo systemctl stop bruno-bridge
+sudo rm -f /var/lib/bruno-bridge/bridge.sqlite-wal /var/lib/bruno-bridge/bridge.sqlite-shm
+sudo sh -c 'gunzip -c /var/backups/bruno-bridge/bridge-<time>.sqlite.gz > /var/lib/bruno-bridge/bridge.sqlite'
+sudo chown bruno:bruno /var/lib/bruno-bridge/bridge.sqlite
+sudo systemctl start bruno-bridge
 ```
 
 ### go2rtc
@@ -300,28 +300,28 @@ the main repository.
 - Packages, without recommendations: `cage`, `chromium`, `ddcutil`, `evtest`, `wlr-randr`, `fonts-dejavu-core`.
 - Account `kiosk` (system, no login, home `/var/lib/kiosk` with Chromium's profile), in the groups `video`, `render`,
   `input` and `i2c` (created as a system group by this role).
-- `/etc/modules-load.d/i2c-dev.conf` and `/etc/udev/rules.d/60-bonzai-kiosk-i2c.rules`: loads `i2c-dev` at boot and
+- `/etc/modules-load.d/i2c-dev.conf` and `/etc/udev/rules.d/60-bruno-kiosk-i2c.rules`: loads `i2c-dev` at boot and
   grants the `i2c` group `0660` access to `/dev/i2c-*`, so the unprivileged display-idle daemon can set display
   brightness over DDC/CI without root.
-- `/etc/bonzai-kiosk/panel-token` (root, 0600): `PANEL_TOKEN` copied from the bridge's env file at every run, so the
+- `/etc/bruno-kiosk/panel-token` (root, 0600): `PANEL_TOKEN` copied from the bridge's env file at every run, so the
   role needs the `bridge` role first and a new token in the env file reaches the proxy with the next run of
   `--tags kiosk`. Nothing but the proxy ever gets it.
-- `/opt/bonzai-kiosk/proxy.mjs` and `bonzai-kiosk-proxy.service` (`DynamicUser`, hardened): Node (the `node` role)
+- `/opt/bruno-kiosk/proxy.mjs` and `bruno-kiosk-proxy.service` (`DynamicUser`, hardened): Node (the `node` role)
   listens on `127.0.0.1:8788` (`kiosk_proxy_port`) and forwards to the bridge (`bridge_host:bridge_port`). It adds
   `X-API-Key: <panel token>` to requests to `/api/*` (removing a key or `Authorization` header of the browser's),
   forwards WebSocket upgrades without a key (the page uses tickets), and rewrites `Origin` and `Host` to the
   bridge's own loopback address, which the bridge's origin guard accepts. The page never holds the token.
-- `/opt/bonzai-kiosk/session.sh`: runs in cage, sets the first output to `kiosk_output_scale` (`wlr-randr --scale`,
+- `/opt/bruno-kiosk/session.sh`: runs in cage, sets the first output to `kiosk_output_scale` (`wlr-randr --scale`,
   1), writes `kiosk_scale` as Chromium's default page zoom into the kiosk profile, then starts Chromium
   with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/panel?lang=de&dim=30&off=0` in `wlr-randr` mode,
   or `&off=60` in `ddc-dpms`/`ddc-zero` modes).
-- `/opt/bonzai-kiosk/display-idle.mjs`, `display-idle-lib.mjs` and `bonzai-kiosk-idle.service` (as `kiosk`, groups
+- `/opt/bruno-kiosk/display-idle.mjs`, `display-idle-lib.mjs` and `bruno-kiosk-idle.service` (as `kiosk`, groups
   `input` and `i2c`, hardened, loopback-only network): watches the Waveshare touchscreen (`/dev/input/event*`,
   matched by name in `/proc/bus/input/devices`) and printer reachability over the kiosk proxy's live WebSocket.
   After `kiosk_idle_dim_seconds` (`30` s) without touch, dims via `ddcutil` to `kiosk_brightness_dim` (`24`, ~30 %
   of `kiosk_brightness_active` `80`). After another `kiosk_idle_off_seconds` (`60` s, 90 s total):
   - While the printer is reachable (on): enters `standby` — dims to `kiosk_brightness_standby` (`10`, ~10 %) and
-    shows the standby image served by `proxy.mjs` at `/kiosk/standby` (`/etc/bonzai-kiosk/standby.jpg`, installed
+    shows the standby image served by `proxy.mjs` at `/kiosk/standby` (`/etc/bruno-kiosk/standby.jpg`, installed
     from the role's `files/standby.jpg`; `-e kiosk_standby_image=/path/on/server` installs another one).
   - While the printer is off/unreachable: turns off via `kiosk_off_mode: wlr-randr` (lowers brightness to 0,
     disables the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends
@@ -332,11 +332,11 @@ the main repository.
   that comes and goes keeps it off. The daemon also checks the output scale (`wlr-randr`) every 15 s and on every
   wake and restores `kiosk_output_scale` when cage recreated the output after an HDMI hotplug (it logs each
   correction; a disabled output is left alone). `proxy.mjs` pushes state
-  updates over SSE (`/kiosk/events`) from `/run/bonzai-kiosk-idle/state.json` so `/panel` hides its DOM and pauses
+  updates over SSE (`/kiosk/events`) from `/run/bruno-kiosk-idle/state.json` so `/panel` hides its DOM and pauses
   queue polling and CSS animations while sleeping. Any touch wakes immediately back to active brightness.
-- `/etc/chromium/policies/managed/bonzai-kiosk.json`: no translation offer (Chromium offered to translate the
+- `/etc/chromium/policies/managed/bruno-kiosk.json`: no translation offer (Chromium offered to translate the
   German page), no password manager, no address autofill.
-- `/etc/pam.d/bonzai-kiosk` and `bonzai-kiosk.service`, enabled and started: a login session of `kiosk` on tty1
+- `/etc/pam.d/bruno-kiosk` and `bruno-kiosk.service`, enabled and started: a login session of `kiosk` on tty1
   (`PAMName`, systemd-logind) that runs `cage -d -s -- session.sh` and restarts after any exit (3 s). It
   conflicts with `getty@tty1`, which the role disables; the default boot target is `graphical.target`.
 
@@ -356,17 +356,17 @@ Chromium's `--force-device-scale-factor` is wrong under cage (the page fills a q
 **Get the console back** (there is no keyboard shortcut on the display; do it over SSH):
 
 ```sh
-sudo systemctl disable --now bonzai-kiosk
+sudo systemctl disable --now bruno-kiosk
 sudo systemctl enable --now getty@tty1
 ```
 
-Run `ansible-playbook site.yml --tags kiosk` later to put the kiosk back. `journalctl -u bonzai-kiosk` (cage and
-Chromium), `journalctl -u bonzai-kiosk-proxy` and `journalctl -u bonzai-kiosk-idle` tell what went wrong; the proxy
+Run `ansible-playbook site.yml --tags kiosk` later to put the kiosk back. `journalctl -u bruno-kiosk` (cage and
+Chromium), `journalctl -u bruno-kiosk-proxy` and `journalctl -u bruno-kiosk-idle` tell what went wrong; the proxy
 logs error codes only. To look at the touch input: `sudo evtest`; the brightness: `sudo ddcutil getvcp 10` (VCP 0x10,
 0 to 100). Tested on the Waveshare 8DP-CAPLCD on 2026-12-17: `ddc-dpms` alone wakes the backlight back up after ~1 s
 while HDMI stays active, so `kiosk_off_mode` defaults to `wlr-randr`.
 
-To undo: disable and stop the three units, remove the files above (including `/etc/udev/rules.d/60-bonzai-kiosk-i2c.rules`), `userdel kiosk`, `systemctl enable getty@tty1`.
+To undo: disable and stop the three units, remove the files above (including `/etc/udev/rules.d/60-bruno-kiosk-i2c.rules`), `userdel kiosk`, `systemctl enable getty@tty1`.
 
 ## If the reader is not detected
 

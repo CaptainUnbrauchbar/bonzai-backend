@@ -60,7 +60,7 @@ kiosk_brightness_dim: 24
 kiosk_brightness_standby: 10
 kiosk_off_mode: wlr-randr
 kiosk_idle_input_match: Waveshare
-kiosk_idle_state_file: /run/bonzai-kiosk-idle/state.json
+kiosk_idle_state_file: /run/bruno-kiosk-idle/state.json
 # The standby lockscreen image: empty installs the role's own files/standby.jpg (2560x1600, the owner's image, kept
 # in the repository at the owner's request of 2026-12-18); a server-side path (JPEG/PNG/WebP) installs that instead.
 kiosk_standby_image: ''
@@ -73,15 +73,15 @@ kiosk_proxy_port: 8788
 
 # Code and configuration of the kiosk. panel-token holds the bridge's PANEL_TOKEN (root only, copied from the
 # bridge's env file at every run); systemd hands it to the proxy as a credential, so Chromium never sees it.
-kiosk_install_dir: /opt/bonzai-kiosk
-kiosk_config_dir: /etc/bonzai-kiosk
+kiosk_install_dir: /opt/bruno-kiosk
+kiosk_config_dir: /etc/bruno-kiosk
 kiosk_token_file: '{{ kiosk_config_dir }}/panel-token'
 
 # Names of the three systemd units (without .service) and of the PAM service the kiosk session logs in with.
-kiosk_service: bonzai-kiosk
-kiosk_proxy_service: bonzai-kiosk-proxy
-kiosk_idle_service: bonzai-kiosk-idle
-kiosk_pam_service: bonzai-kiosk
+kiosk_service: bruno-kiosk
+kiosk_proxy_service: bruno-kiosk-proxy
+kiosk_idle_service: bruno-kiosk-idle
+kiosk_pam_service: bruno-kiosk
 
 # Chromium policies (managed, /etc/chromium/policies/managed/): without them Chromium offers to translate the
 # German page, and to save passwords and addresses.

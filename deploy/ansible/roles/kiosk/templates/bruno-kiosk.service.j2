@@ -1,6 +1,6 @@
 # Managed by Ansible (role kiosk).
 [Unit]
-Description=bonzai kiosk (touch display: cage and Chromium on tty1)
+Description=bruno kiosk (touch display: cage and Chromium on tty1)
 After=systemd-user-sessions.service {{ kiosk_proxy_service }}.service
 Wants={{ kiosk_proxy_service }}.service
 # The console login on tty1 gives way to the kiosk (back: README.md of the playbook, role kiosk).

@@ -21,7 +21,7 @@
     shell: /usr/sbin/nologin
     home: '{{ bridge_data_dir }}'
     create_home: false
-    comment: bonzai bridge
+    comment: bruno bridge
 
 - name: Create the build account
   ansible.builtin.user:
@@ -30,7 +30,7 @@
     shell: /usr/sbin/nologin
     home: '{{ bridge_build_home }}'
     create_home: true
-    comment: bonzai bridge build
+    comment: bruno bridge build
 
 - name: Read the list of groups
   ansible.builtin.getent:

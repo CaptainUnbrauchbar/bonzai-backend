@@ -23,7 +23,7 @@
     create_home: true
     groups: '{{ kiosk_groups }}'
     append: true
-    comment: bonzai kiosk
+    comment: bruno kiosk
   notify: Restart the kiosk
 
 # DDC/CI (the display's brightness) needs /dev/i2c-*; the module is loaded now and at every boot.
@@ -49,7 +49,7 @@
 - name: Allow the i2c group to access /dev/i2c-* for DDC/CI brightness control
   ansible.builtin.template:
     src: udev-i2c.rules.j2
-    dest: /etc/udev/rules.d/60-bonzai-kiosk-i2c.rules
+    dest: /etc/udev/rules.d/60-bruno-kiosk-i2c.rules
     owner: root
     group: root
     mode: '0644'
@@ -163,7 +163,7 @@
 
 - name: Install the proxy's systemd unit
   ansible.builtin.template:
-    src: bonzai-kiosk-proxy.service.j2
+    src: bruno-kiosk-proxy.service.j2
     dest: '/etc/systemd/system/{{ kiosk_proxy_service }}.service'
     owner: root
     group: root
@@ -192,7 +192,7 @@
 - name: Install the Chromium policies
   ansible.builtin.template:
     src: chromium-policy.json.j2
-    dest: /etc/chromium/policies/managed/bonzai-kiosk.json
+    dest: /etc/chromium/policies/managed/bruno-kiosk.json
     owner: root
     group: root
     mode: '0644'
@@ -209,7 +209,7 @@
 
 - name: Install the kiosk's systemd unit
   ansible.builtin.template:
-    src: bonzai-kiosk.service.j2
+    src: bruno-kiosk.service.j2
     dest: '/etc/systemd/system/{{ kiosk_service }}.service'
     owner: root
     group: root
@@ -238,7 +238,7 @@
 
 - name: Install the display idle systemd unit
   ansible.builtin.template:
-    src: bonzai-kiosk-idle.service.j2
+    src: bruno-kiosk-idle.service.j2
     dest: '/etc/systemd/system/{{ kiosk_idle_service }}.service'
     owner: root
     group: root

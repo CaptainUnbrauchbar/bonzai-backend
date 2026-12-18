@@ -16,7 +16,7 @@
 //      * GET /kiosk/standby  serves KIOSK_STANDBY_IMAGE (JPEG/PNG/WebP) when present, else 404.
 //      * GET /kiosk/events   Server-Sent Events pushing power-state changes from KIOSK_STATE_FILE (tmpfs) so
 //                            /panel shows the standby lockscreen and enters low-power sleep in lockstep with
-//                            bonzai-kiosk-idle.service.
+//                            bruno-kiosk-idle.service.
 //
 // Settings come from the environment (the systemd unit sets them), the token from the systemd credential
 // `panel-token` ($CREDENTIALS_DIRECTORY/panel-token). Nothing is logged but start, stop and error codes: never the
@@ -26,8 +26,8 @@
 //   KIOSK_PROXY_PORT     port to listen on, default 8788
 //   BRIDGE_HOST          the bridge's address, default 127.0.0.1
 //   BRIDGE_PORT          the bridge's port, default 8787
-//   KIOSK_STATE_FILE     JSON file written by display-idle.mjs (default /run/bonzai-kiosk-idle/state.json)
-//   KIOSK_STANDBY_IMAGE  optional standby image path (default /etc/bonzai-kiosk/standby.jpg)
+//   KIOSK_STATE_FILE     JSON file written by display-idle.mjs (default /run/bruno-kiosk-idle/state.json)
+//   KIOSK_STANDBY_IMAGE  optional standby image path (default /etc/bruno-kiosk/standby.jpg)
 
 import { readFile, readFileSync, watch } from 'node:fs';
 import http from 'node:http';
@@ -37,8 +37,8 @@ const listenHost = process.env.KIOSK_PROXY_HOST ?? '127.0.0.1';
 const listenPort = Number(process.env.KIOSK_PROXY_PORT ?? 8788);
 const bridgeHost = process.env.BRIDGE_HOST ?? '127.0.0.1';
 const bridgePort = Number(process.env.BRIDGE_PORT ?? 8787);
-const stateFile = (process.env.KIOSK_STATE_FILE ?? '/run/bonzai-kiosk-idle/state.json').trim() || null;
-const standbyImageFile = (process.env.KIOSK_STANDBY_IMAGE ?? '/etc/bonzai-kiosk/standby.jpg').trim() || null;
+const stateFile = (process.env.KIOSK_STATE_FILE ?? '/run/bruno-kiosk-idle/state.json').trim() || null;
+const standbyImageFile = (process.env.KIOSK_STANDBY_IMAGE ?? '/etc/bruno-kiosk/standby.jpg').trim() || null;
 
 for (const [name, port] of [
   ['KIOSK_PROXY_PORT', listenPort],
