@@ -40,6 +40,13 @@ export const en = {
     spoolChanged:
       'Another spool now sits in a slot this job prints from than the pre-flight check showed. Check the job and release it again.',
     notChecked: 'This job has not been checked yet. Look at its pre-flight check first, then release it.',
+    optionsChanged:
+      'The print options of this job were changed since it was shown. Check the job and release it again.',
+    editNeedsHold:
+      'Only a job that waits on hold can be changed. Put it on hold first; a job that prints or has ended cannot be changed.',
+    overrideNotUsed: (filamentId: number) =>
+      `Filament ${filamentId} is not used by this print, so it cannot be given a slot.`,
+    overrideTwice: (filamentId: number) => `Filament ${filamentId} was given more than one slot.`,
     resultChanged:
       "The pre-flight check's result changed since it was shown. Look at the job again and release it.",
     fileGone:

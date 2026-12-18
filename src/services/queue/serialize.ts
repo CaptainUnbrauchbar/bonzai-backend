@@ -9,7 +9,7 @@ import {
 } from '../../shared/preflight.ts';
 import type { Job, PlateStatus, QueueDecision } from '../../shared/queue.ts';
 import { formatPreflightBlocker, formatPreflightWarning } from '../preflight/check.ts';
-import { preflightFingerprint } from '../preflight/fingerprint.ts';
+import { preflightFingerprint, type FingerprintSource } from '../preflight/fingerprint.ts';
 import { formatStartWarning } from '../printer/kprofile.ts';
 import type { Decision } from './machine.ts';
 import type { JobRecord, PlateRecord } from './store.ts';
@@ -27,6 +27,14 @@ export function serializeDecision(decision: Decision<number>): QueueDecision {
   return decision.action === 'start'
     ? { action: 'start', job_id: decision.jobId }
     : { action: 'wait', reason: decision.reason };
+}
+
+/**
+ * What a job's `preflight_fingerprint` stands for: its last pre-flight result and the print options a release would
+ * start with. `null` for a job without a result.
+ */
+export function jobFingerprintSource(job: JobRecord): FingerprintSource | null {
+  return job.preflightResult && { ...job.preflightResult, print_options: job.printOptions };
 }
 
 export function serializePreflightResult(result: StoredPreflightResult, m: ApiMessages): JobPreflightResult {
@@ -62,7 +70,9 @@ export function serializeJob(job: JobRecord, m: ApiMessages, hasFile: boolean): 
     on_hold: job.onHold,
     preflight: job.preflight,
     preflight_result: job.preflightResult && serializePreflightResult(job.preflightResult, m),
-    preflight_fingerprint: preflightFingerprint(job.preflightResult),
+    preflight_fingerprint: preflightFingerprint(jobFingerprintSource(job)),
+    filament_overrides: job.filamentOverrides,
+    print_options: job.printOptions,
     hold_reason: job.holdReason,
     cancel_requested: job.cancelRequested,
     failure_reason: job.failureReason,

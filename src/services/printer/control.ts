@@ -266,9 +266,10 @@ export type StartPrintInput = Omit<ProjectFileParams, 'bedType' | 'mapping'> & {
 };
 
 /**
- * The start input for a job of the queue: its parsed file data, its plate and MD5, and the mapping it was released
- * with. `fileName` is the name on the stick (`remoteFileNameForJob` of the FTPS adapter), `taskId` a fresh one
- * (`newTaskId()`).
+ * The start input for a job of the queue: its parsed file data, its plate and MD5, the mapping it was released
+ * with, the slots a person chose by hand (the start's pre-flight maps with them as the release's did, so a
+ * hand-mapped job meets its released mapping) and its print options. `fileName` is the name on the stick
+ * (`remoteFileNameForJob` of the FTPS adapter), `taskId` a fresh one (`newTaskId()`).
  */
 export function startInputForJob(
   job: Pick<
@@ -281,6 +282,8 @@ export function startInputForJob(
     | 'plateType'
     | 'filaments'
     | 'printMapping'
+    | 'filamentOverrides'
+    | 'printOptions'
   >,
   fileName: string,
   taskId: string,
@@ -298,7 +301,11 @@ export function startInputForJob(
       plate_type: job.plateType,
       filaments: job.filaments,
     },
+    overrides: job.filamentOverrides,
     releasedMapping: job.printMapping,
+    bedLeveling: job.printOptions.bed_leveling,
+    flowCali: job.printOptions.flow_cali,
+    timelapse: job.printOptions.timelapse,
   };
 }
 

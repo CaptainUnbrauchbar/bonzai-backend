@@ -13,6 +13,8 @@
 //     spool sits there now: not what the person saw (`slotsKey`). The AMS reports these values unchanged for one
 //     spool, so a re-check, or a re-read of the same spool's tag, keeps the value; a spool without a tag counts by
 //     material and colour only;
+//   - the print options must be the ones the person saw (bed levelling, flow calibration, timelapse: a job edited on
+//     hold, to-do `bridge-job-edit-api`); `optionsKey`;
 //   - no warning may be new: a warning that appeared after the person looked (a strong colour deviation) is
 //     something they see before the print starts; one that went away is not a reason to refuse. Only the
 //     pre-flight's warnings count (`PREFLIGHT_WARNING_CODES`): a warning the start writes onto the job's result
@@ -22,6 +24,7 @@
 // which drift with every print while it stays the same warning. The format is the bridge's own; a client copies it.
 
 import { createHash } from 'node:crypto';
+import { DEFAULT_PRINT_OPTIONS, type JobPrintOptions } from '../../shared/control.ts';
 import {
   PREFLIGHT_WARNING_CODES,
   type FilamentMappingEntry,
@@ -41,6 +44,8 @@ export type FingerprintSource = {
    */
   warnings: readonly (PreflightWarning | { readonly code: string })[];
   filaments?: readonly FilamentMappingEntry[];
+  /** The print options a release would start with (a job's `printOptions`); the defaults when not given. */
+  print_options?: JobPrintOptions;
 };
 
 /** Whether a warning a result keeps is one of the pre-flight's rules (not one a start wrote). */
@@ -60,7 +65,7 @@ export function colorKey(hex: string | null | undefined): string | null {
 
 /** Whether what the person saw still stands for the fresh result, and if not, why. */
 export type SeenComparison =
-  'current' | 'mapping_changed' | 'spool_changed' | 'result_changed' | 'new_warning';
+  'current' | 'mapping_changed' | 'spool_changed' | 'options_changed' | 'result_changed' | 'new_warning';
 
 function digest(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, DIGEST_HEX);
@@ -99,6 +104,18 @@ export function slotsKey(filaments: readonly FilamentMappingEntry[] | undefined)
 }
 
 /**
+ * The print options as a key: bed levelling, flow calibration and timelapse, in that order. Its digest goes into the
+ * value with `o` in front (`OPTIONS_MARK`), so that a value from before the options were part of it is known.
+ */
+export function optionsKey(options: JobPrintOptions | undefined): string {
+  const { bed_leveling, flow_cali, timelapse } = options ?? DEFAULT_PRINT_OPTIONS;
+  return JSON.stringify([bed_leveling, flow_cali, timelapse]);
+}
+
+/** The mark of the options part: a digest alone is hex, so a value without it is one made before the options. */
+const OPTIONS_MARK = 'o';
+
+/**
  * The slots part of a value made from a result that has no per-filament entries: one stored before the bridge kept
  * them. A result that passed always maps a filament, so with the same mapping this part means an old result.
  */
@@ -117,32 +134,35 @@ export function warningKey(warning: PreflightWarning): string {
 }
 
 /**
- * The value of a result: the digest of its mapping, the digest of what the mapped slots held, then the digests of
- * its distinct pre-flight warnings in sorted order, joined by `.`. A job without a result has the value of "no mapping, no
- * slots, no warnings".
+ * The value of a result: the digest of its mapping, the digest of what the mapped slots held, the digest of the
+ * print options (marked `o`), then the digests of its distinct pre-flight warnings in sorted order, joined by `.`.
+ * A job without a result has the value of "no mapping, no slots, the default options, no warnings".
  */
 export function preflightFingerprint(result: FingerprintSource | null): string {
   const mapping = digest(printMappingKey(result?.print_mapping ?? null));
   const slots = digest(slotsKey(result?.filaments));
+  const options = OPTIONS_MARK + digest(optionsKey(result?.print_options));
   const preflightWarnings = (result?.warnings ?? []).filter(isPreflightWarning);
   const warnings = [...new Set(preflightWarnings.map((w) => digest(warningKey(w))))].sort();
-  return [mapping, slots, ...warnings].join('.');
+  return [mapping, slots, options, ...warnings].join('.');
 }
 
 /**
  * Whether `seen` (a `preflightFingerprint` as a person was shown it) still stands for `result`: `current` with the
- * same mapping, the same spools in the mapped slots and no pre-flight warning they did not see (a warning of a
- * start does not count); `mapping_changed` with another
- * mapping; `spool_changed` with the same mapping but another spool in a mapped slot; `result_changed` with the same
- * mapping when the value was made from a result stored before the slots were kept (what was in them is not known,
- * so nothing more precise can be said); `new_warning` with a warning that is new. A value the bridge cannot read is
- * not current (`mapping_changed`).
+ * same mapping, the same spools in the mapped slots, the same print options and no pre-flight warning they did not
+ * see (a warning of a start does not count); `mapping_changed` with another mapping; `spool_changed` with the same
+ * mapping but another spool in a mapped slot; `options_changed` when the print options were changed (a job edited
+ * on hold); `result_changed` with the same mapping when the value was made before the bridge kept what it now
+ * compares – the slots, or the print options – so that nothing more precise can be said; `new_warning` with a
+ * warning that is new. A value the bridge cannot read is not current (`mapping_changed`).
  */
 export function compareSeen(seen: string, result: FingerprintSource | null): SeenComparison {
-  const [seenMapping, seenSlots, ...seenWarnings] = seen.split('.');
-  const [mapping, slots, ...warnings] = preflightFingerprint(result).split('.');
+  const [seenMapping, seenSlots, seenOptions, ...seenWarnings] = seen.split('.');
+  const [mapping, slots, options, ...warnings] = preflightFingerprint(result).split('.');
   if (seenMapping !== mapping) return 'mapping_changed';
   if (seenSlots !== slots) return seenSlots === NO_SLOTS ? 'result_changed' : 'spool_changed';
+  if (seenOptions === undefined || !seenOptions.startsWith(OPTIONS_MARK)) return 'result_changed';
+  if (seenOptions !== options) return 'options_changed';
   const known = new Set(seenWarnings);
   return warnings.every((w) => known.has(w)) ? 'current' : 'new_warning';
 }

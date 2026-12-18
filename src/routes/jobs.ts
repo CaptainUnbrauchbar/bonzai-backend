@@ -7,6 +7,8 @@
 //   POST   /api/jobs/{id}/preflight  run the release pre-flight of a queued job again (admin, panel)
 //   POST   /api/jobs/{id}/release    run the release pre-flight again; release the job if it passed (admin, panel)
 //   POST   /api/jobs/{id}/hold       put a queued job on hold (admin, panel)
+//   PATCH  /api/jobs/{id}            change the slots chosen by hand or the print options of a job on hold (admin, panel)
+//   PUT    /api/jobs/{id}/request    link a job on hold to a print request of the app, or remove the link (admin)
 //   POST   /api/jobs/{id}/move       move a queued job in the queue (admin, panel)
 //   POST   /api/jobs/{id}/cancel     cancel the active job (admin, panel)
 //   POST   /api/jobs/{id}/requeue    queue an ended job again as a new job on hold (admin, panel)
@@ -28,13 +30,15 @@ import type { PrinterService } from '../services/printer/snapshot.ts';
 import type { JobFileStore } from '../services/queue/files.ts';
 import { deleteJobWithFiles, queueUploadedThreeMf, releasePreflightCheck } from '../services/queue/intake.ts';
 import { serializeDecision, serializeJob, serializePlate } from '../services/queue/serialize.ts';
-import type { QueueService } from '../services/queue/service.ts';
+import type { JobEdit, QueueService } from '../services/queue/service.ts';
 import type { JobRecord } from '../services/queue/store.ts';
 import { hasStoredFile } from '../services/retention/service.ts';
 import type { Language } from '../shared/i18n/core.ts';
 import {
   DEFAULT_ENDED_JOBS,
+  EditJobRequestSchema,
   JobListQuerySchema,
+  LinkJobRequestRequestSchema,
   JobListSchema,
   JobSchema,
   MoveJobRequestSchema,
@@ -435,6 +439,69 @@ export function jobRoutes({
     (c) => {
       const { id } = c.req.valid('param');
       return c.json(jobOf(c)(queue.hold(id)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'patch',
+      path: '/api/jobs/{id}',
+      ...allow('admin', 'panel'),
+      tags: ['Queue'],
+      summary: 'Change the slots chosen by hand or the print options of a job on hold',
+      description:
+        'For a job that is `QUEUED` and on hold (hold a released job first). `filament_overrides` replaces the ' +
+        'slots chosen by hand (`null` or `[]`: every filament automatic again); every pre-flight of the job – the ' +
+        'release, the start and the automatic re-check – then maps those filaments there: a slot with another ' +
+        'material blocks (`filament_material_mismatch`), an empty one too (`filament_target_empty`), a strongly ' +
+        'different colour only warns. `print_options` changes bed levelling, flow calibration or timelapse for ' +
+        'the start. The release pre-flight runs right after the change and its result is kept, so the answer ' +
+        'shows the new `preflight_result` and `preflight_fingerprint`. Never releases or starts the job. 409 for ' +
+        'a job that is not on hold; 400 for a slot given to a filament the print does not use (0 g counts as ' +
+        'unused), or twice.',
+      request: { params: JobIdParams, body: jsonBody(EditJobRequestSchema) },
+      responses: {
+        200: jsonContent(JobSchema, 'The changed job with its new pre-flight result'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const change: JobEdit = {
+        ...(body.filament_overrides !== undefined
+          ? { filamentOverrides: body.filament_overrides ?? [] }
+          : {}),
+        ...(body.print_options !== undefined ? { printOptions: body.print_options } : {}),
+      };
+      return c.json(jobOf(c)(queue.edit(id, change, check)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/jobs/{id}/request',
+      ...allow('admin'),
+      tags: ['Queue'],
+      summary: 'Link a job on hold to a print request, or remove the link',
+      description:
+        'Sets `request_id` – the print request in `bruno-workshop` this job belongs to – or removes it (`null`). ' +
+        'For a job that is `QUEUED` and on hold; 409 otherwise. Admin only: the link is the app’s bookkeeping.',
+      request: { params: JobIdParams, body: jsonBody(LinkJobRequestRequestSchema) },
+      responses: {
+        200: jsonContent(JobSchema, 'The job with its link'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      const { request_id: requestId } = c.req.valid('json');
+      return c.json(jobOf(c)(queue.linkRequest(id, requestId)), 200);
     },
   );
 

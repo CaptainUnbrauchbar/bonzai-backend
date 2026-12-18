@@ -294,6 +294,24 @@ describe('the events of a job of a request', () => {
   });
 });
 
+describe('a request linked while the job waited on hold (PUT /api/jobs/{id}/request)', () => {
+  it('travels with the job: its job_started carries the request id', async () => {
+    at('2026-12-18T14:00:00Z');
+    clearPlate();
+    const added = queue.add({ filename: 'bracket.gcode.3mf', filePath: 'files/bracket.gcode.3mf', plate: 1 });
+    expect(added.requestId).toBeNull();
+    queue.linkRequest(added.id, 7);
+    queue.setPreflight(added.id, 'passed');
+    queue.release(added.id);
+    const id = start();
+    report('RUNNING');
+    await advance();
+
+    expect(types()).toEqual(['job_started']);
+    expect(bodies()[0]?.events[0]).toMatchObject({ type: 'job_started', job: { id, request_id: 7 } });
+  });
+});
+
 describe('a job without a request (the owner’s own prints)', () => {
   it('sends no event at all, and the outbox asks nothing', async () => {
     clearPlate();
