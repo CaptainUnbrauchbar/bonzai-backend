@@ -80,6 +80,8 @@ function buildCategory(
   model: string,
 ): Record<string, [string | null, string | null]> {
   const perLanguage = CATALOGUE_LANGUAGES.map((language) => normalised(lists[language], length));
+  // Inserted in sorted order, so the result does not depend on the order of the lists. JavaScript still lists keys
+  // that are integers below 2^32 first (all-digit `print_error` codes such as `18008003`): fixed all the same.
   const codes = [...new Set(perLanguage.flatMap((codes) => [...codes.keys()]))].sort();
   const out: Record<string, [string | null, string | null]> = {};
   for (const code of codes) {
@@ -96,7 +98,8 @@ export type BuildOptions = { ref?: string; date?: string | null; model?: string 
 
 /**
  * The catalogue file from ha-bambulab's lists of every catalogue language (parsed JSON). Throws when a list does
- * not have the packed shape. Codes sorted, so the same lists give the same file byte for byte.
+ * not have the packed shape. The codes come in a fixed order – sorted, except that JavaScript puts all-digit codes
+ * below 2^32 first – so the same lists give the same file byte for byte, in whatever order they list their codes.
  */
 export function buildHmsCatalogue(
   lists: Record<Language, unknown>,

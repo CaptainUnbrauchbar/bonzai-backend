@@ -10,7 +10,7 @@
 //
 // Lookup: the file's text in the language asked for, then our own text, then the file's English text, else `null`.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import type { Logger } from '../../lib/log.ts';
 import { API_MESSAGES } from '../../shared/i18n/api/index.ts';
@@ -20,6 +20,8 @@ import type { Language } from '../../shared/i18n/core.ts';
 export const HMS_CATALOGUE_FILE = 'hms-catalogue.json';
 /** Raised with every change of the file's shape; the bridge ignores a file of another format. */
 export const HMS_CATALOGUE_FORMAT = 1;
+/** The largest file the bridge reads: the real one is about 2 MB; a far larger one is not a catalogue. */
+export const HMS_CATALOGUE_MAX_BYTES = 16 * 1024 * 1024;
 
 /** The languages of a text pair, in this order. */
 export const CATALOGUE_LANGUAGES = ['en', 'de'] as const satisfies readonly Language[];
@@ -104,12 +106,27 @@ export function createHmsCatalogue(file: HmsCatalogueFile | null = null): HmsCat
 }
 
 /**
- * Reads the catalogue file at `path`. Never throws: a missing file is normal (codes without text), an unreadable or
- * invalid one is logged as a warning; both give the catalogue of our own texts alone.
+ * Reads the catalogue file at `path`. Never throws: a missing file is normal (codes without text), an unreadable,
+ * too large (over `maxBytes`, read neither into memory nor parsed) or invalid one is logged as a warning; each gives
+ * the catalogue of our own texts alone.
  */
-export function loadHmsCatalogue(path: string, log: Logger): HmsCatalogue {
+export function loadHmsCatalogue(
+  path: string,
+  log: Logger,
+  { maxBytes = HMS_CATALOGUE_MAX_BYTES }: { maxBytes?: number } = {},
+): HmsCatalogue {
   let raw: string;
   try {
+    const { size } = statSync(path);
+    if (size > maxBytes) {
+      log.warn('The HMS texts file is too large: the printer codes are shown without text', {
+        file: HMS_CATALOGUE_FILE,
+        bytes: size,
+        max_bytes: maxBytes,
+        hint: 'npm run hms:fetch',
+      });
+      return createHmsCatalogue();
+    }
     raw = readFileSync(path, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {

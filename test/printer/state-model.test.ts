@@ -398,7 +398,7 @@ describe('HMS entries', () => {
     expect(hmsSeverity(0x0005_0001)).toBeNull();
   });
 
-  it('decodes the list of a report, each code once, and leaves malformed entries out', () => {
+  it('decodes the list of a report, each code once, and leaves malformed entries (or attr or code 0) out', () => {
     const status = decodeStatus({
       ...base,
       hms: [
@@ -410,6 +410,9 @@ describe('HMS entries', () => {
         { attr: 2 ** 32, code: 1 },
         { attr: 1.5, code: 1 },
         { code: 196_609 },
+        { attr: 0, code: 196_609 },
+        { attr: 50_370_048, code: 0 },
+        { attr: 0, code: 0 },
         'not an entry',
       ],
     });

@@ -23,8 +23,9 @@
 //
 // Language (AP-43): the snapshot carries the texts of the printer's codes, so each client has a language (the route
 // takes the ticket's, else the handshake's `Accept-Language`). A tick reads the snapshot once per language that a
-// due client has – at most two – and serialises it once for all of them. The texts follow the codes alone, so a
-// change shows in every language at the same time.
+// due client has, and once more for due clients opened without a language (the snapshot service's default; the
+// route always gives one), and serialises each once for all of them. The texts follow the codes alone, so a change
+// shows in every language at the same time.
 
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';

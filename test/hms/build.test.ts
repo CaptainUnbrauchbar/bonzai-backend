@@ -23,6 +23,8 @@ const en = {
   device_error: {
     '05008051': { 'Shared plate text': [], 'H2D plate text': ['H2D'] },
     '0300400C': { 'Stopped text': [] },
+    // All digits and below 2^32: an integer key, which JavaScript lists before the others.
+    '18008003': { 'Digits only text': [] },
   },
 };
 const de = {
@@ -62,6 +64,7 @@ describe('building the catalogue from ha-bambulab lists', () => {
       '07FF200000020002': ['Shared holder text', null],
     });
     expect(file.print_error).toEqual({
+      '18008003': ['Digits only text', null],
       '0300400C': ['Stopped text', 'Abbruchtext'],
       '05008051': ['Shared plate text', 'Gemeinsamer Plattentext'],
       '07FFC006': [null, 'Nur deutsch'],
@@ -82,10 +85,19 @@ describe('building the catalogue from ha-bambulab lists', () => {
     });
   });
 
-  it('gives a valid file, the same byte for byte for the same lists, with the codes sorted', () => {
+  it('gives a valid file, the same byte for byte for the same lists in whatever order they list their codes', () => {
+    const reversed = (list: typeof en | typeof de) => ({
+      device_hms: Object.fromEntries(Object.entries(list.device_hms).reverse()),
+      device_error: Object.fromEntries(Object.entries(list.device_error).reverse()),
+    });
+
     expect(HmsCatalogueFileSchema.safeParse(file).success).toBe(true);
     expect(JSON.stringify(buildHmsCatalogue({ en, de }))).toBe(JSON.stringify(file));
-    expect(Object.keys(file.print_error)).toEqual(['0300400C', '05008051', '07FFC006']);
+    expect(JSON.stringify(buildHmsCatalogue({ en: reversed(en), de: reversed(de) }))).toBe(
+      JSON.stringify(file),
+    );
+    // Sorted, except that the all-digit code comes first (JavaScript's order of integer keys).
+    expect(Object.keys(file.print_error)).toEqual(['18008003', '0300400C', '05008051', '07FFC006']);
   });
 
   it('feeds the lookup', () => {

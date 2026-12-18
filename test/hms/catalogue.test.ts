@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   createHmsCatalogue,
   HMS_CATALOGUE_FILE,
+  HMS_CATALOGUE_MAX_BYTES,
   loadHmsCatalogue,
 } from '../../src/services/hms/catalogue.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
@@ -116,6 +117,20 @@ describe('loading the HMS catalogue', () => {
     expect(catalogue.size).toEqual({ hms: 0, print_error: 0 });
     expect(catalogue.printError(50_348_044, 'en')).toBe(API_MESSAGES.en.hms.printErrors['0300400C']);
     expect(lines).toContainEqual(expect.objectContaining({ level: 'info', hint: 'npm run hms:fetch' }));
+  });
+
+  it('warns about a file over the size limit without reading it, and runs on with our own texts', () => {
+    const { log, lines } = capturingLogger();
+    const content = JSON.stringify(testHmsFile());
+    const bytes = Buffer.byteLength(content);
+
+    const catalogue = loadHmsCatalogue(fileWith(content), log, { maxBytes: bytes - 1 });
+
+    expect(catalogue.source).toBeNull();
+    expect(catalogue.hms('0300-9600-0003-0001', 'en')).toBeNull();
+    expect(lines).toContainEqual(expect.objectContaining({ level: 'warn', bytes, max_bytes: bytes - 1 }));
+    expect(HMS_CATALOGUE_MAX_BYTES).toBe(16 * 1024 * 1024);
+    expect(loadHmsCatalogue(fileWith(content), log, { maxBytes: bytes }).source).not.toBeNull();
   });
 
   it.each([

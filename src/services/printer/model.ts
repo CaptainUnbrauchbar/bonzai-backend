@@ -46,8 +46,9 @@
 //   detected plate    p.device.plate.cur_id (`P0101` Textured PEI, `P0501` Engineering Plate, `00000` unread;
 //                     confirmed on P2S in plate-detection-spike, 2026-12-17/18)
 //   HMS               p.hms[]: `attr` and `code` (two 32-bit numbers) as `XXXX-XXXX-XXXX-XXXX`, the severity from the
-//                     upper 16 bits of `code`; the printer sends the whole list, `[]` when it is clear. Seen in the
-//                     recordings: `0300-9600-0003-0001` (common) for a minute while printing (`pause-resume-stop`),
+//                     upper 16 bits of `code`; an entry with either of them 0 is malformed and left out. The printer
+//                     sends the whole list, `[]` when it is clear. Seen in the recordings: `0300-9600-0003-0001`
+//                     (common) for a minute while printing, with the door open (`pause-resume-stop`),
 //                     `07FF-2000-0002-0002` and `07FF-7000-0002-0003` (both serious) while loading the external
 //                     spool, each with a `print_error` of its own (`print-external`). The texts come from the
 //                     catalogue (AP-43, src/services/hms/), not from here
@@ -499,7 +500,10 @@ function uint32(value: Json | undefined): number | null {
     : null;
 }
 
-/** The HMS entries of a report, each code once, in the printer's order; malformed entries are left out. */
+/**
+ * The HMS entries of a report, each code once, in the printer's order. Malformed entries are left out: no object,
+ * `attr` or `code` not a 32-bit integer, or either of them 0 (no module, no error).
+ */
 function decodeHms(value: Json | undefined): HmsCode[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
@@ -508,7 +512,7 @@ function decodeHms(value: Json | undefined): HmsCode[] {
     if (!isObject(entry)) continue;
     const attr = uint32(entry.attr);
     const code = uint32(entry.code);
-    if (attr === null || code === null) continue;
+    if (!attr || !code) continue;
     const formatted = formatHmsCode(attr, code);
     if (seen.has(formatted)) continue;
     seen.add(formatted);

@@ -277,7 +277,7 @@ export const de = {
   },
   hms: {
     printErrors: {
-      '0300400C': 'Der Druck wurde abgebrochen.',
+      '0300400C': 'Der Druck wurde beendet, bevor er fertig war.',
       '05008051': 'Die Druckplatte auf dem Bett ist nicht die, für die die Datei gesliced wurde.',
       '05008062': 'Der Drucker konnte die Markierung der Druckplatte nicht lesen.',
     },

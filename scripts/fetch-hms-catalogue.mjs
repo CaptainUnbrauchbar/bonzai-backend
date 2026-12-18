@@ -30,8 +30,18 @@ async function fetchList(url) {
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-  const packed = Buffer.from(await response.arrayBuffer());
-  if (packed.length > MAX_PACKED_BYTES) throw new Error(`${url} is larger than expected`);
+  const tooLarge = () => new Error(`${url} is larger than expected`);
+  // Refused before reading when the answer says its size, and cut off while reading when it does not or lies:
+  // leaving the loop by the throw cancels the rest of the stream.
+  if (Number(response.headers.get('content-length') ?? 0) > MAX_PACKED_BYTES) throw tooLarge();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength;
+    if (size > MAX_PACKED_BYTES) throw tooLarge();
+    chunks.push(chunk);
+  }
+  const packed = Buffer.concat(chunks);
   return JSON.parse(gunzipSync(packed, { maxOutputLength: MAX_UNPACKED_BYTES }).toString('utf8'));
 }
 
