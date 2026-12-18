@@ -75,7 +75,9 @@ four lines in it: `HOST`, `PORT` and `DATA_DIR` (from `group_vars/all.yml`), bec
 and the unit's write permissions depend on them, and `PLUG_MQTT_URL` (`bridge_plug_mqtt_url`, default
 `mqtt://127.0.0.1:1883`): the server's local MQTT broker, through which the MQTT bridge that owns the printer's smart
 plug reports it and takes a switch (AP-44; bruno never connects to the plug itself, Home Assistant shares it). The
-plug's other settings (`PLUG_AUTO_OFF_MINUTES`, `PLUG_EUR_PER_KWH`, a broker login) are the owner's, in the file.
+plug's other settings (`PLUG_EUR_PER_KWH`, a broker login) are the owner's, in the file. `PLUG_AUTO_OFF_MINUTES`
+(the automatic off by idle time) stays unset on this server, and the role never writes it: the owner's decision of
+2026-12-19 is a per-job "power off after the print" instead, set in the app and on the panel.
 systemd reads the file (`EnvironmentFile=`): one `KEY=value` per
 line, no `export`, no spaces around `=`; `#` starts a comment.
 

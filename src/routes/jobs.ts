@@ -9,6 +9,7 @@
 //   POST   /api/jobs/{id}/hold       put a queued job on hold (admin, panel)
 //   PATCH  /api/jobs/{id}            change the slots chosen by hand or the print options of a job on hold (admin, panel)
 //   PUT    /api/jobs/{id}/request    link a job on hold to a print request of the app, or remove the link (admin)
+//   PUT    /api/jobs/{id}/power-off-after  power off after the print, until the job ends (admin, panel)
 //   POST   /api/jobs/{id}/move       move a queued job in the queue (admin, panel)
 //   POST   /api/jobs/{id}/cancel     cancel the active job (admin, panel)
 //   POST   /api/jobs/{id}/requeue    queue an ended job again as a new job on hold (admin, panel)
@@ -38,6 +39,7 @@ import {
   DEFAULT_ENDED_JOBS,
   EditJobRequestSchema,
   JobListQuerySchema,
+  JobPowerOffAfterRequestSchema,
   LinkJobRequestRequestSchema,
   JobListSchema,
   JobSchema,
@@ -371,6 +373,7 @@ export function jobRoutes({
       // No body, as before, or `{ preflight_fingerprint }`. An empty or blank body is no body, whatever its
       // Content-Type says (a script's `curl -X POST -H 'Content-Type: application/json'`).
       let seen: string | undefined;
+      let powerOffAfter: boolean | undefined;
       const raw = (await c.req.text()).trim();
       if (raw !== '') {
         const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
@@ -386,8 +389,9 @@ export function jobRoutes({
         const parsed = ReleaseJobRequestSchema.safeParse(body);
         if (!parsed.success) throw zodToAppError(parsed.error);
         seen = parsed.data.preflight_fingerprint;
+        powerOffAfter = parsed.data.power_off_after;
       }
-      return c.json(jobOf(c)(queue.release(id, check, seen)), 200);
+      return c.json(jobOf(c)(queue.release(id, check, seen, { powerOffAfter })), 200);
     },
   );
 
@@ -502,6 +506,36 @@ export function jobRoutes({
       const { id } = c.req.valid('param');
       const { request_id: requestId } = c.req.valid('json');
       return c.json(jobOf(c)(queue.linkRequest(id, requestId)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/jobs/{id}/power-off-after',
+      ...allow('admin', 'panel'),
+      tags: ['Queue'],
+      summary: 'Power off after the print: switch it on or off for a job',
+      description:
+        "Sets the job's `power_off_after`: when the job ends `COMPLETED`, the bridge switches the printer's smart " +
+        'plug off once the nozzle is below 50 °C, at most 15 min after the end (a normal off, never the emergency ' +
+        'stop: should a new print be under way by then, nothing is switched); not after `FAILED` or `CANCELLED`, and ' +
+        'not while another job is active or a released one waits to start. For any job that has not ended, also ' +
+        'while it prints; 409 for an ended job. Without a configured plug the value is kept but does nothing: ' +
+        'clients show the switch only when `GET /api/plug` says `configured`. The release sets it too ' +
+        '(`power_off_after` in its body).',
+      request: { params: JobIdParams, body: jsonBody(JobPowerOffAfterRequestSchema) },
+      responses: {
+        200: jsonContent(JobSchema, 'The job with its new value'),
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+      },
+    }),
+    (c) => {
+      const { id } = c.req.valid('param');
+      const { value } = c.req.valid('json');
+      return c.json(jobOf(c)(queue.setPowerOffAfter(id, value)), 200);
     },
   );
 

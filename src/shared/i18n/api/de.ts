@@ -29,6 +29,7 @@ export const de = {
     jobNotFound: (id: number) => `Den Job ${id} gibt es nicht.`,
     thumbnailNotFound: (id: number) => `Job ${id} hat kein Vorschaubild.`,
     notCancellable: 'Abbrechen kannst du nur einen Job, der gerade gestartet oder gedruckt wird.',
+    powerOffAfterEnded: 'Dieser Job ist beendet: „Nach dem Druck ausschalten“ lässt sich nicht mehr ändern.',
     multipartRequired: 'Die Anfrage muss Content-Type: multipart/form-data verwenden.',
     fileRequired: 'Im Formularfeld `file` muss eine .gcode.3mf-Datei mitgeschickt werden.',
     fileTooLarge: (maxMb: number) => `Die hochgeladene Datei ist größer als das Limit von ${maxMb} MiB.`,

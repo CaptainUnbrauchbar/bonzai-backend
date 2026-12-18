@@ -73,6 +73,7 @@ export function serializeJob(job: JobRecord, m: ApiMessages, hasFile: boolean): 
     preflight_fingerprint: preflightFingerprint(jobFingerprintSource(job)),
     filament_overrides: job.filamentOverrides,
     print_options: job.printOptions,
+    power_off_after: job.powerOffAfter,
     hold_reason: job.holdReason,
     cancel_requested: job.cancelRequested,
     failure_reason: job.failureReason,

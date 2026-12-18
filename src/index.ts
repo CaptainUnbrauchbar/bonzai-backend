@@ -39,6 +39,7 @@ import { createMqttPlugTransport } from './adapters/plug/mqtt.ts';
 import { createSimulatedPlugTransport } from './adapters/plug/simulation.ts';
 import { plugTopics } from './adapters/plug/transport.ts';
 import { createPrintEnergy, type PrintEnergy } from './services/plug/energy.ts';
+import { createOffAfterPrint } from './services/plug/after-print.ts';
 import { createPlugService } from './services/plug/service.ts';
 import { createOutbox, signalReachable } from './services/outbox/service.ts';
 import {
@@ -502,6 +503,11 @@ const plug = plugConfig
 plug?.start();
 printEnergy = plug ? createPrintEnergy({ db, log, plug, eurPerKwh: plugConfig?.eurPerKwh ?? null }) : null;
 printEnergy?.start();
+// Power off after the print (AP-44, the owner's decision of 2026-12-19): a job's own switch, only with a plug.
+const offAfterPrint = plug
+  ? createOffAfterPrint({ queue, plug, reading: () => printerSource.current(), log })
+  : null;
+offAfterPrint?.start();
 // Changes of the snapshot, the NFC events, the changes of the slot assignment, the load window, the queue's revision
 // and the plug over a WebSocket (step 1.10).
 const live = createPrinterLive({ printer, log, nfc, slots, spoolLoad, queue: queueRevision, plug });
@@ -597,6 +603,7 @@ const shutdown = createShutdown({
           {
             name: 'smart plug',
             run: () => {
+              offAfterPrint?.close();
               printEnergy?.stop();
               return plug.close();
             },
