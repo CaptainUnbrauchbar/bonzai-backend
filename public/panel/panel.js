@@ -102,6 +102,7 @@ import {
   SPOOL_PAGE_LIMIT,
   spoolCandidates,
   spoolFill,
+  SELF_WAKE_ABSORB_MS,
   startOutlook,
   summarizePreflightChecks,
   TAP_ABSORB_MS,
@@ -110,6 +111,7 @@ import {
   validBuild,
   WARM_BED_C,
   willStartAfterConfirm,
+  wokeByItself,
 } from './logic.js';
 
 const POLL_MS = 5_000;
@@ -325,14 +327,14 @@ standbyImg.addEventListener('error', () => {
 });
 standbyImg.src = '/kiosk/standby';
 
-function wakeUiFromSleep() {
+function wakeUiFromSleep(absorbMs = WAKE_ABSORB_MS) {
   const wasSleeping = isSleeping();
   if (!wasSleeping) return;
   document.body.classList.remove('is-sleeping');
   // A finger that is down while the page appears (the black screen woke under it) lifts onto the page: its click
   // goes nowhere, and taps are swallowed for a moment. From the standby image the shield has taken the touch already.
   tapGuard.layoutChanged();
-  absorbTaps(WAKE_ABSORB_MS);
+  absorbTaps(absorbMs);
   renderAll();
   void refreshQueue();
 }
@@ -354,6 +356,7 @@ function applyKioskPowerState(nextState) {
   }
   kioskIdleManaged = true;
   kioskHelperSeen = true;
+  const previousPowerState = kioskPowerState;
   kioskPowerState = nextState;
   clearTimeout(offTimer);
   const shield = $('wake-shield');
@@ -379,7 +382,9 @@ function applyKioskPowerState(nextState) {
     shieldActive = false;
     shield.hidden = true;
   }
-  wakeUiFromSleep();
+  // Out of `standby` or `off` without a touch on this page's shield (a wake event, or a touch on the black screen):
+  // the picture may follow the page a moment later, so taps are swallowed for longer (`wokeByItself`).
+  wakeUiFromSleep(wokeByItself(previousPowerState) ? SELF_WAKE_ABSORB_MS : WAKE_ABSORB_MS);
 }
 
 function connectKioskEvents() {

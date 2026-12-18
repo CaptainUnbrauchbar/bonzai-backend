@@ -57,6 +57,8 @@ import {
   plateConfirmOutcome,
   plateHoldBlock,
   streamLossView,
+  SELF_WAKE_ABSORB_MS,
+  wokeByItself,
   plateTypeName,
   preflightKey,
   preflightWarnings,
@@ -595,6 +597,18 @@ describe('confirming the plate on a hold', () => {
     expect(streamLossView('dimmed')).toBe('awake');
     expect(streamLossView(undefined)).toBe('awake');
     expect(streamLossView('bogus')).toBe('awake');
+  });
+
+  it('swallows taps for 1.5 s after the display woke out of standby or off without a touch on the shield', () => {
+    // A wake event, or a touch on the black screen the page never saw: the picture may follow the page (HDMI sync).
+    expect(wokeByItself('standby')).toBe(true);
+    expect(wokeByItself('off')).toBe(true);
+    // A touch on the shield set the page to `active` itself; from `dimmed` the page was in sight all along.
+    expect(wokeByItself('active')).toBe(false);
+    expect(wokeByItself('dimmed')).toBe(false);
+    expect(wokeByItself(undefined)).toBe(false);
+    expect(SELF_WAKE_ABSORB_MS).toBe(1_500);
+    expect(SELF_WAKE_ABSORB_MS).toBeGreaterThan(TAP_ABSORB_MS);
   });
 
   it('starts only at the open gate, never from a touch that wakes a covered or black display, and stops with the gate', () => {

@@ -1352,6 +1352,22 @@ export function streamLossView(lastState) {
 }
 
 /**
+ * How long taps are swallowed when the kiosk helper woke the display out of `standby` or `off` by itself (instead of
+ * the 0.32 s after a touch on the page's own shield): the picture may come a moment after the page (HDMI sync), and a
+ * finger on its way to wake a dark display or the standby image must only wake it, not act on the page.
+ */
+export const SELF_WAKE_ABSORB_MS = 1_500;
+
+/**
+ * Whether the page comes out of `standby` or `off` without a touch on its own shield – a wake event, or a touch on
+ * the black screen that the page never saw: `previous` is the power state the page held before the helper's
+ * `active` or `dimmed` (a touch on the shield sets it to `active` itself).
+ */
+export function wokeByItself(previous) {
+  return WAKING_POWER_STATES.has(previous);
+}
+
+/**
  * Why a hold on a button of the plate gate may not start (`phase` `start`) or must stop (`keep`), or `null` when it
  * may: `stopped` (no panel token), `busy` (a confirmation is under way), `waking` (the display is in standby or
  * off, so the touch only wakes it: only at the start; a press on the dimmed display holds and wakes it as well),
