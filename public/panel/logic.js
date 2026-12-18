@@ -1135,11 +1135,12 @@ export function preflightKey(job) {
 }
 
 /**
- * The filaments in the AMS slots and on the external holder, as a key (present, material, colour, filament id: the
- * inputs of the bridge's automatic re-check). The panel reads the queue again when it changes, so that a card's
- * chips show the mapping the re-check gave.
+ * What the bridge's automatic re-check looks at in the snapshot, as a key: the plate type, the nozzle, and the
+ * filaments in the AMS slots and on the external holder (present, material, colour, filament id). When it changes
+ * the panel reads the queue at once and again after the re-check, so that a card shows the result and the mapping
+ * the re-check gave.
  */
-export function trayKey(snapshot) {
+export function recheckKey(snapshot) {
   const filament = (f) => [
     f?.present ?? null,
     f?.material ?? null,
@@ -1150,6 +1151,8 @@ export function trayKey(snapshot) {
     ? snapshot.ams.filter((unit) => unit && typeof unit === 'object')
     : [];
   return JSON.stringify([
+    snapshot?.plate?.type ?? null,
+    snapshot?.nozzle_diameter ?? null,
     [...units]
       .sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
       .map((unit) => [
@@ -1179,6 +1182,59 @@ export function absorbUntil(untilMs, nowMs, ms = TAP_ABSORB_MS) {
   const now = Number.isFinite(nowMs) ? nowMs : 0;
   const running = Number.isFinite(untilMs) ? untilMs : 0;
   return Math.max(running, now + Math.max(0, Number.isFinite(ms) ? ms : 0));
+}
+
+/**
+ * How long after its pointer lifted the click of a swallowed pointer is still waited for (Chromium sends it right
+ * after the `pointerup`; a pointer that never clicks, e.g. one that moved, is forgotten then).
+ */
+export const CLICK_AFTER_UP_MS = 500;
+
+/**
+ * Which pointers' clicks the page swallows, by pointer id (Chromium gives a click the `pointerId` of the touch or
+ * mouse that made it). A pointer is swallowed when it went down on the shield that takes taps, or when it was down
+ * while the layout changed under it (a finger on Start while the sheet closed). Its click is swallowed whenever it
+ * comes – also after the window of swallowed taps has ended, because Chromium hit-tests the click at the lift, where
+ * the shield may be gone and a card's Start may lie. `pointerup` itself is not swallowed: only the ends of holds
+ * listen to it, and they must run.
+ */
+export function createTapGuard() {
+  const down = new Set();
+  /** Swallowed pointers: id → when it lifted (`null` while still down). */
+  const swallowed = new Map();
+  return {
+    /** A pointer went down; `absorbed` when the shield took it. */
+    pointerDown(id, absorbed = false) {
+      down.add(id);
+      if (absorbed) swallowed.set(id, null);
+      // A mouse reuses its id: a new press that the shield did not take is a fresh tap.
+      else swallowed.delete(id);
+    },
+    /** The layout changed: every pointer that is down now is swallowed. */
+    layoutChanged() {
+      for (const id of down) swallowed.set(id, null);
+    },
+    pointerUp(id, nowMs) {
+      down.delete(id);
+      if (swallowed.has(id)) swallowed.set(id, nowMs);
+    },
+    /** A cancelled pointer (it became a scroll) makes no click. */
+    pointerCancel(id) {
+      down.delete(id);
+      swallowed.delete(id);
+    },
+    /** Whether the click of pointer `id` at `nowMs` is swallowed; a pointer clicks once. */
+    click(id, nowMs) {
+      if (!swallowed.has(id)) return false;
+      const upAt = swallowed.get(id);
+      swallowed.delete(id);
+      return upAt === null || nowMs - upAt <= CLICK_AFTER_UP_MS;
+    },
+    /** For tests: the pointers whose click would be swallowed. */
+    swallowedIds() {
+      return [...swallowed.keys()].sort((a, b) => a - b);
+    },
+  };
 }
 
 /**

@@ -5,6 +5,8 @@ import {
   actualPrintDurationSeconds,
   cardAction,
   checkVersion,
+  CLICK_AFTER_UP_MS,
+  createTapGuard,
   cssColor,
   DEFAULT_IDLE_DIM_S,
   DEFAULT_IDLE_OFF_S,
@@ -59,6 +61,7 @@ import {
   PRINT_ERROR_PLATE_MISMATCH,
   printActive,
   printerDisplayName,
+  recheckKey,
   reconnectDelay,
   releaseAction,
   releaseReasonText,
@@ -85,7 +88,6 @@ import {
   summarizePreflightChecks,
   TAP_ABSORB_MS,
   TRAY_READY,
-  trayKey,
   TEXTS,
   unitLabel,
   WARM_BED_C,
@@ -888,7 +890,7 @@ describe('running the queue from the panel', () => {
     expect(preflightKey(null)).toBe(preflightKey(undefined));
   });
 
-  it('read the queue again when a spool goes in, out or changes, not on other reports', () => {
+  it('read the queue again when a spool goes in, out or changes, or the plate type or nozzle, not on other reports', () => {
     const tray = (slot: number, extra: Record<string, unknown> = {}) => ({
       slot,
       present: true,
@@ -903,16 +905,22 @@ describe('running the queue from the panel', () => {
       ams: [{ id: 0, humidity_percent: 20, trays }],
       external_spool: external,
     });
-    const key = trayKey(snap([tray(0), tray(1)]));
+    const key = recheckKey(snap([tray(0), tray(1)]));
     // Order, fill level, feeding and humidity do not count.
-    expect(trayKey(snap([tray(1, { remain_percent: 10, in_use: true }), tray(0)]))).toBe(key);
+    expect(recheckKey(snap([tray(1, { remain_percent: 10, in_use: true }), tray(0)]))).toBe(key);
     // A spool out, another colour, material or filament id, or the external spool does.
-    expect(trayKey(snap([tray(0), tray(1, { present: false })]))).not.toBe(key);
-    expect(trayKey(snap([tray(0), tray(1, { color_hex: '#0000FF' })]))).not.toBe(key);
-    expect(trayKey(snap([tray(0), tray(1, { material: 'PETG' })]))).not.toBe(key);
-    expect(trayKey(snap([tray(0), tray(1, { filament_id: 'GFG00' })]))).not.toBe(key);
-    expect(trayKey(snap([tray(0), tray(1)], { present: true, material: 'TPU' }))).not.toBe(key);
-    expect(trayKey(null)).toBe(trayKey({}));
+    expect(recheckKey(snap([tray(0), tray(1, { present: false })]))).not.toBe(key);
+    expect(recheckKey(snap([tray(0), tray(1, { color_hex: '#0000FF' })]))).not.toBe(key);
+    expect(recheckKey(snap([tray(0), tray(1, { material: 'PETG' })]))).not.toBe(key);
+    expect(recheckKey(snap([tray(0), tray(1, { filament_id: 'GFG00' })]))).not.toBe(key);
+    expect(recheckKey(snap([tray(0), tray(1)], { present: true, material: 'TPU' }))).not.toBe(key);
+    expect(
+      recheckKey({ ...snap([tray(0), tray(1)]), plate: { type: 'cool_plate', state: 'clear' } }),
+    ).not.toBe(key);
+    expect(recheckKey({ ...snap([tray(0), tray(1)]), nozzle_diameter: 0.6 })).not.toBe(key);
+    // The plate's state is not an input of the re-check.
+    expect(recheckKey({ ...snap([tray(0), tray(1)]), plate: { state: 'occupied' } })).toBe(key);
+    expect(recheckKey(null)).toBe(recheckKey({}));
   });
 });
 
@@ -924,6 +932,49 @@ describe('the taps after a layout change and a job action that never answers', (
     expect(absorbUntil(1_400, 1_200)).toBe(1_600);
     expect(absorbUntil(1_600, 1_300, 100)).toBe(1_600);
     expect(absorbUntil(Number.NaN, 1_000, -5)).toBe(1_000);
+  });
+
+  it('keep a pointer the shield took swallowed until its click, also after the window ended', () => {
+    const guard = createTapGuard();
+    // Soenke's 350 ms tap: down on the shield, the shield ends, the lift's click is hit-tested on a card.
+    guard.pointerDown(7, true);
+    guard.pointerUp(7, 557);
+    expect(guard.click(7, 557)).toBe(true);
+    // A pointer clicks once: the next click of the same id is not swallowed.
+    expect(guard.click(7, 600)).toBe(false);
+    // A tap the shield did not take acts.
+    guard.pointerDown(8);
+    guard.pointerUp(8, 900);
+    expect(guard.click(8, 900)).toBe(false);
+    // Down on the shield and lifted long before a click: forgotten after CLICK_AFTER_UP_MS.
+    guard.pointerDown(9, true);
+    guard.pointerUp(9, 1_000);
+    expect(guard.click(9, 1_000 + CLICK_AFTER_UP_MS + 1)).toBe(false);
+    // A cancelled pointer (a scroll) never clicks; nothing is kept for it.
+    guard.pointerDown(10, true);
+    guard.pointerCancel(10);
+    expect(guard.swallowedIds()).toEqual([]);
+  });
+
+  it('swallow the click of a finger that was down while the layout changed under it', () => {
+    const guard = createTapGuard();
+    // A finger on Start in the details; the sheet closes before it lifts.
+    guard.pointerDown(3);
+    guard.layoutChanged();
+    guard.pointerUp(3, 100);
+    expect(guard.click(3, 101)).toBe(true);
+    // A tap that ended before the change (the one that caused it) is not touched.
+    guard.pointerDown(4);
+    guard.pointerUp(4, 200);
+    guard.layoutChanged();
+    expect(guard.click(4, 201)).toBe(false);
+    // A mouse reuses its id: a new press the shield did not take clicks again.
+    guard.pointerDown(1, true);
+    guard.pointerUp(1, 300);
+    guard.pointerDown(1);
+    guard.pointerUp(1, 900);
+    expect(guard.click(1, 900)).toBe(false);
+    expect(guard.swallowedIds()).toEqual([]);
   });
 
   it('count a closed sheet, a switched view or a gone gate as a layout change, not new content', () => {

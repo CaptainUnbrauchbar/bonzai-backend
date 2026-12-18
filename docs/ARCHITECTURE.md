@@ -382,10 +382,12 @@ when they need it. Read the section of the area you change; keep it current in t
   transparent): whenever the visible top of the queue column, the open sheets, the job details' view or the
   Queue/History view change (`layoutKey`, looked at after every render), so the second tap of a double tap never
   reaches what moved under the finger – a card's Start behind a closed sheet, the delete confirm, a card that moved
-  up when a completed plate hold closed the gate (there the lift of the holding finger swallows taps as well). The
-  queue is read
-  again when the AMS trays change (`trayKey`; once more 1.5 s later, after the bridge's automatic re-check), so a
-  card's chips show the mapping its Start releases. Why the
+  up when a completed plate hold closed the gate (there the lift of the holding finger swallows taps as well). A
+  pointer the shield took, or one that was down while the layout changed, stays swallowed until it has clicked, also
+  after the window: Chromium hit-tests a touch's click at the lift, where the shield may be gone (`createTapGuard`,
+  by pointer id in the capture phase; `pointerup` passes, as only the ends of holds listen to it). The queue is read
+  again when an input of the bridge's automatic re-check changes – plate type, nozzle, AMS trays (`recheckKey`; once
+  more 1.5 s later, after the re-check) –, so a card shows the result and mapping its Start releases. Why the
   bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
   (`holdReasonText`; a reason added later reads generically). A segmented control **Queue | History** in the
   card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same
