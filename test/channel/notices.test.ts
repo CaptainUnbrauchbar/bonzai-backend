@@ -315,6 +315,9 @@ function capture() {
         entries.push(input);
         return input.id ?? 'none';
       },
+      lost() {
+        // A job event that could not be written; the notices tests count none.
+      },
     },
     notices: () => entries.map((entry) => (entry.payload as EventsBody).events[0] as Notice),
   };
@@ -492,7 +495,12 @@ describe('the notice watch', () => {
     ...values,
   });
 
-  function open(options: { log?: Logger; outbox?: { enqueue(input: OutboxEntryInput): string } } = {}) {
+  function open(
+    options: {
+      log?: Logger;
+      outbox?: { enqueue(input: OutboxEntryInput): string; lost(kind: string): void };
+    } = {},
+  ) {
     const log = options.log ?? silentLogger;
     const outbox = options.outbox ?? sink.outbox;
     const events = createJobEvents({ db, log, outbox, recordOf: () => null });
@@ -663,6 +671,7 @@ describe('the notice watch', () => {
           }
           return sink.outbox.enqueue(input);
         },
+        lost: () => undefined,
       },
     });
     report('RUNNING');

@@ -17,6 +17,7 @@ import type { JobFileStore } from '../services/queue/files.ts';
 import { queueSlicerUpload } from '../services/queue/intake.ts';
 import { serializeJob } from '../services/queue/serialize.ts';
 import type { QueueService } from '../services/queue/service.ts';
+import { hasStoredFile } from '../services/retention/service.ts';
 import type { Language } from '../shared/i18n/core.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 import {
@@ -199,7 +200,7 @@ export function slicerRoutes({ queue, files, printer, log, defaultLanguage }: Sl
           done: true as const,
           effectiveSelect: false as const,
           effectivePrint: false as const,
-          job: serializeJob(job, requestMessages(c, defaultLanguage)),
+          job: serializeJob(job, requestMessages(c, defaultLanguage), hasStoredFile(files, job.filePath)),
         },
         201,
       );

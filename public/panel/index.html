@@ -119,26 +119,33 @@
               </div>
             </div>
 
-            <!-- Plate clearance gate -->
+            <!-- Plate clearance gate: the panel stands at the printer, so each button confirms on a hold of 2 s (no
+                 second step); what a person needs before confirming stands in the gate itself -->
             <div class="top-stack" id="top-plate" hidden>
               <div class="top-row">
                 <span class="led" id="plate-gate-led"></span>
                 <strong class="top-heading" data-t="plateClearTitle">Clear build plate</strong>
-                <span class="pill-warn mono" id="plate-bed-warm" hidden></span>
               </div>
               <p class="top-sub" id="plate-gate-guide"></p>
+              <p class="top-warn" id="plate-bed-warm" hidden></p>
               <p class="top-next-hint" id="plate-starts-next" hidden></p>
               <div class="top-actions">
-                <button class="btn btn-primary top-btn plate-clear-btn" id="btn-plate-clear" type="button">
-                  Plate is clear
+                <button
+                  class="btn btn-primary top-btn plate-clear-btn plate-hold"
+                  id="btn-plate-clear"
+                  type="button"
+                >
+                  <span class="plate-hold-label" id="plate-clear-label">Plate is clear</span>
+                  <span class="hold-hint" id="plate-clear-hint">hold 2 s</span>
                 </button>
                 <button
-                  class="btn btn-secondary top-btn plate-fail-btn"
+                  class="btn btn-secondary top-btn plate-fail-btn plate-hold"
                   id="btn-plate-failed"
                   type="button"
                   hidden
                 >
-                  Print failed
+                  <span class="plate-hold-label" id="plate-failed-label">Print failed</span>
+                  <span class="hold-hint" id="plate-failed-hint">hold 2 s</span>
                 </button>
               </div>
             </div>
@@ -150,12 +157,18 @@
             </div>
           </div>
 
-          <!-- Queued jobs list -->
+          <!-- The queue (release, hold, move, delete) and the history of ended jobs (queue again, delete) -->
           <section class="card queue-card" id="card-queue" aria-labelledby="h-queue">
-            <div class="card-head">
-              <div class="queue-head-left">
-                <h2 class="h card-title" id="h-queue" data-t="queueTitle">Print queue</h2>
-                <span class="count-pill mono" id="queue-count">0</span>
+            <div class="card-head queue-head">
+              <h2 class="sr-only" id="h-queue" data-t="queueTitle">Print queue</h2>
+              <div class="seg view-seg" role="group" aria-labelledby="h-queue">
+                <button class="seg-btn" id="btn-view-queue" type="button" aria-pressed="true">
+                  <span data-t="queueTab">Queue</span>
+                  <span class="seg-count mono" id="queue-count">0</span>
+                </button>
+                <button class="seg-btn" id="btn-view-history" type="button" aria-pressed="false">
+                  <span data-t="historyTab">History</span>
+                </button>
               </div>
               <span class="muted queue-head-note" id="queue-head-note"></span>
             </div>
@@ -168,6 +181,12 @@
                 <span class="lbl" data-t="lastPrintTitle">Last print</span>
                 <span class="last-strip-val" id="last-strip-val"></span>
               </div>
+            </div>
+
+            <div class="queue-list" id="history-list" hidden></div>
+
+            <div class="queue-empty" id="history-empty" hidden>
+              <p class="muted queue-empty-text" data-t="historyEmpty">No ended jobs yet.</p>
             </div>
           </section>
         </section>
@@ -211,69 +230,6 @@
             data-t="close"
           >
             Close
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Modal: Deliberate plate clearance confirmation -->
-    <div
-      class="modal-backdrop"
-      id="modal-plate-confirm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="mc-title"
-      hidden
-    >
-      <div class="card modal-box">
-        <div class="modal-head">
-          <h2 class="h modal-title" id="mc-title" data-t="plateConfirmTitle">Confirm plate is empty</h2>
-          <p class="modal-copy" id="mc-body" data-t="plateConfirmBody">
-            Only confirm after checking that the build plate is empty and clean.
-          </p>
-        </div>
-
-        <p class="modal-alert warn" id="mc-bed-warm" hidden></p>
-        <p class="modal-alert next" id="mc-starts-next" hidden></p>
-
-        <div class="outcome-group" id="mc-outcome-group" hidden>
-          <span class="lbl" id="mc-outcome-label" data-t="plateConfirmOutcomeLabel">Print outcome</span>
-          <div class="seg" role="group" aria-labelledby="mc-outcome-label">
-            <button
-              class="seg-btn"
-              id="mc-out-good"
-              type="button"
-              data-outcome="good"
-              aria-pressed="false"
-            ></button>
-            <button
-              class="seg-btn"
-              id="mc-out-bad"
-              type="button"
-              data-outcome="bad"
-              aria-pressed="false"
-            ></button>
-            <button
-              class="seg-btn"
-              id="mc-out-none"
-              type="button"
-              data-outcome="none"
-              aria-pressed="false"
-            ></button>
-          </div>
-        </div>
-
-        <div class="modal-actions">
-          <button
-            class="btn btn-secondary modal-btn"
-            id="btn-confirm-cancel"
-            type="button"
-            data-t="cancelAction"
-          >
-            Cancel
-          </button>
-          <button class="btn btn-primary modal-btn modal-btn-primary" id="btn-confirm-submit" type="button">
-            Yes, plate is clear
           </button>
         </div>
       </div>
@@ -380,7 +336,8 @@
       </div>
     </div>
 
-    <!-- Modal: Queued job details & pre-flight checklist -->
+    <!-- Modal: job details – a queued job (release or start, hold, move, re-check, delete) or an ended one from the
+         history (queue again, delete); the actions stand in a column on the right -->
     <div
       class="modal-backdrop"
       id="modal-job"
@@ -389,7 +346,7 @@
       aria-labelledby="mj-title"
       hidden
     >
-      <div class="card modal-box modal-wide">
+      <div class="card modal-box job-box">
         <div class="job-modal-head">
           <img class="job-thumb job-modal-thumb" id="mj-thumb" alt="" hidden />
           <div class="job-modal-titles">
@@ -399,28 +356,88 @@
           </div>
         </div>
 
-        <div class="job-modal-section" id="mj-filaments-wrap" hidden>
-          <span class="lbl" data-t="jobDetailFilaments">Filaments</span>
-          <ul class="chip-list" id="mj-filaments"></ul>
+        <!-- Details: what the job is and what it waits for, the actions beside -->
+        <div class="job-body" id="mj-view-details">
+          <div class="job-info">
+            <div class="modal-alert" id="mj-notice" hidden>
+              <p class="job-notice-text" id="mj-notice-text"></p>
+              <ul class="job-notice-list" id="mj-notice-list"></ul>
+            </div>
+            <p class="modal-alert warn" id="mj-hold-reason" hidden></p>
+            <p class="modal-alert next" id="mj-wait" hidden></p>
+            <dl class="detail-grid" id="mj-ended" hidden></dl>
+            <div class="job-modal-section" id="mj-filaments-wrap" hidden>
+              <span class="lbl" data-t="jobDetailFilaments">Filaments</span>
+              <ul class="chip-list" id="mj-filaments"></ul>
+            </div>
+            <div class="job-modal-section" id="mj-checks-wrap">
+              <span class="lbl" data-t="jobDetailChecks">Pre-flight check</span>
+              <ul class="check-list" id="mj-checks"></ul>
+              <p class="muted modal-hint" id="mj-pending" hidden data-t="jobDetailPending">
+                Pre-flight has not run yet.
+              </p>
+            </div>
+          </div>
+
+          <div class="job-rail">
+            <button class="btn btn-primary job-rail-main" id="btn-job-main" type="button" hidden></button>
+            <p class="muted modal-hint job-rail-hint" id="mj-main-hint" hidden></p>
+            <div class="job-rail-pair" id="mj-move" hidden>
+              <button class="btn btn-secondary job-rail-btn" id="btn-job-up" type="button" data-t="moveUp">
+                Move up
+              </button>
+              <button
+                class="btn btn-secondary job-rail-btn"
+                id="btn-job-down"
+                type="button"
+                data-t="moveDown"
+              >
+                Move down
+              </button>
+            </div>
+            <button
+              class="btn btn-tonal job-rail-btn"
+              id="btn-job-recheck"
+              type="button"
+              data-t="recheckLong"
+            >
+              Run pre-flight again
+            </button>
+            <button
+              class="btn btn-danger-line job-rail-btn"
+              id="btn-job-delete"
+              type="button"
+              data-t="deleteJob"
+            >
+              Delete
+            </button>
+            <button
+              class="btn btn-secondary job-rail-btn job-rail-close"
+              id="btn-job-close"
+              type="button"
+              data-t="close"
+            >
+              Close
+            </button>
+          </div>
         </div>
 
-        <div class="job-modal-section">
-          <span class="lbl" data-t="jobDetailChecks">Pre-flight check</span>
-          <ul class="check-list" id="mj-checks"></ul>
-          <p class="muted modal-hint" id="mj-pending" hidden data-t="jobDetailPending">
-            Pre-flight has not run yet.
-          </p>
-        </div>
-
-        <p class="muted modal-hint" data-t="jobDetailReleaseHint">Release or reorder jobs in the app.</p>
-
-        <div class="modal-actions">
-          <button class="btn btn-tonal modal-btn" id="btn-job-recheck" type="button" data-t="recheckLong">
-            Run pre-flight again
-          </button>
-          <button class="btn btn-secondary modal-btn" id="btn-job-close" type="button" data-t="close">
-            Close
-          </button>
+        <!-- Work: the delete confirmation, or a failed action with "Try again" -->
+        <div class="slot-view" id="mj-view-work" hidden>
+          <div class="work-state">
+            <span class="led" id="mj-work-led"></span>
+            <span class="work-spool" id="mj-work-title"></span>
+          </div>
+          <p class="modal-copy" id="mj-work-text"></p>
+          <p class="modal-alert bad" id="mj-work-error" hidden></p>
+          <div class="modal-actions" id="mj-work-actions">
+            <button class="btn btn-secondary modal-btn" id="btn-job-work-back" type="button"></button>
+            <button
+              class="btn btn-primary modal-btn modal-btn-primary"
+              id="btn-job-work-main"
+              type="button"
+            ></button>
+          </div>
         </div>
       </div>
     </div>

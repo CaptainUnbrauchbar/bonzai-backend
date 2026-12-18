@@ -20,7 +20,8 @@
 // in the same transaction. A job event never expires, so it carries no `expires_at`.
 //
 // Writing an event never stands in the way of the queue: it runs in a savepoint of its own, and one that fails is
-// undone and logged (once for a run of failures), while the queue's change goes through without it.
+// undone, counted as `lost` in the outbox's summary (`GET /api/app-access`, `GET /api/outbox`; in memory, from 0
+// after a start) and logged (once for a run of failures), while the queue's change goes through without it.
 
 import { randomUUID } from 'node:crypto';
 import type { Database } from '../../db/database.ts';
@@ -42,7 +43,7 @@ import type { JobRecord } from '../queue/store.ts';
 export type JobEventsDeps = {
   db: Database;
   log: Logger;
-  outbox: Pick<Outbox, 'enqueue'>;
+  outbox: Pick<Outbox, 'enqueue' | 'lost'>;
   /** The print record of a job, for the printed share and the energy of an ended print. */
   recordOf: (jobId: number) => PrintRecord | null;
   now?: () => string;
@@ -78,6 +79,10 @@ function energyOf(record: PrintRecord | null): ChannelEnergy | null {
   return { wh: record.energy_wh, cost_eur: cost, eur_per_kwh: price };
 }
 
+/** The type of the end event of a job that ended. */
+const endType = (job: JobRecord): JobEvent['type'] =>
+  job.status === 'COMPLETED' ? 'job_completed' : job.status === 'CANCELLED' ? 'job_cancelled' : 'job_failed';
+
 /** How much of a print was done when it ended: its highest progress; `null` for one that never printed. */
 function printedShare(job: JobRecord, record: PrintRecord | null): number | null {
   if (job.startedAt === null || !record || record.progress_percent === null) return null;
@@ -102,7 +107,11 @@ export function createJobEvents({ db, log, outbox, recordOf, now = isoNow }: Job
   }
 
   /** Writes the event into the outbox, in a savepoint of its own; a failure is undone and logged. */
-  function write(job: JobRecord, build: (id: string, channel: ChannelJob) => JobEvent): void {
+  function write(
+    job: JobRecord,
+    kind: JobEvent['type'],
+    build: (id: string, channel: ChannelJob) => JobEvent,
+  ): void {
     const channel = channelJob(job);
     if (!channel) return;
     db.exec('SAVEPOINT job_event');
@@ -121,7 +130,10 @@ export function createJobEvents({ db, log, outbox, recordOf, now = isoNow }: Job
         // The whole transaction is gone (SQLite rolled it back by itself): the queue's guard hears of it.
         throw error;
       }
-      if (!failing) log.error('A job event for the app could not be written', { job: job.id, err: error });
+      // The change goes through without its event: counted where an admin looks (the outbox's `lost`).
+      outbox.lost(kind);
+      if (!failing)
+        log.error('A job event for the app could not be written', { job: job.id, kind, err: error });
       failing = true;
     }
   }
@@ -152,7 +164,7 @@ export function createJobEvents({ db, log, outbox, recordOf, now = isoNow }: Job
     jobSaved(before, after) {
       if (after.requestId === null) return;
       if (before.status === 'STARTING' && (after.status === 'PRINTING' || after.status === 'PAUSED')) {
-        write(after, (id, channel) => {
+        write(after, 'job_started', (id, channel) => {
           const estimate = after.estimatedTimeSeconds;
           return {
             id,
@@ -164,10 +176,10 @@ export function createJobEvents({ db, log, outbox, recordOf, now = isoNow }: Job
         });
       }
       if (!isFinal(before.status) && isFinal(after.status))
-        write(after, (id, channel) => endEvent(after, id, channel));
+        write(after, endType(after), (id, channel) => endEvent(after, id, channel));
       if (after.outcome !== null && after.outcome !== before.outcome) {
         const outcome = after.outcome;
-        write(after, (id, channel) => ({
+        write(after, 'job_outcome', (id, channel) => ({
           id,
           type: 'job_outcome',
           occurred_at: after.updatedAt,
@@ -180,7 +192,7 @@ export function createJobEvents({ db, log, outbox, recordOf, now = isoNow }: Job
     jobDeleted(job) {
       // Only a job that never printed: an ended one has told the app its end already.
       if (job.status !== 'QUEUED') return;
-      write(job, (id, channel) => ({
+      write(job, 'job_removed', (id, channel) => ({
         id,
         type: 'job_removed',
         occurred_at: now(),

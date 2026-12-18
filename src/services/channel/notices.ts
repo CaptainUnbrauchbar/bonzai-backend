@@ -13,7 +13,7 @@
 // and HMS list) and what they remember of the looks before. The watch runs them after every change of the queue,
 // which hears of every fresh printer report: never while the printer is out of sight or before the first report of
 // a new connection that names its state, so a reconnect never "discovers" a pause it reported already. What they
-// remember is kept in `notice_memory` (migration 0011), written in the same transaction as the notices it led to,
+// remember is kept in `notice_memory` (migration 0012), written in the same transaction as the notices it led to,
 // so a restart in the middle of a pause or an error does not report it again – and a notice that could not be
 // written is tried again at the next look.
 //
