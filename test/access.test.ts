@@ -484,6 +484,15 @@ describe('history and outbox routes', () => {
   });
 });
 
+describe('plug routes', () => {
+  it('are for the admin and the panel, never the slicer', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/plug']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/plug/switch']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+  });
+});
+
 describe('routes outside the OpenAPI document', () => {
   it('do not exist, apart from the document itself, the device page and the touch panel', async () => {
     const app = testApp();

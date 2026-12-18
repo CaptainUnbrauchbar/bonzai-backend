@@ -19,6 +19,7 @@ import { nfcRoutes } from './routes/nfc.ts';
 import { outboxRoutes } from './routes/outbox.ts';
 import { panelRoutes } from './routes/panel.ts';
 import { plateRoutes } from './routes/plate.ts';
+import { plugRoutes } from './routes/plug.ts';
 import { printerRoutes } from './routes/printer.ts';
 import { slicerRoutes } from './routes/slicer.ts';
 import { slotRoutes } from './routes/slots.ts';
@@ -30,6 +31,7 @@ import type { CameraRelay } from './services/camera/relay.ts';
 import type { PrintHistory } from './services/history/service.ts';
 import type { NfcService } from './services/nfc/service.ts';
 import type { Outbox } from './services/outbox/service.ts';
+import type { PlugService } from './services/plug/types.ts';
 import { createReadOnlyPrinterControl, type PrinterControlService } from './services/printer/control.ts';
 import type { PrinterLive } from './services/printer/live.ts';
 import type { PrinterService } from './services/printer/snapshot.ts';
@@ -89,6 +91,8 @@ export type AppDeps = {
   history?: PrintHistory | null;
   /** The outbox to the app (AP-27); `null` or not given: `GET /api/outbox` answers 503. */
   outbox?: Outbox | null;
+  /** The printer's smart plug (AP-44); `null` or not given: no plug. `src/index.ts` closes it at the stop. */
+  plug?: PlugService | null;
 };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
@@ -112,6 +116,7 @@ export function createApp(
     spoolLoad = null,
     history = null,
     outbox = null,
+    plug = null,
   }: AppDeps,
 ) {
   const app = createRouter();
@@ -160,6 +165,7 @@ export function createApp(
   app.route('/', spoolLoadRoutes({ spoolLoad }));
   app.route('/', historyRoutes({ history }));
   app.route('/', outboxRoutes({ outbox, defaultLanguage: config.defaultLanguage }));
+  app.route('/', plugRoutes({ plug }));
   // The pages outside /api and without a token; their requests to /api carry one (OrcaSlicer or the kiosk proxy).
   app.route('/', deviceRoutes());
   app.route('/', panelRoutes());

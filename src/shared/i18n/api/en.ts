@@ -368,6 +368,25 @@ export const en = {
       '05008062': 'The printer could not read the marker of the build plate.',
     },
   },
+  plug: {
+    /** 503, `plug.not_configured`. */
+    notConfigured: 'This bridge has no smart plug set up.',
+    /** 503, `plug.broker_unreachable`. */
+    brokerUnreachable:
+      'The bridge cannot reach the MQTT broker that the smart plug is switched through. Try again in a moment.',
+    /** 503, `plug.unavailable`. */
+    unavailable:
+      'The smart plug cannot be reached right now: the MQTT bridge that owns it is offline or does not reach it.',
+    /** 409 for an `off`; one text per refusal. */
+    offRefused: 'The printer is not switched off now.',
+    offJobActive: 'A job of the queue is being uploaded, started or printed. Switch off once it has ended.',
+    offPrinting: 'The printer is printing or paused. Switch off once the print has ended.',
+    offHot: 'The nozzle or the bed is still hot. Switch off once both have cooled down.',
+    offPowerHigh:
+      'The printer is out of sight and the plug draws a lot of power: it may be heating or printing. Switch off at the printer once it is idle.',
+    offUnverified:
+      'The printer is out of sight and the plug reports no current power, so nothing shows that switching off is safe.',
+  },
   history: {
     off: 'The print history is not available on this bridge.',
   },
