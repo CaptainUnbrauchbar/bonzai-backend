@@ -29,6 +29,7 @@ import type {
   SlotAssignResult,
   SlotEvent,
   SlotFeedCheckResult,
+  SlotFreshness,
   SlotList,
   SlotParam,
   SlotReleaseReason,
@@ -36,7 +37,7 @@ import type {
 } from '../../shared/slots.ts';
 import type { Database } from '../../db/database.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
-import { findSlot, type PrinterControlService } from '../printer/control.ts';
+import { findSlot, slotsAwaitedError, type PrinterControlService } from '../printer/control.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
 import type { SpoolService } from '../spools/service.ts';
 import { bambuSpoolIdOf, releaseReason, verificationOf } from './rules.ts';
@@ -70,6 +71,8 @@ export interface SlotService {
   stop(): void;
   /** Every change of an assignment, with the list afterwards. */
   subscribe(listener: SlotListener): () => void;
+  /** Whether the slot values are the printer's right now, and if not why and since when; `list()` carries the same. */
+  freshness(): SlotFreshness;
 }
 
 export type SlotServiceOptions = {
@@ -152,8 +155,20 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     };
   }
 
+  /** Whether the slot values of an observation are the printer's now, as the API says it. */
+  function freshnessOf(observation: SlotObservation | null): SlotFreshness {
+    if (!observation) return { fresh: false, stale_since: null, stale_reason: 'no_report' };
+    if (observation.fresh) return { fresh: true, stale_since: null, stale_reason: null };
+    return {
+      fresh: false,
+      stale_since: observation.staleSince ?? null,
+      stale_reason: observation.staleReason ?? 'printer_unreachable',
+    };
+  }
+
   function list(): SlotList {
-    const observed = source.current()?.slots ?? [];
+    const observation = source.current();
+    const observed = observation?.slots ?? [];
     const rows = new Map(store.all().map((row) => [key(row.ams_id, row.tray_id), row]));
     const addresses = new Map<string, { amsId: number; trayId: number }>();
     for (const slot of observed)
@@ -169,6 +184,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       slots: ordered.map(({ amsId, trayId }) =>
         viewOf(amsId, trayId, findSlot(observed, { amsId, trayId }), rows.get(key(amsId, trayId)) ?? null),
       ),
+      ...freshnessOf(observation),
     };
   }
 
@@ -277,7 +293,11 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       requireWritable();
       validateSlotAddress({ amsId, trayId });
       const observation = source.current();
-      if (!observation?.fresh) throw unavailable((m) => m.slots.printerUnknown);
+      if (!observation?.fresh) {
+        // Connected and reporting, but the slots have not been said since the connect: its own text.
+        if (observation?.staleReason === 'awaiting_slots') throw slotsAwaitedError();
+        throw unavailable((m) => m.slots.printerUnknown);
+      }
       const slot = findSlot(observation.slots, { amsId, trayId });
       if (!slot) throw notFound((m) => m.slots.unknownSlot(amsId, trayId));
       if (!spools.state().configured) throw unavailable((m) => m.spools.off);
@@ -372,5 +392,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         listeners.delete(listener);
       };
     },
+
+    freshness: () => freshnessOf(source.current()),
   };
 }

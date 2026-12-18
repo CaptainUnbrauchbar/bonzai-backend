@@ -121,6 +121,8 @@ export const de = {
     unknownSlot: (amsId: number, trayId: number) => `Der Drucker meldet kein Fach ${trayId} am AMS ${amsId}.`,
     printerUnknown:
       'Die Bridge hat keinen aktuellen Bericht vom Drucker und weiß deshalb gerade nicht, was in den Fächern steckt.',
+    awaitingSlots:
+      'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau noch nicht gemeldet, was im AMS und auf dem externen Halter steckt. Bis dahin macht die Bridge nichts mit den Fächern. Versuch es gleich noch einmal.',
     bambuSpool:
       'In diesem Fach steckt eine Original-Bambu-Spule. Die Bridge ändert ihre Werte nie: Der Drucker liest sie vom Tag der Spule.',
     bambuMismatch:

@@ -19,7 +19,9 @@
 // a tag placed is something a person waits for, and such events are rare.
 //
 // Slots (AP-33): the same for the spools in the slots – a `slots` message with the list right after the first
-// snapshot (after the NFC state), and one at every change of an assignment, for admin and panel.
+// snapshot (after the NFC state), and one at every change of an assignment, for admin and panel. The message says
+// whether the list is the printer's right now (`fresh`); that can change without any event – a printer that goes
+// quiet – so every tick compares it with what each client was told and sends the list again when it differs.
 //
 // Load window (AP-33, step 2): the same again – a `spool_load` message with its state after the slots, and one at
 // every event of the window (opened, slot detected, set up, ended), for admin and panel.
@@ -36,7 +38,7 @@ import type { Language } from '../../shared/i18n/core.ts';
 import type { PrinterLiveMessage } from '../../shared/live.ts';
 import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
-import type { SlotEvent, SlotList } from '../../shared/slots.ts';
+import type { SlotEvent, SlotFreshness, SlotList } from '../../shared/slots.ts';
 import type { SpoolLoadEvent, SpoolLoadState } from '../../shared/spool-load.ts';
 import type { PrinterService } from './snapshot.ts';
 
@@ -92,6 +94,8 @@ export interface LiveNfcSource {
 export interface LiveSlotSource {
   list(): SlotList;
   subscribe(listener: (event: SlotEvent, list: SlotList) => void): () => void;
+  /** Whether the list is the printer's now, read every tick; without it only the events send the list. */
+  freshness?(): SlotFreshness;
 }
 
 /** What the feed needs of the load window. */
@@ -140,6 +144,8 @@ type Entry = {
   lastKey: string | null;
   lastSnapshotAt: number;
   lastSentAt: number;
+  /** What the last `slots` message told this client about the list's freshness; `null` before the first one. */
+  slotsFreshness: string | null;
   /** Answered the last ping. */
   alive: boolean;
   /** Gets the NFC messages. */
@@ -250,6 +256,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       } satisfies PrinterLiveMessage);
       sendSnapshot(entry, view.snapshot, view.key, view.text);
     }
+    checkSlots();
   }
 
   function nfcText(event: NfcEvent | null, state: NfcState): string {
@@ -267,7 +274,16 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
   });
 
   function slotsText(event: SlotEvent | null, list: SlotList): string {
-    return JSON.stringify({ type: 'slots', event, slots: list.slots } satisfies PrinterLiveMessage);
+    return JSON.stringify({ type: 'slots', event, ...list } satisfies PrinterLiveMessage);
+  }
+
+  /** The freshness of a slot list as compared: whether, why and since when. */
+  const freshnessKey = (freshness: SlotFreshness): string =>
+    `${freshness.fresh}|${freshness.stale_reason}|${freshness.stale_since}`;
+
+  /** Sends the slot list to one client and notes what it now knows of its freshness. */
+  function sendSlots(entry: Entry, list: SlotList, text: string) {
+    if (deliver(entry, text)) entry.slotsFreshness = freshnessKey(list);
   }
 
   // Serialised once for all clients that see the slots.
@@ -276,9 +292,30 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     for (const entry of entries) {
       if (!entry.slots) continue;
       text ??= slotsText(event, list);
-      deliver(entry, text);
+      sendSlots(entry, list, text);
     }
   });
+
+  /** The list again for every client whose last `slots` message said something else about its freshness. */
+  function checkSlots() {
+    if (!slots?.freshness) return;
+    let key: string | undefined;
+    let list: SlotList | undefined;
+    let text: string | undefined;
+    for (const entry of entries) {
+      if (!entry.slots) continue;
+      try {
+        key ??= freshnessKey(slots.freshness());
+        if (entry.slotsFreshness === key) continue;
+        list ??= slots.list();
+        text ??= slotsText(null, list);
+      } catch (err) {
+        log.error('The live feed could not read the slots', { err });
+        return;
+      }
+      sendSlots(entry, list, text);
+    }
+  }
 
   function spoolLoadText(event: SpoolLoadEvent | null, state: SpoolLoadState): string {
     return JSON.stringify({ type: 'spool_load', event, state } satisfies PrinterLiveMessage);
@@ -321,6 +358,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         lastKey: null,
         lastSnapshotAt: 0,
         lastSentAt: 0,
+        slotsFreshness: null,
         alive: true,
         nfc: nfc !== null && openOptions.nfc === true,
         slots: slots !== null && openOptions.slots === true,
@@ -333,7 +371,10 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       const snapshot = printer.snapshot(entry.language);
       sendSnapshot(entry, snapshot, keyOf(snapshot));
       if (entry.nfc && nfc && entries.has(entry)) deliver(entry, nfcText(null, nfc.state()));
-      if (entry.slots && slots && entries.has(entry)) deliver(entry, slotsText(null, slots.list()));
+      if (entry.slots && slots && entries.has(entry)) {
+        const list = slots.list();
+        sendSlots(entry, list, slotsText(null, list));
+      }
       if (entry.spoolLoad && spoolLoad && entries.has(entry)) {
         deliver(entry, spoolLoadText(null, spoolLoad.state()));
       }

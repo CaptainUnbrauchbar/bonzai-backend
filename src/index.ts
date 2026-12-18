@@ -38,6 +38,7 @@ import {
   type PrinterControlService,
 } from './services/printer/control.ts';
 import { createPrinterLive } from './services/printer/live.ts';
+import { watchSlotValues } from './services/printer/slot-resync.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
@@ -173,6 +174,8 @@ function openPrinter(): {
       plate: () => queue.plate(),
       log,
     });
+    // Says so and asks again when the reports of a connection do not carry the slot values.
+    watchSlotValues({ store, transport: connection, log });
     const uploader = createFtpsUploader({ printer: config.printer, log });
     const look = () => ({ reading: store.current(), stickReportedAt: stickReportedAt() });
     return {
