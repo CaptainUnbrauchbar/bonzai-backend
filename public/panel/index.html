@@ -29,6 +29,24 @@
           <span class="led" id="meta-state"></span>
         </div>
 
+        <!-- The printer's messages (HMS, print errors, AP-43): the most severe one in the free middle of the top bar, all
+             of them in a sheet. The place is always kept, so nothing moves when a message comes or goes. -->
+        <button
+          class="hms-strip is-empty"
+          id="hms-strip"
+          type="button"
+          tabindex="-1"
+          aria-hidden="true"
+          disabled
+        >
+          <span class="led" id="hms-strip-led"></span>
+          <span class="hms-strip-text">
+            <span id="hms-strip-msg"></span>
+            <span class="mono hms-code" id="hms-strip-code"></span>
+          </span>
+          <span class="mono hms-strip-more" id="hms-strip-more"></span>
+        </button>
+
         <div class="topbar-actions">
           <button class="btn btn-secondary plate-btn" id="btn-plate-type" type="button">
             <span class="lbl" data-t="plateButtonLabel">Plate</span>
@@ -440,6 +458,32 @@
               type="button"
             ></button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: the printer's messages, each with its severity, full text and code; nothing to act on yet -->
+    <div
+      class="modal-backdrop"
+      id="modal-hms"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mh-title"
+      hidden
+    >
+      <div class="card modal-box modal-wide">
+        <h2 class="h modal-title" id="mh-title" data-t="hmsTitle">Printer messages</h2>
+        <ul class="hms-list" id="mh-list"></ul>
+        <p class="muted modal-hint" id="mh-none" data-t="hmsNone" hidden>
+          The printer reports nothing any more.
+        </p>
+        <p class="muted modal-hint" data-t="hmsHint">
+          As the printer reports them. Act on them at the printer.
+        </p>
+        <div class="modal-actions">
+          <button class="btn btn-secondary modal-btn" id="btn-hms-close" type="button" data-t="close">
+            Close
+          </button>
         </div>
       </div>
     </div>

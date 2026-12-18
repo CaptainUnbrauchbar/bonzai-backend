@@ -26,6 +26,7 @@ import {
   formatGrams,
   formatMappingTarget,
   formatPercent,
+  formatHmsCode,
   formatPrintErrorCode,
   formatSeconds,
   formatTemperature,
@@ -63,6 +64,7 @@ import {
   PRINT_ERROR_PLATE_MISMATCH,
   printActive,
   printerDisplayName,
+  printerMessages,
   recheckKey,
   reconnectDelay,
   releaseAction,
@@ -94,6 +96,7 @@ import {
   TAP_ABSORB_MS,
   TRAY_READY,
   TEXTS,
+  trackFirstSeen,
   unitLabel,
   validBuild,
   WARM_BED_C,
@@ -1534,5 +1537,156 @@ describe('reloading the page after a deploy', () => {
     expect(validBuild('0123456789ABCDEF')).toBeNull();
     expect(validBuild('1234567')).toBeNull();
     expect(validBuild(42)).toBeNull();
+  });
+});
+
+describe("panel logic: the printer's messages (AP-43)", () => {
+  const reachable = { connection: { reachable: true }, state: 'printing' };
+  const hms = (code: string, severity: string | null, message: string | null) => ({
+    code,
+    severity,
+    message,
+  });
+
+  it("writes HMS codes in Bambu's form and refuses anything else", () => {
+    expect(formatHmsCode('0300-9600-0003-0001')).toBe('0300-9600-0003-0001');
+    expect(formatHmsCode('0c00030000020004')).toBe('0C00-0300-0002-0004');
+    expect(formatHmsCode('0300-9600-0003')).toBeNull();
+    expect(formatHmsCode('0300-9600-0003-000G')).toBeNull();
+    expect(formatHmsCode(50370048)).toBeNull();
+    expect(formatHmsCode(null)).toBeNull();
+  });
+
+  it('keeps the first sight of a message while it stays and forgets a cleared one', () => {
+    const first = trackFirstSeen(new Map(), ['a', 'b'], 1000);
+    expect([...first]).toEqual([
+      ['a', 1000],
+      ['b', 1000],
+    ]);
+    const second = trackFirstSeen(first, ['b', 'c'], 2000);
+    expect([...second]).toEqual([
+      ['b', 1000],
+      ['c', 2000],
+    ]);
+    expect(trackFirstSeen(second, ['a'], 3000).get('a')).toBe(3000);
+    expect(trackFirstSeen(undefined, ['a'], 5).get('a')).toBe(5);
+  });
+
+  it("shows each message with its severity and the bridge's text in the page's language", () => {
+    const snapshot = { ...reachable, hms: [hms('0300-9600-0003-0001', 'common', '  The door is open.  ')] };
+    expect(printerMessages(snapshot, TEXTS.en)).toEqual([
+      {
+        key: 'hms:0300-9600-0003-0001',
+        code: '0300-9600-0003-0001',
+        severity: 'common',
+        tone: 'warn',
+        label: 'warning',
+        text: 'The door is open.',
+        known: true,
+      },
+    ]);
+    expect(printerMessages(snapshot, TEXTS.de)[0]?.label).toBe('warnung');
+  });
+
+  it('says "unknown printer message" with the code when the bridge has no text, and invents none', () => {
+    for (const message of [null, '', '   ', undefined]) {
+      const snapshot = {
+        ...reachable,
+        hms: [hms('0500-0100-0001-0007', 'serious', message as string | null)],
+      };
+      const [en] = printerMessages(snapshot, TEXTS.en);
+      expect(en).toMatchObject({
+        code: '0500-0100-0001-0007',
+        known: false,
+        text: 'Unknown printer message',
+      });
+      expect(printerMessages(snapshot, TEXTS.de)[0]?.text).toBe('Unbekannte Druckermeldung');
+    }
+  });
+
+  it("orders by severity, then the newest first, and keeps the printer's order for equal times", () => {
+    const snapshot = {
+      ...reachable,
+      hms: [
+        hms('0000-0000-0004-0001', 'info', 'Info'),
+        hms('0000-0000-0003-0001', 'common', 'Old warning'),
+        hms('0000-0000-0003-0002', 'common', 'New warning'),
+        hms('0000-0000-0001-0001', 'fatal', 'Fatal'),
+        hms('0000-0000-0002-0001', 'serious', 'Error A'),
+        hms('0000-0000-0002-0002', 'serious', 'Error B'),
+      ],
+      print_error: 0x0300400c,
+      print_error_message: 'Stopped',
+    };
+    const firstSeen = new Map([
+      ['hms:0000-0000-0003-0001', 100],
+      ['hms:0000-0000-0003-0002', 200],
+    ]);
+    expect(printerMessages(snapshot, TEXTS.en, firstSeen).map((m) => m.text)).toEqual([
+      'Fatal',
+      'Error A',
+      'Error B',
+      'New warning',
+      'Old warning',
+      'Stopped',
+      'Info',
+    ]);
+    expect(printerMessages(snapshot, TEXTS.en).map((m) => m.tone)).toEqual([
+      'bad',
+      'bad',
+      'bad',
+      'warn',
+      'warn',
+      'warn',
+      'wait',
+    ]);
+  });
+
+  it('lists a print error as a message unless the print bar explains it with "Ignore issue"', () => {
+    const failed = { ...reachable, state: 'failed', print_error: 0x0300400c, print_error_message: null };
+    expect(printerMessages(failed, TEXTS.en)).toEqual([
+      {
+        key: 'error:0300-400C',
+        code: '0300-400C',
+        severity: 'none',
+        tone: 'warn',
+        label: 'message',
+        text: 'Unknown printer message',
+        known: false,
+      },
+    ]);
+    const pausedPlate = { ...reachable, state: 'paused', print_error: PRINT_ERROR_PLATE_MISMATCH };
+    expect(printerMessages(pausedPlate, TEXTS.en)).toEqual([]);
+    const pausedMarker = { ...reachable, state: 'paused', print_error: PRINT_ERROR_PLATE_MARKER_MISSING };
+    expect(printerMessages(pausedMarker, TEXTS.en)).toEqual([]);
+    // Any other code the print bar names by its number only: its text is among the messages.
+    const pausedOther = {
+      ...reachable,
+      state: 'paused',
+      print_error: 0x07008011,
+      print_error_message: 'Runout',
+    };
+    expect(printerMessages(pausedOther, TEXTS.en)).toMatchObject([
+      { code: '0700-8011', text: 'Runout', known: true },
+    ]);
+  });
+
+  it('shows nothing while the printer is out of sight, and skips malformed entries', () => {
+    const hmsList = [hms('0300-9600-0003-0001', 'common', 'Door')];
+    expect(printerMessages(null, TEXTS.en)).toEqual([]);
+    expect(
+      printerMessages({ connection: { reachable: false }, state: 'idle', hms: hmsList }, TEXTS.en),
+    ).toEqual([]);
+    expect(
+      printerMessages({ connection: { reachable: true }, state: 'unknown', hms: hmsList }, TEXTS.en),
+    ).toEqual([]);
+    const odd = {
+      ...reachable,
+      hms: [null, { code: 'bad' }, hms('0300-9600-0003-0001', null, 'No severity')],
+    };
+    expect(printerMessages(odd, TEXTS.en)).toMatchObject([
+      { severity: 'none', label: 'message', text: 'No severity' },
+    ]);
+    expect(printerMessages({ ...reachable, hms: 'nope' }, TEXTS.en)).toEqual([]);
   });
 });

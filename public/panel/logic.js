@@ -201,6 +201,13 @@ export const TEXTS = {
     idleStartsSoon: (name) => `Starting next: ${name}`,
     doorOpen: 'door open',
     usbMissing: 'no usb stick',
+    hmsSeverity: { fatal: 'fatal', serious: 'error', common: 'warning', info: 'notice', none: 'message' },
+    hmsUnknown: 'Unknown printer message',
+    hmsTitle: 'Printer messages',
+    hmsHint: 'As the printer reports them. Act on them at the printer.',
+    hmsNone: 'The printer reports nothing any more.',
+    hmsStripLabel: (n) => (n === 1 ? 'Printer message, show it' : `${n} printer messages, show them`),
+    hmsMore: (n) => `+${n}`,
     left: (duration) => `${duration} left`,
     approxClock: (clock) => `~${clock}`,
     unnamedPrint: 'Active print',
@@ -532,6 +539,19 @@ export const TEXTS = {
     idleStartsSoon: (name) => `Startet gleich: ${name}`,
     doorOpen: 'tür offen',
     usbMissing: 'kein usb-stick',
+    hmsSeverity: {
+      fatal: 'kritisch',
+      serious: 'fehler',
+      common: 'warnung',
+      info: 'hinweis',
+      none: 'meldung',
+    },
+    hmsUnknown: 'Unbekannte Druckermeldung',
+    hmsTitle: 'Druckermeldungen',
+    hmsHint: 'So, wie der Drucker sie meldet. Beheben am Drucker.',
+    hmsNone: 'Der Drucker meldet nichts mehr.',
+    hmsStripLabel: (n) => (n === 1 ? 'Druckermeldung, anzeigen' : `${n} Druckermeldungen, anzeigen`),
+    hmsMore: (n) => `+${n}`,
     left: (duration) => `noch ${duration}`,
     approxClock: (clock) => `ca. ${clock}`,
     unnamedPrint: 'Aktiver Druck',
@@ -1456,6 +1476,88 @@ export function describePrintWarning(snapshot, t) {
     return { codeText, text: t.warnPlateMarkerMissing(codeText), ignorable: true };
   }
   return { codeText, text: t.warnPrinterPaused(codeText), ignorable: false };
+}
+
+// --- the printer's messages (HMS and print_error, AP-43 step 2) ------------------------------------------------
+
+/**
+ * The order of the severities: fatal, serious (error), common (warning), a `print_error` (the printer names no
+ * severity for it), info (notice).
+ */
+const MESSAGE_RANK = { fatal: 0, serious: 1, common: 2, none: 3, info: 4 };
+const MESSAGE_TONE = { fatal: 'bad', serious: 'bad', common: 'warn', none: 'warn', info: 'wait' };
+
+/**
+ * An HMS code in Bambu's form `XXXX-XXXX-XXXX-XXXX` (upper-case hex, as the printer's screen shows it), from the
+ * snapshot's code or 16 hex digits; `null` for anything else.
+ */
+export function formatHmsCode(value) {
+  if (typeof value !== 'string') return null;
+  const hex = value.replaceAll('-', '').toUpperCase();
+  if (!/^[0-9A-F]{16}$/.test(hex)) return null;
+  return [0, 4, 8, 12].map((at) => hex.slice(at, at + 4)).join('-');
+}
+
+/**
+ * When each message was first seen (the snapshot carries no time for them): the times of the `keys` still active,
+ * `nowMs` for new ones; cleared ones are forgotten, so a message that comes back counts as new.
+ */
+export function trackFirstSeen(previous, keys, nowMs) {
+  const next = new Map();
+  for (const key of keys)
+    next.set(key, previous instanceof Map && previous.has(key) ? previous.get(key) : nowMs);
+  return next;
+}
+
+/**
+ * The messages the printer reports now, as the panel shows them: each HMS entry, and the `print_error` unless the
+ * print bar explains it in its own words (the two plate warnings of a paused print, with "Ignore issue"; any other
+ * code the print bar names only by its number, so its text is here). Each is
+ * `{ key, code, severity, tone, label, text, known }`: `code` in Bambu's form (`XXXX-XXXX-XXXX-XXXX`, a print error
+ * `XXXX-XXXX`), `text` the bridge's text in the page's language (the bridge falls back to English), or – `known`
+ * `false` – "Unknown printer message", never an invented one. Ordered by severity, then the newest first
+ * (`firstSeen` from `trackFirstSeen`). Nothing while the printer is out of sight: its last values would be stale.
+ */
+export function printerMessages(snapshot, t, firstSeen = new Map()) {
+  if (!snapshot?.connection?.reachable || snapshot.state === 'unknown') return [];
+  const entries = [];
+  for (const entry of Array.isArray(snapshot.hms) ? snapshot.hms : []) {
+    const code = formatHmsCode(entry?.code);
+    if (code === null) continue;
+    const severity =
+      Object.hasOwn(MESSAGE_RANK, entry.severity) && entry.severity !== 'none' ? entry.severity : 'none';
+    entries.push({ key: `hms:${code}`, code, severity, message: entry.message });
+  }
+  const errorCode = formatPrintErrorCode(snapshot.print_error);
+  if (errorCode !== null && describePrintWarning(snapshot, t)?.ignorable !== true) {
+    entries.push({
+      key: `error:${errorCode}`,
+      code: errorCode,
+      severity: 'none',
+      message: snapshot.print_error_message,
+    });
+  }
+  const seen = (key) =>
+    firstSeen instanceof Map && Number.isFinite(firstSeen.get(key)) ? firstSeen.get(key) : 0;
+  return entries
+    .map((entry, index) => {
+      const known = typeof entry.message === 'string' && entry.message.trim() !== '';
+      return {
+        key: entry.key,
+        code: entry.code,
+        severity: entry.severity,
+        tone: MESSAGE_TONE[entry.severity],
+        label: t.hmsSeverity[entry.severity],
+        text: known ? entry.message.trim() : t.hmsUnknown,
+        known,
+        index,
+      };
+    })
+    .sort(
+      (a, b) =>
+        MESSAGE_RANK[a.severity] - MESSAGE_RANK[b.severity] || seen(b.key) - seen(a.key) || a.index - b.index,
+    )
+    .map(({ index: _index, ...message }) => message);
 }
 
 /**

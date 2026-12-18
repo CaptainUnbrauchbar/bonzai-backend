@@ -471,7 +471,22 @@ when they need it. Read the section of the area you change; keep it current in t
   being entered, and the last touch was 30 s ago (the display dims then) – looked at again every 5 s, the page
   working meanwhile. It reloads only into a page that carries the new build (it reads `/panel` first) and records the
   attempt in `sessionStorage`; a reload that still brings the old page (a cache or proxy) is not tried again for that
-  build, the console says so once. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  build, the console says so once. **The printer's messages** (AP-43 step 2, display only; to-do
+  `hms-display-history-actions`): the most severe of the snapshot's `hms` entries and its `print_error` stands in the
+  free middle of the top bar – its severity as a state word (`[fatal]`, `[error]`, `[warning]`, `[notice]`, a print
+  error without one `[message]`), the bridge's text in two lines at most, `+n` for more – in the banner's colours
+  (danger for fatal and error, warning otherwise, muted for a notice). A tap opens a sheet with every message, its
+  severity, its full text and its code (`XXXX-XXXX-XXXX-XXXX`, a print error `XXXX-XXXX`), and Close; nothing there
+  resumes, retries or ignores anything. Order (`printerMessages`): severity, then the newest first (the snapshot has
+  no time, so the page notes when it first saw each, `trackFirstSeen`), then the printer's order. A code without a
+  text (no catalogue on the server) reads "Unknown printer message" with its code in the bar at once, never an
+  invented text. The plate warnings of a paused print stay in the print bar with **Ignore issue** and are not
+  repeated; any other `print_error` the print bar names only by its number is listed with its text. Nothing is shown
+  while the printer is out of sight. The bar keeps the place of the message (hidden, not taken away) and nothing
+  else in the bar or the page moves when one comes or goes; a tap in the first 0.4 s after it appeared opens nothing,
+  and an open sheet stays open when the last one clears and says so. A failed job's card and details name its
+  `failure_reason` only: the job answer carries no `print_error`, so the printer's code shows in the bar for as long
+  as the printer reports it. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
   and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
   grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
   `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends

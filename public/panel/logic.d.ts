@@ -370,3 +370,19 @@ export function reloadDecision(ctx: {
   inputFocused: boolean;
   idleMs: number;
 }): 'none' | 'given_up' | 'wait' | 'reload';
+export type PrinterMessage = {
+  key: string;
+  code: string;
+  severity: 'fatal' | 'serious' | 'common' | 'info' | 'none';
+  tone: 'bad' | 'warn' | 'wait';
+  label: string;
+  text: string;
+  known: boolean;
+};
+export function formatHmsCode(value: unknown): string | null;
+export function trackFirstSeen(previous: unknown, keys: Iterable<string>, nowMs: number): Map<string, number>;
+export function printerMessages(
+  snapshot: unknown,
+  t: Record<string, unknown>,
+  firstSeen?: Map<string, number>,
+): PrinterMessage[];

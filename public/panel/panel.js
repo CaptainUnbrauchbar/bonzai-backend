@@ -77,6 +77,7 @@ import {
   preflightWarnings,
   printActive,
   printerDisplayName,
+  printerMessages,
   recheckKey,
   reconnectDelay,
   releaseAction,
@@ -104,6 +105,7 @@ import {
   summarizePreflightChecks,
   TAP_ABSORB_MS,
   TEXTS,
+  trackFirstSeen,
   unitLabel,
   validBuild,
   WARM_BED_C,
@@ -262,6 +264,13 @@ const busy = {
 };
 
 let platePickerOpen = false;
+/** The sheet with the printer's messages is open. */
+let hmsSheetOpen = false;
+/** The printer's messages as shown (`printerMessages`), and when each was first seen. */
+let latestMessages = [];
+let messageFirstSeen = new Map();
+/** When the strip last came into sight: a tap that began on the empty bar just before does not open the sheet. */
+let messageShownAt = -Infinity;
 /** The slot whose details are open: `{ amsId, trayId }` (the external holder 255/254), or `null`. */
 let inspectedSlot = null;
 
@@ -658,6 +667,60 @@ function renderTopbar(snapshot, queue) {
   const reachable = Boolean(snapshot?.connection?.reachable);
   lightBtn.setAttribute('aria-pressed', snapshot?.chamber_light === true ? 'true' : 'false');
   lightBtn.disabled = stopped || !reachable || busy.light;
+}
+
+// --- the printer's messages (HMS and print errors, AP-43 step 2) -------------------------------------------------
+//
+// The most severe message in the top bar's free middle (two lines at most, "+n more"), all of them in a sheet with
+// their full text and code. Only shown, nothing to act on yet. The strip's place is always kept, so a message that
+// comes or goes moves nothing on the page; an open sheet stays open when the last one clears and says so.
+
+function renderPrinterMessages(snapshot) {
+  const keys = printerMessages(snapshot, t).map((message) => message.key);
+  messageFirstSeen = trackFirstSeen(messageFirstSeen, keys, Date.now());
+  latestMessages = printerMessages(snapshot, t, messageFirstSeen);
+
+  const strip = $('hms-strip');
+  const first = latestMessages[0] ?? null;
+  if (first && strip.disabled) messageShownAt = performance.now();
+  strip.className = first ? `hms-strip is-${first.tone}` : 'hms-strip is-empty';
+  strip.disabled = first === null;
+  strip.tabIndex = first ? 0 : -1;
+  strip.setAttribute('aria-hidden', first ? 'false' : 'true');
+  setLed($('hms-strip-led'), first?.label ?? '', first ? `s-${first.tone}` : '');
+  $('hms-strip-msg').textContent = first?.text ?? '';
+  // A code without a text shows its code at once; with a text the code waits in the sheet.
+  $('hms-strip-code').textContent = first && !first.known ? first.code : '';
+  $('hms-strip-more').textContent = latestMessages.length > 1 ? t.hmsMore(latestMessages.length - 1) : '';
+  strip.setAttribute(
+    'aria-label',
+    first ? `${first.label}: ${first.text}. ${t.hmsStripLabel(latestMessages.length)}` : '',
+  );
+}
+
+function buildMessageItem(message) {
+  const item = document.createElement('li');
+  item.className = `modal-alert hms-item ${message.tone === 'wait' ? 'muted' : message.tone}`;
+  const head = document.createElement('div');
+  head.className = 'hms-item-head';
+  head.append(buildLed(message.label, `s-${message.tone}`));
+  const code = document.createElement('span');
+  code.className = 'mono hms-code';
+  code.textContent = message.code;
+  head.append(code);
+  const text = document.createElement('p');
+  text.className = 'hms-item-text';
+  text.textContent = message.text;
+  item.append(head, text);
+  return item;
+}
+
+function renderHmsModal() {
+  const modal = $('modal-hms');
+  modal.hidden = !hmsSheetOpen;
+  if (!hmsSheetOpen) return;
+  $('mh-list').replaceChildren(...latestMessages.map(buildMessageItem));
+  $('mh-none').hidden = latestMessages.length > 0;
 }
 
 function renderAmsPanel(snapshot) {
@@ -2160,6 +2223,7 @@ function renderJobWork(job, name) {
 function closeModals() {
   abandonShownJobAction();
   platePickerOpen = false;
+  hmsSheetOpen = false;
   inspectedSlot = null;
   slotWork = null;
   slotNote = null;
@@ -2171,6 +2235,7 @@ function closeModals() {
   $('modal-slot').hidden = true;
   $('modal-picker').hidden = true;
   $('modal-job').hidden = true;
+  $('modal-hms').hidden = true;
 }
 
 function renderAll() {
@@ -2178,6 +2243,7 @@ function renderAll() {
   const mode = derivePanelMode(latestSnapshot, latestQueue);
 
   renderTopbar(latestSnapshot, latestQueue);
+  renderPrinterMessages(latestSnapshot);
   renderAmsPanel(latestSnapshot);
   renderQueueTop(mode, latestSnapshot, latestQueue);
   renderQueueList(latestSnapshot, latestQueue);
@@ -2185,6 +2251,7 @@ function renderAll() {
   renderSlotModal();
   renderPickerActions();
   renderJobModal();
+  renderHmsModal();
 }
 
 // --- actions --------------------------------------------------------------------------------------------------
@@ -2808,6 +2875,22 @@ $('modal-plate-type').addEventListener('click', (event) => {
   if (event.target === $('modal-plate-type') && !busy.plateType && !busy.plateDetect) {
     platePickerOpen = false;
     renderPlatePickerModal();
+  }
+});
+
+$('hms-strip').addEventListener('click', () => {
+  if (latestMessages.length === 0 || performance.now() - messageShownAt < TAP_ABSORB_MS) return;
+  hmsSheetOpen = true;
+  renderHmsModal();
+});
+$('btn-hms-close').addEventListener('click', () => {
+  hmsSheetOpen = false;
+  renderHmsModal();
+});
+$('modal-hms').addEventListener('click', (event) => {
+  if (event.target === $('modal-hms')) {
+    hmsSheetOpen = false;
+    renderHmsModal();
   }
 });
 
