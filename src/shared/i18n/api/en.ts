@@ -288,6 +288,8 @@ export const en = {
       `The spool “${name}” already has another tag or Bambu spool ID. Confirm to replace it.`,
     conflict: 'The app refused the change because of a conflict with its data.',
     rejected: (reason: string) => `The app refused the values: ${reason}`,
+    appOutdated:
+      'The app is too old to link spools: it needs version 1.8.1 or newer. Update the app; nothing was changed.',
     /** Why a request to the app failed, by the code the status names. */
     failures: {
       network: 'The bridge cannot reach the app.',
@@ -303,11 +305,30 @@ export const en = {
       aborted: 'The bridge is stopping.',
     },
   },
+  /**
+   * Our own texts of printer codes confirmed on the P2S, used when the HMS catalogue (src/services/hms/) has none for
+   * them. Keys: the `print_error` code as 8 hex digits (`XXXX-XXXX` without the dash). Our own wording: no sentence
+   * here may equal one of Bambu Lab's (checked against its lists, en and de, on 2026-12-18).
+   */
+  hms: {
+    printErrors: {
+      '0300400C': 'The print was stopped before it was finished.',
+      '05008051': 'The build plate on the bed is not the one the file was sliced for.',
+      '05008062': 'The printer could not read the marker of the build plate.',
+    },
+  },
   history: {
     off: 'The print history is not available on this bridge.',
   },
   outbox: {
     off: 'The outbox to the app is not available on this bridge.',
+    unknownEntry: (id: string) => `There is no outbox entry ${id}.`,
+    /** Why an entry cannot be sent again: only a parked one can. */
+    notParked: {
+      pending: 'This entry waits for its delivery already.',
+      delivered: 'The app took this entry already.',
+      expired: 'The time to live of this entry has run out; it is not sent any more.',
+    },
     /** Why the gate is closed: nothing is delivered, nothing is lost. */
     gate: {
       no_endpoints:

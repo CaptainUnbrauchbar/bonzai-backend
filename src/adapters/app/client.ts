@@ -3,8 +3,12 @@
 // items) and delivers the entries of the outbox (AP-27: events and usage bookings, `deliver`), on the same `request`
 // with its timeouts and retries.
 //
+// The bridge never sends a PATCH of a whole item: the app would replace its `attributes` with what the bridge read
+// before, and undo a weighing or a booking that came in between. A link changes only the spool fields, through the
+// app's key-only route (`setSpoolFields`, app v1.8.1 and newer).
+//
 // Every attempt has a time limit. Network errors, timeouts and 5xx answers are tried again a few times with a
-// growing pause – a request that changes nothing or the same thing twice (GET, PATCH with the whole object) after
+// growing pause – a request that changes nothing or the same thing twice (GET, the PATCH of spool fields) after
 // any of them, a POST only when the connection was never made, since the app may have created the item before the
 // answer was lost. **A request with an idempotency key** (`Idempotency-Key`, the outbox's deliveries) is the
 // exception: the app ignores a repeat of its key, so it is tried again after any of them, like a GET. A 4xx answer is
@@ -38,8 +42,17 @@ export type AppItemCreate = {
   attributes: Record<string, AttributeValue>;
 };
 
-/** The body of `PATCH /api/admin/inventory/items/{id}`; the app replaces `attributes` as a whole. */
-export type AppItemPatch = { attributes: Record<string, AttributeValue> };
+/**
+ * The body of `PATCH /api/admin/inventory/items/{id}/spool-fields` (app v1.8.1 and newer): only the keys sent
+ * change, in one statement of the app, and no other attribute; `null` removes a key. An `nfc_uid` or
+ * `bambu_tray_uuid` another item has is a 409 naming it (`details` path `attributes.<key>`), a part a 400, an
+ * unknown item a 404 – as is the route itself on an older app.
+ */
+export type AppSpoolFields = {
+  nfc_uid?: string | null;
+  bambu_tray_uuid?: string | null;
+  tray_info_idx?: string | null;
+};
 
 /** The app's error body. */
 const AppErrorBodySchema = z.object({
@@ -94,7 +107,8 @@ export interface AppInventory {
   listFilaments(options?: CallOptions): Promise<FilamentList>;
   getItem(id: number, options?: CallOptions): Promise<AppItem>;
   createItem(body: AppItemCreate, options?: CallOptions): Promise<AppItem>;
-  updateItem(id: number, patch: AppItemPatch, options?: CallOptions): Promise<AppItem>;
+  /** Sets or removes only the spool fields sent (`PATCH …/items/{id}/spool-fields`); answers the whole item. */
+  setSpoolFields(id: number, fields: AppSpoolFields, options?: CallOptions): Promise<AppItem>;
 }
 
 /** The header that carries an outbox entry's id; the app takes a request with a key it has seen as done. */
@@ -213,7 +227,7 @@ type RequestSpec = {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH';
   path: string;
   body?: unknown;
-  /** Whether sending the request twice does no harm (GET, PATCH with the whole object). */
+  /** Whether sending the request twice does no harm (GET, the PATCH of spool fields). */
   idempotent: boolean;
   /**
    * Sent as `Idempotency-Key`. The app ignores a repeat of the key, so the request is tried again like an
@@ -390,10 +404,10 @@ export function createAppClient(options: AppClientOptions): AppClient {
       );
     },
 
-    async updateItem(id, patch, callOptions) {
+    async setSpoolFields(id, fields, callOptions) {
       return item(
         await request(
-          { method: 'PATCH', path: `${INVENTORY}/items/${id}`, body: patch, idempotent: true },
+          { method: 'PATCH', path: `${INVENTORY}/items/${id}/spool-fields`, body: fields, idempotent: true },
           callOptions,
         ),
       );
