@@ -678,7 +678,7 @@ function renderTopbar(snapshot, queue) {
 
 // --- the printer's messages (HMS and print errors, AP-43 step 2) -------------------------------------------------
 //
-// The most severe message in the top bar's free middle (two lines at most, "+n more"), all of them in a sheet with
+// The most severe message in the top bar's free middle (two lines at most, "+n" for more), all of them in a sheet with
 // their full text and code. Only shown, nothing to act on yet. The strip's place is always kept, so a message that
 // comes or goes moves nothing on the page; an open sheet stays open when the last one clears and says so.
 
