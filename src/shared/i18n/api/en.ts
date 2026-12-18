@@ -88,6 +88,15 @@ export const en = {
     invalidMd5: 'The plate MD5 must be 32 hexadecimal characters.',
     invalidTaskId: 'The print task ID must be a number of 1 to 9 digits, not starting with 0.',
     invalidAmsMapping: 'The AMS mapping must name at least one valid slot.',
+    invalidSlot:
+      'This is neither an AMS slot (AMS 0 to 3 with slots 0 to 3, AMS HT 128 to 135 with slot 0) nor the external spool (255/254).',
+    invalidTrayType: 'The material must be 1 to 20 letters, digits, spaces, + or -.',
+    invalidFilamentId: 'The filament ID must be 2 to 16 letters and digits, such as GFL99.',
+    invalidColor: 'The colour must be RRGGBBAA in hex.',
+    invalidTemperatures:
+      'The nozzle temperatures must be whole degrees from 0 to 500, the lowest not above the highest.',
+    invalidCaliIdx: 'The K profile must be a whole number of -1 or higher.',
+    invalidNozzle: 'The nozzle diameter must be a number above 0 and up to 2 mm.',
     timeoutStart: 'The printer did not confirm starting the print in time.',
     timeoutPause: 'The printer did not confirm pausing the print in time.',
     timeoutResume: 'The printer did not confirm resuming the print in time.',
@@ -96,6 +105,25 @@ export const en = {
     timeoutSpeed: 'The printer did not confirm the new speed level in time.',
     timeoutLight: 'The printer did not confirm switching the chamber light in time.',
     timeoutDetectPlate: 'The printer did not finish build plate detection in time.',
+  },
+  slots: {
+    off: 'The slot assignment is not available on this bridge.',
+    unknownSlot: (amsId: number, trayId: number) => `The printer reports no slot ${trayId} on AMS ${amsId}.`,
+    printerUnknown:
+      'The bridge has no recent report of the printer, so it does not know what is in the slots right now.',
+    bambuSpool:
+      "This slot holds an original Bambu spool. The bridge never changes its values: the printer reads them from the spool's tag.",
+    bambuMismatch:
+      'This slot holds an original Bambu spool that is not this spool. Choose the spool with its Bambu spool ID, or link that ID to the spool first.',
+    slotInUse: 'The printer is feeding filament from this slot right now. Unload it first.',
+    slotEmpty: 'There is no spool in this slot.',
+    slotNotReady: 'The AMS is still reading this slot. Wait a moment and try again.',
+    spoolWithoutMaterial: (name: string) => `The spool “${name}” has no material. Set it in the app first.`,
+    spoolWithoutFilamentId: (name: string) =>
+      `The spool “${name}” has no filament ID. Set it in the app first.`,
+    spoolWithoutColor: (name: string) => `The spool “${name}” has no colour. Set it in the app first.`,
+    timeoutWrite: 'The printer did not confirm the new values of the slot in time.',
+    timeoutKProfile: 'The printer did not answer about the K profile in time.',
   },
   ftps: {
     invalidRemoteName: 'The remote file name must be a plain name in the root of the USB stick.',

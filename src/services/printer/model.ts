@@ -35,6 +35,12 @@
 //   nozzle            p.nozzle_diameter, falling back to p.device.nozzle.info[0].diameter (mm, e.g. 0.4)
 //   detected plate    p.device.plate.cur_id (`P0101` Textured PEI, `P0501` Engineering Plate, `00000` unread;
 //                     confirmed on P2S in plate-detection-spike, 2026-12-17/18)
+//   slot details      every AMS tray and the external holder as the printer reports them, for the slot assignment
+//                     (AP-33): the raw tray `state` (10 empty, 1/17 inserted, 5/21 reading, 27 read or rotating,
+//                     11 ready; spike B), tray_type, tray_info_idx, tray_color (RRGGBBAA, as reported),
+//                     nozzle_temp_min/max (strings in vir_slot, numbers or strings in a tray), tray_uuid and tag_uid
+//                     (`null` when absent or all zeros), cali_idx (the K profile; -1 the printer default), remain.
+//                     Internal: never in the snapshot
 //   unverified        p.device.ctc.info.temp (rises from 35 to 41 °C during a print; probably the chamber). Kept in
 //                     the model, not in the snapshot, until confirmed
 
@@ -89,8 +95,41 @@ export type PrinterStatus = {
   /** True while `ams_status` reports an active filament change (`(ams_status >> 8) === 1`). */
   filament_changing: boolean;
   nozzle_diameter: number | null;
+  /** Every AMS tray and the external holder as reported, for the slot assignment (AP-33). Never in the snapshot. */
+  slots: SlotDetail[];
   /** Read from the report but not confirmed: never in the snapshot. */
   unverified: { chamber_temperature: number | null };
+};
+
+/** The address of the external spool holder in the slot assignment (scope section 4 item 5). */
+export const EXTERNAL_AMS_ID = 255;
+export const EXTERNAL_TRAY_ID = 254;
+/** Tray `state` of a slot whose spool the AMS has read and that is ready to load (spike B). */
+export const TRAY_READY = 11;
+
+/** One filament position as the printer reports it: an AMS tray or the external holder. */
+export type SlotDetail = {
+  /** The AMS unit; 255 for the external holder. */
+  ams_id: number;
+  /** The slot within the unit; 254 for the external holder. */
+  tray_id: number;
+  /** The raw tray `state` (10 empty, 11 ready, …); `null` for the external holder, which has no sensor. */
+  state: number | null;
+  present: boolean | null;
+  tray_type: string | null;
+  tray_info_idx: string | null;
+  /** `RRGGBBAA` as reported, upper case; `null` without a valid one. */
+  tray_color: string | null;
+  nozzle_temp_min: number | null;
+  nozzle_temp_max: number | null;
+  tray_uuid: string | null;
+  tag_uid: string | null;
+  /** The selected K profile; -1 the printer default. */
+  cali_idx: number | null;
+  remain: number | null;
+  bambu: boolean | null;
+  /** The printer feeds from this position right now. */
+  in_use: boolean;
 };
 
 const GCODE_STATES = new Map<string, PrinterStateName>([
@@ -186,6 +225,38 @@ const isTag = (value: Json | undefined): boolean => {
   return s !== null && !/^0+$/.test(s);
 };
 
+/** A tag field as the slot details keep it: upper case, `null` when absent or all zeros. */
+const tagOf = (value: Json | undefined): string | null =>
+  isTag(value) ? (str(value)?.toUpperCase() ?? null) : null;
+
+/** `RRGGBBAA` (or `RRGGBB`) as reported, upper case, without `#`. */
+const rawColor = (value: Json | undefined): string | null => colorHex(value)?.slice(1) ?? null;
+
+function slotDetail(
+  tray: JsonObject,
+  address: { ams_id: number; tray_id: number },
+  state: number | null,
+  present: boolean | null,
+  inUse: boolean,
+): SlotDetail {
+  return {
+    ...address,
+    state,
+    present,
+    tray_type: str(tray.tray_type),
+    tray_info_idx: str(tray.tray_info_idx),
+    tray_color: rawColor(tray.tray_color),
+    nozzle_temp_min: int(tray.nozzle_temp_min),
+    nozzle_temp_max: int(tray.nozzle_temp_max),
+    tray_uuid: tagOf(tray.tray_uuid),
+    tag_uid: tagOf(tray.tag_uid),
+    cali_idx: int(tray.cali_idx),
+    remain: int(tray.remain),
+    bambu: bambuSpool(tray),
+    in_use: inUse,
+  };
+}
+
 function bambuSpool(tray: JsonObject): boolean | null {
   if (tray.tag_uid === undefined && tray.tray_uuid === undefined) return null;
   return isTag(tray.tag_uid) || isTag(tray.tray_uuid);
@@ -240,10 +311,12 @@ export function decodeFeed(p: JsonObject): Feed {
   return { kind: 'ams', unit: Math.floor(trayNow / 4), slot: trayNow % 4 };
 }
 
-function decodeUnits(p: JsonObject, feed: Feed): AmsUnit[] {
+/** The AMS units of a report, with the slot details of their trays. */
+function decodeUnits(p: JsonObject, feed: Feed): { units: AmsUnit[]; slots: SlotDetail[] } {
   const ams = isObject(p.ams) ? p.ams : {};
   const units = Array.isArray(ams.ams) ? ams.ams.filter(isObject) : [];
-  return units
+  const slots: SlotDetail[] = [];
+  const decoded = units
     .map((unit): AmsUnit => {
       const id = int(unit.id) ?? 0;
       const trays = (Array.isArray(unit.tray) ? unit.tray.filter(isObject) : []).map((tray): AmsTray => {
@@ -253,6 +326,7 @@ function decodeUnits(p: JsonObject, feed: Feed): AmsUnit[] {
         const fromBits = id < 4 ? hexBit(ams.tray_exist_bits, id * 4 + slot) : null;
         const present = fromBits ?? (state === null ? null : state !== TRAY_EMPTY);
         const inUse = feed?.kind === 'ams' && feed.unit === id && feed.slot === slot;
+        slots.push(slotDetail(tray, { ams_id: id, tray_id: slot }, state, present, inUse));
         return { slot, ...contents(tray, present, inUse) };
       });
       const humidity = num(unit.humidity_raw);
@@ -265,19 +339,38 @@ function decodeUnits(p: JsonObject, feed: Feed): AmsUnit[] {
       };
     })
     .sort((a, b) => a.id - b.id);
+  slots.sort((a, b) => a.ams_id - b.ams_id || a.tray_id - b.tray_id);
+  return { units: decoded, slots };
 }
 
-function decodeExternal(p: JsonObject, feed: Feed): ExternalSpool | null {
+/** The external holder: p.vir_slot (P2S, id "255"), else p.vt_tray. */
+function externalHolder(p: JsonObject): JsonObject | null {
   const virtual = Array.isArray(p.vir_slot)
     ? p.vir_slot.filter(isObject)
     : isObject(p.vir_slot)
       ? [p.vir_slot]
       : [];
-  const holder =
-    virtual.find((tray) => str(tray.id) === '255') ?? virtual[0] ?? (isObject(p.vt_tray) ? p.vt_tray : null);
+  return (
+    virtual.find((tray) => str(tray.id) === '255') ?? virtual[0] ?? (isObject(p.vt_tray) ? p.vt_tray : null)
+  );
+}
+
+function decodeExternal(holder: JsonObject | null, feed: Feed): ExternalSpool | null {
   if (!holder) return null;
   const inUse = feed?.kind === 'external';
   return contents(holder, inUse ? true : null, inUse);
+}
+
+function externalSlot(holder: JsonObject | null, feed: Feed): SlotDetail | null {
+  if (!holder) return null;
+  const inUse = feed?.kind === 'external';
+  return slotDetail(
+    holder,
+    { ams_id: EXTERNAL_AMS_ID, tray_id: EXTERNAL_TRAY_ID },
+    null,
+    inUse ? true : null,
+    inUse,
+  );
 }
 
 function decodeJob(p: JsonObject, state: PrinterStateName): PrinterStatus['job'] {
@@ -342,6 +435,9 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
   const nozzleDiameter =
     positiveNum(p.nozzle_diameter) ?? positiveNum(at(p, 'device', 'nozzle', 'info', 0, 'diameter'));
   const detectedPlateId = str(at(p, 'device', 'plate', 'cur_id'));
+  const { units, slots } = decodeUnits(p, feed);
+  const holder = externalHolder(p);
+  const external = externalSlot(holder, feed);
   const rawPosZ = num(at(p, 'device', 'toolhead', 'pos_z'));
   return {
     state,
@@ -362,8 +458,8 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
       bed: temperature(p.bed_temper, p.bed_target_temper, at(p, 'device', 'bed', 'info', 'temp')),
       chamber: chamber === null ? null : { current: chamber, target: null },
     },
-    ams: decodeUnits(p, feed),
-    external_spool: decodeExternal(p, feed),
+    ams: units,
+    external_spool: decodeExternal(holder, feed),
     feed,
     usb_stick: stick,
     usb_stick_space: usbStickSpace(p, stick),
@@ -373,6 +469,7 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
     ams_status: amsStatus,
     filament_changing: amsStatus !== null && amsStatus >> 8 === AMS_MAIN_FILAMENT_CHANGE,
     nozzle_diameter: nozzleDiameter,
+    slots: external ? [...slots, external] : slots,
     unverified: {
       chamber_temperature: num(at(p, 'device', 'ctc', 'info', 'temp')),
     },

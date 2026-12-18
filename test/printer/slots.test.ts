@@ -1,0 +1,364 @@
+// The printer side of the slot assignment (AP-33): the slot details of the state model against the recordings of
+// spike B, the builders of `ams_filament_setting`, `extrusion_cali_get` and `extrusion_cali_sel` against the recorded
+// requests, the answer of `extrusion_cali_get` with its K profiles, and the choice of the K profile.
+
+import { describe, expect, it } from 'vitest';
+import { AppError } from '../../src/lib/errors.ts';
+import {
+  buildAmsFilamentSettingCommand,
+  buildExtrusionCaliGetCommand,
+  buildExtrusionCaliSelCommand,
+  encodePrinterCommand,
+  formatNozzleDiameter,
+  globalTrayId,
+  type SlotSetting,
+} from '../../src/services/printer/commands.ts';
+import { chooseKProfile, parseKProfiles, type KProfile } from '../../src/services/printer/kprofile.ts';
+import { decodeStatus, type SlotDetail } from '../../src/services/printer/model.ts';
+import { isObject, parseCommandReply } from '../../src/services/printer/report.ts';
+import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
+import { readRecording, recordingFile, replay, stepAt } from './recordings.ts';
+
+const slotOf = (slots: SlotDetail[], amsId: number, trayId: number) =>
+  slots.find((slot) => slot.ams_id === amsId && slot.tray_id === trayId);
+
+/** The first request of a `send-*` recording, as we sent it. */
+function sentRequest(file: string): Record<string, unknown> {
+  const line = readRecording(file).find((entry) => entry.topic.endsWith('/request'));
+  if (!line || !isObject(line.payload)) throw new Error(`no request in ${file}`);
+  return line.payload;
+}
+
+const PLA_ORANGE: SlotSetting = {
+  tray_type: 'PLA',
+  tray_info_idx: 'GFL99',
+  tray_color: 'FFAA00FF',
+  nozzle_temp_min: 190,
+  nozzle_temp_max: 220,
+};
+
+function errorText(run: () => unknown): string {
+  try {
+    run();
+  } catch (error) {
+    expect(error).toBeInstanceOf(AppError);
+    expect((error as AppError).status).toBe(400);
+    return (error as AppError).text(API_MESSAGES.en);
+  }
+  throw new Error('did not throw');
+}
+
+describe('slot details on the recordings', () => {
+  it('show every AMS slot and the external holder as reported (ams_filament_setting on slot 2)', () => {
+    const steps = replay('2026-12-16T23-04-00-770Z-send-ams-filament-setting.ndjson.gz');
+    const before = steps[0]?.state.status?.slots ?? [];
+    const after = steps.at(-1)?.state.status?.slots ?? [];
+
+    expect(before.map((slot) => [slot.ams_id, slot.tray_id])).toEqual([
+      [0, 0],
+      [0, 1],
+      [0, 2],
+      [0, 3],
+      [255, 254],
+    ]);
+    expect(slotOf(before, 0, 2)).toEqual({
+      ams_id: 0,
+      tray_id: 2,
+      state: 11,
+      present: true,
+      tray_type: 'TPU-AMS',
+      tray_info_idx: 'GFU98',
+      tray_color: '161616FF',
+      nozzle_temp_min: 200,
+      nozzle_temp_max: 250,
+      tray_uuid: null,
+      tag_uid: null,
+      cali_idx: -1,
+      remain: -1,
+      bambu: false,
+      in_use: false,
+    });
+    expect(slotOf(after, 0, 2)).toMatchObject({
+      tray_type: 'PLA',
+      tray_info_idx: 'GFL99',
+      tray_color: 'FFAA00FF',
+      nozzle_temp_min: 190,
+      nozzle_temp_max: 220,
+      cali_idx: -1,
+    });
+    // An empty slot: state 10, not present, no contents.
+    expect(slotOf(after, 0, 1)).toMatchObject({ state: 10, present: false, tray_type: null, bambu: null });
+    // The original Bambu spool, with its (scrubbed) tag fields.
+    expect(slotOf(after, 0, 3)).toMatchObject({
+      state: 11,
+      present: true,
+      tray_type: 'PETG',
+      tray_uuid: 'TAG-2',
+      tag_uid: 'TAG-1',
+      remain: 74,
+      bambu: true,
+    });
+    // The external holder from vir_slot id 255; its temperatures are strings there. Not fed: presence unknown.
+    expect(slotOf(after, 255, 254)).toMatchObject({
+      state: null,
+      present: null,
+      tray_type: 'PPA-CF',
+      tray_info_idx: 'GFN97',
+      tray_color: '161616FF',
+      nozzle_temp_min: 280,
+      nozzle_temp_max: 320,
+      cali_idx: -1,
+      bambu: false,
+      in_use: false,
+    });
+  });
+
+  it('follow the raw tray state while spools are pushed in and read (slot-insert)', () => {
+    const steps = replay('slot-insert');
+    const states = new Set(steps.map((step) => slotOf(step.state.status?.slots ?? [], 0, 1)?.state));
+
+    for (const state of [10, 1, 17, 5, 21, 11]) expect(states.has(state), String(state)).toBe(true);
+    // Once ready, the third-party spool shows the values the printer keeps for it.
+    const ready = steps
+      .map((step) => slotOf(step.state.status?.slots ?? [], 0, 1))
+      .find((slot) => slot?.state === 11 && slot.tray_type !== null);
+    expect(ready).toMatchObject({ present: true, tray_type: 'PCTG', bambu: false, tray_uuid: null });
+  });
+
+  it('mark the external holder present and in use while the printer feeds from it (print-external)', () => {
+    const steps = replay('print-external');
+    const fed = steps.find((step) => step.state.status?.feed?.kind === 'external');
+
+    expect(slotOf(fed?.state.status?.slots ?? [], 255, 254)).toMatchObject({ present: true, in_use: true });
+  });
+
+  it('mark the slot that feeds the extruder (print-ams)', () => {
+    const slots = stepAt(replay('print-ams'), '22:40:00').state.status?.slots ?? [];
+
+    expect(slots.filter((slot) => slot.in_use).map((slot) => [slot.ams_id, slot.tray_id])).toEqual([[0, 0]]);
+  });
+
+  it('take vt_tray when there is no vir_slot', () => {
+    const status = decodeStatus({
+      vt_tray: { id: '254', tray_type: 'PLA', tray_color: 'FFFFFF', cali_idx: 2 },
+    });
+
+    expect(slotOf(status.slots, 255, 254)).toMatchObject({
+      tray_type: 'PLA',
+      tray_color: 'FFFFFF',
+      cali_idx: 2,
+    });
+  });
+});
+
+describe('ams_filament_setting', () => {
+  it.each([
+    ['2026-12-16T23-04-00-770Z-send-ams-filament-setting.ndjson.gz', '20036', PLA_ORANGE],
+    [
+      '2026-12-16T23-06-44-408Z-send-ams-filament-setting.ndjson.gz',
+      '43686',
+      {
+        tray_type: 'TPU-AMS',
+        tray_info_idx: 'GFU98',
+        tray_color: '161616FF',
+        nozzle_temp_min: 200,
+        nozzle_temp_max: 250,
+      },
+    ],
+  ])('is the request recorded in %s, field by field and in order', (file, sequenceId, setting) => {
+    const command = buildAmsFilamentSettingCommand(sequenceId, { amsId: 0, trayId: 2 }, setting);
+
+    expect(encodePrinterCommand(command.payload)).toBe(JSON.stringify(sentRequest(file)));
+    expect(command).toMatchObject({ namespace: 'print', command: 'ams_filament_setting', sequenceId });
+  });
+
+  it('addresses the external holder as 255/254 and an AMS HT by its id', () => {
+    expect(
+      buildAmsFilamentSettingCommand('1', { amsId: 255, trayId: 254 }, PLA_ORANGE).payload.print,
+    ).toMatchObject({ ams_id: 255, tray_id: 254 });
+    expect(
+      buildAmsFilamentSettingCommand('1', { amsId: 128, trayId: 0 }, PLA_ORANGE).payload.print,
+    ).toMatchObject({ ams_id: 128, tray_id: 0 });
+  });
+
+  it('upper-cases the colour and trims the material', () => {
+    const print = buildAmsFilamentSettingCommand(
+      '1',
+      { amsId: 1, trayId: 3 },
+      { ...PLA_ORANGE, tray_type: ' PETG ', tray_color: 'ffaa00ff' },
+    ).payload.print;
+
+    expect(print).toMatchObject({ tray_type: 'PETG', tray_color: 'FFAA00FF' });
+  });
+
+  it.each([
+    [{ amsId: 4, trayId: 0 }, 'neither an AMS slot'],
+    [{ amsId: 0, trayId: 4 }, 'neither an AMS slot'],
+    [{ amsId: 255, trayId: 0 }, 'neither an AMS slot'],
+    [{ amsId: 128, trayId: 1 }, 'neither an AMS slot'],
+    [{ amsId: 0.5, trayId: 0 }, 'neither an AMS slot'],
+  ])('refuses the address %o', (address, text) => {
+    expect(errorText(() => buildAmsFilamentSettingCommand('1', address, PLA_ORANGE))).toContain(text);
+  });
+
+  it.each([
+    [{ tray_type: '' }, 'material'],
+    [{ tray_type: 'PLA/PETG' }, 'material'],
+    [{ tray_info_idx: 'G' }, 'filament ID'],
+    [{ tray_color: 'FFAA00' }, 'colour'],
+    [{ tray_color: '#FFAA00F' }, 'colour'],
+    [{ nozzle_temp_min: 230, nozzle_temp_max: 190 }, 'temperatures'],
+    [{ nozzle_temp_min: 190.5 }, 'temperatures'],
+    [{ nozzle_temp_max: 600 }, 'temperatures'],
+  ])('refuses the values %o', (change, text) => {
+    expect(
+      errorText(() =>
+        buildAmsFilamentSettingCommand('1', { amsId: 0, trayId: 0 }, { ...PLA_ORANGE, ...change }),
+      ),
+    ).toContain(text);
+  });
+});
+
+describe('extrusion_cali_get and its answer', () => {
+  it('is the request recorded in send-cali-get', () => {
+    const command = buildExtrusionCaliGetCommand('72012', 0.4);
+
+    expect(encodePrinterCommand(command.payload)).toBe(
+      JSON.stringify(sentRequest(recordingFile('send-cali-get'))),
+    );
+  });
+
+  it('hands out the answer with its K profiles', () => {
+    const answer = readRecording(recordingFile('send-cali-get')).find(
+      (line) =>
+        line.topic.endsWith('/report') &&
+        isObject(line.payload) &&
+        isObject(line.payload.print) &&
+        line.payload.print.command === 'extrusion_cali_get',
+    );
+    const reply = parseCommandReply(answer?.payload);
+
+    expect(reply).toMatchObject({ command: 'extrusion_cali_get', sequence_id: '72012', ok: true });
+    expect(parseKProfiles(reply?.body ?? {})).toEqual([
+      {
+        cali_idx: 0,
+        filament_id: 'GFG00',
+        name: 'Bambu PETG Basic',
+        k_value: '0.029000',
+        nozzle_diameter: 0.4,
+        extruder_id: 0,
+      },
+    ]);
+  });
+
+  it('leaves out entries it cannot use', () => {
+    expect(
+      parseKProfiles({
+        filaments: [
+          { cali_idx: -1, filament_id: 'GFA00' },
+          { cali_idx: 3 },
+          'junk',
+          { cali_idx: '4', filament_id: 'GFA00', nozzle_diameter: '0.6' },
+        ],
+      }),
+    ).toEqual([
+      {
+        cali_idx: 4,
+        filament_id: 'GFA00',
+        name: null,
+        k_value: null,
+        nozzle_diameter: 0.6,
+        extruder_id: null,
+      },
+    ]);
+    expect(parseKProfiles({})).toEqual([]);
+  });
+
+  it('formats the nozzle diameter as the printer writes it', () => {
+    expect([0.2, 0.4, 0.6, 0.8].map(formatNozzleDiameter)).toEqual(['0.2', '0.4', '0.6', '0.8']);
+    expect(errorText(() => formatNozzleDiameter(0))).toContain('nozzle diameter');
+  });
+});
+
+describe('extrusion_cali_sel', () => {
+  it('carries the global tray number, the slot and the profile as Bambu Studio sends them', () => {
+    const command = buildExtrusionCaliSelCommand('9', {
+      amsId: 1,
+      trayId: 3,
+      caliIdx: 2,
+      filamentId: 'GFG00',
+      nozzleDiameter: 0.4,
+    });
+
+    expect(encodePrinterCommand(command.payload)).toBe(
+      '{"print":{"sequence_id":"9","command":"extrusion_cali_sel","tray_id":7,"ams_id":1,"slot_id":3,' +
+        '"cali_idx":2,"filament_id":"GFG00","nozzle_diameter":"0.4"}}',
+    );
+  });
+
+  it('names the external holder 254 with slot 0, and takes -1 for the printer default', () => {
+    const print = buildExtrusionCaliSelCommand('9', {
+      amsId: 255,
+      trayId: 254,
+      caliIdx: -1,
+      filamentId: 'GFL99',
+      nozzleDiameter: 0.4,
+    }).payload.print;
+
+    expect(print).toMatchObject({ tray_id: 254, ams_id: 255, slot_id: 0, cali_idx: -1 });
+    expect(globalTrayId({ amsId: 128, trayId: 0 })).toBe(128);
+    expect(globalTrayId({ amsId: 0, trayId: 2 })).toBe(2);
+  });
+
+  it('refuses a K profile below -1 and a filament ID that is none', () => {
+    const base = { amsId: 0, trayId: 0, caliIdx: 0, filamentId: 'GFL99', nozzleDiameter: 0.4 };
+
+    expect(errorText(() => buildExtrusionCaliSelCommand('1', { ...base, caliIdx: -2 }))).toContain(
+      'K profile',
+    );
+    expect(errorText(() => buildExtrusionCaliSelCommand('1', { ...base, filamentId: '' }))).toContain(
+      'filament ID',
+    );
+  });
+});
+
+describe('chooseKProfile', () => {
+  const profile = (
+    cali_idx: number,
+    filament_id: string,
+    nozzle_diameter: number | null,
+    name = 'P',
+  ): KProfile => ({
+    cali_idx,
+    filament_id,
+    name,
+    k_value: '0.02',
+    nozzle_diameter,
+    extruder_id: 0,
+  });
+  const profiles = [
+    profile(0, 'GFG00', 0.4, 'Bambu PETG Basic'),
+    profile(1, 'GFG00', 0.6, 'Bambu PETG Basic 0.6'),
+    profile(2, 'GFL99', 0.4, 'Generic PLA A'),
+    profile(3, 'GFL99', 0.4, 'Generic PLA B'),
+    profile(4, 'GFA00', null),
+  ];
+
+  it('takes the one profile with the filament ID and the nozzle', () => {
+    expect(chooseKProfile(profiles, 'GFG00', 0.4)).toEqual({
+      cali_idx: 0,
+      reason: 'matched',
+      name: 'Bambu PETG Basic',
+    });
+    expect(chooseKProfile(profiles, 'gfg00', 0.6)).toMatchObject({ cali_idx: 1, reason: 'matched' });
+  });
+
+  it('falls back to the printer default for none or several', () => {
+    expect(chooseKProfile(profiles, 'GFU98', 0.4)).toEqual({ cali_idx: -1, reason: 'none', name: null });
+    expect(chooseKProfile(profiles, 'GFG00', 0.2)).toMatchObject({ cali_idx: -1, reason: 'none' });
+    expect(chooseKProfile(profiles, 'GFA00', 0.4)).toMatchObject({ cali_idx: -1, reason: 'none' });
+    expect(chooseKProfile(profiles, 'GFL99', 0.4)).toEqual({ cali_idx: -1, reason: 'ambiguous', name: null });
+    expect(chooseKProfile(profiles, 'GFG00', null)).toMatchObject({ cali_idx: -1, reason: 'none' });
+    expect(chooseKProfile([], 'GFG00', 0.4)).toMatchObject({ cali_idx: -1, reason: 'none' });
+  });
+});

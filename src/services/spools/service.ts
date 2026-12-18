@@ -8,7 +8,7 @@
 // of the two.
 //
 // Later work builds on the same client: the outbox of usage bookings and events (AP-27, AP-34) and the slot
-// assignment (AP-33), which reads spools through `byNfcUid`/`byTrayUuid`.
+// assignment (AP-33), which reads spools of the copy through `find`/`findByTrayUuid`.
 
 import type { Database } from '../../db/database.ts';
 import {
@@ -77,6 +77,10 @@ export type SpoolService = {
   close(): Promise<void>;
   byNfcUid(uid: string): Spool;
   byTrayUuid(uuid: string): Spool;
+  /** The spool of the copy with this ID, or `null`. Answers from the copy also while the access is off. */
+  find(id: number): Spool | null;
+  /** The spool of the copy with this Bambu spool ID, or `null`. Answers from the copy also while the access is off. */
+  findByTrayUuid(uuid: string): Spool | null;
   search(query: string | undefined, limit: number): SpoolList;
   create(input: SpoolCreate, options?: { language?: Language }): Promise<Spool>;
   link(id: number, input: SpoolLink, options?: { language?: Language }): Promise<Spool>;
@@ -337,6 +341,17 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       return spoolOf(row);
     },
 
+    find(id) {
+      const row = store.byId(id);
+      return row ? spoolOf(row) : null;
+    },
+
+    findByTrayUuid(uuid) {
+      const normalized = trayUuidOf(uuid);
+      const row = normalized === null ? null : store.byTrayUuid(normalized);
+      return row ? spoolOf(row) : null;
+    },
+
     search(query, limit) {
       client();
       const wanted = words(query ?? '');
@@ -463,6 +478,8 @@ export function offSpoolService(
     byTrayUuid: () => {
       throw off();
     },
+    find: () => null,
+    findByTrayUuid: () => null,
     search: () => {
       throw off();
     },

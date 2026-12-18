@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { NfcEventSchema, NfcStateSchema } from './nfc.ts';
 import { PrinterSnapshotSchema } from './printer.ts';
+import { SlotEventSchema, SlotSchema } from './slots.ts';
 
 /** The path of the WebSocket. A ticket is valid for this path only. */
 export const PRINTER_LIVE_PATH = '/api/printer/live';
@@ -71,11 +72,27 @@ export const PrinterLiveNfcMessageSchema = z
       'every event at once – reader connected or disconnected, tag placed or removed, a write started or finished',
   });
 
+export const PrinterLiveSlotsMessageSchema = z
+  .object({
+    type: z.literal('slots'),
+    event: SlotEventSchema.nullable().meta({
+      description: 'What changed; `null` for the list right after the connection opens',
+    }),
+    slots: z.array(SlotSchema).meta({ description: 'The slots afterwards, as `GET /api/slots` answers' }),
+  })
+  .meta({
+    id: 'PrinterLiveSlotsMessage',
+    description:
+      'The spools in the slots (admin and panel only): the list right after the snapshot when the connection ' +
+      'opens, then at once whenever an assignment begins or ends',
+  });
+
 export const PrinterLiveMessageSchema = z
   .discriminatedUnion('type', [
     PrinterLiveSnapshotMessageSchema,
     PrinterLiveHeartbeatMessageSchema,
     PrinterLiveNfcMessageSchema,
+    PrinterLiveSlotsMessageSchema,
   ])
   .meta({ id: 'PrinterLiveMessage' });
 export type PrinterLiveMessage = z.infer<typeof PrinterLiveMessageSchema>;

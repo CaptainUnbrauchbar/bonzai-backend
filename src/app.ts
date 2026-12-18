@@ -19,6 +19,7 @@ import { panelRoutes } from './routes/panel.ts';
 import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
 import { slicerRoutes } from './routes/slicer.ts';
+import { slotRoutes } from './routes/slots.ts';
 import { spoolRoutes } from './routes/spools.ts';
 import type { MockNfcControls } from './adapters/nfc/mock.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
@@ -29,6 +30,7 @@ import type { PrinterService } from './services/printer/snapshot.ts';
 import type { JobFileStore } from './services/queue/files.ts';
 import type { QueueRunner } from './services/queue/runner.ts';
 import type { QueueService } from './services/queue/service.ts';
+import type { SlotService } from './services/slots/service.ts';
 import { offSpoolService, type SpoolService } from './services/spools/service.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
 import { VERSION } from './version.ts';
@@ -70,6 +72,8 @@ export type AppDeps = {
   nfcMock?: MockNfcControls | null;
   /** The app access and the spool copy; off unless given. `src/index.ts` closes it at the stop. */
   spools?: SpoolService;
+  /** The spools in the slots (AP-33); `null` or not given: the slot routes answer 503. */
+  slots?: SlotService | null;
 };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
@@ -88,6 +92,7 @@ export function createApp(
     nfc = null,
     nfcMock = null,
     spools = offSpoolService(config.appSyncMinutes, config.appMissing),
+    slots = null,
   }: AppDeps,
 ) {
   const app = createRouter();
@@ -131,6 +136,7 @@ export function createApp(
   app.route('/', cameraRoutes({ camera, tickets, log }));
   app.route('/', nfcRoutes({ nfc, mock: nfcMock }));
   app.route('/', spoolRoutes({ spools, defaultLanguage: config.defaultLanguage }));
+  app.route('/', slotRoutes({ slots }));
   // The pages outside /api and without a token; their requests to /api carry one (OrcaSlicer or the kiosk proxy).
   app.route('/', deviceRoutes());
   app.route('/', panelRoutes());

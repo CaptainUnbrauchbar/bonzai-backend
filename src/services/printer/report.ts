@@ -71,6 +71,11 @@ export type CommandReply = {
   ok: boolean;
   reason: string | null;
   error_code: number | null;
+  /**
+   * The whole answer as the printer sent it, for the commands whose answer carries data (`extrusion_cali_get`
+   * lists the K profiles in `filaments`). Never merged into the state.
+   */
+  body: JsonObject;
 };
 
 function parseReplyBody(namespace: 'print' | 'system', body: JsonObject): CommandReply | null {
@@ -93,6 +98,7 @@ function parseReplyBody(namespace: 'print' | 'system', body: JsonObject): Comman
     ok: result.toLowerCase() === 'success',
     reason: text(body.reason),
     error_code: errCode,
+    body,
   };
 }
 

@@ -39,6 +39,8 @@ import type { PrinterStateSource } from './services/printer/source.ts';
 import { createPrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
 import { createSpoolService, type SpoolService } from './services/spools/service.ts';
+import { createSlotService } from './services/slots/service.ts';
+import { pollingSlotSource, slotSourceFromStore, type SlotSource } from './services/slots/source.ts';
 import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
 import {
@@ -131,6 +133,10 @@ function openPrinter(): {
   control: PrinterControlService;
   watcher: { stop(): void } | null;
   runnerPrinter: RunnerPrinter;
+  /** What the slot assignment reads of the slots. */
+  slotSource: SlotSource;
+  /** Whether the slot assignment follows the reports; not for the replay, whose old slots are no printer's now. */
+  watchSlots: boolean;
 } {
   const startedAt = isoNow();
   if (config.printer) {
@@ -147,7 +153,15 @@ function openPrinter(): {
     });
     const uploader = createFtpsUploader({ printer: config.printer, log });
     const look = () => ({ reading: store.current(), stickReportedAt: stickReportedAt() });
-    return { source: store, connection, control, watcher: null, runnerPrinter: { uploader, look } };
+    return {
+      source: store,
+      connection,
+      control,
+      watcher: null,
+      runnerPrinter: { uploader, look },
+      slotSource: slotSourceFromStore(store),
+      watchSlots: true,
+    };
   }
   if (config.mockPrinter?.kind === 'replay') {
     const { recording, speed } = config.mockPrinter;
@@ -163,6 +177,8 @@ function openPrinter(): {
       control: createReadOnlyPrinterControl(log),
       watcher: null,
       runnerPrinter: null,
+      slotSource: slotSourceFromStore(store),
+      watchSlots: false,
     };
   }
   const simulated = createSimulatedPrinterControl({
@@ -181,6 +197,8 @@ function openPrinter(): {
     control: simulated.control,
     watcher,
     runnerPrinter: { uploader: createMockFtpsUploader(), look },
+    slotSource: pollingSlotSource(simulated.slots),
+    watchSlots: true,
   };
 }
 const {
@@ -189,6 +207,8 @@ const {
   control: printerControl,
   watcher: queueWatcher,
   runnerPrinter,
+  slotSource,
+  watchSlots,
 } = openPrinter();
 const printer = createPrinterService({
   source: printerSource,
@@ -208,8 +228,6 @@ function openNfc(): { nfc: NfcService | null; nfcMock: MockNfcControls | null } 
   return { nfc, nfcMock: mock?.controls ?? null };
 }
 const { nfc, nfcMock } = openNfc();
-// Changes of the snapshot, and the NFC events, over a WebSocket (step 1.10).
-const live = createPrinterLive({ printer, log, nfc });
 // The camera through the bridge (step 1.12): a relay to go2rtc for the one configured stream, if there is one.
 const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
@@ -244,6 +262,12 @@ function openSpools(): SpoolService {
   return spools;
 }
 const spools = openSpools();
+// The spools in the slots (AP-33): kept in the database, watching the printer's reports from the start (not in the
+// replay: it would release assignments for slots of a recording).
+const slots = createSlotService({ db, source: slotSource, control: printerControl, spools, log });
+if (watchSlots) slots.start();
+// Changes of the snapshot, the NFC events and the changes of the slot assignment over a WebSocket (step 1.10).
+const live = createPrinterLive({ printer, log, nfc, slots });
 const jobFiles = createJobFileStore(config.dataDir);
 // The queue runner starts released jobs (AP-24). The replay is read-only: it starts nothing there.
 const runner = runnerPrinter
@@ -270,6 +294,7 @@ const app = createApp(config, {
   nfc,
   nfcMock,
   spools,
+  slots,
 });
 
 const websocket = { server: createWebSocketServer() };
@@ -297,6 +322,7 @@ const shutdown = createShutdown({
     // Before the HTTP server: a create or a link waiting for the app holds its request open.
     { name: 'app access', run: () => spools.close() },
     { name: 'http server', run: () => closeServer(server) },
+    { name: 'slot assignment', run: () => slots.stop() },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
     ...(printerConnection ? [{ name: 'printer connection', run: () => printerConnection.stop() }] : []),

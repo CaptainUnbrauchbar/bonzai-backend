@@ -15,6 +15,16 @@
 //     to confirm on the real P2S).
 //   - `ledctrl`: `{ system: { sequence_id, command: "ledctrl", led_node, led_mode, ... } }` (confirmed for
 //     `chamber_light` on/off).
+//   - `ams_filament_setting` (AP-33): exactly seven fields besides `sequence_id` and `command` – `ams_id`,
+//     `tray_id` (numbers), `tray_info_idx`, `tray_color` (`RRGGBBAA`), `nozzle_temp_min`, `nozzle_temp_max`
+//     (numbers), `tray_type` – no `slot_id`, no `setting_id`; answered with success and shown by the next report
+//     (spike B, `send-ams-filament-setting`). The external holder is addressed as `ams_id` 255, `tray_id` 254
+//     (scope section 4 item 5; not tried at the P2S).
+//   - `extrusion_cali_get`: `filament_id: ""` (every profile) and `nozzle_diameter` as a string (`"0.4"`); the
+//     answer lists the K profiles in `filaments` (spike B, `send-cali-get`).
+//   - `extrusion_cali_sel`: as Bambu Studio sends it (`tray_id` global, `ams_id`, `slot_id`, `cali_idx`,
+//     `filament_id`, `nozzle_diameter` as a string). NOT TRIED AT THE P2S: to confirm in a hardware test, together
+//     with whether `cali_idx` -1 sets the slot back to the printer default.
 
 import { randomInt } from 'node:crypto';
 import { validationError } from '../../lib/errors.ts';
@@ -22,6 +32,7 @@ import type { TriState } from '../../shared/control.ts';
 import type { PlateType } from '../../shared/plate.ts';
 import { PrintAmsMappingSchema, type PrintAmsMapping } from '../../shared/preflight.ts';
 import type { SpeedLevel } from '../../shared/printer.ts';
+import { TRAY_INFO_IDX_PATTERN } from '../../shared/spools.ts';
 
 export type PrinterCommand = {
   namespace: 'print' | 'system';
@@ -240,6 +251,159 @@ export function buildProjectFileCommand(sequenceId: string, input: ProjectFilePa
         use_ams: input.mapping.use_ams,
         ams_mapping: [...input.mapping.ams_mapping],
         ams_mapping2: input.mapping.ams_mapping2.map((entry) => ({ ...entry })),
+      },
+    },
+  };
+}
+
+/** A filament position: an AMS slot (`ams_id` 0–3, or 128–135 for an AMS HT with its one slot) or the external holder. */
+export type SlotAddress = { amsId: number; trayId: number };
+
+/** What `ams_filament_setting` writes into a slot: the five values besides the address. */
+export type SlotSetting = {
+  /** The material as the printer names it, e.g. `PLA`, `PETG`. */
+  tray_type: string;
+  /** The filament ID, e.g. `GFL99`. */
+  tray_info_idx: string;
+  /** `RRGGBBAA`. */
+  tray_color: string;
+  nozzle_temp_min: number;
+  nozzle_temp_max: number;
+};
+
+const EXTERNAL_AMS = 255;
+const EXTERNAL_TRAY = 254;
+const TRAY_TYPE_RE = /^[A-Za-z0-9][A-Za-z0-9 +-]{0,19}$/;
+const TRAY_COLOR_RE = /^[0-9A-Fa-f]{8}$/;
+
+const isExternal = ({ amsId, trayId }: SlotAddress) => amsId === EXTERNAL_AMS && trayId === EXTERNAL_TRAY;
+
+/** Refuses an address that is neither an AMS slot nor the external holder. */
+export function validateSlotAddress(address: SlotAddress): void {
+  const { amsId, trayId } = address;
+  if (!Number.isInteger(amsId) || !Number.isInteger(trayId)) {
+    throw validationError((m) => m.control.invalidSlot);
+  }
+  if (isExternal(address)) return;
+  const ams = amsId >= 0 && amsId <= 3 && trayId >= 0 && trayId <= 3;
+  const amsHt = amsId >= 128 && amsId <= 135 && trayId === 0;
+  if (!ams && !amsHt) throw validationError((m) => m.control.invalidSlot);
+}
+
+/**
+ * The global tray number of `extrusion_cali_sel` (and of `ams_mapping`): unit × 4 + slot for an AMS, 254 for the
+ * external holder. An AMS HT is named by its own id (Bambu Studio's rule; not tried, no AMS HT here).
+ */
+export function globalTrayId(address: SlotAddress): number {
+  if (isExternal(address)) return EXTERNAL_TRAY;
+  return address.amsId >= 128 ? address.amsId : address.amsId * 4 + address.trayId;
+}
+
+/** A nozzle diameter as the K-profile commands carry it: `"0.4"`. */
+export function formatNozzleDiameter(diameter: number): string {
+  if (!Number.isFinite(diameter) || diameter <= 0 || diameter > 2) {
+    throw validationError((m) => m.control.invalidNozzle);
+  }
+  return String(Math.round(diameter * 100) / 100);
+}
+
+function validTemperature(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= 500;
+}
+
+function validateSetting(setting: SlotSetting): SlotSetting {
+  const trayType = setting.tray_type.trim();
+  if (!TRAY_TYPE_RE.test(trayType)) throw validationError((m) => m.control.invalidTrayType);
+  if (!TRAY_INFO_IDX_PATTERN.test(setting.tray_info_idx)) {
+    throw validationError((m) => m.control.invalidFilamentId);
+  }
+  if (!TRAY_COLOR_RE.test(setting.tray_color)) throw validationError((m) => m.control.invalidColor);
+  const { nozzle_temp_min: min, nozzle_temp_max: max } = setting;
+  if (!validTemperature(min) || !validTemperature(max) || min > max) {
+    throw validationError((m) => m.control.invalidTemperatures);
+  }
+  return { ...setting, tray_type: trayType, tray_color: setting.tray_color.toUpperCase() };
+}
+
+/** `ams_filament_setting`: writes material, filament ID, colour and nozzle temperatures into one slot. */
+export function buildAmsFilamentSettingCommand(
+  sequenceId: string,
+  address: SlotAddress,
+  setting: SlotSetting,
+): PrinterCommand {
+  validateSlotAddress(address);
+  const valid = validateSetting(setting);
+  return {
+    namespace: 'print',
+    command: 'ams_filament_setting',
+    sequenceId,
+    payload: {
+      print: {
+        sequence_id: sequenceId,
+        command: 'ams_filament_setting',
+        ams_id: address.amsId,
+        tray_id: address.trayId,
+        tray_info_idx: valid.tray_info_idx,
+        tray_color: valid.tray_color,
+        nozzle_temp_min: valid.nozzle_temp_min,
+        nozzle_temp_max: valid.nozzle_temp_max,
+        tray_type: valid.tray_type,
+      },
+    },
+  };
+}
+
+/** `extrusion_cali_get`: asks for every K profile the printer keeps for a nozzle diameter. */
+export function buildExtrusionCaliGetCommand(sequenceId: string, nozzleDiameter: number): PrinterCommand {
+  return {
+    namespace: 'print',
+    command: 'extrusion_cali_get',
+    sequenceId,
+    payload: {
+      print: {
+        sequence_id: sequenceId,
+        command: 'extrusion_cali_get',
+        filament_id: '',
+        nozzle_diameter: formatNozzleDiameter(nozzleDiameter),
+      },
+    },
+  };
+}
+
+export type CaliSelectParams = SlotAddress & {
+  /** The K profile; -1 the printer default. */
+  caliIdx: number;
+  /** The slot's filament ID, as the profile names it. */
+  filamentId: string;
+  nozzleDiameter: number;
+};
+
+/**
+ * `extrusion_cali_sel`: selects a K profile for one slot. Built as Bambu Studio sends it; NOT TRIED AT THE P2S yet
+ * (to confirm in a hardware test). For the external holder `slot_id` is 0, as in `ams_mapping2`.
+ */
+export function buildExtrusionCaliSelCommand(sequenceId: string, params: CaliSelectParams): PrinterCommand {
+  validateSlotAddress(params);
+  if (!Number.isInteger(params.caliIdx) || params.caliIdx < -1) {
+    throw validationError((m) => m.control.invalidCaliIdx);
+  }
+  if (!TRAY_INFO_IDX_PATTERN.test(params.filamentId)) {
+    throw validationError((m) => m.control.invalidFilamentId);
+  }
+  return {
+    namespace: 'print',
+    command: 'extrusion_cali_sel',
+    sequenceId,
+    payload: {
+      print: {
+        sequence_id: sequenceId,
+        command: 'extrusion_cali_sel',
+        tray_id: globalTrayId(params),
+        ams_id: params.amsId,
+        slot_id: isExternal(params) ? 0 : params.trayId,
+        cali_idx: params.caliIdx,
+        filament_id: params.filamentId,
+        nozzle_diameter: formatNozzleDiameter(params.nozzleDiameter),
       },
     },
   };

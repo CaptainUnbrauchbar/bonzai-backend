@@ -93,6 +93,15 @@ export const de = {
     invalidTaskId:
       'Die Task-ID für den Druck muss eine Zahl mit 1 bis 9 Ziffern sein, die nicht mit 0 beginnt.',
     invalidAmsMapping: 'Die AMS-Zuordnung muss mindestens ein gültiges Fach enthalten.',
+    invalidSlot:
+      'Das ist weder ein AMS-Fach (AMS 0 bis 3 mit Fach 0 bis 3, AMS HT 128 bis 135 mit Fach 0) noch die externe Spule (255/254).',
+    invalidTrayType: 'Das Material muss aus 1 bis 20 Buchstaben, Ziffern, Leerzeichen, + oder - bestehen.',
+    invalidFilamentId: 'Die Filament-ID muss aus 2 bis 16 Buchstaben und Ziffern bestehen, etwa GFL99.',
+    invalidColor: 'Die Farbe muss als RRGGBBAA in Hex angegeben sein.',
+    invalidTemperatures:
+      'Die Düsentemperaturen müssen ganze Grad von 0 bis 500 sein, die niedrigste nicht über der höchsten.',
+    invalidCaliIdx: 'Das K-Profil muss eine ganze Zahl ab -1 sein.',
+    invalidNozzle: 'Der Düsendurchmesser muss eine Zahl über 0 und bis 2 mm sein.',
     timeoutStart: 'Der Drucker hat den Druckstart nicht rechtzeitig bestätigt.',
     timeoutPause: 'Der Drucker hat das Pausieren nicht rechtzeitig bestätigt.',
     timeoutResume: 'Der Drucker hat das Fortsetzen nicht rechtzeitig bestätigt.',
@@ -101,6 +110,27 @@ export const de = {
     timeoutSpeed: 'Der Drucker hat die neue Geschwindigkeitsstufe nicht rechtzeitig bestätigt.',
     timeoutLight: 'Der Drucker hat das Umschalten der Kammerbeleuchtung nicht rechtzeitig bestätigt.',
     timeoutDetectPlate: 'Die Plattenerkennung am Drucker wurde nicht rechtzeitig abgeschlossen.',
+  },
+  slots: {
+    off: 'Die Zuordnung der Spulen zu den Fächern gibt es auf dieser Bridge nicht.',
+    unknownSlot: (amsId: number, trayId: number) => `Der Drucker meldet kein Fach ${trayId} am AMS ${amsId}.`,
+    printerUnknown:
+      'Die Bridge hat keinen aktuellen Bericht vom Drucker und weiß deshalb gerade nicht, was in den Fächern steckt.',
+    bambuSpool:
+      'In diesem Fach steckt eine Original-Bambu-Spule. Die Bridge ändert ihre Werte nie: Der Drucker liest sie vom Tag der Spule.',
+    bambuMismatch:
+      'In diesem Fach steckt eine Original-Bambu-Spule, aber nicht diese. Wähl die Spule mit ihrer Bambu-Spulen-ID oder verknüpf die ID zuerst mit der Spule.',
+    slotInUse: 'Der Drucker zieht gerade Filament aus diesem Fach. Entlade es zuerst.',
+    slotEmpty: 'In diesem Fach steckt keine Spule.',
+    slotNotReady: 'Das AMS liest dieses Fach noch. Warte einen Moment und versuch es noch einmal.',
+    spoolWithoutMaterial: (name: string) =>
+      `Die Spule „${name}“ hat kein Material. Trag es zuerst in der App ein.`,
+    spoolWithoutFilamentId: (name: string) =>
+      `Die Spule „${name}“ hat keine Filament-ID. Trag sie zuerst in der App ein.`,
+    spoolWithoutColor: (name: string) =>
+      `Die Spule „${name}“ hat keine Farbe. Trag sie zuerst in der App ein.`,
+    timeoutWrite: 'Der Drucker hat die neuen Werte des Fachs nicht rechtzeitig bestätigt.',
+    timeoutKProfile: 'Der Drucker hat zum K-Profil nicht rechtzeitig geantwortet.',
   },
   ftps: {
     invalidRemoteName:
