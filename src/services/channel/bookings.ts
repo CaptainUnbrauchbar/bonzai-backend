@@ -145,8 +145,6 @@ export function createUsageBookings({
 }: UsageBookingsDeps): UsageBookings {
   const records = createRecordStore(db);
   const copy = createSpoolCopyStore(db);
-  /** The last write failed: the next failure of the run is not logged again. */
-  let failing = false;
 
   return {
     recordEnded(record) {
@@ -174,7 +172,6 @@ export function createUsageBookings({
         };
         records.setUsage(record.id, usage, at);
         db.exec('RELEASE usage_booking');
-        failing = false;
         log.info('The usage of a print was recorded', {
           record: record.id,
           job: record.job_id,
@@ -188,9 +185,12 @@ export function createUsageBookings({
         } catch {
           // Nothing more to undo: the history's guard hears of a transaction that is gone.
         }
-        if (!failing)
-          log.error('The usage of a print could not be recorded', { record: record.id, err: error });
-        failing = true;
+        // Lost for good (the record has ended): each one is a line, with its record, for a deduction by hand.
+        log.error('The usage of a print could not be recorded; it is lost', {
+          record: record.id,
+          job: record.job_id,
+          err: error,
+        });
       }
     },
 

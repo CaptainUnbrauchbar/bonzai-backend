@@ -1059,7 +1059,9 @@ when they need it. Read the section of the area you change; keep it current in t
     transaction – at the start, every `APP_SYNC_MINUTES`, and on demand; a refresh
     under way is joined, never started twice – and (2) by the app's answer to a create or a link, written at once
     (a row that still holds the same tag UID loses it). A create or link that ends while a refresh runs is kept if
-    it is newer than the refresh's list. **A failed refresh keeps the copy** and records its time and failure code in
+    it is newer than the refresh's list, and so is what a booking's answer left in a spool while a refresh runs
+    (`beginRefresh` marks the start; `setQuantity` notes the spool, and `replaceAll` keeps its row from the list's
+    older value until the next refresh). **A failed refresh keeps the copy** and records its time and failure code in
     `spool_sync` (never a text of the app, a URL or a token); the first failure of a row is a warning in the log, a
     success afterwards an info line. Lookups and the search never ask the app.
   - **Create** (`create`, the panel's "new spool"): the fields are checked with zod (`SpoolCreateSchema`: material
@@ -1883,12 +1885,19 @@ when they need it. Read the section of the area you change; keep it current in t
     access. **Off by default** until the owner decides how the app's deduction by hand and the bookings exclude each
     other (contract 5.1, to-do `manual-deduction-vs-bridge-booking`): off, the usage is computed and kept on the
     record all the same (`usage.sent: false`, booking ids `null`), so the history shows it, and **it is never sent
-    later**, also when the switch goes on: a person deducted those prints by hand.
+    later**, also when the switch goes on: a person deducted those prints by hand. **The switch is the brake for the
+    bookings that wait as well:** while it is off the outbox holds back its pending `booking` entries (its `held`
+    option) – they stay pending, are neither sent nor parked nor dropped, the other entries go past them, and the
+    summary counts them as `held` (`GET /api/app-access`, `GET /api/outbox`); once the switch is on again they go,
+    with their keys. Held, not dropped: a dropped booking is a deduction lost for good, while a held one can still go
+    once the owner has decided.
   - **The answer** (the outbox's new `onDelivered`, which hands over the app's body of a 2xx; the client's `deliver`
     resolves with it): per booking its `result` and `remaining_g` are kept on the record; `booked` sets the spool's
     copy to what the app says is left at once (`spool_copy.quantity_g`, also for the pre-flight's low-filament
     warning) – not for a repeat (`duplicate`), whose answer is the first one's; `unassigned` and `spool_missing` stay
-    a note on the record (and a log line). An answer never sends anything again.
+    a note on the record (and a log line). An answer never sends anything again. A usage that cannot be written (the
+    savepoint fails) is lost for good, as the record has ended: each one is an error line with its record and job,
+    for a deduction by hand.
   - **Fake app:** with `checkChannel` it refuses a bookings body that does not fit `src/shared/channel.ts` with 400,
     and answers bookings like the app: a spool it has loses the grams (never below 0) and the answer says what is
     left, no spool is `unassigned`, an unknown one `spool_missing`, a repeat gets the first answer with `duplicate`.

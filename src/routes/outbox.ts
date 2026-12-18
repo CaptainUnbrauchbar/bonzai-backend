@@ -29,6 +29,7 @@ export function outboxSummary(status: OutboxStatus, m: ApiMessages): OutboxSumma
   return {
     worker: status.worker,
     pending: status.pending,
+    held: status.held,
     parked: status.parked,
     expired: status.expired,
     oldest_pending_at: status.oldestPendingAt,

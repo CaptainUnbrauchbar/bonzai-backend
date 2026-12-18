@@ -154,6 +154,8 @@ const outbox = createOutbox({
   log,
   delivery: appAccess.delivery,
   onDelivered: (entry, answer) => usageBookings?.answered(entry, answer),
+  // The bookings' switch holds back those that wait from before as well: the brake against a double deduction.
+  held: config.appSendBookings ? [] : ['booking'],
 });
 outbox.start();
 // What a print took per spool (AP-34): computed when its record ends and kept on it; sent as bookings only with

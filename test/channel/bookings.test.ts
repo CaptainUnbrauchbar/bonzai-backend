@@ -263,6 +263,8 @@ function open(
     start?: boolean;
     queueDb?: Database;
     enqueue?: (input: OutboxEntryInput) => void;
+    /** Default as `src/index.ts`: the bookings held back while sending is off. */
+    held?: readonly string[];
   } = {},
 ): void {
   const log = options.log ?? silentLogger;
@@ -273,6 +275,7 @@ function open(
     log,
     delivery: fake.delivery,
     onDelivered: (entry, answer) => usage?.answered(entry, answer),
+    held: options.held ?? (options.send === false ? ['booking'] : []),
   });
   if (options.start !== false) outbox.start();
   const enqueue = options.enqueue;
@@ -591,7 +594,7 @@ describe('exactly once', () => {
     ]);
   });
 
-  it('a booking that cannot be written lets the end through without usage, and says so once', async () => {
+  it('a booking that cannot be written lets the end through without usage, and says so for each print', async () => {
     const { log, lines } = capturingLogger();
     open({
       log,
@@ -614,7 +617,12 @@ describe('exactly once', () => {
     expect(history.byJob(first)).toMatchObject({ result: 'completed', usage: null });
     expect(history.byJob(second)).toMatchObject({ result: 'completed', usage: null });
     expect(kinds()).not.toContain('booking');
-    expect(lines.filter((line) => line.msg === 'The usage of a print could not be recorded')).toHaveLength(1);
+    // Lost for good: a line for each, with its record, for a deduction by hand.
+    const lost = lines.filter(
+      (line) => line.msg === 'The usage of a print could not be recorded; it is lost',
+    );
+    expect(lost.map((line) => line.job)).toEqual([first, second]);
+    expect(lost.every((line) => typeof line.record === 'number')).toBe(true);
   });
 });
 
@@ -718,5 +726,36 @@ describe('the switch (APP_SEND_BOOKINGS)', () => {
 
     expect(sent().map((booking) => booking.job_id)).toEqual([next, next]);
     expect(history.byJob(past)?.usage?.sent).toBe(false);
+  });
+
+  it('switched off, the bookings that waited from before are held back – not sent, not dropped – until it is on', async () => {
+    // The app is away: the outbox does not deliver, and the two bookings of a print wait.
+    open({ send: true, start: false });
+    clearPlate();
+    readyJob();
+    const id = start('a');
+    report('RUNNING', 'a');
+    report('FINISH', 'a');
+    expect(kinds()).toEqual(['job_started', 'job_completed', 'booking', 'booking']);
+
+    // A restart with the switch off: the job events go, the bookings wait.
+    await outbox.stop();
+    open({ send: false });
+    await advance(1000);
+    expect(fake.controls.received().map((receipt) => receipt.path)).not.toContain(BOOKINGS_PATH);
+    expect(fake.controls.received().filter((receipt) => receipt.path === '/api/bridge/events')).toHaveLength(
+      2,
+    );
+    expect(outbox.status()).toMatchObject({ pending: 2, held: 2, parked: 0, worker: 'idle' });
+    await advance(3_600_000);
+    expect(delivered()).toHaveLength(0);
+    expect(outbox.status()).toMatchObject({ pending: 2, held: 2 });
+
+    // On again: they go, with their keys.
+    await outbox.stop();
+    open({ send: true });
+    await advance(1000);
+    expect(sent().map((booking) => booking.job_id)).toEqual([id, id]);
+    expect(outbox.status()).toMatchObject({ pending: 0, held: 0 });
   });
 });
