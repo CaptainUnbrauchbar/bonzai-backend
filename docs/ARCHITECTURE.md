@@ -336,7 +336,12 @@ when they need it. Read the section of the area you change; keep it current in t
   the optional lockscreen image served by `proxy.mjs` at `/kiosk/standby` from `/etc/bonzai-kiosk/standby.jpg`),
   and while the printer is off/unreachable it turns the screen off (`wlr-randr` by default: brightness 0, disables
   the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends VCP
-  `0xD6 = 4`). Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
+  `0xD6 = 4`). After `kiosk_idle_standby_max_seconds` (3600 s, `0` = no limit; env
+  `KIOSK_IDLE_STANDBY_MAX_SECONDS`) in `standby` it turns the screen off the same way even while the printer is
+  reachable (backlight, image retention); only a touch wakes it from there, printer reachability changes keep it
+  off. It keeps the output scale: every 15 s and on every wake it reads `wlr-randr` and re-applies `kiosk_scale`
+  to an enabled output that lost it (cage recreates the output at scale 1 after an HDMI hotplug); a disabled
+  output is never touched. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
   active brightness. NFC spool loading (AP-33) and smart plug power control (AP-44) attach later.
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
