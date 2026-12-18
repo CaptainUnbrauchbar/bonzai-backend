@@ -422,6 +422,25 @@ describe('slot routes', () => {
   });
 });
 
+describe('extended printer control routes (AP-42)', () => {
+  it('are for the admin only: the panel never gets G-code, and none of the others yet', async () => {
+    const doc = await documentOf(testApp());
+
+    for (const path of [
+      '/api/printer/temperature',
+      '/api/printer/fan',
+      '/api/printer/airduct',
+      '/api/printer/move',
+      '/api/printer/home',
+      '/api/printer/gcode',
+      '/api/printer/load',
+      '/api/printer/unload',
+    ]) {
+      expect(doc.paths[path]?.post?.['x-roles'], path).toEqual(['admin']);
+    }
+  });
+});
+
 describe('history and outbox routes', () => {
   it('give the history to the admin and the panel, the outbox to the admin only, and neither to the slicer', async () => {
     const doc = await documentOf(testApp());
