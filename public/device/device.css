@@ -43,9 +43,11 @@
   --ok: #137333;
   --warn: #a15c00;
   --bad: #b42318;
+  /* The camera's ground and its state chip: dark in both themes, so they keep their own light tones. */
   --video: #141416;
   --chip-ink: #efeff0;
-  --chip-accent: #4db6ac;
+  --chip-muted: #a3a3a8;
+  --chip-live: #ff7b72;
   --ui: 'Inter', system-ui, 'Segoe UI', Roboto, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
   color-scheme: light;
@@ -236,18 +238,30 @@ body {
   object-fit: contain;
   background: var(--video);
 }
-.cam-state {
+/* The state on an opaque dark chip, so that it reads over a bright picture too (the owner's rule of 2026-12-18 for
+   every camera frame): `[live]` in light red #FF7B72 (7.3:1 on the chip), the brackets and the other states in the
+   chip's light tones (7.3:1, 16:1) in both themes. `.led.cam-state` outranks `.led.live`, whose background shorthand
+   (the blinking cursor) would otherwise clear the chip's colour while the camera is live. */
+.led.cam-state {
   position: absolute;
   top: 8px;
   left: 8px;
   z-index: 1;
   padding: 2px 6px;
   border-radius: 4px;
-  background: color-mix(in oklab, var(--video) 80%, transparent);
+  background-color: var(--video);
   color: var(--chip-ink);
 }
-.cam-state.s-print {
-  color: var(--chip-accent);
+.led.cam-state::before,
+.led.cam-state::after {
+  color: var(--chip-muted);
+}
+.led.cam-state.s-print {
+  color: var(--chip-live);
+}
+.led.cam-state.live {
+  padding-right: calc(6px + 1.4ch);
+  background-position: right 6px bottom calc(2px + 0.1em);
 }
 
 .job-line {
