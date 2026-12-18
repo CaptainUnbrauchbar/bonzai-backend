@@ -41,6 +41,7 @@ import { createPrinterLive } from './services/printer/live.ts';
 import { TRAY_READ_STATES } from './services/printer/model.ts';
 import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
+import { watchFirmware } from './services/printer/firmware.ts';
 import { createPrinterStateStore, type PrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
 import { createPreflightRechecker } from './services/queue/preflight-recheck.ts';
@@ -150,6 +151,7 @@ function openPrinter(): {
   const startedAt = isoNow();
   if (config.printer) {
     const store = createPrinterStateStore({ kind: 'printer', startedAt });
+    watchFirmware(store, log);
     const onEvent = wirePrinterStoreToQueue(store, queue, { log });
     const stickReportedAt = trackStickSpaceReports(store);
     const connection = createMqttPrinterConnection({ printer: config.printer, log, onEvent });
@@ -177,6 +179,7 @@ function openPrinter(): {
     const { recording, speed } = config.mockPrinter;
     const messages = loadRecording(recording);
     const store = createPrinterStateStore({ kind: 'replay', startedAt });
+    watchFirmware(store, log);
     const onEvent = wirePrinterStoreToQueue(store, queue, { log });
     const connection = createPrinterReplay({ messages, speed, onEvent });
     log.info('Replaying a printer recording', { messages: messages.length, speed });

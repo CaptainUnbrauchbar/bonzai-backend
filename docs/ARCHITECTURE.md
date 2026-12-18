@@ -150,7 +150,32 @@ when they need it. Read the section of the area you change; keep it current in t
   so do (AP-43, "HMS texts" below) `hms` – the active entries of `print.hms`, each
   `{ code: "0300-9600-0003-0001", severity, message }` (`attr` and `code` in hex as the printer's screen shows them,
   severity `fatal`/`serious`/`common`/`info` from the upper half of `code`, `[]` when there are none) – and
-  `print_error_message`, the text of `print_error`;
+  `print_error_message`, the text of `print_error`. The same holds for what the printer is doing and its fans
+  (AP-11, decoded only from what the recordings show; the `model.ts` header names the recording behind each value):
+  `stage` – `{ code, name, label }` from `stg_cur`, finer than `state`: the 14 numbers the P2S sent in the
+  recordings named as ha-bambulab names them (`none` for -1 between prints, `printing`, `homing_toolhead`,
+  `identifying_build_plate_type`, `changing_filament`, `cleaning_nozzle_tip`, `auto_bed_leveling`, `heating_hotend`,
+  `print_calibration_lines`, `purifying_chamber_air` …, `PRINTER_STAGES`), any other number `unknown` with its
+  code, never dropped; `label` in the reader's language from the API catalogs (`printer.stages`, "Unknown stage
+  (n)"); `fans` – `{ part_cooling_percent, chamber_percent, heatbreak_percent }` in percent, from the parts of
+  `device.airduct` (ids 16 and 32) or the older 0–15 steps (`cooling_fan_speed`, `big_fan2_speed`,
+  `heatbreak_fan_speed`, the last rounded up to steps of 10 % because its measured step wobbles between 14 and 15);
+  the P2S reports no auxiliary fan; `airduct_mode` – `{ code, name, label }` from `device.airduct.modeCur`, for
+  now always `name: unknown` with the code ("Unknown mode (1)"): the P2S sent 1 in every recorded report, idle and
+  printing alike, so the recordings cannot confirm ha-bambulab's names (0 cooling, 1 heating). The names are ready
+  in `model.ts` and are switched on once someone has read the mode on the printer's screen while the snapshot shows
+  1 (to-do `snapshot-fans-airduct-recording`). And `firmware.check` – the **firmware guard**
+  (`src/services/printer/firmware.ts`): `TESTED_FIRMWARE` names the printer firmware the bridge was tested with
+  (01.03.00.00, with the AMS 2 Pro and filament buffer versions beside it and the date), and the check says
+  `tested`, `older`, `newer` or `unknown` (no `get_version` answer yet), comparing the printer's own (`ota`) version
+  segment by segment. `watchFirmware` logs one warning per connection when it differs, wired to the store of the
+  printer and of the replay in `src/index.ts`; it checks only after the connection's own `get_version` answer,
+  because the state keeps the previous connection's versions until then. It informs and refuses nothing: a refusal
+  would lock the owner out after an automatic update. It sits in the snapshot rather than `GET /api/health` because
+  the app and the panel read the snapshot and its firmware already. **After a new firmware is tested** (the owner's
+  checks at the printer pass on it): raise the versions and the date in `TESTED_FIRMWARE`, with scope section 4 item
+  1 and `docs/HARDWARE.md` of the main repository, then release and deploy the bridge – the running bridge compares
+  with the constant of its own build, so it warns until the release is on the server;
   unconfirmed values (probable chamber temperature) stay in `unverified` and never reach the snapshot. `state.ts` is the reducer over time: events `connected`, `disconnected` and `message`, each
   with its own time; it keeps reachable since / unreachable since, the time of the last report, the start of a
   print the bridge saw begin (`null` for one already running at the first report) and the firmware from the answer

@@ -17,6 +17,8 @@
 
 import { isoNow } from '../../lib/time.ts';
 import type { AmsTray, PrinterReading, PrinterStateName, Temperature } from '../../shared/printer.ts';
+import { firmwareCheck } from '../../services/printer/firmware.ts';
+import { namedAirductMode, namedStage } from '../../services/printer/model.ts';
 import type { PrinterStateSource } from '../../services/printer/source.ts';
 
 const S = 1000;
@@ -128,6 +130,36 @@ function trays(progress: number, feeding: boolean): AmsTray[] {
   ];
 }
 
+/**
+ * The stage, the fans and the air duct in the P2S's own numbers (src/services/printer/model.ts): homing, then heating
+ * the nozzle while preparing, `printing` also while paused, no stage outside a print; the part cooling fan while
+ * printing, the chamber fan at 50 % while preparing, the heat break fan while the nozzle is warm; the air duct in the
+ * mode the recordings show.
+ */
+function activity(
+  state: PrinterStateName,
+  at: number,
+  nozzle: Temperature,
+): Pick<PrinterReading, 'stage' | 'fans' | 'airduct_mode'> {
+  const preparing = state === 'preparing';
+  const stage = preparing
+    ? at < T.preparing + 15 * S
+      ? 13
+      : 7
+    : state === 'printing' || state === 'paused'
+      ? 0
+      : -1;
+  return {
+    stage: namedStage(stage),
+    fans: {
+      part_cooling_percent: state === 'printing' ? 60 : 0,
+      chamber_percent: preparing ? 50 : 0,
+      heatbreak_percent: (nozzle.current ?? 0) >= 50 ? 100 : 0,
+    },
+    airduct_mode: namedAirductMode(1),
+  };
+}
+
 /** The simulated reading `elapsedMs` after the start of the simulation at `startMs` (epoch milliseconds). */
 export function simulatedReading(startMs: number, elapsedMs: number): PrinterReading {
   const elapsed = Math.max(0, elapsedMs);
@@ -146,6 +178,7 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
   const progress = Math.floor((printedMs(Math.min(at, endedAt)) / PRINT_MS) * 100);
   const working = state === 'preparing' || state === 'printing' || state === 'paused';
   const remainingMs = PRINT_MS - printedMs(at);
+  const nozzle = heater(NOZZLE_TARGET, at, endedAt);
 
   return {
     connection: {
@@ -167,7 +200,7 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
             started_at: iso(T.preparing),
           },
     temperatures: {
-      nozzle: heater(NOZZLE_TARGET, at, endedAt),
+      nozzle,
       bed: heater(BED_TARGET, at, endedAt),
       chamber: { current: round1(AMBIENT + (working ? 8 : 0)), target: null },
     },
@@ -193,12 +226,15 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
     firmware: {
       printer: '01.02.00.00',
       modules: [{ name: 'ota', product: 'Bambu Lab P2S', version: '01.02.00.00' }],
+      // Older than the tested firmware, so that the app and the panel have the firmware note to show.
+      check: firmwareCheck('01.02.00.00'),
     },
     usb_stick: true,
     door_open: state === 'paused',
     speed_level: 'standard',
     chamber_light: true,
     nozzle_diameter: 0.4,
+    ...activity(state, at, nozzle),
   };
 }
 

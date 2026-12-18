@@ -277,6 +277,30 @@ export const de = {
       aborted: 'Die Bridge wird gerade beendet.',
     },
   },
+  printer: {
+    stages: {
+      none: 'Kein Druckschritt',
+      printing: 'Druckt',
+      auto_bed_leveling: 'Automatische Bettnivellierung',
+      heatbed_preheating: 'Heizbett vorheizen',
+      sweeping_xy_mech_mode: 'X- und Y-Achse abfahren',
+      changing_filament: 'Filament wechseln',
+      heating_hotend: 'Düse aufheizen',
+      calibrating_extrusion: 'Extrusion kalibrieren',
+      identifying_build_plate_type: 'Druckplatte erkennen',
+      homing_toolhead: 'Druckkopf referenzieren',
+      cleaning_nozzle_tip: 'Düsenspitze reinigen',
+      print_calibration_lines: 'Kalibrierlinien drucken',
+      waiting_for_heatbed_temperature: 'Auf Betttemperatur warten',
+      purifying_chamber_air: 'Kammerluft reinigen',
+    },
+    unknownStage: (code: number) => `Unbekannter Schritt (${code})`,
+    airductModes: {
+      cooling: 'Kühlen',
+      heating: 'Heizen',
+    },
+    unknownAirductMode: (code: number) => `Unbekannter Modus (${code})`,
+  },
   hms: {
     printErrors: {
       '0300400C': 'Der Druck wurde beendet, bevor er fertig war.',
