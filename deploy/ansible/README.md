@@ -311,7 +311,8 @@ the main repository.
   `X-API-Key: <panel token>` to requests to `/api/*` (removing a key or `Authorization` header of the browser's),
   forwards WebSocket upgrades without a key (the page uses tickets), and rewrites `Origin` and `Host` to the
   bridge's own loopback address, which the bridge's origin guard accepts. The page never holds the token.
-- `/opt/bonzai-kiosk/session.sh`: runs in cage, scales the first output (`wlr-randr --scale`), then starts Chromium
+- `/opt/bonzai-kiosk/session.sh`: runs in cage, sets the first output to `kiosk_output_scale` (`wlr-randr --scale`,
+  1), writes `kiosk_scale` as Chromium's default page zoom into the kiosk profile, then starts Chromium
   with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/panel?lang=de&dim=30&off=0` in `wlr-randr` mode,
   or `&off=60` in `ddc-dpms`/`ddc-zero` modes).
 - `/opt/bonzai-kiosk/display-idle.mjs`, `display-idle-lib.mjs` and `bonzai-kiosk-idle.service` (as `kiosk`, groups
@@ -419,7 +420,9 @@ render as intended (Chromium policy file and `session.sh` checked with `sh -n`),
 stand-in for the bridge (key added and the browser's key and `Authorization` removed on `/api/*`, none elsewhere,
 `Origin` and `Host` rewritten, a WebSocket with a ticket relayed in both directions, a refused handshake passed on
 with its status). Not yet run on the server: `--tags kiosk --check --diff` against the hand-made setup, then a real
-run (it must report only the differences explained there) and a reboot into the kiosk.
+run (it must report only the differences explained there) and a reboot into the kiosk. *Later:* the role runs on the server since
+2026-12-17 (PR #46 checked there live on the display); the scale fix of PR #52 was tried by hand on the display
+first (2026-12-18).
 
 Checked on the development machine (2026-12-14), roles `base` and `nfc`: `ansible-playbook --syntax-check`,
 `yamllint` and `ansible-lint` pass. Checked in the Debian 13 sources: `pcscd` depends on `polkitd`; its policy

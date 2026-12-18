@@ -314,7 +314,9 @@ when they need it. Read the section of the area you change; keep it current in t
   typefaces (`Inter` and `JetBrains Mono`, OFL 1.1) from `public/device/vendor/` (no font CDN, works offline). Strict
   CSP without `media-src` (no live camera on the panel by default), `img-src 'self'` for job thumbnails
   (`/api/jobs/{id}/thumbnail`), no inline scripts or styles (only `--p`, `--c` and `--hold` set through the CSSOM),
-  and no `<input>`/`<textarea>`/`<select>` (`cage` has no on-screen keyboard). Styled in the dark OrcaSlicer look of
+  and touch only: `cage` has no on-screen keyboard, so the one text input will be the spool form with a keyboard
+  inside the page (decided 2026-12-18, to-do `panel-spool-dialogs`, not built yet); today the page has no
+  `<input>`/`<textarea>`/`<select>`. Styled in the dark OrcaSlicer look of
   `../docs/DESIGN.md` variant A (matching `printing-queue-app` v1.5+/v1.6: `#242428` / `#2D2D31` greys, `#00675B` /
   `#4DB6AC` teal accent, `4/6/8/12 px` radii, Inter for UI and JetBrains Mono for figures, codes and `[state]` tags);
   bilingual English and German (`?lang=de|en`, browser fallback; every API request sends `Accept-Language`).
@@ -616,9 +618,10 @@ when they need it. Read the section of the area you change; keep it current in t
     record them, so the tests see which pages were read or written.
   - **Configuration:** `NFC_ENABLED` (default `true`), `NFC_READER_MATCH` (default `PICC`). Logs: reader status,
     tags placed and removed (kind and chip, no UID), write requests and their end; never the serial number.
-  - Tried against the fake nfc-pcsc and the mock only; on the reader still to try: the service against the real
-    reader and tags, replugging and `systemctl restart pcscd` while it runs, the hardened unit's access to pcscd
-    through polkit, and the native build in the playbook.
+  - Tried against the fake nfc-pcsc and the mock, and on 2026-12-18 on the server with the real reader, built and
+    run by the playbook: tags of Bambu spools `foreign` (MIFARE Classic) with their UID, OpenSpool and blank
+    NTAG215 read, an OpenSpool record written and read back (about 0.3 s, the tag stays writable), replugging and
+    `systemctl restart pcscd` while it runs recovered.
 - App access (to-do `bridge-app-access`): the bridge's own client of the app, for the spools. **Spools belong to the
   app** (inventory items of type filament); the bridge keeps a read-only copy, `SpoolCopy` of the main repository's
   data model, so that scanning, loading and printing work without the internet, and it creates and links spools in
@@ -697,5 +700,5 @@ when they need it. Read the section of the area you change; keep it current in t
     catalogs).
   - **Later:** the slot assignment (AP-33) looks spools up with `byNfcUid`/`byTrayUuid` of the service; the outbox
     (AP-27, AP-34) lives beside the copy and uses the same client. Tried with the fake app and against a fake of the
-    app's HTTP API (`test/app/fake-app-server.ts`); not yet against the app itself (AP-32 is released in app
-    v1.7.0).
+    app's HTTP API (`test/app/fake-app-server.ts`), and on 2026-12-18 against the app itself (v1.7.1, AP-32): the
+    token set on the server with `set-app-access.sh`, the first sync read the spools.

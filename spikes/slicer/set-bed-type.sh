@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spike D (AP-05): sets the plate type of every plate in a 3MF and drops the sliced results, so that the 3MF can
-# be sliced again with that plate type. The command line takes the plate type from nowhere else: neither an
-# option nor a preset sets it (OrcaSlicer 2.5.4).
+# be sliced again with that plate type. Not needed for the plate type itself: the command line takes it as
+# --curr-bed-type "<plate type>" (corrected 2026-12-18; spike D had only tried --curr_bed_type).
 #
 #   bash slicer/set-bed-type.sh <in.3mf> "<plate type>" <out.3mf>
 #

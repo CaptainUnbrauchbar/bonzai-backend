@@ -1,6 +1,6 @@
 # The machine queue and the plate
 
-As of 2026-12-17. How jobs move through the queue, when the plate counts as clear, and when the next job may
+As of 2026-12-18. How jobs move through the queue, when the plate counts as clear, and when the next job may
 start. The rules come from the [project scope][scope], section 4 item 7; this page says how the bridge keeps them.
 
 The rules are `src/services/queue/machine.ts`: pure functions without I/O, clock or database. Its tests
@@ -122,8 +122,10 @@ happens next. A confirmation of a plate that is already `clear` changes nothing.
 
 **Which plate lies on the bed** – `textured_plate`, `cool_plate`, `eng_plate`, `hot_plate`,
 `textured_cool_plate`, `supertack_plate` (fixed with AP-20, B16) – is a second fact about the plate and not part
-of this state. A person sets it via `PUT /api/plate/type` (admin or panel token), because the bridge cannot read
-it reliably from the printer yet; the pre-flight check compares the plate type of a file with it. Setting it
+of this state. A person sets it via `PUT /api/plate/type` (admin or panel token); since 2026-12-18 the bridge also
+takes it from a fresh plate detection of the printer when that names a known plate (`device.plate.cur_id`, never
+`00000`), and `POST /api/plate/detect` runs the printer's idle scan, only while the plate is `clear`
+(`docs/ARCHITECTURE.md`). The pre-flight check compares the plate type of a file with it. Setting it
 leaves the state above as it is: it never leads to `clear`, and a plate that was `clear` stays `clear` – a plate
 that was just laid on the bed is empty (decided by the owner on 2026-12-14). It is stored in `plate.plate_type`
 (`migrations/0002_queue_metadata.sql`) and survives restarts of the bridge.
