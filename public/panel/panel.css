@@ -788,6 +788,11 @@ svg.i {
   line-height: 1.35;
 }
 
+/* The warm-bed line of the plate gate on a cool bed: its place is kept, so nothing below it moves */
+.top-warn.is-reserved {
+  visibility: hidden;
+}
+
 .top-next-hint {
   margin: 0;
   font-size: 12px;
@@ -798,16 +803,6 @@ svg.i {
 .top-next-hint.is-none {
   font-weight: 400;
   color: var(--muted);
-}
-
-.pill-warn {
-  margin-left: auto;
-  padding: 2px 7px;
-  border-radius: var(--r-control);
-  background: var(--warn-soft);
-  color: var(--warn);
-  font-size: 11.5px;
-  font-weight: 600;
 }
 
 /* Compact active print card inside queue-top */
@@ -883,13 +878,64 @@ svg.i {
 
 .plate-clear-btn {
   flex: 1.6;
-  min-height: 48px;
   font-size: 15px;
 }
 
 .plate-fail-btn {
   flex: 1;
-  min-height: 48px;
+}
+
+/* The gate's buttons confirm on a hold of 2 s: a teal fill grows over the button (the hold-to-cancel's pattern,
+   --hold through the CSSOM) and runs back when the finger lets go early. Label above, the hint below. */
+.plate-hold {
+  position: relative;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 56px;
+  padding: 6px 12px;
+  overflow: hidden;
+  isolation: isolate;
+  white-space: normal;
+  text-align: center;
+  touch-action: none;
+}
+
+.plate-hold::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: var(--hold, 0%);
+  background: var(--mark);
+  z-index: -1;
+}
+
+.plate-hold.btn-secondary::before {
+  background: color-mix(in oklab, var(--mark) 45%, var(--btn));
+}
+
+.plate-hold:not(.is-holding)::before {
+  transition: width 0.25s ease-out;
+}
+
+.plate-hold-label {
+  line-height: 1.15;
+}
+
+.plate-hold .hold-hint {
+  font-weight: 500;
+  line-height: 1.1;
+}
+
+/* The warm bed, in the gate itself now that no confirmation sheet shows it */
+.top-warn {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--warn);
+  border-radius: var(--r-field);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 /* Hold-to-cancel button with --hold CSSOM sweep */
@@ -1368,12 +1414,6 @@ svg.i {
   border-color: var(--mark);
   color: var(--accent-ink);
   font-weight: 600;
-}
-
-.outcome-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 
 .seg {
@@ -1918,5 +1958,9 @@ body.is-sleeping .led.live {
 @media (prefers-reduced-motion: reduce) {
   .led.live {
     animation: none;
+  }
+
+  .plate-hold:not(.is-holding)::before {
+    transition: none;
   }
 }

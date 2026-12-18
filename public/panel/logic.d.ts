@@ -3,6 +3,7 @@
 export const SNAPSHOT_VERSION: number;
 export const SILENCE_MS: number;
 export const HOLD_CANCEL_MS: number;
+export const PLATE_HOLD_MS: number;
 export const WARM_BED_C: number;
 export const DEFAULT_IDLE_DIM_S: number;
 export const DEFAULT_IDLE_OFF_S: number;
@@ -119,7 +120,7 @@ export const TAP_ABSORB_MS: number;
 export function absorbUntil(untilMs: number, nowMs: number, ms?: number): number;
 export const CLICK_AFTER_UP_MS: number;
 export type TapGuard = {
-  pointerDown(id: number, absorbed?: boolean): void;
+  pointerDown(id: number, absorbed?: boolean, nowMs?: number): void;
   layoutChanged(): void;
   pointerUp(id: number, nowMs: number): void;
   pointerCancel(id: number): void;
@@ -150,6 +151,20 @@ export function jobActionFailure(
 ): { status: number; message: string | null; details: unknown[] | null };
 export type PanelMode = 'loading' | 'offline' | 'printing' | 'plate_clearance' | 'idle';
 export function derivePanelMode(snapshot: unknown, queue: unknown): PanelMode;
+export function holdProgress(startMs: number, nowMs: number, holdMs?: number): number;
+export type PlateHoldBlock = 'stopped' | 'busy' | 'waking' | 'gate_closed';
+export function plateHoldBlock(
+  ctx:
+    | { mode: PanelMode | string; stopped: boolean; busy: boolean; powerState: string | null }
+    | null
+    | undefined,
+  phase?: 'start' | 'keep',
+): PlateHoldBlock | null;
+export function streamLossView(lastState: unknown): 'shield' | 'awake';
+export function plateConfirmOutcome(
+  lastJob: { status?: string } | null | undefined,
+  button: 'clear' | 'failed',
+): 'good' | 'bad' | null;
 export function activeFilamentInfo(
   snapshot: unknown,
   t: Record<string, unknown>,

@@ -384,9 +384,22 @@ when they need it. Read the section of the area you change; keep it current in t
   metadata, remaining fill bars, multi-AMS/AMS-HT tabs, tap-for-details sheet, and external spool); the right column
   is dedicated to the **print queue and plate clearance** (compact active-print bar with pause/resume, warning
   banner + "Ignore issue" action on ignorable build-plate warnings `0500-8051` / `0500-8062` via
-  `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent two-step plate clearance gate with
-  warm-bed alert and optional outcome when needed, which names the job the confirmation starts – the first
-  released one – or says that none is released yet, and the scrollable list of all queued jobs with thumbnails,
+  `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent plate clearance gate that names
+  the job the confirmation starts – the first released one – or says that none is released yet, shows a warm bed
+  (≥ 45 °C) as an alert line (its place kept while the gate shows, invisible on a cool bed, so the buttons and the
+  queue never move when the bed crosses 45 °C), and confirms on a **hold of 2 s** (to-do `panel-plate-hold-confirm`, owner
+  2026-12-18: the panel stands at the printer, so there is no confirmation sheet; the app keeps its sheet, as it
+  may confirm from afar): **Plate is clear** and, after a print of the queue, **Print failed**, each with the hint
+  `hold 2 s`; a teal fill grows over the button (`--hold` through the CSSOM, on animation frames only while held),
+  runs back when the finger lets go early or leaves the button, and the one `POST /api/plate/confirm` goes out
+  when the hold completes (`holdProgress`, `PLATE_HOLD_MS`). **Plate is clear** records the outcome `good` after a
+  completed print and none after a failed or cancelled one, **Print failed** records `bad`
+  (`plateConfirmOutcome`). A press on the dimmed display holds (and wakes it: the display dims 30 s after the last
+  touch, so the hold after taking the part off usually starts there); a touch on the standby image or the black
+  screen only wakes it and starts no hold, also while the finger stays down as the page appears, and a hold
+  stops when the gate closes – the printer out of sight, a job active – or a confirmation is under way
+  (`plateHoldBlock`); live updates change the buttons' texts in place, so a hold survives them. Then the
+  scrollable list of all queued jobs with thumbnails,
   released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details).
   **The panel runs the queue** (to-do `panel-queue-control`, owner 2026-12-18; the panel token may release, hold,
   move, queue again and delete, never upload): a queued job on hold whose pre-flight passed without warnings carries
@@ -410,12 +423,13 @@ when they need it. Read the section of the area you change; keep it current in t
   layout change are swallowed** for 0.4 s (`TAP_ABSORB_MS`, the wake shield's mechanism: it stays over the page,
   transparent): whenever the visible top of the queue column, the open sheets, the job details' view or the
   Queue/History view change (`layoutKey`, looked at after every render), so the second tap of a double tap never
-  reaches what moved under the finger – a card's Start behind a closed sheet, the delete confirm. A pointer the shield
-  took, or one that was down while the layout changed, stays swallowed until it has clicked, also after the window:
-  Chromium hit-tests a touch's click at the lift, where the shield may be gone (`createTapGuard`, by pointer id in
-  the capture phase; `pointerup` passes, as only the ends of holds listen to it). The queue is read again when an
-  input of the bridge's automatic re-check changes – plate type, nozzle, AMS trays (`recheckKey`; once more 1.5 s
-  later, after the re-check) –, so a card shows the result and mapping its Start releases. Why the
+  reaches what moved under the finger – a card's Start behind a closed sheet, the delete confirm, a card that moved
+  up when a completed plate hold closed the gate (there the lift of the holding finger swallows taps as well). A
+  pointer the shield took, or one that was down while the layout changed, stays swallowed until it has clicked, also
+  after the window: Chromium hit-tests a touch's click at the lift, where the shield may be gone (`createTapGuard`,
+  by pointer id in the capture phase; `pointerup` passes, as only the ends of holds listen to it). The queue is read
+  again when an input of the bridge's automatic re-check changes – plate type, nozzle, AMS trays (`recheckKey`; once
+  more 1.5 s later, after the re-check) –, so a card shows the result and mapping its Start releases. Why the
   bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
   (`holdReasonText`; a reason added later reads generically). A segmented control **Queue | History** in the
   card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same
@@ -444,7 +458,13 @@ when they need it. Read the section of the area you change; keep it current in t
   `kiosk_output_scale` to an enabled output that lost it (cage recreates the output after an HDMI hotplug); a disabled
   output is never touched. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
-  active brightness. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  active brightness (a finger still down as the page appears clicks nothing). When that stream breaks, the panel
+  runs its own idle timer until the stream is back (`streamLossView`): after `active` or `dimmed` it treats the
+  display as awake; after `off` or `standby` the display may still be dark (only the helper switches it on), so
+  the page stays behind the standby shield and the first touch only reveals it, never acting on what lies under the
+  finger. A touch on the standby image counts as awake at once, so a helper that stopped in `standby` or `off`
+  never keeps the plate gate from confirming. The tap guard forgets, at each press, the lifted pointers whose click
+  can no longer come. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
   and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
   grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
   `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends
