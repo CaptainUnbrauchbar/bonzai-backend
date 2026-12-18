@@ -13,22 +13,37 @@ import { emptyReading } from '../../src/services/printer/source.ts';
 import { PrinterLiveMessageSchema, type PrinterLiveMessage } from '../../src/shared/live.ts';
 import { PRINTER_SNAPSHOT_VERSION, type PrinterSnapshot } from '../../src/shared/printer.ts';
 
-/** A printer whose snapshot the test changes; `generated_at` follows the (fake) clock. */
+/**
+ * A printer whose snapshot the test changes; `generated_at` follows the (fake) clock. The text of an HMS entry is its
+ * code with the language, and `reads` counts the snapshots read per language (`default` without one).
+ */
 function fakePrinter() {
   let reading = emptyReading('2026-12-17T10:00:00Z');
+  const reads = new Map<string, number>();
   const service: PrinterService = {
-    snapshot: (): PrinterSnapshot => ({
-      schema_version: PRINTER_SNAPSHOT_VERSION,
-      generated_at: new Date().toISOString(),
-      source: 'simulation',
-      ...structuredClone(reading),
-      plate: { state: 'unknown', since: '2026-12-17T10:00:00Z', type: null },
-    }),
+    snapshot: (language): PrinterSnapshot => {
+      reads.set(language ?? 'default', (reads.get(language ?? 'default') ?? 0) + 1);
+      return {
+        schema_version: PRINTER_SNAPSHOT_VERSION,
+        generated_at: new Date().toISOString(),
+        source: 'simulation',
+        ...structuredClone(reading),
+        plate: { state: 'unknown', since: '2026-12-17T10:00:00Z', type: null },
+        hms: (reading.hms ?? []).map((entry) => ({
+          ...entry,
+          message: `${entry.code} ${language ?? 'default'}`,
+        })),
+      };
+    },
   };
   return {
     service,
+    reads,
     setNozzle: (current: number) => {
       reading = { ...reading, temperatures: { ...reading.temperatures, nozzle: { current, target: 220 } } };
+    },
+    setHms: (codes: string[]) => {
+      reading = { ...reading, hms: codes.map((code) => ({ code, severity: 'common' as const })) };
     },
   };
 }
@@ -143,6 +158,45 @@ describe('the live printer feed', () => {
     vi.advanceTimersByTime(LIVE_DEFAULTS.minIntervalMs);
     expect(a.nozzles()).toEqual([null, 50, 60]);
     expect(b.nozzles()).toEqual([60]);
+  });
+
+  it('sends each client the snapshot in its own language, read once per language and check', () => {
+    const { live, printer } = setup();
+    const english = fakeClient();
+    const german = fakeClient();
+    const german2 = fakeClient();
+    const plain = fakeClient();
+    live.open(english.client, { language: 'en' });
+    live.open(german.client, { language: 'de' });
+    live.open(german2.client, { language: 'de' });
+    live.open(plain.client);
+    vi.advanceTimersByTime(5_000);
+    printer.reads.clear();
+
+    printer.setHms(['0300-9600-0003-0001']);
+    vi.advanceTimersByTime(LIVE_DEFAULTS.checkMs);
+
+    const lastMessage = (client: ReturnType<typeof fakeClient>) => {
+      const last = client.sent.at(-1);
+      return last?.type === 'snapshot' ? last.snapshot.hms?.[0]?.message : undefined;
+    };
+    expect(lastMessage(english)).toBe('0300-9600-0003-0001 en');
+    expect(lastMessage(german)).toBe('0300-9600-0003-0001 de');
+    expect(lastMessage(german2)).toBe('0300-9600-0003-0001 de');
+    expect(lastMessage(plain)).toBe('0300-9600-0003-0001 default');
+    expect(Object.fromEntries(printer.reads)).toEqual({ en: 1, de: 1, default: 1 });
+  });
+
+  it('reads no snapshot in a check in which no client is due', () => {
+    const { live, printer } = setup();
+    const a = fakeClient();
+    live.open(a.client, { language: 'de' });
+    printer.reads.clear();
+
+    // Within the first second after the snapshot of the connection nobody is due.
+    vi.advanceTimersByTime(LIVE_DEFAULTS.minIntervalMs - LIVE_DEFAULTS.checkMs);
+
+    expect(printer.reads.size).toBe(0);
   });
 
   it('pings every 30 s and sends a heartbeat to a client that got nothing else', () => {
