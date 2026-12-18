@@ -148,6 +148,15 @@ describe('inspecting a tag', () => {
       refusal: 'unreadable',
     });
   });
+
+  it('refuses an NTAG whose CC declares a data area of no NTAG21x', async () => {
+    expect(await inspectTag(cardOf(emulatedNtag({ model: 'ntag213', ccSize: 0x20 })), PLACED)).toMatchObject({
+      chip: 'ntag_or_ultralight',
+      data_area_bytes: 256,
+      writable: false,
+      refusal: 'unsupported',
+    });
+  });
 });
 
 describe('writing OpenSpool data', () => {
@@ -180,6 +189,8 @@ describe('writing OpenSpool data', () => {
       [emulatedNtag({ unformatted: true }), 'not_formatted'],
       [emulatedMifareClassic(), 'foreign'],
       [emulatedNtag({ model: 'ntag213' }), 'too_small'],
+      // An NTAG213 whose CC claims 256 bytes: written by the CC, pages 40 on would be its lock and configuration.
+      [emulatedNtag({ model: 'ntag213', ccSize: 0x20 }), 'unsupported'],
     ];
     for (const [tag, reason] of cases) {
       await expect(

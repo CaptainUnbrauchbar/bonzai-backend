@@ -6,7 +6,8 @@
 // original Bambu spool – is never authenticated against, never read beyond that and never written; neither is any
 // card whose ATR does not say MIFARE Ultralight family (which NTAG reports as).
 //
-// Writing: pages from 4 up to the end of the data area the capability container declares, one page per APDU and
+// Writing: only NTAG213/215/216 (by the data area the capability container declares, confirmed by reading the
+// dynamic lock page that size implies), pages from 4 up to the end of that data area, one page per APDU and
 // one after the other, then a read back. Never a lock byte, the CC or a configuration page (./ndef.ts plans the
 // pages; `writePage` checks the range once more). Tags are never locked.
 
@@ -214,9 +215,11 @@ export async function inspectTag(card: NfcCard, placedAt: string): Promise<NfcTa
     ? 'locked'
     : cc.access !== 0
       ? 'read_only'
-      : dataAreaBytes < MIN_OPENSPOOL_BYTES
-        ? 'too_small'
-        : null;
+      : lockPage === undefined
+        ? 'unsupported'
+        : dataAreaBytes < MIN_OPENSPOOL_BYTES
+          ? 'too_small'
+          : null;
   return {
     ...base,
     kind: content.kind,
@@ -244,7 +247,13 @@ export async function writeOpenSpool(card: NfcCard, record: OpenSpoolRecord): Pr
   const head = await readPages(card, 0);
   const cc = parseCapabilityContainer(head.subarray(12, 16));
   const lockPage = dynamicLockPage(cc.dataAreaBytes);
-  const dynamicLock = lockPage === undefined ? undefined : (await readPages(card, lockPage)).subarray(0, 4);
+  // Only the data areas of NTAG213/215/216: reading their dynamic lock page also shows that the chip is at least
+  // that large. With another size the CC alone would say where the data area ends, and a CC that claims more than
+  // the chip has would send the writes onto its lock and configuration pages.
+  if (lockPage === undefined) {
+    throw new TagError('unsupported', `a data area of ${cc.dataAreaBytes} bytes is no NTAG21x layout`);
+  }
+  const dynamicLock = (await readPages(card, lockPage)).subarray(0, 4);
   if (hasLockBits(head.subarray(8, 12), dynamicLock)) throw new TagError('locked', 'lock bits are set');
   const existing = await readPages(card, FIRST_DATA_PAGE);
   const writes = pageWrites(content, cc.dataAreaBytes, existing);

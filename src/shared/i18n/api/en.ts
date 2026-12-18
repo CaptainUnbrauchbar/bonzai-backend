@@ -174,6 +174,8 @@ export const en = {
       locked: 'This tag is locked. The bridge never writes onto a locked tag.',
       read_only: 'This tag is read-only.',
       not_formatted: 'This tag is not formatted for NDEF. Format it with a phone app first.',
+      unsupported:
+        'The bridge only writes NTAG213, NTAG215 and NTAG216 stickers; this tag has another layout.',
       too_small: 'The OpenSpool data does not fit on this tag. Use an NTAG215 or NTAG216.',
       unreadable: 'The tag could not be read. Place it flat on the reader and try again.',
       uid_mismatch: 'This is not the tag the request asked for.',

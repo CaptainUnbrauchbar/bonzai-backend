@@ -58,6 +58,8 @@ export type NtagOptions = {
   dynamicallyLocked?: boolean;
   /** CC access byte 0x0F. */
   readOnly?: boolean;
+  /** CC size byte instead of the model's: a CC that does not match the chip. */
+  ccSize?: number;
   /** Writes answer 90 00 but change nothing (for the read-back check). */
   ignoreWrites?: boolean;
   /** Writes to this page answer 63 00. */
@@ -93,7 +95,8 @@ export function emulatedNtag(options: NtagOptions = {}): EmulatedTag {
   memory[8] = (uid[3] ?? 0) ^ (uid[4] ?? 0) ^ (uid[5] ?? 0) ^ (uid[6] ?? 0);
   memory[9] = 0x48;
   if (options.locked) memory.set([0xff, 0xff], 10);
-  if (!options.unformatted) memory.set([0xe1, 0x10, model.ccSize, options.readOnly ? 0x0f : 0x00], 12);
+  if (!options.unformatted)
+    memory.set([0xe1, 0x10, options.ccSize ?? model.ccSize, options.readOnly ? 0x0f : 0x00], 12);
   const content = options.content ?? Uint8Array.from([0x03, 0x00, 0xfe]);
   if (content.length > (model.dynamicLock - 4) * 4)
     throw new RangeError('the content does not fit on the tag');

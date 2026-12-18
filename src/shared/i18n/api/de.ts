@@ -185,6 +185,8 @@ export const de = {
       locked: 'Dieser Tag ist gesperrt. Die Bridge beschreibt nie einen gesperrten Tag.',
       read_only: 'Dieser Tag ist schreibgeschützt.',
       not_formatted: 'Dieser Tag ist nicht für NDEF formatiert. Formatiere ihn zuerst mit einer Handy-App.',
+      unsupported:
+        'Die Bridge beschreibt nur NTAG213-, NTAG215- und NTAG216-Sticker; dieser Tag ist anders aufgebaut.',
       too_small: 'Die OpenSpool-Daten passen nicht auf diesen Tag. Nimm einen NTAG215 oder NTAG216.',
       unreadable: 'Der Tag ließ sich nicht lesen. Leg ihn flach auf den Leser und versuch es noch einmal.',
       uid_mismatch: 'Das ist nicht der Tag, nach dem der Auftrag gefragt hat.',

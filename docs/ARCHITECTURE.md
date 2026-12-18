@@ -542,16 +542,19 @@ when they need it. Read the section of the area you change; keep it current in t
     `null` where malformed – texts without control characters and length-capped, temperatures 0–500, the colour
     `RRGGBB` with an alpha channel dropped), `empty`, `ntag_other_content` (other records, other JSON, damaged
     TLVs), `foreign`, `unreadable` (a command failed). `writable` and `refusal`: `locked` (static or dynamic lock
-    bits), `read_only` (CC access byte), `not_formatted`, `too_small` (smaller than the smallest record there can
-    be; whether a given record fits is checked when writing), `foreign`, `unreadable`.
+    bits), `read_only` (CC access byte), `not_formatted`, `unsupported` (a data area that is not the one of an
+    NTAG213/215/216), `too_small` (smaller than the smallest record there can be; whether a given record fits is
+    checked when writing), `foreign`, `unreadable`.
   - **Writing** (`writeOpenSpool`): the record as one NDEF message with one MIME record `application/json`, keys
     in OpenSpool's order and values as strings (`protocol` `openspool`, `version` `1.0`). Right before writing it
-    checks again: Ultralight family, CC present, version 1.x and read-write, no lock bit, the content fits the data
-    area the CC declares (`too_small`). Lock and memory control TLVs in front of the NDEF TLV are kept. One page
-    (`FF D6`, 4 bytes) per command, one after the other, only pages 4 to the end of the declared data area – planned
-    by `pageWrites` and checked again in `writePage`; never pages 0–3, a lock byte or a configuration page. Then the
-    written bytes are read back and compared byte by byte and parsed (`verify_failed` otherwise). **Tags are never
-    locked**: no code path writes lock bits or makes the CC read-only.
+    checks again: Ultralight family, CC present, version 1.x and read-write, the data area of an NTAG213/215/216
+    (`unsupported` otherwise: only with a known size does reading its dynamic lock page show that the chip is that
+    large, so a CC that claims more than the chip has cannot send writes onto lock or configuration pages), no lock
+    bit, the content fits that data area (`too_small`). Lock and memory control TLVs in front of the NDEF TLV are
+    kept. One page (`FF D6`, 4 bytes) per command, one after the other, only pages 4 to the end of the declared data
+    area – planned by `pageWrites` and checked again in `writePage`; never pages 0–3, a lock byte or a configuration
+    page. Then the written bytes are read back and compared byte by byte and parsed (`verify_failed` otherwise).
+    **Tags are never locked**: no code path writes lock bits or makes the CC read-only.
   - **Write request** (one at a time): writes onto the tag on the reader, or onto the next one placed within
     `timeout_seconds` (default 30, at most 120; the reader may be unplugged and plugged in meanwhile); with
     `expected_uid` another tag fails with `uid_mismatch`. A tag that is not writable fails with its refusal, without
@@ -569,8 +572,8 @@ when they need it. Read the section of the area you change; keep it current in t
     `mock`. `POST /api/nfc/write` with `{ openspool: { type, color_hex, brand, min_temp, max_temp },
     expected_uid?, timeout_seconds? }` answers once the tag is written and read back: `{ uid, openspool,
     written_at }`; errors carry the reason in `details[0].path` as `nfc.<reason>` (the convention of the pre-flight's
-    409): 409 `conflict` for `nfc.foreign`, `nfc.locked`, `nfc.read_only`, `nfc.not_formatted`, `nfc.too_small`,
-    `nfc.uid_mismatch`, `nfc.cancelled`; 503 `unavailable` for `nfc.unreadable`, `nfc.tag_removed`,
+    409): 409 `conflict` for `nfc.foreign`, `nfc.locked`, `nfc.read_only`, `nfc.not_formatted`, `nfc.unsupported`,
+    `nfc.too_small`, `nfc.uid_mismatch`, `nfc.cancelled`; 503 `unavailable` for `nfc.unreadable`, `nfc.tag_removed`,
     `nfc.verify_failed`, `nfc.io_error`, `nfc.stopping`; 504 `timeout` for `nfc.timed_out`; without a reader 503
     and with another request under way 409, both without details; 400 for a record that is not valid (the schema's
     messages are translated: `validation` in the catalogs). `DELETE /api/nfc/write` answers `{ cancelled }`. With

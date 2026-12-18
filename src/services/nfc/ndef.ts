@@ -26,7 +26,7 @@ export const MIME_JSON = 'application/json';
 
 /** Why the content of a tag cannot be written or read; `reason` maps onto the API's refusals. */
 export type TagErrorReason =
-  'foreign' | 'not_formatted' | 'read_only' | 'locked' | 'too_small' | 'invalid_record';
+  'foreign' | 'not_formatted' | 'read_only' | 'locked' | 'unsupported' | 'too_small' | 'invalid_record';
 
 export class TagError extends Error {
   override name = 'TagError';

@@ -87,6 +87,7 @@ const REFUSED_409 = new Set<NfcWriteFailure>([
   'locked',
   'read_only',
   'not_formatted',
+  'unsupported',
   'too_small',
   'uid_mismatch',
 ]);

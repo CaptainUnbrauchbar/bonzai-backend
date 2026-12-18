@@ -74,6 +74,7 @@ export const NFC_REFUSALS = [
   'locked',
   'read_only',
   'not_formatted',
+  'unsupported',
   'too_small',
   'unreadable',
 ] as const;
@@ -159,7 +160,11 @@ export const NfcTagSchema = z
     refusal: z
       .enum(NFC_REFUSALS)
       .nullable()
-      .meta({ description: 'Why the bridge would not write onto it; `null` when writable' }),
+      .meta({
+        description:
+          'Why the bridge would not write onto it; `null` when writable. `unsupported`: an NTAG-like chip whose ' +
+          'data area is not that of an NTAG213, NTAG215 or NTAG216',
+      }),
     openspool: OpenSpoolDataSchema.nullable().meta({
       description: 'With `kind` `openspool`; `null` otherwise',
     }),

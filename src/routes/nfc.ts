@@ -98,7 +98,8 @@ export function nfcRoutes({ nfc, mock = null }: NfcRouteDeps) {
         'that tag is written. One request at a time; `DELETE /api/nfc/write` cancels one that waits. The bridge ' +
         'never locks a tag and never writes onto a locked, read-only or foreign one (an original Bambu spool). ' +
         'Errors carry the reason in `details[0].path` as `nfc.<reason>`: 409 for `nfc.foreign`, `nfc.locked`, ' +
-        '`nfc.read_only`, `nfc.not_formatted`, `nfc.too_small`, `nfc.uid_mismatch`, `nfc.cancelled`; 503 for ' +
+        '`nfc.read_only`, `nfc.not_formatted`, `nfc.unsupported`, `nfc.too_small`, `nfc.uid_mismatch`, ' +
+        '`nfc.cancelled`; 503 for ' +
         '`nfc.unreadable`, `nfc.tag_removed`, `nfc.verify_failed`, `nfc.io_error`, `nfc.stopping`; 504 ' +
         '`nfc.timed_out`. Without a reader 503, with another request under way 409, both without details.',
       request: { body: jsonBody(NfcWriteRequestSchema) },
