@@ -805,9 +805,13 @@ when they need it. Read the section of the area you change; keep it current in t
     nozzle, plate type and filaments: `src/services/preflight/`), sends only from a `passed` result, only that
     result's `print_mapping`, and only when it equals `input.releasedMapping` (the job's `printMapping`). It
     also refuses during a filament change purge (spike B: the printer answers `ERROR STATE` then) and while
-    another command waits for its confirmation (two starts at once). `beforeSend` runs once all checks passed,
-    right before the publish: the queue's `startSent(id, taskId)` goes there, so the plate is occupied from the
-    sent command on; if it throws, nothing is sent. The start counts as confirmed only by a report of
+    another command waits for its confirmation (two starts at once). Once that gate passed it checks the K
+    profiles of the used slots and chooses again where a slot shows another one (AP-33 step 3, see "AMS slots and
+    spool assignment"); then it waits until no other command is in flight (a light command sent meanwhile; refused
+    as busy after the command limit), and after any such wait it runs the gate once more, from a fresh look.
+    `beforeSend(notes)` runs once all checks passed, right before the publish: the queue's `startSent(id, taskId,
+    remoteName, notes.warnings)` goes there, so the plate is occupied from the sent command on and the job keeps the
+    start's warnings; if it throws, nothing is sent. The start counts as confirmed only by a report of
     `preparing`/`printing` that names its `task_id` (20 s). After a 503 or 504 the command may have reached the
     printer: the queue keeps the plate occupied and the job follows the reports (`docs/QUEUE.md`). Its only
     caller is the queue runner (`src/services/queue/runner.ts`: release → FTPS upload → start; `docs/QUEUE.md`,
@@ -1263,6 +1267,44 @@ when they need it. Read the section of the area you change; keep it current in t
     sending it with success (00:07:02), as it shows the external form of `ams_filament_setting`. The hardware test
     has to confirm `extrusion_cali_sel` for an AMS slot and with a profile other than -1, and that the report then
     shows the slot's new `cali_idx`.
+  - **The K profile again before a print** (AP-33 step 3, to-do `kprofile-reselect-before-print`; built 2026-12-18,
+    **not yet tried at the printer**; scope section 4 item 5: the printer can lose a slot's profile, e.g. after a
+    restart). In `startPrint`, after its pre-flight passed and before `project_file`: for every slot the print's
+    mapping uses (`slotsOfMapping`: the AMS slots of `ams_mapping2`, or the external holder) that holds a spool the
+    bridge wrote (`assignedProfiles` of the slot service: every row but `bambu`, with its `cali_idx` and the spool's
+    filament ID the bridge writes for the spool now), `planKProfileReselection` (`kprofile.ts`, pure) decides: the
+    slot shows the profile the bridge chose last → nothing (the common case); another one, or no choice kept →
+    **choose again**, never send the old choice: the printer's list for the nozzle it has now
+    (`extrusion_cali_get`, once for all slots), the one rule `kProfileTarget` (also the K step's after a write):
+    exactly one profile with the filament ID and the nozzle → that one, also over another the slot shows; none or
+    several → the printer default, unless the slot shows a profile that fits – one of several a person selected at
+    the printer stays (never back to "no profile" while one fits). `extrusion_cali_sel` only when the choice differs
+    from what the slot shows, and the slot assignment keeps the choice (`keepKProfile`, its `cali_idx`), so the next
+    start sends nothing – also when the choice is the printer default. Never touched: a slot that may hold an
+    original Bambu spool by `writeSlot`'s condition (`bambu` true, or an AMS slot whose tag fields are not reported:
+    `bambuSpoolStatus`). Nothing sent and a warning: no such slot in the report, a slot being read, no `cali_idx`,
+    the spool unknown, or **a slot that no longer shows the filament ID the bridge writes for its spool** (set to
+    another filament at the printer, or the spool changed in the app since; the assignment keeps no copy of what was
+    written, so the spool's filament ID now stands for it). Each selection is confirmed by a report showing the
+    slot's `cali_idx` (10 s), all of it within 30 s
+    (`DEFAULT_K_PROFILE_RESELECT_BUDGET_MS`; a slot not reached in time gets a warning), and the control is busy
+    meanwhile. Only slot values of this connection count (`slotPartsMissing`): right after a reconnect, before a
+    report carried the AMS again, the merged report may show the profiles of before a restart of the printer, so
+    every such slot gets a warning and nothing is sent. **A selection that fails does not stop the start:** it is
+    logged, and the job keeps a warning `k_profile_not_selected` (scope `moment`, `target` the slot) after the
+    warnings of its pre-flight result (`preflight_result.warnings`, in place of those of an earlier start; a job
+    without a kept result gets one of phase `start` carrying only them); the panel's job details and the app's job
+    card show it as they show the pre-flight's warnings ("The K profile of slot A1 could not be checked or selected
+    again before the start: the printer may print this filament with its default K value."). The printer then prints
+    with whatever profile it has. A printer gone away meanwhile ends the start as before (503 at the second gate).
+    When every profile is as chosen – the common case – nothing is sent but `project_file`, and the hook runs in the
+    same tick as before (a replay of the recorded start `print-ams` says so). The recordings show `cali_idx` in
+    every status report for every filled tray and the external holder (`vir_slot`), always -1 (no slot had a profile
+    of its own); an empty tray reports none. Whether the printer really loses a selected profile, and when, whether a
+    selection on an idle printer comes back in the slot's `cali_idx`, whether an index survives adding or deleting
+    profiles, and whether a slot keeps its index after a nozzle change (then the bridge would see no difference and
+    send nothing), only the printer can show. The control mock keeps the profiles it selected, so it selects
+    nothing again; its K step after a write uses the same rule.
   - **Spool → slot values** (`setting.ts`): the material trimmed and in upper case as `tray_type`, the copy's
     `filament_id` as `tray_info_idx`, the colour `#RRGGBB` as `RRGGBBFF`; a spool without one of them is refused
     (409, naming the spool and what to set in the app). The nozzle temperatures are the spool's when it has both,
@@ -1335,7 +1377,6 @@ when they need it. Read the section of the area you change; keep it current in t
     watcher, and a change of an assignment, a write, a feed check or a re-read answers 503. Spools go out of the
     simulated AMS and into it through two admin-only routes, registered only with the simulation (see "Load window
     after a scan", mock hardware).
-  - **Next:** the K profile selected again before a print (the printer can lose it).
 - Load window after a scan (AP-33, step 2; built 2026-12-18, **tried with mock hardware only, not yet at the printer
   and the reader**): a spool scanned at the NFC reader goes into the slot it is pushed into. `src/services/spool-load/`
   (no Hono): `rules.ts` – what a scan opens, which slot took the spool, when the AMS has read it and what happens

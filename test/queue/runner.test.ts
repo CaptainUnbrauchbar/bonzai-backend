@@ -17,6 +17,8 @@ import { createJobFileStore, type JobFileStore } from '../../src/services/queue/
 import { createQueueRunner, type QueueRunner } from '../../src/services/queue/runner.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { wirePrinterStoreToQueue } from '../../src/services/queue/wiring.ts';
+import type { AssignedSlotProfile } from '../../src/services/printer/kprofile.ts';
+import type { Job } from '../../src/shared/queue.ts';
 import type { PrintAmsMapping } from '../../src/shared/preflight.ts';
 import type { ParsedFilament } from '../../src/shared/threemf.ts';
 import { as, capturingLogger, testApp } from '../helpers.ts';
@@ -80,7 +82,14 @@ afterEach(async () => {
   cleanups = [];
 });
 
-async function harness(options: { autostart?: boolean; busyLimitMs?: number } = {}) {
+async function harness(
+  options: {
+    autostart?: boolean;
+    busyLimitMs?: number;
+    /** The slots with a spool the bridge wrote, for the start's K-profile re-selection (AP-33 step 3). */
+    assignedSlots?: () => AssignedSlotProfile[];
+  } = {},
+) {
   const fake: FakePrinter = await startFakePrinter();
   const ftps: FakeFtpsServer = await startFakeFtpsServer();
   const dataDir = mkdtempSync(join(tmpdir(), 'bonzai-runner-'));
@@ -111,6 +120,9 @@ async function harness(options: { autostart?: boolean; busyLimitMs?: number } = 
     log,
     nowMs,
     startTimeoutMs: START_TIMEOUT_MS,
+    assignedSlots: options.assignedSlots,
+    kProfileReplyTimeoutMs: 300,
+    kProfileSelectTimeoutMs: 300,
   });
   const ftpsUploader = createFtpsUploader({
     printer: { host: '127.0.0.1', accessCode: FTPS_TEST_ACCESS_CODE },
@@ -341,6 +353,68 @@ describe('the queue runner: the happy path', () => {
     });
     h.fake.report(readyReport({ gcode_state: 'RUNNING', task_id: taskId }));
     await waitFor(() => expect(h.queue.job(job.id).status).toBe('PRINTING'));
+  });
+
+  it('chooses a lost K profile again first, and notes on the job the one it could not (AP-33 step 3)', async () => {
+    // Slot 0 holds a spool the bridge wrote with K profile 3; the printer reports the default (-1): lost.
+    const h = await harness({
+      assignedSlots: () => [{ amsId: 0, trayId: 0, caliIdx: 3, filamentId: 'GFL99' }],
+    });
+    h.fake.report(
+      readyReport({
+        ams: {
+          ...WHITE_PLA_IN_SLOT_0,
+          // A third-party spool the bridge wrote: its filament ID, the tag fields of no Bambu spool.
+          ams: [
+            {
+              id: '0',
+              tray: [
+                {
+                  ...WHITE_PLA_IN_SLOT_0.ams[0]?.tray[0],
+                  tray_info_idx: 'GFL99',
+                  tag_uid: '0000000000000000',
+                  tray_uuid: '00000000000000000000000000000000',
+                  cali_idx: -1,
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    await waitFor(() => expect(h.store.current().ams[0]?.trays[0]).toBeDefined());
+    const job = h.releasedJob();
+    h.confirmPlate();
+
+    // The bridge asks for the printer's profiles to choose again; the fake printer does not answer
+    // `extrusion_cali_get`: after its limit the start goes out anyway, with the warning.
+    await sentTaskId(h);
+    const commands = h.fake.requests.map((r) => (r as { print?: { command?: string } }).print?.command);
+    expect(commands.filter((c) => c?.startsWith('extrusion_cali') || c === 'project_file')).toEqual([
+      'extrusion_cali_get',
+      'project_file',
+    ]);
+    expect(h.queue.job(job.id).status).toBe('STARTING');
+
+    const app = testApp({}, h.log, createPrinterService({ source: h.store, plate: () => h.queue.plate() }), {
+      queue: h.queue,
+      control: h.control,
+      runner: h.runner,
+    });
+    const read = async (language: string) =>
+      (await (
+        await app.request(`/api/jobs/${job.id}`, { headers: as('panel', { 'Accept-Language': language }) })
+      ).json()) as Job;
+    expect((await read('en')).preflight_result?.warnings).toEqual([
+      {
+        code: 'k_profile_not_selected',
+        scope: 'moment',
+        target: { kind: 'ams', unit: 0, slot: 0 },
+        message:
+          'The K profile of slot A1 could not be checked or selected again before the start: the printer may print this filament with its default K value.',
+      },
+    ]);
+    expect((await read('de')).preflight_result?.warnings[0]?.message).toContain('Das K-Profil von Slot A1');
   });
 
   it('starts the next released job only after a person has confirmed the plate again', async () => {

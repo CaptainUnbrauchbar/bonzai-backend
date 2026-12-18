@@ -235,6 +235,9 @@ function openPrinter(): {
       store,
       transport: connection,
       plate: () => queue.plate(),
+      // The slot assignment is made after the control (it uses it); a start calls this long after both exist.
+      assignedSlots: () => slots.assignedProfiles(),
+      keepKProfile: (address, caliIdx) => slots.keepKProfile(address, caliIdx),
       log,
     });
     // Says so and asks again when the reports of a connection do not carry the slot values.
