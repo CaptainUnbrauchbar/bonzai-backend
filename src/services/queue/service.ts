@@ -14,7 +14,13 @@ import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { PlateType } from '../../shared/plate.ts';
-import type { PreflightResult, PrintAmsMapping, StoredPreflightResult } from '../../shared/preflight.ts';
+import {
+  isStartWarning,
+  type PreflightResult,
+  type PrintAmsMapping,
+  type StartWarning,
+  type StoredPreflightResult,
+} from '../../shared/preflight.ts';
 import { formatPreflightBlocker } from '../preflight/check.ts';
 import { samePrintMapping } from '../preflight/mapping.ts';
 import {
@@ -147,9 +153,15 @@ export type QueueService = {
   ): JobRecord;
   /**
    * The file is on the printer as `remoteName` and the start command is about to go out. From now on the plate is
-   * occupied.
+   * occupied. `warnings`: what the start has to note on the job (a K profile not selected again), kept after the
+   * warnings of its pre-flight result in place of those of an earlier start.
    */
-  startSent(id: number, printRef: string | null, remoteName?: string | null): JobRecord;
+  startSent(
+    id: number,
+    printRef: string | null,
+    remoteName?: string | null,
+    warnings?: readonly StartWarning[],
+  ): JobRecord;
   startTimedOut(id: number): JobRecord;
 };
 
@@ -172,6 +184,29 @@ function storedResult(result: PreflightResult, checkedAt: string): StoredPreflig
     warnings: result.warnings,
     print_mapping: result.print_mapping,
   };
+}
+
+/**
+ * The job's pre-flight result with the warnings of its start after those of the pre-flight (replacing those of an
+ * earlier start); a job without a result gets one of the start's phase that only carries them.
+ */
+function withStartWarnings(
+  job: JobRecord,
+  warnings: readonly StartWarning[],
+  at: string,
+): StoredPreflightResult | null {
+  const kept = job.preflightResult;
+  const ownWarnings = kept ? kept.warnings.filter((warning) => !isStartWarning(warning)) : [];
+  if (warnings.length === 0 && ownWarnings.length === (kept?.warnings.length ?? 0)) return kept;
+  const base: StoredPreflightResult = kept ?? {
+    phase: 'start',
+    status: 'passed',
+    checked_at: at,
+    blockers: [],
+    warnings: [],
+    print_mapping: job.printMapping,
+  };
+  return { ...base, warnings: [...ownWarnings, ...warnings] };
 }
 
 /** 409 for a release whose fresh pre-flight is blocked: each blocker in `details` as `preflight.<code>`. */
@@ -597,11 +632,15 @@ export function createQueueService({ db, log, now = isoNow, onJobSaved }: QueueD
         return apply(withDetails, { type: 'start_aborted', reason });
       }),
 
-    startSent: (id, printRef, remoteName = null) =>
+    startSent: (id, printRef, remoteName = null, warnings = []) =>
       db.transaction(() => {
         const before = mustFind(id);
         const job = apply(
-          { ...before, remoteName: remoteName ?? before.remoteName },
+          {
+            ...before,
+            remoteName: remoteName ?? before.remoteName,
+            preflightResult: withStartWarnings(before, warnings, now()),
+          },
           { type: 'start_sent', printRef },
         );
         setPlate(PLATE_AFTER_START_SENT, job.id);

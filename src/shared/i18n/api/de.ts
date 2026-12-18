@@ -212,6 +212,12 @@ export const de = {
       override_filament_not_used: (filamentId: string) =>
         `Filament ${filamentId} wird auf dieser Platte nicht verwendet. Der dafür gewählte Slot wird ignoriert.`,
     },
+    startWarnings: {
+      k_profile_not_selected: (slot: string) =>
+        `Das K-Profil von ${slot} konnte vor dem Start nicht geprüft oder erneut gewählt werden: Der Drucker druckt dieses Filament womöglich mit seinem Standard-K-Wert.`,
+      amsSlot: (label: string) => `Slot ${label}`,
+      externalSpool: 'der externen Spule',
+    },
   },
   slicer: {
     invalidMultipart: 'Der Multipart-Upload konnte nicht gelesen werden.',

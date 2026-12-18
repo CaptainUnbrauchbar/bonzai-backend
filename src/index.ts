@@ -158,6 +158,8 @@ function openPrinter(): {
       store,
       transport: connection,
       plate: () => queue.plate(),
+      // The slot assignment is made after the control (it uses it); a start calls this long after both exist.
+      assignedSlots: () => slots.assignedProfiles(),
       log,
     });
     const uploader = createFtpsUploader({ printer: config.printer, log });

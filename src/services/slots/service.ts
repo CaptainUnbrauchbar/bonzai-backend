@@ -18,6 +18,8 @@
 //   - The watcher acts on fresh reports only (`rules.ts`), and keeps in memory which slots the AMS has not read
 //     since they were seen empty (`unverified`).
 //   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
+//   - Before a print starts, the control service selects the K profiles of the used slots again
+//     (`assignedProfiles`): every slot with a spool the bridge wrote, never one with an original Bambu spool.
 
 import { conflict, notFound, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -32,9 +34,11 @@ import type {
   SlotReleaseReason,
   SlotRereadResult,
 } from '../../shared/slots.ts';
+import type { Spool } from '../../shared/spools.ts';
 import type { Database } from '../../db/database.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
 import { findSlot, type PrinterControlService } from '../printer/control.ts';
+import type { AssignedSlotProfile } from '../printer/kprofile.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
 import type { SpoolService } from '../spools/service.ts';
 import { bambuSpoolIdOf, releaseReason, verificationOf } from './rules.ts';
@@ -55,6 +59,12 @@ export interface SlotService {
   checkFeed(slot: SlotParam): Promise<SlotFeedCheckResult>;
   /** Reads an AMS slot's spool again (`ams_get_rfid`), with the slot afterwards (see the rules above). */
   reread(slot: SlotParam): Promise<SlotRereadResult>;
+  /**
+   * The slots holding a spool the bridge wrote – never an original Bambu spool, whose profile the printer manages –
+   * with the K profile it chose and the spool's filament ID: the start selects those profiles again. Empty for the
+   * replay.
+   */
+  assignedProfiles(): AssignedSlotProfile[];
   /** Starts the watcher on the printer's reports. */
   start(): void;
   stop(): void;
@@ -72,6 +82,16 @@ export type SlotServiceOptions = {
   /** The replay of a recording: its slots are no printer's now. No watcher; `assign` and `release` answer 503. */
   readOnly?: boolean;
 };
+
+/** The filament ID the bridge wrote for a spool (`slotSettingOfSpool`); `null` for one it cannot write or not know. */
+function filamentIdOf(spool: Spool | null): string | null {
+  if (!spool) return null;
+  try {
+    return slotSettingOfSpool(spool).tray_info_idx;
+  } catch {
+    return null;
+  }
+}
 
 const isExternal = (amsId: number, trayId: number) =>
   amsId === EXTERNAL_AMS_ID && trayId === EXTERNAL_TRAY_ID;
@@ -343,6 +363,19 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         if (latest) observe(latest);
       }
       return { started_at: read.started_at, finished_at: read.finished_at, slot: currentView(amsId, trayId) };
+    },
+
+    assignedProfiles() {
+      if (options.readOnly) return [];
+      return store
+        .all()
+        .filter((row) => row.source !== 'bambu')
+        .map((row) => ({
+          amsId: row.ams_id,
+          trayId: row.tray_id,
+          caliIdx: row.cali_idx,
+          filamentId: filamentIdOf(spools.find(row.spool_id)),
+        }));
     },
 
     start() {

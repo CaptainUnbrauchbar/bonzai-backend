@@ -442,7 +442,8 @@ export function createSimulatedPrinterControl({
       requireIdle();
       // The same gate as the real printer; the command it builds is what the real one would send.
       const command = prepareStart(input, 'mock', { reading, plate: plate(), filamentChanging: false });
-      beforeSend();
+      // The simulated printer keeps the K profiles the mock selected: none to select again, nothing to warn of.
+      beforeSend({ warnings: [] });
       const subtask = command.payload.print?.subtask_name;
       print = {
         name: typeof subtask === 'string' ? subtask : input.fileName,

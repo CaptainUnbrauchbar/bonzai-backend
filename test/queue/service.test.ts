@@ -613,6 +613,62 @@ describe('a job on its way', () => {
     });
   });
 
+  it('keeps the warnings of the start after those of the pre-flight, in place of an earlier start’s', () => {
+    const warned = {
+      code: 'k_profile_not_selected',
+      scope: 'moment',
+      target: { kind: 'ams', unit: 0, slot: 2 },
+    } as const;
+    const earlier = { ...warned, target: { kind: 'external' } } as const;
+    const lowFilament = {
+      code: 'low_filament',
+      scope: 'job',
+      required_grams: 40,
+      remaining_grams: 12,
+    } as const;
+    // The job kept its release pre-flight with a warning of its own and one of an earlier start.
+    db.run(
+      'UPDATE jobs SET preflight_result_json = ? WHERE id = 1',
+      JSON.stringify({
+        phase: 'release',
+        status: 'passed',
+        checked_at: '2026-12-14T09:00:00Z',
+        blockers: [],
+        warnings: [lowFilament, earlier],
+        print_mapping: null,
+      }),
+    );
+
+    queue.beginStart();
+    expect(queue.startSent(1, 'ref-a', null, [warned]).preflightResult).toEqual({
+      phase: 'release',
+      status: 'passed',
+      checked_at: '2026-12-14T09:00:00Z',
+      blockers: [],
+      warnings: [lowFilament, warned],
+      print_mapping: null,
+    });
+  });
+
+  it('gives a job without a kept result one of the start that carries only its warnings', () => {
+    const warned = { code: 'k_profile_not_selected', scope: 'moment', target: { kind: 'external' } } as const;
+    expect(queue.job(1).preflightResult).toBeNull();
+    queue.beginStart();
+    expect(queue.startSent(1, 'ref-a', null, [warned]).preflightResult).toMatchObject({
+      phase: 'start',
+      status: 'passed',
+      blockers: [],
+      warnings: [warned],
+      print_mapping: queue.job(1).printMapping,
+    });
+  });
+
+  it('keeps the pre-flight result as it is when the start has nothing to note', () => {
+    queue.beginStart();
+    const before = queue.job(1).preflightResult;
+    expect(queue.startSent(1, 'ref-a', null, []).preflightResult).toEqual(before);
+  });
+
   it('ends a start that timed out after a cancel as cancelled; the plate stays occupied', () => {
     start();
     queue.cancel(1);
