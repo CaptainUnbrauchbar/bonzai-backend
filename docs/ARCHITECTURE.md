@@ -37,7 +37,8 @@ when they need it. Read the section of the area you change; keep it current in t
   for 30 s, once, for the path it was issued for, and of the kind of the token that fetched it, so `allow(...)`
   decides on the WebSocket as on any route. `authenticate` takes a ticket only in a handshake (`Upgrade:
   websocket`) and only without a header token (neither `Authorization` nor `X-API-Key`); tickets live in memory, at
-  most 64 waiting.
+  most 64 waiting. A ticket also keeps the language of the request that fetched it (`Accept-Language`), because a
+  browser's handshake carries the browser's languages, not the page's: the live feed sends its texts in it.
 - Origins: `src/lib/origin.ts` answers CORS preflights and refuses any request with an `Origin` header that is
   neither in `APP_ORIGINS` nor the bridge's own loopback address (the touch panel). Requests without the header
   (scripts, the slicer's upload, a page's same-origin GET) pass and need a token like all others. The bridge's own
@@ -120,7 +121,8 @@ when they need it. Read the section of the area you change; keep it current in t
 - Languages: English and German, as in the app and without a library. `src/shared/i18n/api/en.ts` is the source
   catalog, `de.ts` has the same shape through `satisfies` (a missing key is a type error; German in the informal
   "du"). Texts for people never stand in the code. A request is answered in the language of `Accept-Language`,
-  otherwise in `DEFAULT_LANGUAGE` (`src/lib/language.ts`).
+  otherwise in `DEFAULT_LANGUAGE` (`src/lib/language.ts`); the live WebSocket in the language of its ticket's request,
+  with a header token in that of the handshake (the texts of the printer's codes, below).
 - Hardware access (printer, NFC reader, Bluetooth smart plug) goes behind interfaces with a mock implementation,
   switched by `MOCK_HARDWARE=true`. Printer and NFC reader have theirs (below); the plug's arrives with AP-44.
 - Printer state: `GET /api/printer` (admin, panel, slicer) answers the **printer snapshot**, whose zod schema in
@@ -143,7 +145,11 @@ when they need it. Read the section of the area you change; keep it current in t
   for about 20 s (the model keeps no history); door by bit 0x00800000 of `stat`, confirmed at the printer on 2026-12-17; build plate
   marker by `device.plate.cur_id`, confirmed on 2026-12-17/18). Additive snapshot fields `print_error` (positive
   Bambu error/warning code, e.g. `83918929` = `0500-8051` mismatch, `83918946` = `0500-8062` unread marker),
-  `detected_plate_id` and `detected_plate_type` surface on `PrinterSnapshot` without raising `schema_version`;
+  `detected_plate_id` and `detected_plate_type` surface on `PrinterSnapshot` without raising `schema_version`, and
+  so do (AP-43, "HMS texts" below) `hms` – the active entries of `print.hms`, each
+  `{ code: "0300-9600-0003-0001", severity, message }` (`attr` and `code` in hex as the printer's screen shows them,
+  severity `fatal`/`serious`/`common`/`info` from the upper half of `code`, `[]` when there are none) – and
+  `print_error_message`, the text of `print_error`;
   unconfirmed values (probable chamber temperature) stay in `unverified` and never reach the snapshot. `state.ts` is the reducer over time: events `connected`, `disconnected` and `message`, each
   with its own time; it keeps reachable since / unreachable since, the time of the last report, the start of a
   print the bridge saw begin (`null` for one already running at the first report) and the firmware from the answer
@@ -191,10 +197,36 @@ when they need it. Read the section of the area you change; keep it current in t
   (`src/services/printer/live.ts`, no Hono) reads the snapshot every 250 ms while a client is
   connected – the same path for MQTT, replay, simulation and the plate of the queue – and sends a client the new
   one when it differs from its last and that one is at least 1 s old: a first change goes out within 250 ms, a burst
-  is coalesced into one message a second, the last state always arrives. It pings every 30 s and cuts off a client
+  is coalesced into one message a second, the last state always arrives. Each client has a language (its ticket's,
+  else its handshake's `Accept-Language`, else `DEFAULT_LANGUAGE`): a check reads the snapshot once per language that
+  a due client has and serialises it once for all of them; the texts follow the codes alone, so a change shows in
+  every language at once. It pings every 30 s and cuts off a client
   that did not answer the previous ping or has over 1 MiB waiting to be sent; at most 16 connections (close 1013
   for one that slips past the check of the handshake). At the stop it closes every connection with 1001, waits up
   to 1 s for the answers and cuts off the rest.
+- HMS texts (AP-43): the printer reports codes only – HMS entries and `print_error`. `src/services/hms/catalogue.ts`
+  says what they mean in English and German, and the snapshot service adds the text in the reader's language
+  (`hms[].message`, `print_error_message`). The texts are Bambu Lab's HMS lists, and Bambu Lab claims copyright in
+  its content and data without a licence; ha-bambulab (MIT), the template of `../docs/OPEN_SOURCE.md`, keeps a copy
+  of them, but its licence covers its code, not Bambu Lab's texts. So **no text of Bambu Lab is in the repository**
+  (the tests use made-up ones): `npm run hms:fetch` (`scripts/fetch-hms-catalogue.mjs`, pure part
+  `src/services/hms/build.ts`) fetches ha-bambulab's `hms_en.json.gz` and `hms_de.json.gz` from GitHub at a pinned
+  commit (`HA_BAMBULAB` in `build.ts`, the last commit that changed them, 2026-11-26), picks per code the text
+  listed for the P2S, else the one most models share, and writes `<DATA_DIR>/hms-catalogue.json` (format 1:
+  `source` with name, URL, commit, date and a notice whose texts these are; `hms` code → `[en, de]`, 16 hex digits;
+  `print_error` the same with 8; `null` where a language has none; the codes in a fixed order – sorted, except
+  that JavaScript lists all-digit codes below 2^32 such as `18008003` first – so a commit gives the same file byte
+  for byte). The Ansible role runs it at every deploy (`bridge_hms_texts`); not Bambu Lab's own endpoint,
+  because the scope rules out Bambu Lab's cloud APIs. Measured 2026-12-18: 6267 HMS and 1663 `print_error` codes
+  (every model's, the packed lists do not say which a P2S has), 2.1 MB on disk, about 4.7 MB of heap, read in about
+  40 ms; for about a quarter of the HMS codes Bambu Lab's current P2S list words it otherwise (older wording, or the
+  shared text of other models). The bridge reads the file once at start, needs no network for it and never throws: a
+  missing file is logged as info with the hint, a broken one as a warning; the snapshot then carries the codes alone.
+  Lookup: the file's text in the language asked for, then our own text, then the file's English text, else `null`.
+  Our own texts (`hms.printErrors` in the API catalogs) cover the codes confirmed on the P2S: `0300-400C` (stopped),
+  `0500-8051` (plate mismatch), `0500-8062` (plate marker unread). A code without text keeps `message` `null`, and
+  every reader shows the code then – never nothing. To refresh the texts, bump `HA_BAMBULAB.ref` and `date` (or
+  `--ref`) and deploy.
 - One host, one process setup: printer connection, queue, database, API and the local hardware all run on the
   home server.
 - The bridge also serves a small touch-panel page for the display on the server, shown by Chromium in `cage`
