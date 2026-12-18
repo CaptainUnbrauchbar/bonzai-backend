@@ -560,10 +560,43 @@ when they need it. Read the section of the area you change; keep it current in t
   `src/routes/plate.ts` (`allow('admin', 'panel')`, strictly gated on `plate.state === 'clear'`, printer idle, and
   no active queue job because homing moves the bed; turns on `chamber_light`, sends only the fixed scan macro –
   never arbitrary G-code – and persists `plate.type` when recognised without changing `plate.state`). The slicer
-  gets none, and no route accepts arbitrary G-code. With `MOCK_HARDWARE=true`, simulation uses `createSimulatedPrinterControl`
+  gets none; the only route that takes G-code of the client's is the admin's one line of the extended control
+  below. With `MOCK_HARDWARE=true`, simulation uses `createSimulatedPrinterControl`
   (`src/adapters/printer/control-mock.ts`) with the same rules and the same start gate (`prepareStart`), and the
   queue watches the simulation through it; replay uses `createReadOnlyPrinterControl` (503). Tested against the
   in-process aedes MQTT broker (`test/printer/commands.test.ts`, `test/printer/control.test.ts`).
+- Extended control (AP-42; built without the printer, its steps there in `docs/PRINTER_TESTS.md`): temperatures,
+  fans, the airduct mode, axis moves and homing, one G-code line, loading and unloading an AMS slot.
+  - **Payloads** in `src/services/printer/commands.ts`, each with its source in the file's header (licence rule:
+    OpenBambuAPI, GFDL, for the fields; ha-bambulab, MIT, for the jog macro, `set_airduct` and the `M106` fan
+    indexes; the screen's own `ams_change_filament` echoes in the recording `filament-change`). Temperatures, fans,
+    moves and homing are `gcode_line`s (`M104`/`M140` up to 300/110 °C, 0 = off; `M106 P1` part cooling and `P2`
+    auxiliary fan, 0–100 % as 0–255; relative steps of 0.1–10 mm inside the soft limits; `G28`); the free line is
+    printable ASCII, at most 120 characters, sent as it is with the line end added. Load and unload are
+    `ams_change_filament` at the middle of the slot's nozzle range, as the printer's screen chose it.
+  - **Rules** in `src/services/printer/control-rules.ts` (pure, one table in its header): nothing that moves, heats
+    or feeds while the printer prints, prepares or is paused, during a filament change, while another command
+    waits, or while a job of the queue is being started or printed (`queueActive`, wired to
+    `queue.activeJob() !== null` in `src/index.ts`; without it every such command refuses); moves, homing and the
+    G-code line also need the plate `clear`; loading only into an empty extruder from a ready slot with nozzle
+    temperatures, unloading only an AMS slot (the external spool is pulled out by hand). A fan is allowed whenever
+    the state is known. Fans and the airduct are read from the raw report inside the control (`cooling_fan_speed`,
+    `big_fan1_speed`, `device.airduct`), not from the snapshot (to-do `snapshot-completion`).
+  - **Confirmation** in `src/services/printer/extended-control.ts`, part of the control service: a temperature by
+    its reported target (10 s), a fan by its reported step within one of the speed (15 s), the airduct by `modeCur`
+    (10 s); a load or unload counts as started when a report shows the filament change running (15 s; a plain
+    `fail` answer is ignored, as the screen's own load was answered `fail` and went on; `ERROR STATE` refuses), and
+    `busy()` stays true until a report shows it over (at most 5 minutes), so the queue runner starts nothing
+    meanwhile. Moves, homing and the line have no report that confirms them: their answer is `202` with
+    `status: "sent"` and whether the printer answered the command (`printer_reply`, 3 s).
+  - **Routes** in `src/routes/printer-control.ts`, all `allow('admin')`: `POST /api/printer/temperature`, `fan`,
+    `airduct` (200), `move`, `home`, `gcode` (202; `gcode` needs `confirm: true` in its body), `load`, `unload`
+    (200 `started`). The panel gets none of them for now (loading and unloading on the panel is open). The control
+    mock answers with the same rules (`src/adapters/printer/control-mock-extended.ts`): heaters approach their
+    targets, fans and the airduct keep what was set, a load or unload walks through the recorded `ams_status`
+    values; replay refuses them all (503). Tests: `test/printer/extended-commands.test.ts`,
+    `control-rules.test.ts`, `extended-control.test.ts` (with replays of `filament-change`, `pause-resume-stop`,
+    `print-ams`), `extended-control-mock.test.ts`, `control-api.test.ts`.
 - OrcaSlicer upload endpoint (AP-25, OctoPrint subset): `src/routes/slicer.ts` (`GET /api/version`,
   `POST /api/files/local`) behind `allow('slicer', 'admin')` (accepting `X-API-Key` or `Authorization: Bearer`;
   the touch panel token is refused with 403), with schemas in `src/shared/slicer.ts`. `GET /api/version` answers
