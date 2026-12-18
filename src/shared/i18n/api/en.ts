@@ -245,6 +245,8 @@ export const en = {
       `The spool “${name}” already has another tag or Bambu spool ID. Confirm to replace it.`,
     conflict: 'The app refused the change because of a conflict with its data.',
     rejected: (reason: string) => `The app refused the values: ${reason}`,
+    appOutdated:
+      'The app is too old to link spools: it needs version 1.8.1 or newer. Update the app; nothing was changed.',
     /** Why a request to the app failed, by the code the status names. */
     failures: {
       network: 'The bridge cannot reach the app.',
