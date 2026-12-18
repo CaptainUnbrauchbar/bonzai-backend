@@ -7,6 +7,7 @@ import type { Context } from 'hono';
 import { allow } from '../lib/auth.ts';
 import { requestLanguage, requestMessages } from '../lib/language.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
+import type { Outbox } from '../services/outbox/service.ts';
 import type { SpoolService } from '../services/spools/service.ts';
 import type { Language } from '../shared/i18n/core.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
@@ -23,11 +24,17 @@ import {
   TrayUuidParamSchema,
   type AppAccessStatus,
 } from '../shared/spools.ts';
+import { outboxSummary } from './outbox.ts';
 
 /** The kinds of token that use the app access: the panel sets spools up, the admin may too. */
 export const SPOOL_ROLES = ['admin', 'panel'] as const;
 
-export type SpoolRouteDeps = { spools: SpoolService; defaultLanguage: Language };
+export type SpoolRouteDeps = {
+  spools: SpoolService;
+  /** Its summary is part of the app access's state; `null`: none. */
+  outbox?: Outbox | null;
+  defaultLanguage: Language;
+};
 
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 const conflictContent = { 'application/json': { schema: SpoolConflictSchema } };
@@ -47,7 +54,7 @@ const CONFLICT_DESCRIPTION =
   '(the spool has another one; `spool` is the spool itself; send `replace: true`), `spools.conflict` (another ' +
   'conflict in the app)';
 
-export function spoolRoutes({ spools, defaultLanguage }: SpoolRouteDeps) {
+export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRouteDeps) {
   const app = createRouter();
   const language = (c: Context) => requestLanguage(c, defaultLanguage);
 
@@ -71,6 +78,7 @@ export function spoolRoutes({ spools, defaultLanguage }: SpoolRouteDeps) {
             at: state.lastError.at,
           }
         : null,
+      outbox: outbox ? outboxSummary(outbox.status(), m) : null,
     };
   }
 
@@ -84,7 +92,8 @@ export function spoolRoutes({ spools, defaultLanguage }: SpoolRouteDeps) {
       description:
         'Whether the bridge has access to the app (`APP_URL` and `APP_API_TOKEN`, or the fake app of mock ' +
         'hardware), whether the app was reachable at the last request, the last refresh of the spool copy and ' +
-        'the number of spools in it, and why the last refresh failed. Never names the token.',
+        'the number of spools in it, why the last refresh failed, and what waits in the outbox for the app and ' +
+        'why (paused while the app refuses the token). Never names the token.',
       responses: { 200: jsonContent(AppAccessStatusSchema, 'The state') },
     }),
     (c) => c.json(status(c), 200),

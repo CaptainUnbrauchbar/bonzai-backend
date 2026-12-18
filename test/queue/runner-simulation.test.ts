@@ -9,14 +9,15 @@ import { openDatabase } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { isoNow } from '../../src/lib/time.ts';
+import { createPrintHistory } from '../../src/services/history/service.ts';
 import { createJobFileStore } from '../../src/services/queue/files.ts';
 import { createQueueRunner } from '../../src/services/queue/runner.ts';
 import { createQueueService } from '../../src/services/queue/service.ts';
 import { watchSourceForQueue } from '../../src/services/queue/wiring.ts';
 import type { PrintAmsMapping } from '../../src/shared/preflight.ts';
 
-// MOCK_HARDWARE=true as src/index.ts wires it: the simulation, the control mock, the FTPS mock and the runner. The
-// clock of the simulation is the test's; the watcher looks every 10 ms.
+// MOCK_HARDWARE=true as src/index.ts wires it: the simulation, the control mock, the FTPS mock, the runner and the
+// print records. The clock of the simulation is the test's; the watcher looks every 10 ms.
 
 const SLOT_0: PrintAmsMapping = {
   use_ams: true,
@@ -37,7 +38,13 @@ function mockHardware() {
   const files = createJobFileStore(dataDir);
   const db = openDatabase(':memory:');
   migrate(db);
-  const queue = createQueueService({ db, log: silentLogger });
+  const history = createPrintHistory({ db, log: silentLogger, now: () => isoNow(new Date(now)) });
+  const queue = createQueueService({
+    db,
+    log: silentLogger,
+    now: () => isoNow(new Date(now)),
+    onJobSaved: history.jobSaved,
+  });
   const simulated = createSimulatedPrinterControl({
     source: createPrinterSimulation({ now: () => new Date(now) }),
     plate: () => queue.plate(),
@@ -52,6 +59,7 @@ function mockHardware() {
     monotonicMs: clock,
     printRefOf: simulated.printRefOf,
   });
+  const unwatch = history.watch({ queue, reading: () => simulated.source.current(), foreignPrints: true });
   const uploader = createMockFtpsUploader({ now: () => new Date(now) });
   const runner = createQueueRunner({
     queue,
@@ -66,6 +74,7 @@ function mockHardware() {
   cleanups.push(async () => {
     await runner.close();
     watcher.stop();
+    unwatch();
     db.close();
     rmSync(dataDir, { recursive: true, force: true });
   });
@@ -91,6 +100,7 @@ function mockHardware() {
 
   return {
     queue,
+    history,
     runner,
     uploader,
     job,
@@ -125,6 +135,15 @@ describe('the queue runner with mock hardware (MOCK_HARDWARE=true)', () => {
     sim.advance(13_000);
     await waitFor(() => expect(sim.queue.job(sim.job.id).status).toBe('COMPLETED'));
     expect(sim.queue.plate().state).toBe('occupied');
+    expect(sim.history.page(10).records).toEqual([
+      expect.objectContaining({
+        job_id: sim.job.id,
+        result: 'completed',
+        progress_percent: 100,
+        filaments: [expect.objectContaining({ filament_id: 1, grams: 5, slot: { ams_id: 0, tray_id: 0 } })],
+      }),
+    ]);
+    expect(sim.history.byJob(sim.job.id)?.duration_s).toBeGreaterThan(0);
   });
 
   it('cancels a printing job with the mock stop: CANCELLED', async () => {
@@ -137,5 +156,7 @@ describe('the queue runner with mock hardware (MOCK_HARDWARE=true)', () => {
 
     await sim.runner.cancel(sim.job.id);
     await waitFor(() => expect(sim.queue.job(sim.job.id).status).toBe('CANCELLED'));
+    expect(sim.history.byJob(sim.job.id)).toMatchObject({ result: 'cancelled', failure_reason: null });
+    expect(sim.history.byJob(sim.job.id)?.sent_at).not.toBeNull();
   });
 });

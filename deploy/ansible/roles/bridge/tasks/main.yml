@@ -265,6 +265,49 @@
     mode: '0640'
   when: bridge_env_stat.stat.exists or not ansible_check_mode
 
+# HMS texts (AP-43) ------------------------------------------------------------------------------------------
+# Bambu Lab's texts of the printer's codes may not be committed (src/services/hms/build.ts), so the release's script
+# fetches them here, as the build account, and the file goes into the data folder. The same pinned source gives the
+# same file, so the copy changes (and restarts the bridge) only when the texts do. A failed fetch keeps the texts
+# there were; without any the bridge shows the codes alone.
+
+- name: Fetch the HMS texts
+  when: bridge_hms_texts | bool and not ansible_check_mode
+  block:
+    - name: Fetch the HMS texts into the build account's home
+      ansible.builtin.command:
+        argv:
+          - node
+          - scripts/fetch-hms-catalogue.mjs
+          - --out
+          - '{{ bridge_build_home }}/hms-catalogue.json'
+        chdir: '{{ bridge_release_dir }}'
+      become: true
+      become_user: '{{ bridge_build_user }}'
+      environment:
+        HOME: '{{ bridge_build_home }}'
+      register: bridge_hms_fetch
+      changed_when: false
+      failed_when: false
+
+    - name: Say that the HMS texts could not be fetched
+      ansible.builtin.debug:
+        msg: >-
+          {{ bridge_hms_fetch.stderr | default('', true) | trim }} The bridge keeps the HMS texts it had; without any
+          it shows the printer's codes alone.
+      when: bridge_hms_fetch.rc != 0
+
+    - name: Put the HMS texts into the data folder
+      ansible.builtin.copy:
+        src: '{{ bridge_build_home }}/hms-catalogue.json'
+        dest: '{{ bridge_data_dir }}/hms-catalogue.json'
+        remote_src: true
+        owner: root
+        group: '{{ bridge_user }}'
+        mode: '0640'
+      when: bridge_hms_fetch.rc == 0
+      notify: Restart the bridge
+
 # Service ------------------------------------------------------------------------------------------------------
 
 - name: Point current at the release
