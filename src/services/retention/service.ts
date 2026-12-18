@@ -3,18 +3,29 @@
 // docs/QUEUE.md, "The files of ended jobs".
 //
 // The rule, by the jobs that reference a file (a job queued again shares the file of the ended one):
-// - a file of a job that is queued or active (uploading, starting, printing, paused) is never touched;
+// - a file of a job that is queued or active (uploading, starting, printing, paused) is never touched, nor the file of
+//   the job whose print is on the plate (`plate.last_job_id`, until the plate is confirmed);
 // - of the ended jobs (completed, failed, cancelled), the newest `keep` keep their files, older ones lose them;
 // - the kept files of ended jobs take at most `maxBytes` together: above that the oldest go first.
 // A file counts by its newest ended job. The job row and its thumbnail stay; the job shows `has_file: false` and
 // cannot be queued again. Nothing here changes a job.
 //
+// This is the one piece of the bridge that deletes by itself, so it trusts no stored path: it stats and removes only
+// a path that is exactly `files/<one file name>` – no `..`, no further separator –, whose file is a regular file
+// (not a link) and whose real path lies in the real `files` folder. Any other path of an ended job is never touched
+// and logged once by its job id. Live files are compared by their normalised path, so an alias such as
+// `files/../files/<name>` still protects the file.
+//
 // It runs at the start of the bridge and then every hour, not while a job is being uploaded or started (it waits for
-// the next round then). A run is synchronous – the list of jobs, the sizes on disk and the deletions – so no request
-// comes between its decision and its deletions. A file that cannot be deleted is logged and the run goes on; a run
-// that fails is logged, and the queue never hears of it. A second run right after the first changes nothing.
+// the next round then). A run is synchronous, and each deletion runs in a write transaction of the database that asks
+// once more whether a live job uses the file: a second process on the same data folder cannot queue a copy of the job
+// between that check and the deletion (its requeue waits for the lock and then finds the file gone). A file that
+// cannot be deleted is logged and the run goes on; a run that fails is logged, and the queue never hears of it. A
+// second run right after the first changes nothing.
 
-import { statSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname, join, posix } from 'node:path';
+import type { Database } from '../../db/database.ts';
 import type { Logger } from '../../lib/log.ts';
 import type { JobFileStore } from '../queue/files.ts';
 import { isFinal } from '../queue/machine.ts';
@@ -23,6 +34,9 @@ import type { JobRecord } from '../queue/store.ts';
 
 /** How often the clean-up runs after the one at the start. */
 export const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
+
+/** The folder of the uploaded files, relative to the data folder. */
+const FILES_FOLDER = 'files';
 
 export type RetentionLimits = {
   /** How many of the newest ended jobs keep their files. */
@@ -37,27 +51,53 @@ export type RetiredFile = { filePath: string; filename: string; jobIds: number[]
 export type RetentionPlan = {
   /** The files to remove, the newest first. */
   remove: RetiredFile[];
+  /** Ended jobs whose stored path is not a plain file of the `files` folder: their files are never touched. */
+  skipped: number[];
   /** The files of ended jobs that stay, and their bytes. Files of queued and active jobs are not counted. */
   keptFiles: number;
   keptBytes: number;
 };
 
-/** The size of a stored job file in bytes; `null` when it is not there (or not a plain file inside the data folder). */
-export function storedFileSize(
-  files: Pick<JobFileStore, 'resolvePath'>,
-  relativePath: string,
-): number | null {
+/** What the disk says about a job's file: its size, `missing`, or `unsafe` (never to be touched). */
+export type JobFileState = number | 'missing' | 'unsafe';
+
+/** A stored path in the one form two jobs share a file by (`files/../files/a` and `files/a` are the same file). */
+export function normalisedJobPath(relativePath: string): string {
+  return posix.normalize(relativePath.replace(/\\/g, '/'));
+}
+
+/** The file name of a stored path that is exactly `files/<one file name>`; `null` for any other path. */
+export function plainJobFileName(relativePath: string): string | null {
+  const match = /^files\/([^/\\]+)$/.exec(relativePath);
+  const name = match?.[1];
+  if (name === undefined || name === '.' || name === '..') return null;
+  return name;
+}
+
+/**
+ * The state of a job's file on disk. Only a plain path (`plainJobFileName`) to a regular file – not a link – whose
+ * real path lies in the real `files` folder has a size; a path that is not there is `missing`; anything else
+ * (another folder, a link, an error of the disk) is `unsafe`.
+ */
+export function inspectJobFile(files: Pick<JobFileStore, 'resolvePath'>, relativePath: string): JobFileState {
+  const name = plainJobFileName(relativePath);
+  if (name === null) return 'unsafe';
   try {
-    const stat = statSync(files.resolvePath(relativePath));
-    return stat.isFile() ? stat.size : null;
+    const folder = files.resolvePath(FILES_FOLDER);
+    const full = join(folder, name);
+    const stat = lstatSync(full, { throwIfNoEntry: false });
+    if (!stat) return 'missing';
+    if (!stat.isFile()) return 'unsafe';
+    if (dirname(realpathSync(full)) !== realpathSync(folder)) return 'unsafe';
+    return stat.size;
   } catch {
-    return null;
+    return 'unsafe';
   }
 }
 
-/** Whether a job's file is still stored on the bridge. */
+/** Whether a job's file is still stored on the bridge, as a plain file of the `files` folder. */
 export function hasStoredFile(files: Pick<JobFileStore, 'resolvePath'>, relativePath: string): boolean {
-  return storedFileSize(files, relativePath) !== null;
+  return typeof inspectJobFile(files, relativePath) === 'number';
 }
 
 /** The ended jobs, the newest first: by the time they ended (their last change for a row without one), then by id. */
@@ -69,44 +109,59 @@ function newestFirst(a: JobRecord, b: JobRecord): number {
 }
 
 /**
- * Which files the rule lets go. Pure: `sizeOf` answers the size of a stored file, or `null` when it is gone – a
- * file that is gone is neither kept nor removed, so a second plan after the removal removes nothing.
+ * Which files the rule lets go. Pure: `inspect` answers what the disk says about a stored path. A file that is gone
+ * is neither kept nor removed, so a second plan after the removal removes nothing. `plateJobId`: the job whose print
+ * is on the plate; its file counts as live.
  */
 export function planFileRetention(
   jobs: readonly JobRecord[],
-  sizeOf: (filePath: string) => number | null,
+  inspect: (filePath: string) => JobFileState,
   limits: RetentionLimits,
+  plateJobId: number | null = null,
 ): RetentionPlan {
-  const live = new Set(jobs.filter((job) => !isFinal(job.status)).map((job) => job.filePath));
+  const live = new Set(
+    jobs
+      .filter((job) => !isFinal(job.status) || job.id === plateJobId)
+      .map((job) => normalisedJobPath(job.filePath)),
+  );
   const ended = jobs.filter((job) => isFinal(job.status)).sort(newestFirst);
 
-  // Each file once, at the place of its newest ended job.
-  const byFile = new Map<string, { filename: string; jobIds: number[]; rank: number }>();
+  // Each file once, by its normalised path, at the place of its newest ended job.
+  const byFile = new Map<string, { filename: string; jobIds: number[]; rank: number; plain: boolean }>();
   ended.forEach((job, rank) => {
-    if (live.has(job.filePath)) return;
-    const entry = byFile.get(job.filePath);
-    if (entry) entry.jobIds.push(job.id);
-    else byFile.set(job.filePath, { filename: job.filename, jobIds: [job.id], rank });
+    const key = normalisedJobPath(job.filePath);
+    const plain = plainJobFileName(job.filePath) !== null && job.filePath === key;
+    const entry = byFile.get(key);
+    if (entry) {
+      entry.jobIds.push(job.id);
+      entry.plain &&= plain;
+    } else byFile.set(key, { filename: job.filename, jobIds: [job.id], rank, plain });
   });
 
   const remove: RetiredFile[] = [];
+  const skipped: number[] = [];
   let keptFiles = 0;
   let keptBytes = 0;
   // Once the kept files reach the cap, this file and every older one go.
   let full = false;
-  for (const [filePath, { filename, jobIds, rank }] of byFile) {
-    const bytes = sizeOf(filePath);
-    if (bytes === null) continue;
+  for (const [filePath, { filename, jobIds, rank, plain }] of byFile) {
+    if (live.has(filePath)) continue;
+    const state = plain ? inspect(filePath) : 'unsafe';
+    if (state === 'unsafe') {
+      skipped.push(...jobIds);
+      continue;
+    }
+    if (state === 'missing') continue;
     const newEnough = rank < limits.keep;
-    if (newEnough && !full && keptBytes + bytes <= limits.maxBytes) {
+    if (newEnough && !full && keptBytes + state <= limits.maxBytes) {
       keptFiles += 1;
-      keptBytes += bytes;
+      keptBytes += state;
       continue;
     }
     if (newEnough) full = true;
-    remove.push({ filePath, filename, jobIds, bytes });
+    remove.push({ filePath, filename, jobIds, bytes: state });
   }
-  return { remove, keptFiles, keptBytes };
+  return { remove, skipped, keptFiles, keptBytes };
 }
 
 export type RetentionRun = {
@@ -119,7 +174,9 @@ export type RetentionRun = {
 };
 
 export type JobFileRetentionDeps = {
-  queue: Pick<QueueService, 'jobs' | 'activeJob'>;
+  queue: Pick<QueueService, 'jobs' | 'activeJob' | 'plate'>;
+  /** The queue's database: each deletion asks it once more, under its write lock, whether a live job uses the file. */
+  db: Database;
   files: Pick<JobFileStore, 'resolvePath' | 'removeFile'>;
   limits: RetentionLimits;
   log: Logger;
@@ -137,12 +194,25 @@ export type JobFileRetention = {
 
 export function createJobFileRetention({
   queue,
+  db,
   files,
   limits,
   log,
   intervalMs = RETENTION_INTERVAL_MS,
 }: JobFileRetentionDeps): JobFileRetention {
   let timer: ReturnType<typeof setInterval> | null = null;
+  /** Ended jobs with a path that is never touched, logged once each. */
+  const reportedSkipped = new Set<number>();
+
+  /** Whether a live job, or the job on the plate, uses the file: read inside the deletion's write transaction. */
+  const usedNow = (filePath: string): boolean =>
+    db
+      .all<{ file_path: string }>(
+        `SELECT file_path FROM jobs
+         WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+            OR id = (SELECT last_job_id FROM plate WHERE id = 1)`,
+      )
+      .some((row) => normalisedJobPath(row.file_path) === filePath);
 
   const run = (): RetentionRun | null => {
     const active = queue.activeJob();
@@ -150,13 +220,31 @@ export function createJobFileRetention({
       log.debug('The clean-up of the files of ended jobs waits: a job is being started', { job: active.id });
       return null;
     }
-    const plan = planFileRetention(queue.jobs(), (filePath) => storedFileSize(files, filePath), limits);
+    const plan = planFileRetention(
+      queue.jobs(),
+      (filePath) => inspectJobFile(files, filePath),
+      limits,
+      queue.plate().lastJobId,
+    );
+    for (const job of plan.skipped) {
+      if (reportedSkipped.has(job)) continue;
+      reportedSkipped.add(job);
+      log.warn('The file of an ended job is not a plain file of the files folder: it is never removed', {
+        job,
+      });
+    }
     let removed = 0;
     let removedBytes = 0;
     let failed = 0;
     for (const file of plan.remove) {
       try {
-        files.removeFile(file.filePath);
+        const done = db.transaction(() => {
+          if (usedNow(file.filePath) || typeof inspectJobFile(files, file.filePath) !== 'number')
+            return false;
+          files.removeFile(file.filePath);
+          return true;
+        });
+        if (!done) continue;
         removed += 1;
         removedBytes += file.bytes;
         log.info('Removed the file of an ended job', {

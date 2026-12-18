@@ -61,6 +61,7 @@ describe('has_file', () => {
 
     createJobFileRetention({
       queue,
+      db,
       files,
       limits: { keep: 1, maxBytes: 1024 ** 3 },
       log: silentLogger,
@@ -117,6 +118,7 @@ describe('POST /api/jobs/{id}/requeue', () => {
     jobs.end(jobs.add('new').id, 'COMPLETED');
     createJobFileRetention({
       queue,
+      db,
       files,
       limits: { keep: 1, maxBytes: 1024 ** 3 },
       log: silentLogger,
@@ -202,6 +204,17 @@ describe('the ended jobs in GET /api/queue and GET /api/jobs', () => {
     const newestFirst = ended.map((job) => job.id).reverse();
 
     expect(await ids('/api/queue?ended=0')).toEqual([printing.id, queued[0]!.id, queued[1]!.id]);
+    // Empty is the default, not 0.
+    expect(await ids('/api/queue?ended=')).toEqual([
+      printing.id,
+      queued[0]!.id,
+      queued[1]!.id,
+      ...newestFirst.slice(0, 50),
+    ]);
+    const emptyList = JobListSchema.parse(
+      await (await app.request('/api/jobs?ended=', { headers: as('panel') })).json(),
+    );
+    expect(emptyList.jobs).toHaveLength(53);
     expect(await ids('/api/queue?ended=3')).toEqual([
       printing.id,
       queued[0]!.id,

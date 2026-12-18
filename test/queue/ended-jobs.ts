@@ -38,6 +38,11 @@ export function jobFiles(queue: QueueService, dataDir: string) {
   return {
     pathOf,
     start,
+    /** A person confirms the plate empty: the job whose print was on it is no longer the plate's. */
+    clearPlate: () => {
+      report('IDLE');
+      queue.confirmPlate();
+    },
     /** Whether the file of `name` is on the disk. */
     stored: (name: string) => existsSync(join(dataDir, pathOf(name))),
     /** Writes a file of `bytes` bytes and queues a job for it (on hold, pre-flight pending). */

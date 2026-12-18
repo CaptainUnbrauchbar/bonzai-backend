@@ -348,7 +348,7 @@ const runner = runnerPrinter
   : null;
 if (!runner) log.info('The queue runner is off: the replay of a recording is read-only');
 // The files of ended jobs beyond ENDED_JOB_FILES_KEEP and ENDED_JOB_FILES_MAX_GIB go: now and every hour.
-const retention = createJobFileRetention({ queue, files: jobFiles, limits: config.endedJobFiles, log });
+const retention = createJobFileRetention({ queue, db, files: jobFiles, limits: config.endedJobFiles, log });
 retention.start();
 const app = createApp(config, {
   log,

@@ -169,8 +169,9 @@ export const JobListQuerySchema = z.object({
     .meta({
       description:
         `How many of the ended jobs (newest first) the list holds, 0 to ${MAX_ENDED_JOBS}; default ` +
-        `${DEFAULT_ENDED_JOBS}. The active and the queued jobs are always all there. The whole history of ` +
-        'prints is `GET /api/history`',
+        `${DEFAULT_ENDED_JOBS} (also when empty). The active and the queued jobs are always all there, and so is ` +
+        'the job whose print is on the plate (`plate.last_job_id`). The whole history of prints is ' +
+        '`GET /api/history`',
     }),
 });
 

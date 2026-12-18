@@ -61,6 +61,15 @@ const UPLOAD_DRAIN_BYTES = 1024 * 1024 * 1024;
 /** How long the rest of an upload over the limit is read at most before the connection is closed. */
 const UPLOAD_DRAIN_MS = 60_000;
 
+/**
+ * How many ended jobs a list holds: the validated `?ended=`, or the default when it is missing or empty (zod reads
+ * an empty value as 0).
+ */
+function endedOrDefault(raw: string | undefined, valid: number | undefined): number {
+  if (raw === undefined || raw.trim() === '' || valid === undefined) return DEFAULT_ENDED_JOBS;
+  return valid;
+}
+
 function parseOptionalPositiveInt(value: string | File | null, field: string): number | undefined {
   if (value === null) return undefined;
   if (typeof value !== 'string') throw validationError((m) => m.queue.invalidFormField(field));
@@ -117,7 +126,7 @@ export function jobRoutes({
       responses: { 200: jsonContent(QueueOverviewSchema, 'Queue overview'), 400: errorResponses[400] },
     }),
     (c) => {
-      const { ended = DEFAULT_ENDED_JOBS } = c.req.valid('query');
+      const ended = endedOrDefault(c.req.query('ended'), c.req.valid('query').ended);
       return c.json(
         {
           plate: serializePlate(queue.plate()),
@@ -144,7 +153,7 @@ export function jobRoutes({
       responses: { 200: jsonContent(JobListSchema, 'Jobs in the queue'), 400: errorResponses[400] },
     }),
     (c) => {
-      const { ended = DEFAULT_ENDED_JOBS } = c.req.valid('query');
+      const ended = endedOrDefault(c.req.query('ended'), c.req.valid('query').ended);
       return c.json({ jobs: queue.jobs({ ended }).map(jobOf(c)), ended_total: queue.endedJobCount() }, 200);
     },
   );

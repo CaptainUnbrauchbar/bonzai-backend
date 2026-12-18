@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,8 +12,8 @@ import { EMPTY_JOB_METADATA, type JobRecord } from '../../src/services/queue/sto
 import {
   createJobFileRetention,
   hasStoredFile,
+  inspectJobFile,
   planFileRetention,
-  storedFileSize,
 } from '../../src/services/retention/service.ts';
 import { capturingLogger } from '../helpers.ts';
 import { jobFiles, tickingClock } from '../queue/ended-jobs.ts';
@@ -126,7 +126,7 @@ describe('planFileRetention', () => {
   it('neither keeps nor removes a file that is gone, so that a second plan after the removal removes nothing', () => {
     const jobs = [1, 2, 3, 4].map((n) => job(n, 'COMPLETED', `f${n}`, at(n)));
     const present = new Set(jobs.map((j) => j.filePath));
-    const sizeOf = (path: string) => (present.has(path) ? 100 : null);
+    const sizeOf = (path: string) => (present.has(path) ? 100 : ('missing' as const));
     present.delete('files/f4.gcode.3mf');
 
     const first = planFileRetention(jobs, sizeOf, { keep: 2, maxBytes: 10_000 });
@@ -137,6 +137,7 @@ describe('planFileRetention', () => {
     for (const file of first.remove) present.delete(file.filePath);
     expect(planFileRetention(jobs, sizeOf, { keep: 2, maxBytes: 10_000 })).toEqual({
       remove: [],
+      skipped: [],
       keptFiles: 1,
       keptBytes: 100,
     });
@@ -183,7 +184,7 @@ describe('the clean-up of the files of ended jobs', () => {
 
     const { log, lines } = capturingLogger('info');
     // Four ended jobs keep their files, at most 7000 bytes together: ended6 (3000), ended5 (3000), ended4 (1000).
-    const retention = createJobFileRetention({ queue, files, limits: { keep: 4, maxBytes: 7000 }, log });
+    const retention = createJobFileRetention({ queue, db, files, limits: { keep: 4, maxBytes: 7000 }, log });
 
     expect(retention.run()).toEqual({
       removed: 4,
@@ -237,6 +238,7 @@ describe('the clean-up of the files of ended jobs', () => {
     const next = jobs.add('next');
     const retention = createJobFileRetention({
       queue,
+      db,
       files,
       limits: { keep: 0, maxBytes: 1 },
       log: silentLogger,
@@ -265,6 +267,7 @@ describe('the clean-up of the files of ended jobs', () => {
     const jobs = jobFiles(queue, dataDir);
     jobs.end(jobs.add('stuck').id, 'COMPLETED');
     jobs.end(jobs.add('loose').id, 'COMPLETED');
+    jobs.clearPlate();
     const { log, lines } = capturingLogger('info');
     const stubborn: JobFileStore = {
       ...files,
@@ -276,6 +279,7 @@ describe('the clean-up of the files of ended jobs', () => {
     };
     const retention = createJobFileRetention({
       queue,
+      db,
       files: stubborn,
       limits: { keep: 0, maxBytes: 1 },
       log,
@@ -295,6 +299,7 @@ describe('the clean-up of the files of ended jobs', () => {
     vi.useFakeTimers();
     const jobs = jobFiles(queue, dataDir);
     jobs.end(jobs.add('first').id, 'COMPLETED');
+    jobs.clearPlate();
     const { log, lines } = capturingLogger('info');
     let broken = true;
     const flaky: QueueService = {
@@ -304,7 +309,13 @@ describe('the clean-up of the files of ended jobs', () => {
         return queue.jobs();
       },
     };
-    const retention = createJobFileRetention({ queue: flaky, files, limits: { keep: 0, maxBytes: 1 }, log });
+    const retention = createJobFileRetention({
+      queue: flaky,
+      db,
+      files,
+      limits: { keep: 0, maxBytes: 1 },
+      log,
+    });
 
     expect(() => retention.start()).not.toThrow();
     expect(lines.find((line) => line.level === 'error')?.msg).toBe(
@@ -320,6 +331,7 @@ describe('the clean-up of the files of ended jobs', () => {
 
     retention.stop();
     jobs.end(jobs.add('second').id, 'COMPLETED');
+    jobs.clearPlate();
     vi.advanceTimersByTime(2 * 60 * 60 * 1000);
     expect(jobs.stored('second')).toBe(true);
   });
@@ -328,10 +340,222 @@ describe('the clean-up of the files of ended jobs', () => {
     const jobs = jobFiles(queue, dataDir);
     jobs.add('here', 1234);
 
-    expect(storedFileSize(files, 'files/here.gcode.3mf')).toBe(1234);
+    expect(inspectJobFile(files, 'files/here.gcode.3mf')).toBe(1234);
+    expect(inspectJobFile(files, 'files/gone.gcode.3mf')).toBe('missing');
     expect(hasStoredFile(files, 'files/here.gcode.3mf')).toBe(true);
     expect(hasStoredFile(files, 'files/gone.gcode.3mf')).toBe(false);
     expect(hasStoredFile(files, 'files')).toBe(false);
     expect(hasStoredFile(files, '../outside.gcode.3mf')).toBe(false);
+  });
+});
+
+describe('paths the clean-up never trusts, and races it must not lose', () => {
+  let dataDir: string;
+  let outside: string;
+  let db: Database;
+  let queue: QueueService;
+  let files: JobFileStore;
+  let jobs: ReturnType<typeof jobFiles>;
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'bonzai-retention-paths-'));
+    outside = mkdtempSync(join(tmpdir(), 'bonzai-retention-outside-'));
+    db = openDatabase(':memory:');
+    migrate(db);
+    files = createJobFileStore(dataDir);
+    queue = createQueueService({
+      db,
+      log: silentLogger,
+      now: tickingClock(),
+      fileAvailable: (filePath) => hasStoredFile(files, filePath),
+    });
+    jobs = jobFiles(queue, dataDir);
+  });
+
+  afterEach(() => {
+    db.close();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  /** A file at `relative` under `folder`. */
+  const put = (folder: string, relative: string) => {
+    const full = join(folder, relative.replace(/\\/g, '/'));
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, 'keep me');
+    return full;
+  };
+
+  /** An ended job whose row names `filePath`, as no code path writes one but a hand-made row could. */
+  const endedWithPath = (filePath: string) => {
+    const job = queue.add({ filename: 'odd.gcode.3mf', filePath, plate: 1 });
+    jobs.end(job.id, 'COMPLETED');
+    jobs.clearPlate();
+    return job;
+  };
+
+  const cleanUp = (log = silentLogger) =>
+    createJobFileRetention({ queue, db, files, limits: { keep: 0, maxBytes: 1 }, log }).run();
+
+  it.each([
+    'bridge.sqlite',
+    'thumbnails/x.png',
+    '../outside.gcode.3mf',
+    'files/sub/deep.gcode.3mf',
+    'files\\x.gcode.3mf',
+  ])('never touches an ended job whose path is not a plain file of the files folder: %s', (filePath) => {
+    const full = put(dataDir, filePath);
+    const job = endedWithPath(filePath);
+    const { log, lines } = capturingLogger('info');
+
+    try {
+      expect(cleanUp(log)).toMatchObject({ removed: 0, failed: 0 });
+      expect(existsSync(full)).toBe(true);
+    } finally {
+      rmSync(full, { force: true });
+    }
+    expect(lines).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'The file of an ended job is not a plain file of the files folder: it is never removed',
+        job: job.id,
+      }),
+    ]);
+    expect(JSON.stringify(lines)).not.toContain(filePath);
+    expect(hasStoredFile(files, filePath)).toBe(false);
+  });
+
+  it('logs a skipped job once, not every round', () => {
+    put(dataDir, 'bridge.sqlite');
+    endedWithPath('bridge.sqlite');
+    const { log, lines } = capturingLogger('info');
+    const retention = createJobFileRetention({ queue, db, files, limits: { keep: 0, maxBytes: 1 }, log });
+
+    retention.run();
+    retention.run();
+    expect(lines.filter((line) => line.level === 'warn')).toHaveLength(1);
+  });
+
+  it('keeps the file of a queued job that an ended job names by an alias, either way round', () => {
+    // The ended row names the live file through `..`; the queued job by its plain path.
+    jobs.add('live');
+    endedWithPath('files/../files/live.gcode.3mf');
+    // The ended row names the plain path; the queued job an alias of it.
+    put(dataDir, 'files/other.gcode.3mf');
+    queue.add({ filename: 'other.gcode.3mf', filePath: 'files/./other.gcode.3mf', plate: 1 });
+    endedWithPath('files/other.gcode.3mf');
+
+    expect(cleanUp()).toMatchObject({ removed: 0 });
+    expect(jobs.stored('live')).toBe(true);
+    expect(existsSync(join(dataDir, 'files', 'other.gcode.3mf'))).toBe(true);
+  });
+
+  it('never follows a junction or a link out of the files folder', () => {
+    const victim = put(outside, 'victim.gcode.3mf');
+    mkdirSync(join(dataDir, 'files'), { recursive: true });
+    // A junction inside the files folder to a folder outside the data folder (needs no rights on Windows).
+    symlinkSync(outside, join(dataDir, 'files', 'j'), 'junction');
+    endedWithPath('files/j/victim.gcode.3mf');
+    // A junction with the name of a job file.
+    symlinkSync(outside, join(dataDir, 'files', 'dir.gcode.3mf'), 'junction');
+    endedWithPath('files/dir.gcode.3mf');
+    // A link to a file outside, where the system lets a test make one.
+    let fileLink = false;
+    try {
+      symlinkSync(victim, join(dataDir, 'files', 'link.gcode.3mf'), 'file');
+      fileLink = true;
+      endedWithPath('files/link.gcode.3mf');
+    } catch {
+      // Windows without the right to create symbolic links: the junctions above stand for it.
+    }
+
+    expect(cleanUp()).toMatchObject({ removed: 0 });
+    expect(existsSync(victim)).toBe(true);
+    expect(existsSync(join(dataDir, 'files', 'j'))).toBe(true);
+    expect(existsSync(join(dataDir, 'files', 'dir.gcode.3mf'))).toBe(true);
+    if (fileLink) expect(existsSync(join(dataDir, 'files', 'link.gcode.3mf'))).toBe(true);
+    expect(inspectJobFile(files, 'files/dir.gcode.3mf')).toBe('unsafe');
+  });
+
+  it('keeps the file of the job on the plate and lists it, even when a clock set back ranks it oldest', () => {
+    let clock = '2026-12-18T10:00:00Z';
+    const ticking = tickingClock(Date.parse('2026-12-18T10:00:00Z'));
+    const clocked = createQueueService({
+      db,
+      log: silentLogger,
+      now: () => (clock === 'ticking' ? ticking() : clock),
+      fileAvailable: (filePath) => hasStoredFile(files, filePath),
+    });
+    queue = clocked;
+    jobs = jobFiles(clocked, dataDir);
+    clock = 'ticking';
+    const a = jobs.end(jobs.add('a').id, 'COMPLETED');
+    const b = jobs.end(jobs.add('b').id, 'COMPLETED');
+    jobs.clearPlate();
+    // The clock goes back an hour: the job that ends now looks older than every other one.
+    clock = '2026-12-18T09:00:00Z';
+    const c = jobs.end(jobs.add('c').id, 'COMPLETED');
+    expect(clocked.plate().lastJobId).toBe(c.id);
+
+    expect(clocked.jobs({ ended: 1 }).map((job) => job.id)).toEqual([b.id, c.id]);
+    const retention = createJobFileRetention({
+      queue,
+      db,
+      files,
+      limits: { keep: 1, maxBytes: 1024 ** 3 },
+      log: silentLogger,
+    });
+    expect(retention.run()).toMatchObject({ removed: 1, keptFiles: 1 });
+    expect(['a', 'b', 'c'].map(jobs.stored)).toEqual([false, true, true]);
+    expect(a.status).toBe('COMPLETED');
+
+    // Once the plate is confirmed, the end time ranks it again (the choice: the time of the end, not the row id).
+    jobs.clearPlate();
+    expect(clocked.jobs({ ended: 1 }).map((job) => job.id)).toEqual([b.id]);
+  });
+
+  it('does not delete a file that a second process queued again between the listing and the deletion', () => {
+    const file = join(dataDir, 'bridge.sqlite');
+    const first = openDatabase(file);
+    migrate(first);
+    const available = (filePath: string) => hasStoredFile(files, filePath);
+    const mine = createQueueService({
+      db: first,
+      log: silentLogger,
+      now: tickingClock(),
+      fileAvailable: available,
+    });
+    jobs = jobFiles(mine, dataDir);
+    const old = jobs.end(jobs.add('old').id, 'COMPLETED');
+    jobs.clearPlate();
+    // The other process on the same data folder.
+    const second = openDatabase(file);
+    const theirs = createQueueService({ db: second, log: silentLogger, fileAvailable: available });
+    try {
+      const retention = createJobFileRetention({
+        // It lists the jobs; right then the other process queues the old job again.
+        queue: {
+          ...mine,
+          jobs: () => {
+            const listed = mine.jobs();
+            theirs.requeue(old.id);
+            return listed;
+          },
+        },
+        db: first,
+        files,
+        limits: { keep: 0, maxBytes: 1 },
+        log: silentLogger,
+      });
+
+      expect(retention.run()).toMatchObject({ removed: 0, failed: 0 });
+      expect(jobs.stored('old')).toBe(true);
+      const copy = mine.jobs().find((job) => job.requeuedFrom === old.id);
+      expect(copy?.status).toBe('QUEUED');
+      expect(hasStoredFile(files, copy!.filePath)).toBe(true);
+    } finally {
+      second.close();
+      first.close();
+    }
   });
 });

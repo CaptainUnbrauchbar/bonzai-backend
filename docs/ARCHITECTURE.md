@@ -99,8 +99,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `files.ts` and `intake.ts` write the file to `DATA_DIR/files/` (held to the file limit), parse it with AP-20,
   extract plate thumbnails to `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted;
   internal paths never leave the bridge. `src/services/retention/service.ts` removes the files of old ended jobs at
-  the start and every hour (stopped on shutdown; skipped while a job is uploading or starting): never a file of a
-  queued or active job; of the ended ones the newest `ENDED_JOB_FILES_KEEP` (default 100) keep theirs, together at
+  the start and every hour (stopped on shutdown; skipped while a job is uploading or starting; only a plain
+  `files/<name>` regular file inside the real `files` folder, each deletion re-checked under the database's write
+  lock): never a file of a queued or active job or of the job on the plate; of the ended ones the newest `ENDED_JOB_FILES_KEEP` (default 100) keep theirs, together at
   most `ENDED_JOB_FILES_MAX_GIB` (default 20), the oldest going first; rows and thumbnails stay, and a job tells
   whether its file is still there (`has_file`, checked on disk per request); `queue.requeue` refuses a job whose
   file is gone (409, `QueueDeps.fileAvailable`), and `GET /api/queue` and `GET /api/jobs` hold only the newest 50
