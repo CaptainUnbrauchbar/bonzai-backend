@@ -49,9 +49,9 @@ kiosk_url: 'http://127.0.0.1:{{ kiosk_proxy_port }}/panel?lang=de&dim={{ kiosk_i
 #     to 0, disables the Wayland HDMI output so the Waveshare 8DP-CAPLCD scaler does not wake back up on active HDMI
 #     sync, and sends VCP 0xD6 standby; alternatives `ddc-dpms` and `ddc-zero`).
 # After kiosk_idle_standby_max_seconds in standby the display turns off the same way even while the printer is
-# reachable (saves the backlight, no image retention from the static lockscreen); only a touch wakes it from there,
-# a printer that comes and goes keeps it off. 0 keeps the standby image without a limit.
-# Any touch wakes immediately back to kiosk_brightness_active.
+# reachable (saves the backlight, no image retention from the static lockscreen); only a touch or a wake event (below)
+# wakes it from there, a printer that comes and goes keeps it off. 0 keeps the standby image without a limit.
+# Any touch wakes immediately back to kiosk_brightness_active, and so does a wake event (below).
 kiosk_idle_dim_seconds: 30
 kiosk_idle_off_seconds: 60
 kiosk_idle_standby_max_seconds: 3600
@@ -61,6 +61,31 @@ kiosk_brightness_standby: 10
 kiosk_off_mode: wlr-randr
 kiosk_idle_input_match: Waveshare
 kiosk_idle_state_file: /run/bruno-kiosk-idle/state.json
+# After a switch out of `off` the page hears of the wake only this much later (ms): `wlr-randr --on` returns before
+# the HDMI sync, about 1 s on the Waveshare, and a touch on the still black screen must only wake it.
+kiosk_hdmi_settle_ms: 1500
+
+# Wake on events: when something needs a person at the machine, the display is already on. Each event wakes it to
+# kiosk_brightness_active like a touch, from every state (also `off`, also after the standby limit); then the idle
+# timers above run as usual. Transitions only: an event wakes once, a state that stays (still paused, still finished)
+# does not keep the display on, and neither the first snapshot after a start nor a reconnect that brings back the
+# same state counts. One wake per kind in 10 minutes (an event inside that time does nothing), and an event never
+# clears the standby limit: after it the display goes `off` again, not back to the standby image.
+# kiosk_wake_on_events switches all of them off at once; each kind has its own switch:
+#   - print_finished / print_failed: a print ends (the plate has to be cleared before the next job);
+#   - print_paused: a print pauses (filament change, plate warning, HMS pause);
+#   - nfc_tag: a tag is placed on the NFC reader (someone stands at the panel; wakes even while the printer is off;
+#     not a tag that lay on the reader when it came up, nor one the reader lost for a moment and found again);
+#   - new_job: a new job arrives in the queue. The live feed says nothing about the queue, so the helper asks
+#     GET /api/queue every kiosk_wake_queue_poll_seconds (at least 10, /panel's own rate), only while the printer is
+#     reachable; a job that came while it was off wakes the display once the printer is back.
+kiosk_wake_on_events: true
+kiosk_wake_on_print_finished: true
+kiosk_wake_on_print_failed: true
+kiosk_wake_on_print_paused: true
+kiosk_wake_on_nfc_tag: true
+kiosk_wake_on_new_job: true
+kiosk_wake_queue_poll_seconds: 15
 # The standby lockscreen image: empty installs the role's own files/standby.jpg (2560x1600, the owner's image, kept
 # in the repository at the owner's request of 2026-12-18); a server-side path (JPEG/PNG/WebP) installs that instead.
 kiosk_standby_image: ''

@@ -615,6 +615,20 @@ when they need it. Read the section of the area you change; keep it current in t
   keeps its scroll position. Creating a spool from the panel is the later to-do `panel-spool-dialogs`. Tried with
   `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. Smart plug power control (AP-44)
   attaches later.
+- Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
+  wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
+  snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`) or a new job arrives (the highest id in
+  `GET /api/queue`, asked through the kiosk proxy every 15 s while the printer is reachable) – transitions only, so a
+  state that stays, the first snapshot after a start and a reconnect that brings back the same state wake nothing;
+  rules, switches and defaults in `deploy/ansible/README.md` (role `kiosk`), the pure logic in `display-idle-lib.mjs`.
+  A display that wakes by itself must never turn a resting hand or a blind touch into an action: the helper tells
+  `/panel` (state file, `/kiosk/events`) of a step down at once and of a wake out of `standby` or `off` only once it
+  has switched the display on, so the page stays black or behind its standby shield while the display may still be
+  dark (out of `off` 1.5 s longer, for the HDMI sync), and a touch there only wakes it; a finger already down when
+  the page appears is swallowed (`createTapGuard`), and the page swallows taps for 1.5 s after it came out of
+  standby or off without a touch on its own shield (0.32 s after such a touch). One event wake per kind in 10
+  minutes, only a tag a person placed (not `already_on_reader` or `back_on_reader`), and an event never clears the
+  standby limit. No quiet hours at night (an open question for the owner).
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,
