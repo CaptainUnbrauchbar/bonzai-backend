@@ -35,6 +35,8 @@ export const en = {
     invalidFormField: (field: string) => `The form field \`${field}\` must be a positive whole number.`,
     mappingChanged:
       'The filaments would now come from other slots than the last pre-flight check showed. Check the job and release it again.',
+    fileGone:
+      'The file of this job is no longer stored on the bridge, so it cannot be queued again. Upload the file again to print it.',
     /** Why something a person wanted to do with a job is refused. */
     refusals: {
       job_not_queued: 'This job is no longer waiting in the queue.',
