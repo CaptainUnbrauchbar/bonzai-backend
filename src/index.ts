@@ -21,7 +21,7 @@ import { createMockFtpsUploader } from './adapters/printer/ftps-mock.ts';
 import { createMqttPrinterConnection } from './adapters/printer/mqtt.ts';
 import { readRecording, type RecordedMessage } from './adapters/printer/recording.ts';
 import { createPrinterReplay } from './adapters/printer/replay.ts';
-import { createPrinterSimulation } from './adapters/printer/simulation.ts';
+import { createMockPrinterPower } from './adapters/printer/power-mock.ts';
 import { createGo2rtcConnector } from './adapters/camera/go2rtc.ts';
 import { createMockNfcHardware, type MockNfcControls } from './adapters/nfc/mock.ts';
 import { createPcscHardware } from './adapters/nfc/pcsc.ts';
@@ -233,6 +233,12 @@ function loadRecording(path: string): RecordedMessage[] {
   }
 }
 
+/**
+ * The simulated plug, once it exists (mock hardware): the simulated printer follows it – off, it is gone as at a power
+ * cut; on, it boots and reports again (./adapters/printer/power-mock.ts). On until the plug says otherwise.
+ */
+let simulatedPlug: { readonly on: boolean } | null = null;
+
 /** What the queue runner needs of the printer; `null` when the printer is read-only (the replay). */
 type RunnerPrinter = { uploader: PrinterFileUploader; look: () => PrinterLook } | null;
 
@@ -308,12 +314,15 @@ function openPrinter(): {
       slotMock: null,
     };
   }
+  const power = createMockPrinterPower({ plugOn: () => simulatedPlug?.on ?? true });
   const simulated = createSimulatedPrinterControl({
-    source: createPrinterSimulation(),
+    source: power.source,
     plate: () => queue.plate(),
     queueActive: () => queue.activeJob() !== null,
     log,
   });
+  // A power cut takes what ran on the printer with it.
+  power.onPowerCut(() => simulated.powerCut());
   // The queue watches the simulation as the control mock changes it, as it would watch the real printer; a print
   // the mock started is named by its task_id, as the P2S names it.
   const watcher = watchSourceForQueue(simulated.source, queue, { printRefOf: simulated.printRefOf });
@@ -463,17 +472,21 @@ const plug = plugConfig
             onEvent,
           });
         }
-        return createSimulatedPlugTransport({
+        const simulatedTransport = createSimulatedPlugTransport({
           topics: plugTopics('sem6000/printer', 'sem6000/bridge/status'),
           onEvent,
           load: () => {
             const reading = printerSource.current();
+            // Booting (or its connection gone): it draws what an idle printer draws.
+            if (!reading.connection.reachable) return 'idle';
             if (reading.state === 'preparing' || reading.state === 'printing') return 'printing';
             const heating =
               (reading.temperatures.nozzle.target ?? 0) > 0 || (reading.temperatures.bed.target ?? 0) > 0;
             return heating ? 'heating' : 'idle';
           },
         });
+        simulatedPlug = simulatedTransport;
+        return simulatedTransport;
       },
       topics:
         plugConfig.connection.kind === 'mqtt'

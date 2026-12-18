@@ -456,6 +456,17 @@ export function createSimulatedExtendedControl({
   return {
     control,
     overlay,
+    /**
+     * The printer lost its power (./power-mock.ts): heaters, fan, air duct and a filament change are gone; it boots
+     * with its defaults.
+     */
+    powerCut(): void {
+      heaters = {};
+      fan = null;
+      airduct = MOCK_AIRDUCT_MODE;
+      feedOverride = null;
+      change = null;
+    },
     /** A command is being answered or a filament change runs. */
     busy: (): boolean => {
       settle();
