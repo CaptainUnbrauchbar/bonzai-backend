@@ -153,7 +153,10 @@ when they need it. Read the section of the area you change; keep it current in t
   unconfirmed values (probable chamber temperature) stay in `unverified` and never reach the snapshot. `state.ts` is the reducer over time: events `connected`, `disconnected` and `message`, each
   with its own time; it keeps reachable since / unreachable since, the time of the last report, the start of a
   print the bridge saw begin (`null` for one already running at the first report) and the firmware from the answer
-  to `get_version`. While the printer is unreachable the last values stay and the state is `unknown`.
+  to `get_version`. While the printer is unreachable the last values stay and the state is `unknown`. Because the
+  merge keeps every value across an outage, the reducer also notes which pieces of the report the slot details are
+  decoded from a status report of the current connection has carried (`slot_parts`, emptied at every connect and
+  disconnect; see "AMS slots and spool assignment", fresh slot values).
   `createPrinterStateStore` wraps the reducer as a `PrinterStateSource`, fed by an adapter.
 - Printer sources: `src/services/printer/snapshot.ts` puts the snapshot together from a `PrinterStateSource`
   (`src/services/printer/source.ts`) and the plate of the queue – the plate never comes from the source. The source
@@ -563,7 +566,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `createPrinterControlService` (`src/services/printer/control.ts`, no Hono):
   - **Reachable for commands** means connected *and* a status report since that connection, at most 10 s old
     (`REPORT_STALE_MS`; the P2S reports about once a second). A half-open connection, which MQTT's keepalive
-    finds only after about 90 s, takes no commands (`unavailable`, 503).
+    finds only after about 90 s, takes no commands (`unavailable`, 503). The slot commands (`writeSlot`,
+    `checkSlotFeed`, `rereadSlot`) need more: slot values of this connection (see "AMS slots and spool
+    assignment", fresh slot values).
   - **Invariant #8:** every command subscribes before publishing, fails fast on a `result: "FAIL"` reply to its own
     command and `sequence_id` (`ERROR STATE` → 409, anything else → 503) or on a disconnect (503), and resolves
     only when a later status report shows the new state: `paused`; `printing`/`preparing` after a resume;
@@ -814,7 +819,38 @@ when they need it. Read the section of the area you change; keep it current in t
     slot, see the state model), `reading` (its bit of `tray_reading_bits`) and `hall_out` (its bit of
     `tray_hall_out_bits`: filament at the slot's outlet, the whole time it is loaded and for a moment during a feed
     check; both by unit × 4 + slot, `null` for an AMS HT and the external holder). Tested against the recordings.
-  - **Writing a slot** (`writeSlot`): only to a printer that may take commands (reachable, a fresh report).
+  - **Fresh slot values** (to-do `slots-stale-after-reconnect`): the store merges reports and keeps the last
+    values across an outage, and the protocol allows partial reports. So after a (re)connect the slot list is the
+    one of before until the new connection's reports say otherwise – a first report that is partial (a
+    temperature, say) would pass it off as the printer's now: a slot that was empty before the outage as empty,
+    and the next full report as an insertion. **Proof that a slot's values are new:** a status report of the
+    current connection has itself carried every piece of the report the slot details are decoded from
+    (`SLOT_PARTS` in `model.ts`) – the AMS units with their trays (`ams.ams`), the bit fields beside them
+    (`tray_exist_bits` for the presence, `tray_reading_bits`, `tray_hall_out_bits`), the feed
+    (`device.extruder.info` with `snow`, and `ams.tray_now`), `gcode_state` (which decides whether a slot named
+    as the feed is only being read) and the external holder (`vir_slot`, or `vt_tray`). Each piece is one value of
+    the merge: an array or a plain value, which a report replaces whole – so a report that carries the AMS units
+    leaves no unit and no tray of before behind, and **a unit it does not name is gone from the slot list, not
+    kept** – or, for `vt_tray`, an object, which counts only when the report leaves out none of the keys the
+    merged one has. The trays alone are not enough: with the presence bits of before a new tray reads as absent,
+    with the feed of before the slot that feeds reads as free. A piece the merged report does not hold at all is
+    not asked for (a printer without an AMS, the very first report). The answer to a command is no status report
+    and proves nothing. The reducer keeps what was carried per connection (`slot_parts`, emptied at every connect
+    and disconnect); `slotPartsMissing(state)` names the pieces still of before. **Until it is empty nobody acts on
+    slot values:** the slot source of the store (`slotSourceFromStore`) reports the list as not fresh – as it does
+    without a connection – and calls no listener, so the watcher neither releases nor assigns, `PUT` answers 503
+    and whoever else listens to the source hears nothing; and the control refuses `writeSlot`, `checkSlotFeed` and
+    `rereadSlot` with 503 (`slots.printerUnknown`; the log names the missing pieces). `GET /api/slots` and the
+    snapshot go on showing the last values, as during an outage. In practice the wait ends with the answer to
+    `pushall`, which the bridge asks for at every connect: **every one of the 5512 status reports in the 25
+    recordings carries all pieces, the first one after each recorded connect included** (the test says so), so on
+    firmware 01.03 nothing changes. The queue has the same rule for `gcode_state` (`namesGcodeState` in
+    `src/services/queue/wiring.ts`). **Limit:** should the printer stop sending a piece the merged report still
+    holds (a firmware that drops a field while the bridge runs), the slots stay not fresh until the bridge
+    restarts; the control's log line says which piece. **Not covered here:** the other commands and the start's
+    pre-flight read the merged status with the 10 s rule only (to-do `commands-stale-status-after-reconnect`).
+  - **Writing a slot** (`writeSlot`): only to a printer that may take commands (reachable, a fresh report) and
+    whose slot values are of this connection (above).
     Refused (409) while another command waits for its confirmation (and a start or a plate scan is refused while a
     slot is written), during a filament change, for the slot that feeds the extruder, for an AMS slot that is not
     present or not ready (`state` 11 with its tag fields reported – until then it may still turn out to be a Bambu
@@ -879,7 +915,7 @@ when they need it. Read the section of the area you change; keep it current in t
     `assigned_at`, and `cali_idx`, the K profile selected last (`null` for a Bambu spool or after a failed K step).
     No foreign key to the copy, which a refresh replaces whole; an assignment whose spool left the copy is listed
     with `spool: null`. It survives a restart.
-    - **Assign** (`PUT`): needs a fresh report (503), a slot the report names (404), the app access (503) and the
+    - **Assign** (`PUT`): needs fresh slot values (503), a slot the report names (404), the app access (503) and the
       spool in the copy (404). A slot with an original Bambu spool is never written: it takes only the spool whose
       `bambu_tray_uuid` is the slot's `tray_uuid` (otherwise 409), with `k_profile: null`, and not while the slot
       is `unverified` (409 `bambuUnverified`: the spool ID may be the spool before; re-read the tag). A spool with a Bambu
@@ -890,8 +926,9 @@ when they need it. Read the section of the area you change; keep it current in t
     - **Release** (`DELETE`): forgets the assignment; nothing is sent to the printer.
     - **Read-only** for the replay (`MOCK_PRINTER=replay`, the service's `readOnly`): the slots of a recording are
       no printer's now, so the watcher does not start and `PUT` and `DELETE` answer 503.
-    - **Watcher** (fresh reports only: every status report of a reachable printer; the simulation is polled every
-      second): an AMS slot reported empty (`present === false`) is released (`removed`), never on an unknown
+    - **Watcher** (fresh slot values only: every status report of a reachable printer once its connection's
+      reports have carried the slot values; the simulation is polled every second): an AMS slot reported empty
+      (`present === false`) is released (`removed`), never on an unknown
       presence and never the external holder, which has no sensor; once the AMS has read the slot (`state` 11;
       while it reads, the tag fields may be zeros for a moment) a slot of a Bambu spool that shows another
       spool ID or no Bambu spool any more is released (`tray_changed`), and a slot of any other spool that now shows an
