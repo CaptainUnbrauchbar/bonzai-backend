@@ -8,6 +8,9 @@ import { BOOKING_RESULTS } from './channel.ts';
 const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', example: '2026-12-18T14:03:00Z' });
 
 export const PRINT_RESULTS = ['completed', 'failed', 'cancelled'] as const;
+/** How the energy of a print was taken from the smart plug (AP-44). */
+export const ENERGY_METHODS = ['counter', 'power'] as const;
+export type EnergyMethod = (typeof ENERGY_METHODS)[number];
 /** How a print ended. */
 export type PrintResult = (typeof PRINT_RESULTS)[number];
 
@@ -169,7 +172,29 @@ export const PrintRecordSchema = z
       .number()
       .min(0)
       .nullable()
-      .meta({ description: 'Energy of the print (AP-44); `null` until measured' }),
+      .meta({
+        description:
+          'Energy of the print in Wh, from the smart plug (AP-44), written when the print ends; `null` while it runs, ' +
+          'without a plug, and when the plug could not measure it',
+      }),
+    energy_method: z
+      .enum(ENERGY_METHODS)
+      .nullable()
+      .meta({
+        description:
+          "How `energy_wh` was taken: `counter` from the plug's energy counter of today (a reset at midnight added " +
+          'up), `power` from its power reports summed over time when the counter could not be used; `null` without ' +
+          'energy. Added after 0.4.0',
+      }),
+    energy_power_wh: z
+      .number()
+      .min(0)
+      .nullable()
+      .meta({
+        description:
+          "The plug's power reports summed over the print, in Wh: a cross-check beside the counter's value; `null` " +
+          'when they could not be summed. Added after 0.4.0',
+      }),
     price_per_kwh: z
       .number()
       .min(0)

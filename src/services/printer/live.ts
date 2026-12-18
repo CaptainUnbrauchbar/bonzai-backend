@@ -32,6 +32,11 @@
 // reads the queue after it notified (`src/services/queue/revision.ts`), so a quiet queue costs nothing and a burst of
 // changes is one message per second, the last state always arriving.
 //
+// Plug (AP-44): for admin and panel on a bridge with a smart plug, a `plug` message with the plug's status right after
+// the queue's revision, and again whenever it changed – read at most once per `minIntervalMs` for all clients and
+// compared with what each was told, so that a change no event names (a value that went stale, a printer that cooled
+// down, which changes what an `off` would do) arrives too.
+//
 // Language (AP-43): the snapshot carries the texts of the printer's codes, so each client has a language (the route
 // takes the ticket's, else the handshake's `Accept-Language`). A tick reads the snapshot once per language that a
 // due client has, and once more for due clients opened without a language (the snapshot service's default; the
@@ -43,6 +48,7 @@ import { isoNow } from '../../lib/time.ts';
 import type { Language } from '../../shared/i18n/core.ts';
 import type { PrinterLiveMessage } from '../../shared/live.ts';
 import type { NfcEvent, NfcState } from '../../shared/nfc.ts';
+import type { PlugStatus } from '../../shared/plug.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
 import type { SlotEvent, SlotFreshness, SlotList } from '../../shared/slots.ts';
 import type { SpoolLoadEvent, SpoolLoadState } from '../../shared/spool-load.ts';
@@ -111,6 +117,11 @@ export interface LiveSpoolLoadSource {
   subscribe(listener: (event: SpoolLoadEvent | null, state: SpoolLoadState) => void): () => void;
 }
 
+/** What the feed needs of the smart plug: its status, read when the feed looks (AP-44). */
+export interface LivePlugSource {
+  status(): PlugStatus;
+}
+
 /** What the feed needs of the queue: its revision, read when the feed looks (to-do `live-queue-message`). */
 export interface LiveQueueSource {
   current(): QueueMark;
@@ -125,6 +136,8 @@ export type LiveOpenOptions = {
   spoolLoad?: boolean;
   /** Whether this client gets the `queue` messages (admin and panel). */
   queue?: boolean;
+  /** Whether this client gets the `plug` messages (admin and panel). */
+  plug?: boolean;
   /** The language of the snapshot's texts for this client; the snapshot service's default unless given. */
   language?: Language;
 };
@@ -150,6 +163,8 @@ export type PrinterLiveOptions = Partial<typeof LIVE_DEFAULTS> & {
   spoolLoad?: LiveSpoolLoadSource | null;
   /** The queue's revision; without one no client gets `queue` messages. */
   queue?: LiveQueueSource | null;
+  /** The smart plug; without one no client gets `plug` messages. */
+  plug?: LivePlugSource | null;
   log: Logger;
   now?: () => number;
 };
@@ -174,6 +189,10 @@ type Entry = {
   queue: boolean;
   /** The queue's revision the last `queue` message told this client; `null` before the first one. */
   queueRevision: string | null;
+  /** Gets the `plug` messages. */
+  plug: boolean;
+  /** The `plug` message this client got last; `null` before the first one. */
+  plugText: string | null;
   /** The language of its snapshots; `undefined` the snapshot service's default. */
   language: Language | undefined;
   onGone?: () => void;
@@ -189,7 +208,16 @@ function keyOf(snapshot: PrinterSnapshot): string {
 }
 
 export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
-  const { printer, log, now = Date.now, nfc = null, slots = null, spoolLoad = null, queue = null } = options;
+  const {
+    printer,
+    log,
+    now = Date.now,
+    nfc = null,
+    slots = null,
+    spoolLoad = null,
+    queue = null,
+    plug = null,
+  } = options;
   // A limit given as `undefined` keeps its default.
   const given = Object.entries(options).filter(([key, value]) => key in LIVE_DEFAULTS && value !== undefined);
   const o: typeof LIVE_DEFAULTS = { ...LIVE_DEFAULTS, ...Object.fromEntries(given) };
@@ -278,6 +306,7 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     }
     checkSlots();
     checkQueue();
+    checkPlug();
   }
 
   function nfcText(event: NfcEvent | null, state: NfcState): string {
@@ -399,6 +428,45 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
     }
   }
 
+  // --- The plug ----------------------------------------------------------------------------------------------------
+
+  /** When the plug's status was last read for the clients; at most once per `minIntervalMs`. */
+  let plugLookAt = Number.NEGATIVE_INFINITY;
+  /** Reading the status failed last time: the next failure is not logged again. */
+  let plugFailing = false;
+
+  /** The `plug` message now, or `null` when the status cannot be read (logged once for a run of failures). */
+  function plugText(): string | null {
+    if (!plug) return null;
+    try {
+      const text = JSON.stringify({ type: 'plug', plug: plug.status() } satisfies PrinterLiveMessage);
+      plugFailing = false;
+      return text;
+    } catch (err) {
+      if (!plugFailing) log.error('The live feed could not read the plug', { err });
+      plugFailing = true;
+      return null;
+    }
+  }
+
+  function sendPlug(entry: Entry, text: string) {
+    if (deliver(entry, text)) entry.plugText = text;
+  }
+
+  /** The plug's status again for every client of the plug whose last `plug` message said something else. */
+  function checkPlug() {
+    if (!plug) return;
+    const at = now();
+    if (at - plugLookAt < o.minIntervalMs) return;
+    if (![...entries].some((entry) => entry.plug)) return;
+    plugLookAt = at;
+    const text = plugText();
+    if (text === null) return;
+    for (const entry of entries) {
+      if (entry.plug && entry.plugText !== text) sendPlug(entry, text);
+    }
+  }
+
   function heartbeat() {
     const at = now();
     const message: PrinterLiveMessage = { type: 'heartbeat', sent_at: isoNow(new Date(at)) };
@@ -433,6 +501,8 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
         spoolLoad: spoolLoad !== null && openOptions.spoolLoad === true,
         queue: queue !== null && openOptions.queue === true,
         queueRevision: null,
+        plug: plug !== null && openOptions.plug === true,
+        plugText: null,
         language: openOptions.language,
       };
       entries.add(entry);
@@ -451,6 +521,10 @@ export function createPrinterLive(options: PrinterLiveOptions): PrinterLive {
       if (entry.queue && entries.has(entry)) {
         const mark = readQueue();
         if (mark) sendQueue(entry, mark, queueText(mark));
+      }
+      if (entry.plug && entries.has(entry)) {
+        const text = plugText();
+        if (text !== null) sendPlug(entry, text);
       }
       return {
         pong: () => {

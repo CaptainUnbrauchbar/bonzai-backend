@@ -35,9 +35,10 @@ export function plugUnavailable(reason: PlugUnavailableReason): AppError {
   ]);
 }
 
-/** 409: an `off` the safety rule refuses. */
+/** 409: an `off` the safety rule refuses; the message is the reason's text, which the panel and the app show. */
 export function plugOffRefused(refusal: PlugOffRefusal): AppError {
-  return new AppError('conflict', 409, (m) => m.plug.offRefused, [
-    { path: `${PLUG_ERROR_PATH_PREFIX}${refusal}`, message: REFUSAL_TEXT[refusal] },
+  const text = REFUSAL_TEXT[refusal];
+  return new AppError('conflict', 409, text, [
+    { path: `${PLUG_ERROR_PATH_PREFIX}${refusal}`, message: text },
   ]);
 }

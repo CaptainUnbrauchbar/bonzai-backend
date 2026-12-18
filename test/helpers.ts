@@ -44,6 +44,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     appSyncMinutes: 10,
     appSendBookings: false,
     endedJobFiles: { keep: 100, maxBytes: 20 * 1024 ** 3 },
+    plug: null,
     logLevel: 'info',
     ...overrides,
   };
@@ -125,6 +126,8 @@ export function testApp(
     history?: AppDeps['history'];
     /** The outbox; none unless given (`GET /api/outbox` answers 503). */
     outbox?: AppDeps['outbox'];
+    /** The smart plug; none unless given. */
+    plug?: AppDeps['plug'];
     /** `null`: NFC off. Default: the mock reader (with its routes). */
     nfc?: { nfc: NfcService; mock: MockNfcControls | null } | null;
   } = {},
@@ -168,6 +171,7 @@ export function testApp(
     spoolLoad: extra.spoolLoad,
     history: extra.history,
     outbox: extra.outbox,
+    plug: extra.plug,
   });
 }
 

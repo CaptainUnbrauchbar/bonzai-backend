@@ -96,6 +96,17 @@ With mock hardware `POST /api/slots/mock/0/3/insert` (admin, body `{}`) pushes a
 as one that lay on the reader; and the same tag again only 10 s after `DELETE /api/nfc/mock/tag` took it off).
 Details in `docs/ARCHITECTURE.md`, "Load window after a scan".
 
+The printer's smart plug (a Voltcraft SEM6000): an MQTT bridge on the server owns it (Home Assistant shares it, and
+the plug takes one Bluetooth connection at a time), so the bridge never connects to the plug itself. It reads the
+plug's state, power and energy counter through the server's MQTT broker and switches it by publishing `ON` or `OFF`.
+`PLUG_MQTT_URL` names the broker (the server's role sets `mqtt://127.0.0.1:1883`; not set: no plug);
+`PLUG_TOPIC_PREFIX` (default `sem6000/printer`) and `PLUG_BRIDGE_STATUS_TOPIC` (default `sem6000/bridge/status`)
+its topics, `PLUG_MQTT_USERNAME` and `PLUG_MQTT_PASSWORD` an optional login, `PLUG_AUTO_OFF_MINUTES` an automatic
+off after that many minutes of a cold idle printer without work, and `PLUG_EUR_PER_KWH` the price for the cost of a
+print's energy. `GET /api/plug` and `POST /api/plug/switch` with `{"state":"on"}` or `{"state":"off"}` (admin and
+panel; `plug` messages on the live WebSocket). An `off` is refused while a job or a print runs or the printer is hot.
+With mock hardware a simulated plug stands in. Details in `docs/ARCHITECTURE.md`, "Smart plug".
+
 ## Stack
 
 Node.js · TypeScript (strict) · [Hono](https://hono.dev) · Vitest – the same conventions as the two apps.

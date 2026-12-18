@@ -441,8 +441,7 @@ export const en = {
     /** 503, `plug.unavailable`. */
     unavailable:
       'The smart plug cannot be reached right now: the MQTT bridge that owns it is offline or does not reach it.',
-    /** 409 for an `off`; one text per refusal. */
-    offRefused: 'The printer is not switched off now.',
+    /** 409 for an `off`: the message and `details[0].message`, one text per refusal. */
     offJobActive: 'A job of the queue is being uploaded, started or printed. Switch off once it has ended.',
     offPrinting: 'The printer is printing or paused. Switch off once the print has ended.',
     offHot: 'The nozzle or the bed is still hot. Switch off once both have cooled down.',

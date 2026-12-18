@@ -19,10 +19,17 @@ export const PLUG_OFF_MAX_NOZZLE_C = 50;
 /** The bed above this many °C is hot: the plug is not switched off. */
 export const PLUG_OFF_MAX_BED_C = 45;
 /**
- * With the printer out of sight: a plug that draws more than this many watts feeds a printer that heats or prints,
- * and is not switched off. The P2S draws about 13 W idle and well over 100 W while it heats or prints.
+ * A plug that drew more than this many watts in the last three minutes feeds a printer that heats or prints, and is
+ * not switched off. The P2S draws about 13 W idle and well over 100 W while it heats or prints.
  */
 export const PLUG_OFF_MAX_POWER_W = 60;
+/**
+ * The plug's power is judged over this window: its highest fresh report, never one sample (a bed heater between two
+ * pulses draws little for a few seconds).
+ */
+export const PLUG_POWER_WINDOW_MS = 3 * 60_000;
+/** With the printer out of sight, at least this many fresh power reports in the window (a minute of them). */
+export const PLUG_POWER_MIN_REPORTS = 6;
 /**
  * With the printer out of sight: its last temperatures count this long after it was last seen. A nozzle cools from
  * printing heat below 50 °C within about ten minutes; the last look is trusted for twice that.
@@ -38,9 +45,10 @@ export type PlugState = (typeof PLUG_STATES)[number];
  * - `off_printing`: the printer prepares, prints or pauses a print (also one from its screen).
  * - `off_hot`: the nozzle is above 50 °C or the bed above 45 °C – as the printer reports it, or as it last reported
  *   it less than 20 min ago while it is out of sight.
- * - `off_power_high`: the printer is out of sight and the plug draws more than 60 W (it heats or prints).
- * - `off_unverified`: the printer is out of sight and the plug's power is not known (no value, or a stale one), so
- *   nothing shows that it is safe.
+ * - `off_power_high`: the plug drew more than 60 W in the last 3 min (it heats or prints) – with the printer out of
+ *   sight, and with it in sight as a second guard.
+ * - `off_unverified`: the printer is out of sight and the plug gave fewer than 6 fresh power reports in the last
+ *   3 min (after a start of the bridge, a stale or missing value), so nothing shows that it is safe.
  */
 export const PLUG_OFF_REFUSALS = [
   'off_job_active',

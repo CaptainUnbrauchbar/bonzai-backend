@@ -35,6 +35,11 @@ import { createJobEvents } from './services/channel/events.ts';
 import { createNoticeWatch, noticeHintsFrom } from './services/channel/notices.ts';
 import { createProgressReporter } from './services/channel/progress.ts';
 import { createPrintHistory } from './services/history/service.ts';
+import { createMqttPlugTransport } from './adapters/plug/mqtt.ts';
+import { createSimulatedPlugTransport } from './adapters/plug/simulation.ts';
+import { plugTopics } from './adapters/plug/transport.ts';
+import { createPrintEnergy, type PrintEnergy } from './services/plug/energy.ts';
+import { createPlugService } from './services/plug/service.ts';
 import { createOutbox, signalReachable } from './services/outbox/service.ts';
 import {
   createPrinterControlService,
@@ -172,12 +177,32 @@ usageBookings = createUsageBookings({
 const bookings = usageBookings;
 // The print records (AP-27) follow the queue's changes inside its transactions, from its opening on; a record that
 // ends tells the usage bookings in the same savepoint.
-const history = createPrintHistory({ db, log, onRecordEnded: (record) => bookings.recordEnded(record) });
+// The energy of a print from the smart plug (AP-44) is noted from a record's beginning to its end; the meter comes
+// with the plug, further down.
+let printEnergy: PrintEnergy | null = null;
+const history = createPrintHistory({
+  db,
+  log,
+  onRecordBegun: (recordId, at) => printEnergy?.recordBegun(recordId, at),
+  onRecordEnded: (record) => {
+    printEnergy?.recordEnded(record);
+    bookings.recordEnded(record);
+  },
+});
 // The job events for the app (AP-27, contract 1 of the channel), in the queue's transactions before the print records,
 // so that a job's end event goes into the outbox ahead of the bookings of its print; off without app access, so that
 // nothing piles up for an app that is not there.
 const jobEvents = appAccess.delivery
-  ? createJobEvents({ db, log, outbox, recordOf: (jobId) => history.byJob(jobId) })
+  ? createJobEvents({
+      db,
+      log,
+      outbox,
+      // A job's end event is written before its record ends: with the energy as the record will end with it.
+      recordOf: (jobId) => {
+        const record = history.byJob(jobId);
+        return printEnergy ? printEnergy.withEnergy(record) : record;
+      },
+    })
   : null;
 // The uploaded files and thumbnails under DATA_DIR. A job whose file is gone cannot be queued again.
 const jobFiles = createJobFileStore(config.dataDir);
@@ -421,9 +446,52 @@ notices?.start();
 // The queue's revision for the live feed's `queue` messages (to-do live-queue-message): read only after the queue
 // told of a change, and only while a client of the queue is connected.
 const queueRevision = createQueueRevision({ db, queue });
-// Changes of the snapshot, the NFC events, the changes of the slot assignment, the load window and the queue's
-// revision over a WebSocket (step 1.10).
-const live = createPrinterLive({ printer, log, nfc, slots, spoolLoad, queue: queueRevision });
+// The printer's smart plug (AP-44): through the MQTT bridge on the server that owns it (bruno never connects to the
+// plug itself), or the simulated plug with mock hardware; none without PLUG_MQTT_URL.
+const plugConfig = config.plug;
+const plug = plugConfig
+  ? createPlugService({
+      transport: (onEvent) => {
+        const connection = plugConfig.connection;
+        if (connection.kind === 'mqtt') {
+          return createMqttPlugTransport({
+            url: connection.url,
+            username: connection.username,
+            password: connection.password,
+            topics: plugTopics(connection.topicPrefix, connection.bridgeStatusTopic),
+            log,
+            onEvent,
+          });
+        }
+        return createSimulatedPlugTransport({
+          topics: plugTopics('sem6000/printer', 'sem6000/bridge/status'),
+          onEvent,
+          load: () => {
+            const reading = printerSource.current();
+            if (reading.state === 'preparing' || reading.state === 'printing') return 'printing';
+            const heating =
+              (reading.temperatures.nozzle.target ?? 0) > 0 || (reading.temperatures.bed.target ?? 0) > 0;
+            return heating ? 'heating' : 'idle';
+          },
+        });
+      },
+      topics:
+        plugConfig.connection.kind === 'mqtt'
+          ? plugTopics(plugConfig.connection.topicPrefix, plugConfig.connection.bridgeStatusTopic)
+          : plugTopics('sem6000/printer', 'sem6000/bridge/status'),
+      simulated: plugConfig.connection.kind === 'simulation',
+      queue,
+      reading: () => printerSource.current(),
+      autoOffMinutes: plugConfig.autoOffMinutes,
+      log,
+    })
+  : null;
+plug?.start();
+printEnergy = plug ? createPrintEnergy({ db, log, plug, eurPerKwh: plugConfig?.eurPerKwh ?? null }) : null;
+printEnergy?.start();
+// Changes of the snapshot, the NFC events, the changes of the slot assignment, the load window, the queue's revision
+// and the plug over a WebSocket (step 1.10).
+const live = createPrinterLive({ printer, log, nfc, slots, spoolLoad, queue: queueRevision, plug });
 // Automatically re-checks queued jobs when plate type, spools, nozzle, printer model or printer visibility change.
 const preflightRechecker = createPreflightRechecker({
   queue,
@@ -487,6 +555,7 @@ const app = createApp(config, {
   spoolLoad,
   history,
   outbox,
+  plug,
 });
 
 const websocket = { server: createWebSocketServer() };
@@ -498,6 +567,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
     mock_hardware: config.mockHardware,
     camera: camera !== null,
     nfc: nfc !== null,
+    plug: plugConfig?.connection.kind ?? 'off',
     app_access: spools.state().source,
   });
 });
@@ -509,6 +579,17 @@ const shutdown = createShutdown({
     // First: an open WebSocket would keep the HTTP server from closing.
     { name: 'live connections', run: () => live.close() },
     { name: 'queue revision', run: () => queueRevision.stop() },
+    ...(plug
+      ? [
+          {
+            name: 'smart plug',
+            run: () => {
+              printEnergy?.stop();
+              return plug.close();
+            },
+          },
+        ]
+      : []),
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
     // Before the HTTP server: a write request that waits for a tag holds its request open.
     ...(nfc ? [{ name: 'nfc reader', run: () => nfc.close() }] : []),
