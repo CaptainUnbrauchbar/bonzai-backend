@@ -100,6 +100,25 @@ export interface AppInventory {
 /** The header that carries an outbox entry's id; the app takes a request with a key it has seen as done. */
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
 
+/**
+ * The contract of the bridge → app channel this bridge speaks (`docs/BRIDGE_APP_CHANNEL.md` of the main repository).
+ * The outbox delivers only to an app whose `hello` lists it.
+ */
+export const APP_CHANNEL_CONTRACT = 1;
+export const APP_HELLO_PATH = '/api/bridge/hello';
+
+/** The app's answer to `GET /api/bridge/hello`, as far as the bridge reads it; other fields are kept. */
+export const AppHelloSchema = z.looseObject({
+  contract: z.number().int(),
+  contracts: z.array(z.number().int()),
+  app_version: z.string().optional(),
+  now: z.string().optional(),
+  token: z.string().optional(),
+  limits: z.record(z.string(), z.number()).optional(),
+  event_types: z.array(z.string()).optional(),
+});
+export type AppHello = z.infer<typeof AppHelloSchema>;
+
 /** One entry of the outbox on its way to the app. */
 export type AppDeliveryRequest = {
   method: 'POST' | 'PUT';
@@ -115,6 +134,12 @@ export type AppDeliveryRequest = {
  * `AppRequestError` otherwise. Implemented over HTTP and, for mock hardware and tests, in memory.
  */
 export interface AppDelivery {
+  /**
+   * Asks the app which contracts of the channel it speaks (`GET /api/bridge/hello`). Rejects with an
+   * `AppRequestError` – `not_found` for an app from before the contract, `invalid_response` for a body that is not
+   * the contract's shape.
+   */
+  hello(options?: CallOptions): Promise<AppHello>;
   deliver(request: AppDeliveryRequest, options?: CallOptions): Promise<void>;
 }
 
@@ -297,6 +322,13 @@ export function createAppClient(options: AppClientOptions): AppClient {
 
   return {
     request,
+
+    async hello(callOptions) {
+      const body = await request({ method: 'GET', path: APP_HELLO_PATH, idempotent: true }, callOptions);
+      const parsed = AppHelloSchema.safeParse(body);
+      if (!parsed.success) throw new AppRequestError('invalid_response', 200);
+      return parsed.data;
+    },
 
     async deliver({ method, path, body, idempotencyKey }, callOptions) {
       try {

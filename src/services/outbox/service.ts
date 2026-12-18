@@ -6,24 +6,45 @@
 // its idempotency key, it is sent again after anything that leaves its fate open (a time-out, a lost connection, a
 // 5xx, a 408 or 429) with the same key, and the app ignores a key it has seen.
 //
+// The gate (contract 1 of the bridge → app channel, `docs/BRIDGE_APP_CHANNEL.md` of the main repository, section 3):
+// nothing is delivered until `GET /api/bridge/hello` answered 200 with the bridge's contract in `contracts`. It is
+// asked after the start, and again after a delivery met 401, 403 or 404. An app from before the contract answers 404
+// on every path: without the gate it would have every entry parked on its first try. A closed gate parks nothing; the
+// entries wait, and `hello` is asked again – every hour for an app without the channel, another contract or an answer
+// that cannot be read; after 15 min (or once the app is reached again) for a refused token; with the growing delay
+// below (or once the app is reached again) when the app could not be reached. A request of the spool copy that
+// succeeds never opens the gate: it proves that the app is there, not that it has the channel.
+//
 // The worker delivers one entry at a time, in the order they were made (so the entries of one print stay in their
 // order), through the bridge's client of the app:
 //   - after a failure that may pass, the entry waits, 2 s, 4 s, 8 s … up to 5 min for failures in a row, and the
 //     entries behind it wait too;
-//   - a permanent refusal (another 4xx) parks the entry with its error, and the next one goes;
-//   - 401 or 403 pauses the whole outbox (the token is wrong): nothing goes out until the app is reached again (another
-//     request of the bridge succeeds) or, at the latest, 15 min later for one try;
+//   - 404 parks nothing: the entry waits, and the gate closes until `hello` decides;
+//   - a refusal of the entry itself (400, 413, 415 and any other 4xx but 401, 403, 404, 408 and 429) parks it with
+//     its error, and the next one goes;
+//   - 401 or 403 closes the gate (the token is wrong);
 //   - an entry whose time to live runs out before it went out is marked expired and never sent;
-//   - when the app is reached again, the waiting entries go at once;
+//   - when the app is reached again, the waiting entries go at once (through an open gate);
 //   - at the stop of the bridge the delivery under way is cut off and its entry stays waiting: after the restart it
 //     goes again with the same key.
 
 import { randomUUID } from 'node:crypto';
-import { AppRequestError, type AppDelivery, type AppInventory } from '../../adapters/app/client.ts';
+import {
+  APP_CHANNEL_CONTRACT,
+  AppRequestError,
+  type AppDelivery,
+  type AppHello,
+  type AppInventory,
+} from '../../adapters/app/client.ts';
 import type { Database } from '../../db/database.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
-import type { OutboxState, OutboxWorkerState } from '../../shared/outbox.ts';
+import type {
+  OutboxGateReason,
+  OutboxGateState,
+  OutboxState,
+  OutboxWorkerState,
+} from '../../shared/outbox.ts';
 import type { AppFailure } from '../../shared/spools.ts';
 import { createOutboxStore, type OutboxRow } from './store.ts';
 
@@ -52,7 +73,18 @@ export type OutboxStatus = {
   oldestPendingAt: string | null;
   nextAttemptAt: string | null;
   lastDeliveredAt: string | null;
-  paused: { code: 'unauthorized' | 'forbidden'; status: number | null; at: string } | null;
+  /** Whether the app speaks the bridge's contract, as its last `hello` said, and why not. */
+  gate: {
+    state: OutboxGateState;
+    reason: OutboxGateReason | null;
+    /** The HTTP status of the answer that closed it; `null` without one. */
+    status: number | null;
+    since: string;
+    checkedAt: string | null;
+    nextCheckAt: string | null;
+    appVersion: string | null;
+    contracts: number[] | null;
+  };
   lastError: { code: AppFailure; status: number | null; at: string } | null;
 };
 
@@ -82,7 +114,10 @@ export interface Outbox {
   start(): void;
   /** Stops cleanly: cuts off the delivery under way, whose entry stays waiting. */
   stop(): Promise<void>;
-  /** Another request of the bridge reached the app: waiting entries go now, and a pause ends. */
+  /**
+   * Another request of the bridge reached the app: waiting entries go now (through an open gate), and a gate closed
+   * because the app could not be reached or refused the token asks `hello` again. It never opens the gate itself.
+   */
   appReachable(): void;
   status(): OutboxStatus;
   /** Newest first. */
@@ -99,8 +134,13 @@ export type OutboxOptions = {
   retryBaseMs?: number;
   /** The longest wait. Default 5 min. */
   retryMaxMs?: number;
-  /** How long a pause for a refused token lasts at most before one try. Default 15 min. */
+  /** How long the gate stays closed for a refused token before `hello` is asked again. Default 15 min. */
   pauseRetryMs?: number;
+  /**
+   * How long the gate stays closed for an app without the channel, another contract or an unreadable `hello` before
+   * it is asked again. Default 1 h.
+   */
+  helloRecheckMs?: number;
 };
 
 /** Delivered entries are kept this long, parked and expired ones this long, for a look afterwards. */
@@ -110,10 +150,21 @@ const PRUNE_EVERY_MS = 3600_000;
 /** A UUID in lower case, as `randomUUID` makes it. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** More than this between the app's clock (`hello.now`) and the bridge's is worth a warning (contract, section 3). */
+const CLOCK_SKEW_MS = 5 * 60_000;
+/** A closed gate for these reasons asks `hello` again when another request reaches the app; the rest wait the hour. */
+const RECHECK_WHEN_REACHED: ReadonlySet<OutboxGateReason> = new Set([
+  'unreachable',
+  'unauthorized',
+  'forbidden',
+]);
+
 type Outcome =
   | { kind: 'delivered' }
   | { kind: 'aborted' }
   | { kind: 'retry' | 'park'; code: AppFailure; status: number | null }
+  /** 404: the app may not have the channel (any more); `hello` decides, the entry waits. */
+  | { kind: 'gate'; status: number | null }
   | { kind: 'pause'; code: 'unauthorized' | 'forbidden'; status: number | null };
 
 /** What a failed delivery means for the entry. */
@@ -126,13 +177,15 @@ function outcomeOf(error: unknown): Outcome {
     case 'unauthorized':
     case 'forbidden':
       return { kind: 'pause', code: failure, status };
+    case 'not_found':
+      return { kind: 'gate', status };
     case 'network':
     case 'timeout':
     case 'server_error':
     case 'invalid_response':
       return { kind: 'retry', code: failure, status };
     default:
-      // 408 and 429 pass with time; any other 4xx stays a refusal however often it is sent.
+      // 408 and 429 pass with time; any other 4xx (400, 413, 415, …) is the entry's own and stays a refusal.
       return status === 408 || status === 429
         ? { kind: 'retry', code: failure, status }
         : { kind: 'park', code: failure, status };
@@ -150,6 +203,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
   const retryBaseMs = options.retryBaseMs ?? 2_000;
   const retryMaxMs = options.retryMaxMs ?? 300_000;
   const pauseRetryMs = options.pauseRetryMs ?? 900_000;
+  const helloRecheckMs = options.helloRecheckMs ?? 3_600_000;
   const store = createOutboxStore(db);
   const abort = new AbortController();
 
@@ -160,7 +214,19 @@ export function createOutbox(options: OutboxOptions): Outbox {
   let running: Promise<void> | null = null;
   /** A wake-up came while a round ran: one more round afterwards. */
   let again = false;
-  let paused: (NonNullable<OutboxStatus['paused']> & { until: number }) | null = null;
+  /** `hello` is under way. */
+  let checking = false;
+  /** The gate; `nextCheckAt` `null`: ask `hello` at the next round. Times in milliseconds. */
+  let gate = {
+    state: 'unchecked' as OutboxGateState,
+    reason: null as OutboxGateReason | null,
+    status: null as number | null,
+    since: now().getTime(),
+    checkedAt: null as number | null,
+    nextCheckAt: null as number | null,
+    appVersion: null as string | null,
+    contracts: null as number[] | null,
+  };
   /** The failure code of the current row of failures, so that it is logged once. */
   let failingWith: AppFailure | null = null;
   /**
@@ -211,6 +277,88 @@ export function createOutbox(options: OutboxOptions): Outbox {
     if (removed > 0) log.debug('Old outbox entries removed', { removed });
   }
 
+  /** A function, so that a check after `await checkGate()` reads the gate as that call left it. */
+  const gateOpen = () => gate.state === 'open';
+
+  /** The wait after `streak` failures in a row that may pass. */
+  const backoff = () => Math.min(retryMaxMs, retryBaseMs * 2 ** Math.min(streak - 1, 30));
+
+  function closeGate(reason: OutboxGateReason, status: number | null, at: number, nextCheckAt: number): void {
+    const changed = gate.state !== 'closed' || gate.reason !== reason;
+    gate = { ...gate, state: 'closed', reason, status, since: changed ? at : gate.since, nextCheckAt };
+    if (changed) {
+      log.warn('The outbox holds its entries back until the app’s hello says otherwise', {
+        reason,
+        status,
+        next_check_at: isoNow(new Date(nextCheckAt)),
+      });
+    }
+  }
+
+  function openGate(hello: AppHello, at: number): void {
+    const changed = gate.state !== 'open';
+    gate = {
+      state: 'open',
+      reason: null,
+      status: null,
+      since: changed ? at : gate.since,
+      checkedAt: at,
+      nextCheckAt: null,
+      appVersion: hello.app_version ?? null,
+      contracts: hello.contracts,
+    };
+    if (changed) {
+      log.info('The app speaks the bridge’s contract; the outbox delivers', {
+        contract: APP_CHANNEL_CONTRACT,
+        app_version: gate.appVersion,
+      });
+    }
+    const appNow = hello.now === undefined ? NaN : Date.parse(hello.now);
+    if (Number.isFinite(appNow) && Math.abs(appNow - at) > CLOCK_SKEW_MS)
+      log.warn('The app’s clock and the bridge’s differ by more than 5 minutes', { app_now: hello.now });
+  }
+
+  /** Asks `hello` and opens or closes the gate by its answer. Nothing is parked here. */
+  async function checkGate(): Promise<void> {
+    let hello: AppHello | null = null;
+    let error: unknown = null;
+    checking = true;
+    try {
+      hello = await (delivery as AppDelivery).hello({ signal: abort.signal });
+    } catch (caught) {
+      error = caught;
+    } finally {
+      checking = false;
+    }
+    if (stopped) return;
+    const at = now().getTime();
+    gate.checkedAt = at;
+    if (hello) {
+      if (hello.contracts.includes(APP_CHANNEL_CONTRACT)) return openGate(hello, at);
+      gate.appVersion = hello.app_version ?? null;
+      gate.contracts = hello.contracts;
+      return closeGate('contract', 200, at, at + helloRecheckMs);
+    }
+    const failure = error instanceof AppRequestError ? error : null;
+    const status = failure?.status ?? null;
+    if (failure?.failure === 'aborted') return;
+    if (failure?.failure === 'unauthorized' || failure?.failure === 'forbidden')
+      return closeGate(failure.failure, status, at, at + pauseRetryMs);
+    if (failure?.failure === 'not_found') return closeGate('no_endpoints', status, at, at + helloRecheckMs);
+    const passes =
+      !failure ||
+      ['network', 'timeout', 'server_error'].includes(failure.failure) ||
+      status === 408 ||
+      status === 429 ||
+      (failure.failure === 'invalid_response' && (status === null || status >= 300));
+    if (passes) {
+      streak += 1;
+      return closeGate('unreachable', status, at, at + backoff());
+    }
+    // A 200 that is not the contract's shape, or another 4xx: not this contract's app.
+    closeGate('invalid_answer', status, at, at + helloRecheckMs);
+  }
+
   async function pump(): Promise<void> {
     while (!stopped && delivery) {
       const at = now().getTime();
@@ -222,9 +370,12 @@ export function createOutbox(options: OutboxOptions): Outbox {
         const expiry = store.nextExpiry();
         schedule((expiry === null ? due : Math.min(due, Date.parse(expiry))) - at);
       };
-      if (paused) {
-        if (at < paused.until) return wakeAt(paused.until);
-        paused = null;
+      if (!gateOpen()) {
+        if (gate.nextCheckAt !== null && at < gate.nextCheckAt) return wakeAt(gate.nextCheckAt);
+        await checkGate();
+        // Cut off by the stop: nothing more this round.
+        if (!gateOpen() && (gate.nextCheckAt === null || stopped)) return;
+        continue;
       }
 
       const head = store.head();
@@ -276,25 +427,22 @@ export function createOutbox(options: OutboxOptions): Outbox {
           status: outcome.status,
         });
         return;
-      case 'pause': {
-        const next = isoCeil(at.getTime() + pauseRetryMs);
-        store.failed(entry.id, isoNow(at), outcome.code, outcome.status, next);
-        paused = {
-          code: outcome.code,
-          status: outcome.status,
-          at: isoNow(at),
-          until: at.getTime() + pauseRetryMs,
-        };
-        log.warn('The app refuses the bridge’s token; the outbox pauses', {
-          failure: outcome.code,
-          status: outcome.status,
-        });
+      case 'pause':
+        // Due again as soon as `hello` opens the gate.
+        store.failed(entry.id, isoNow(at), outcome.code, outcome.status, isoNow(at));
+        closeGate(outcome.code, outcome.status, at.getTime(), at.getTime() + pauseRetryMs);
         return;
-      }
+      case 'gate':
+        // Never parked: the app may be one from before the contract (a rollback, another APP_URL). The entry waits
+        // its delay, and `hello` is asked at once and decides.
+        streak += 1;
+        store.failed(entry.id, isoNow(at), 'not_found', outcome.status, isoCeil(at.getTime() + backoff()));
+        closeGate('no_endpoints', outcome.status, at.getTime(), at.getTime());
+        return;
       case 'retry': {
         const attempts = entry.attempts + 1;
         streak += 1;
-        const wait = Math.min(retryMaxMs, retryBaseMs * 2 ** Math.min(streak - 1, 30));
+        const wait = backoff();
         store.failed(entry.id, isoNow(at), outcome.code, outcome.status, isoCeil(at.getTime() + wait));
         if (failingWith !== outcome.code) {
           log.warn('An outbox entry could not be delivered; it waits and goes again', {
@@ -350,9 +498,10 @@ export function createOutbox(options: OutboxOptions): Outbox {
 
     appReachable() {
       if (!started || stopped || !delivery) return;
-      if (paused) log.info('The app is reachable again; the outbox goes on', { after: paused.code });
-      paused = null;
       streak = 0;
+      // The app is there and takes the token for its spools; whether it has the channel, only `hello` says.
+      if (gate.state === 'closed' && gate.reason !== null && RECHECK_WHEN_REACHED.has(gate.reason))
+        gate.nextCheckAt = now().getTime();
       try {
         store.dueNow(isoNow(now()));
       } catch (error) {
@@ -369,13 +518,16 @@ export function createOutbox(options: OutboxOptions): Outbox {
         ? 'off'
         : stopped
           ? 'stopped'
-          : paused
-            ? 'paused'
+          : checking || gate.state === 'unchecked'
+            ? 'checking'
             : delivering
               ? 'delivering'
-              : counts.pending > 0
-                ? 'waiting'
-                : 'idle';
+              : gate.state === 'closed'
+                ? 'paused'
+                : counts.pending > 0
+                  ? 'waiting'
+                  : 'idle';
+      const iso = (ms: number | null) => (ms === null ? null : isoNow(new Date(ms)));
       return {
         worker,
         pending: counts.pending,
@@ -384,7 +536,16 @@ export function createOutbox(options: OutboxOptions): Outbox {
         oldestPendingAt: store.oldestPendingAt(),
         nextAttemptAt: head?.next_attempt_at ?? null,
         lastDeliveredAt: store.lastDeliveredAt(),
-        paused: paused ? { code: paused.code, status: paused.status, at: paused.at } : null,
+        gate: {
+          state: gate.state,
+          reason: gate.reason,
+          status: gate.status,
+          since: isoNow(new Date(gate.since)),
+          checkedAt: iso(gate.checkedAt),
+          nextCheckAt: gate.state === 'open' ? null : iso(gate.nextCheckAt),
+          appVersion: gate.appVersion,
+          contracts: gate.contracts,
+        },
         lastError:
           head?.last_error && head.last_attempt_at
             ? { code: head.last_error, status: head.last_status, at: head.last_attempt_at }

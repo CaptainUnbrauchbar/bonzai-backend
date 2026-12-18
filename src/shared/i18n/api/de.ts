@@ -280,6 +280,20 @@ export const de = {
   },
   outbox: {
     off: 'Der Ausgang zur App ist auf dieser Bridge nicht verfügbar.',
+    gate: {
+      no_endpoints:
+        'Die App bietet den Kanal für die Bridge nicht an (eine App von vor Vertrag 1, oder APP_URL zeigt woandershin). Ereignisse und Buchungen warten; die Bridge fragt jede Stunde erneut.',
+      contract:
+        'Die App spricht den Vertrag 1 der Bridge nicht. Ereignisse und Buchungen warten; die Bridge fragt jede Stunde erneut.',
+      invalid_answer:
+        'Die Antwort der App auf das Hallo der Bridge ließ sich nicht lesen. Ereignisse und Buchungen warten; die Bridge fragt jede Stunde erneut.',
+      unauthorized:
+        'Die App nimmt das Token der Bridge (APP_API_TOKEN) nicht an. Ereignisse und Buchungen warten; die Bridge fragt in 15 Minuten erneut.',
+      forbidden:
+        'Die App lässt das Token der Bridge den Kanal nicht nutzen. Ereignisse und Buchungen warten; die Bridge fragt in 15 Minuten erneut.',
+      unreachable:
+        'Die Bridge erreicht die App gerade nicht. Ereignisse und Buchungen warten und gehen raus, sobald sie antwortet.',
+    },
   },
   validation: {
     nfcUid: 'Muss eine UID aus 4, 7 oder 10 Bytes in Hex sein.',

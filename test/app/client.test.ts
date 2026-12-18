@@ -318,6 +318,22 @@ describe('deliveries of the outbox', () => {
     expect(server.requests).toHaveLength(1);
   });
 
+  it('asks hello and reads the contracts the app speaks', async () => {
+    const hello = await client().hello();
+
+    expect(server.requests[0]).toMatchObject({ method: 'GET', url: '/api/bridge/hello' });
+    expect(hello).toMatchObject({ contract: 1, contracts: [1], app_version: '1.9.0', token: 'bridge' });
+  });
+
+  it('reports an app without the channel as not_found, and a hello it cannot read as invalid', async () => {
+    server.controls.setHello('no_endpoints');
+    expect(await failureOf(client().hello())).toMatchObject({ failure: 'not_found', status: 404 });
+
+    server.controls.setHello('ok');
+    server.script.push({ kind: 'status', status: 200, body: { hello: 'world' } });
+    expect(await failureOf(client().hello())).toMatchObject({ failure: 'invalid_response', status: 200 });
+  });
+
   it('counts a 2xx whose body cannot be read as delivered', async () => {
     server.script.push({ kind: 'status', status: 200, raw: 'OK' });
 

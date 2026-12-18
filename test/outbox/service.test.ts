@@ -142,11 +142,12 @@ describe('a delivery', () => {
     expect(received()).toEqual([1]);
   });
 
-  it('parks an entry the app refuses for good, and the next one goes', async () => {
+  it('parks an entry the app refuses for good (400, 413, 415), and the next one goes', async () => {
     const outbox = open();
-    fake.controls.queueDeliveryOutcomes('rejected', 'not_found');
+    fake.controls.queueDeliveryOutcomes('rejected', 'payload_too_large', 'unsupported_media_type');
     const refused = outbox.enqueue(event(1));
-    const unknown = outbox.enqueue(event(2));
+    const tooLarge = outbox.enqueue(event(2));
+    const wrongType = outbox.enqueue(event(4));
     const fine = outbox.enqueue(event(3));
     await advance();
 
@@ -157,22 +158,19 @@ describe('a delivery', () => {
       last_error: 'rejected',
       last_status: 400,
     });
-    expect(entry(outbox, unknown)).toMatchObject({
-      state: 'parked',
-      last_error: 'not_found',
-      last_status: 404,
-    });
+    expect(entry(outbox, tooLarge)).toMatchObject({ state: 'parked', last_status: 413 });
+    expect(entry(outbox, wrongType)).toMatchObject({ state: 'parked', last_status: 415 });
     expect(entry(outbox, fine)).toMatchObject({ state: 'delivered', attempts: 1, last_error: null });
-    expect(outbox.status()).toMatchObject({ worker: 'idle', pending: 0, parked: 2 });
+    expect(outbox.status()).toMatchObject({ worker: 'idle', pending: 0, parked: 3 });
     // Never again by itself.
     await advance(3_600_000);
-    expect(fake.controls.deliveryAttempts()).toHaveLength(3);
+    expect(fake.controls.deliveryAttempts()).toHaveLength(4);
   });
 
   it.each<[FakeDeliveryOutcome, string]>([
     ['unauthorized', 'unauthorized'],
     ['forbidden', 'forbidden'],
-  ])('pauses the whole outbox on %s until the app is reached again', async (outcome, code) => {
+  ])('closes the gate on %s until hello answers again', async (outcome, code) => {
     const outbox = open();
     fake.controls.queueDeliveryOutcomes(outcome);
     const first = outbox.enqueue(event(1));
@@ -183,14 +181,22 @@ describe('a delivery', () => {
     expect(outbox.status()).toMatchObject({
       worker: 'paused',
       pending: 2,
-      paused: { code, at: '2026-12-18T12:00:00Z' },
+      parked: 0,
+      gate: {
+        state: 'closed',
+        reason: code,
+        since: '2026-12-18T12:00:00Z',
+        nextCheckAt: '2026-12-18T12:15:00Z',
+      },
     });
+    expect(fake.controls.helloCalls()).toBe(1);
 
-    // Another request of the bridge reaches the app: the token works again.
+    // Another request of the bridge reaches the app: hello is asked again, and it decides.
     outbox.appReachable();
     await advance();
+    expect(fake.controls.helloCalls()).toBe(2);
     expect(received()).toEqual([1, 2]);
-    expect(outbox.status()).toMatchObject({ worker: 'idle', paused: null });
+    expect(outbox.status()).toMatchObject({ worker: 'idle', gate: { state: 'open', reason: null } });
   });
 
   it('tries once more after a pause of 15 minutes', async () => {
@@ -213,7 +219,12 @@ describe('a delivery', () => {
     fake.controls.setFailure('network');
     outbox.enqueue(event(1));
     for (const ms of [0, 2000, 4000, 8000]) await advance(ms);
-    expect(outbox.status().nextAttemptAt).toBe('2026-12-18T12:00:30Z');
+    expect(outbox.status().gate).toMatchObject({
+      state: 'closed',
+      reason: 'unreachable',
+      nextCheckAt: '2026-12-18T12:00:30Z',
+    });
+    expect(fake.controls.helloCalls()).toBe(4);
 
     fake.controls.setFailure(null);
     outbox.appReachable();
@@ -233,6 +244,183 @@ describe('a delivery', () => {
     await advance();
 
     expect(received()).toEqual([1]);
+  });
+});
+
+describe('the gate: the app’s hello (contract 1)', () => {
+  const HOUR = 3_600_000;
+
+  it('asks hello once after the start, not before every delivery', async () => {
+    const outbox = open();
+    for (const n of [1, 2, 3]) outbox.enqueue(event(n));
+    await advance();
+
+    expect(received()).toEqual([1, 2, 3]);
+    expect(fake.controls.helloCalls()).toBe(1);
+    expect(outbox.status().gate).toMatchObject({
+      state: 'open',
+      reason: null,
+      appVersion: '1.9.0',
+      contracts: [1],
+      checkedAt: '2026-12-18T12:00:00Z',
+      nextCheckAt: null,
+    });
+  });
+
+  it('holds everything against an app without the channel: none parked, hello once, then every hour', async () => {
+    fake.controls.setHello('no_endpoints');
+    const outbox = open();
+    for (const n of [1, 2, 3]) outbox.enqueue(event(n));
+    await advance();
+
+    expect(fake.controls.helloCalls()).toBe(1);
+    expect(fake.controls.deliveryAttempts()).toEqual([]);
+    expect(outbox.status()).toMatchObject({
+      worker: 'paused',
+      pending: 3,
+      parked: 0,
+      gate: { state: 'closed', reason: 'no_endpoints', status: 404, nextCheckAt: '2026-12-18T13:00:00Z' },
+    });
+
+    await advance(HOUR - 1000);
+    expect(fake.controls.helloCalls()).toBe(1);
+    await advance(1000);
+    expect(fake.controls.helloCalls()).toBe(2);
+    await advance(HOUR);
+    expect(fake.controls.helloCalls()).toBe(3);
+    expect(outbox.status()).toMatchObject({ pending: 3, parked: 0 });
+
+    // The app gets the channel: the next hourly hello opens the gate, and the entries go in their order.
+    fake.controls.setHello('ok');
+    await advance(HOUR);
+    expect(received()).toEqual([1, 2, 3]);
+    expect(outbox.status()).toMatchObject({ worker: 'idle', pending: 0, parked: 0, gate: { state: 'open' } });
+  });
+
+  it.each<['other_contract' | 'invalid', string, number[] | null]>([
+    ['other_contract', 'contract', [2]],
+    ['invalid', 'invalid_answer', null],
+  ])('holds everything when hello answers %s, and asks again every hour', async (mode, reason, contracts) => {
+    fake.controls.setHello(mode);
+    const outbox = open();
+    outbox.enqueue(event(1));
+    await advance();
+
+    expect(outbox.status()).toMatchObject({
+      worker: 'paused',
+      pending: 1,
+      gate: { state: 'closed', reason, contracts },
+    });
+    expect(fake.controls.deliveryAttempts()).toEqual([]);
+    await advance(HOUR);
+    expect(fake.controls.helloCalls()).toBe(2);
+  });
+
+  it('parks nothing on a 404 in the middle of a run: the gate closes and hello decides', async () => {
+    const outbox = open();
+    outbox.enqueue(event(1));
+    await advance();
+    expect(received()).toEqual([1]);
+
+    // A rollback of the app: the channel is gone.
+    fake.controls.setHello('no_endpoints');
+    const second = outbox.enqueue(event(2));
+    outbox.enqueue(event(3));
+    await advance();
+
+    expect(entry(outbox, second)).toMatchObject({
+      state: 'pending',
+      attempts: 1,
+      last_error: 'not_found',
+      last_status: 404,
+    });
+    expect(outbox.status()).toMatchObject({
+      worker: 'paused',
+      pending: 2,
+      parked: 0,
+      gate: { state: 'closed', reason: 'no_endpoints' },
+    });
+    // Asked at once after the 404, then the hour.
+    expect(fake.controls.helloCalls()).toBe(2);
+    expect(fake.controls.deliveryAttempts()).toHaveLength(2);
+
+    fake.controls.setHello('ok');
+    await advance(HOUR);
+    expect(received()).toEqual([1, 2, 3]);
+    expect(outbox.status()).toMatchObject({ pending: 0, parked: 0 });
+  });
+
+  it('asks hello again after a single 404 and goes on once it answers, the entry after its delay', async () => {
+    const outbox = open();
+    fake.controls.queueDeliveryOutcomes('not_found');
+    const id = outbox.enqueue(event(1));
+    await advance();
+
+    expect(fake.controls.helloCalls()).toBe(2);
+    expect(outbox.status().gate.state).toBe('open');
+    expect(entry(outbox, id)).toMatchObject({ state: 'pending', next_attempt_at: '2026-12-18T12:00:02Z' });
+    await advance(2000);
+    expect(received()).toEqual([1]);
+  });
+
+  it('is not opened by a successful spool request while the app lacks the channel', async () => {
+    fake.controls.setHello('no_endpoints');
+    const outbox = open();
+    const inventory = signalReachable(fake.inventory, () => outbox.appReachable(), silentLogger);
+    outbox.enqueue(event(1));
+    await advance();
+
+    // The app is there and takes the token for its spools – and has the channel by now, but only hello says so.
+    fake.controls.setHello('ok');
+    await inventory.listFilaments();
+    await advance(60_000);
+
+    expect(fake.controls.helloCalls()).toBe(1);
+    expect(fake.controls.deliveryAttempts()).toEqual([]);
+    expect(outbox.status()).toMatchObject({
+      worker: 'paused',
+      gate: { state: 'closed', reason: 'no_endpoints' },
+    });
+
+    await advance(HOUR);
+    expect(received()).toEqual([1]);
+  });
+
+  it('waits out an unreachable app with the growing delay, and asks at once when it is reached', async () => {
+    fake.controls.setFailure('timeout');
+    const outbox = open();
+    outbox.enqueue(event(1));
+    await advance();
+    expect(outbox.status().gate).toMatchObject({
+      state: 'closed',
+      reason: 'unreachable',
+      nextCheckAt: '2026-12-18T12:00:02Z',
+    });
+    await advance(2000);
+    expect(fake.controls.helloCalls()).toBe(2);
+
+    fake.controls.setFailure(null);
+    outbox.appReachable();
+    await advance();
+    expect(fake.controls.helloCalls()).toBe(3);
+    expect(received()).toEqual([1]);
+  });
+
+  it('stops cleanly while the gate is closed, and goes on after the restart', async () => {
+    fake.controls.setHello('no_endpoints');
+    const before = open();
+    const id = before.enqueue(event(1));
+    await advance();
+    await before.stop();
+    expect(before.status()).toMatchObject({ worker: 'stopped', pending: 1 });
+
+    await advance(2 * HOUR);
+    expect(fake.controls.helloCalls()).toBe(1);
+
+    fake.controls.setHello('ok');
+    open();
+    await advance();
+    expect(fake.controls.received()).toEqual([expect.objectContaining({ id, receipts: 1 })]);
   });
 });
 
@@ -334,11 +522,10 @@ describe('the order', () => {
 describe('a restart and the stop', () => {
   it('delivers after a restart what waited before it, with the same ids', async () => {
     const before = open();
-    fake.controls.setFailure('network');
+    fake.controls.queueDeliveryOutcomes('server_error');
     const ids = [before.enqueue(event(1)), before.enqueue(event(2))];
     await advance();
     await before.stop();
-    fake.controls.setFailure(null);
 
     // The wait the first one got before the restart still holds.
     open();

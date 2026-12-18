@@ -21,17 +21,17 @@ afterEach(async () => {
 
 /** Waits until the outbox has nothing under way. */
 async function settle(): Promise<void> {
-  for (let i = 0; i < 50 && outbox?.status().worker === 'delivering'; i += 1)
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  const busy = () => ['delivering', 'checking'].includes(outbox?.status().worker ?? '');
+  for (let i = 0; i < 50 && busy(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
-function appWithOutbox() {
+function appWithOutbox(start = true) {
   const db = openDatabase(':memory:');
   migrate(db);
   const fake = createFakeApp();
   outbox = createOutbox({ db, log: silentLogger, delivery: fake.delivery });
-  outbox.start();
+  if (start) outbox.start();
   const spools = createSpoolService({
     db,
     app: fake.inventory,
@@ -101,7 +101,7 @@ describe('GET /api/outbox', () => {
 });
 
 describe('the outbox in GET /api/app-access', () => {
-  it('shows a pause for a refused token, for the panel too', async () => {
+  it('shows the closed gate for a refused token, for the panel too', async () => {
     const { app, fake, outbox } = appWithOutbox();
     fake.controls.queueDeliveryOutcomes('unauthorized');
     outbox.enqueue({ kind: 'job_event', path: '/api/bridge/events', payload: {} });
@@ -114,10 +114,31 @@ describe('the outbox in GET /api/app-access', () => {
     expect(status.outbox).toMatchObject({
       worker: 'paused',
       pending: 1,
-      paused: { code: 'unauthorized', status: 401 },
+      gate: { state: 'closed', reason: 'unauthorized', status: 401 },
       last_error: { code: 'unauthorized', status: 401 },
     });
-    expect(status.outbox?.paused?.message).toContain('APP_API_TOKEN');
+    expect(status.outbox?.gate.message).toContain('APP_API_TOKEN');
+  });
+
+  it('shows an app without the channel, in German too', async () => {
+    const { app, fake, outbox } = appWithOutbox(false);
+    fake.controls.setHello('no_endpoints');
+    outbox.start();
+    outbox.enqueue({ kind: 'job_event', path: '/api/bridge/events', payload: {} });
+    await settle();
+
+    const list = OutboxListSchema.parse(
+      await (await app.request('/api/outbox', { headers: as('admin', { 'Accept-Language': 'de' }) })).json(),
+    );
+
+    expect(list.summary).toMatchObject({
+      worker: 'paused',
+      pending: 1,
+      parked: 0,
+      gate: { state: 'closed', reason: 'no_endpoints', status: 404, app_version: null },
+    });
+    expect(list.summary.gate.message).toContain('jede Stunde');
+    expect(list.summary.gate.next_check_at).not.toBeNull();
   });
 
   it('is null on a bridge without an outbox', async () => {

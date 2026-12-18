@@ -975,35 +975,58 @@ when they need it. Read the section of the area you change; keep it current in t
     `src/adapters/app/client.ts`) therefore retries a request **with a key** after a time-out, a lost connection and a
     5xx like a GET – the explicit exception to "a POST only when never sent", for these requests only – and counts a
     2xx whose body it cannot read as delivered.
+  - **The gate** (contract 1 of the bridge → app channel, `../docs/BRIDGE_APP_CHANNEL.md`, section 3): nothing is
+    delivered until `GET /api/bridge/hello` answered `200` with the bridge's contract (`APP_CHANNEL_CONTRACT` in
+    `src/adapters/app/client.ts`, today 1) in `contracts`. An app from before the contract answers `404` on every
+    path; without the gate it would have every entry parked on its first try (a wrong release order, a rollback of
+    the app, another `APP_URL`). States: `unchecked` (after the start, until `hello` answered), `open`, `closed`
+    with a reason. `hello` is asked after the start and after a delivery met `401`, `403` or `404`; a closed gate
+    **delivers nothing and parks nothing** – the entries wait – and asks again: every **hour** for `no_endpoints`
+    (`404`), `contract` (another contract number) and `invalid_answer` (a `200` it cannot read, another `4xx`);
+    after **15 min** for `unauthorized` (`401`) and `forbidden` (`403`); after the growing delay below for
+    `unreachable` (no answer, a time-out, `5xx`, `408`, `429`). The hourly check is the whole signal for a changed
+    app: the app is always released first, so the start of a newer bridge finds the channel, and a rollback is found
+    within the hour. **A successful spool request never opens the gate** – it proves that the app is there and takes
+    the token for its spools, not that it has the channel; for `unreachable`, `unauthorized` and `forbidden` it lets
+    `hello` be asked at once, which decides. A `hello` whose `now` is more than 5 minutes off the bridge's clock is
+    logged as a warning. Its `limits` are not used yet: the outbox sends one item per call.
   - **Enqueue:** `outbox.enqueue({ kind, path, method?, payload, ttlMs?, id? })` → the id. Synchronous, without a
     transaction of its own: called inside the transaction of the change it reports, both are kept or neither; the
     worker looks once that transaction is over. `path` must be under `/api/`; `id` (a UUID in lower case) only when
     the caller also puts it into the payload. The payload is never logged and never shown.
   - **The worker:** one delivery at a time, in the order of the entries (`seq`), so the entries of one print keep
-    their order. States: `idle`, `delivering`, `waiting` (the next entry's try lies ahead), `paused`, `off` (no app
-    access: entries are kept and wait), `stopped`. A failure that may pass – a time-out, a lost connection, a 5xx,
-    408, 429 – keeps the entry waiting 2 s, 4 s, 8 s … at most 5 min for failures in a row (the row starts again
-    once the app answers or is reached), and the entries behind it wait too. Another 4xx **parks** the entry with its
-    error (`parked`, never sent again by itself) and the next one goes. **401 or 403 pause the whole outbox** (the
-    token is wrong or its person no admin): nothing goes out until the app is reached again, at the latest one try
-    after 15 min. An entry whose **time to live** runs out before it went out is marked `expired` and never sent.
-    **When the app is reached again** – any request of the spool copy that succeeds (`signalReachable` wraps the
-    inventory in `src/index.ts`: the refresh every `APP_SYNC_MINUTES`, a create, a link) – a pause ends and the
-    waiting entries go at once. The signal never changes the request's answer: should the outbox fail there, that is
+    their order. States: `checking` (`hello` under way or not asked yet), `idle`, `delivering`, `waiting` (the next
+    entry's try lies ahead), `paused` (the gate is closed), `off` (no app access: entries are kept and wait),
+    `stopped`. A failure that may pass – a time-out, a lost connection, a 5xx, 408, 429 – keeps the entry waiting
+    2 s, 4 s, 8 s … at most 5 min for failures in a row (the row starts again once the app answers or is reached),
+    and the entries behind it wait too. **A `404` never parks:** the entry waits its delay, the gate closes and
+    `hello` is asked at once (contract, section 7). The entry's own refusals – **`400`, `413`, `415`** and any other
+    `4xx` but `401`, `403`, `404`, `408` and `429` – **park** it with its error (`parked`, never sent again by
+    itself) and the next one goes; the contract's table names `400`, `413` and `415` and says the app answers no
+    other `4xx` for an event or a booking. **`401` or `403` close the gate** (the token is wrong, or may not call
+    the channel). An entry whose **time to live** runs out before it went out is marked `expired` and never sent,
+    also while the gate is closed. **When the app is reached again** – any request of the spool copy that succeeds
+    (`signalReachable` wraps the inventory in `src/index.ts`: the refresh every `APP_SYNC_MINUTES`, a create, a
+    link) – the waiting entries are due at once (through an open gate; see the gate for what it does there). The signal never changes the request's answer: should the outbox fail there, that is
     logged and the app's answer passed on (a create the app took must not look failed, or a person creates the spool
-    twice). At the **stop** of the bridge the delivery under way is cut off (its entry stays
-    waiting); after a restart what waited goes on, the first entry after the wait it had. Delivered entries are kept
+    twice). At the **stop** of the bridge the delivery or `hello` under way is cut off (an entry stays waiting) and
+    nothing is asked any more; after a restart `hello` is asked, and what waited goes on, the first entry after the
+    wait it had. Delivered entries are kept
     7 days, parked and expired ones 30, then deleted.
   - **API:** `GET /api/app-access` (admin, panel) carries the summary as `outbox`: `{ worker, pending, parked,
-    expired, oldest_pending_at, next_attempt_at, last_delivered_at, paused: { code, status, message, at } | null,
-    last_error: … | null }` (`null` without an outbox), so the panel and the app see a refused token. `GET
-    /api/outbox?state=&limit=` (admin only) – `{ summary, entries }`, newest first: id, kind, method, path, state,
-    created, time to live, attempts, the next try, the last error with the app's status. Messages from the
-    catalog's `spools.failures`.
+    expired, oldest_pending_at, next_attempt_at, last_delivered_at, gate: { state, reason, message, status, since,
+    checked_at, next_check_at, app_version, contracts }, last_error: … | null }` (`null` without an outbox), so the
+    panel and the app see a closed gate, since when and why (the gate's `message` in English or German from the
+    catalog's `outbox.gate`). `GET /api/outbox?state=&limit=` (admin only) – `{ summary, entries }`, newest first:
+    id, kind, method, path, state, created, time to live, attempts, the next try, the last error with the app's
+    status (messages from the catalog's `spools.failures`).
   - **Fake app:** `createFakeApp()` returns a `delivery` beside the inventory – a generic receiver for any path
     that takes an entry once per key and counts repeats (`controls.received()`: id, method, path, body, `receipts`),
     and can be told how to answer the next deliveries (`controls.queueDeliveryOutcomes(...)`: `accept`,
     `accept_then_timeout`, `timeout`, `network`, `hang`, `server_error`, `too_many_requests`, `request_timeout`,
-    `unauthorized`, `forbidden`, `rejected`, `not_found`); `deliveryAttempts()` and `maxConcurrentDeliveries()` for
-    the tests. `test/app/fake-app-server.ts` serves it over HTTP under `/api/bridge/`. With mock hardware and no
+    `unauthorized`, `forbidden`, `rejected`, `payload_too_large`, `unsupported_media_type`, `not_found`);
+    `deliveryAttempts()` and `maxConcurrentDeliveries()` for the tests. It answers `hello` by contract 1;
+    `controls.setHello('no_endpoints' | 'other_contract' | 'invalid' | 'ok')` plays an app without the channel (404
+    on `hello` and on every delivery), one of another contract, or an unreadable answer, and `helloCalls()` counts
+    the asks. `test/app/fake-app-server.ts` serves it over HTTP under `/api/bridge/`. With mock hardware and no
     `APP_URL` the outbox delivers to it.

@@ -14,16 +14,78 @@ export const OUTBOX_STATES = ['pending', 'delivered', 'parked', 'expired'] as co
  */
 export type OutboxState = (typeof OUTBOX_STATES)[number];
 
-export const OUTBOX_WORKER_STATES = ['off', 'idle', 'waiting', 'delivering', 'paused', 'stopped'] as const;
+export const OUTBOX_WORKER_STATES = [
+  'off',
+  'checking',
+  'idle',
+  'waiting',
+  'delivering',
+  'paused',
+  'stopped',
+] as const;
 /**
  * - `off`: the app access is off; entries wait.
+ * - `checking`: the app's `hello` is asked (after the start, after 401, 403 or 404).
  * - `idle`: nothing waits.
  * - `waiting`: entries wait for their next try.
  * - `delivering`: one is on its way.
- * - `paused`: the app refused the token (401, 403); nothing goes out until it is reached again.
+ * - `paused`: the gate is closed (`gate.reason`); nothing goes out, nothing is parked.
  * - `stopped`: the bridge is stopping.
  */
 export type OutboxWorkerState = (typeof OUTBOX_WORKER_STATES)[number];
+
+export const OUTBOX_GATE_STATES = ['unchecked', 'open', 'closed'] as const;
+/** Whether the app speaks the bridge's contract of the channel, as its `GET /api/bridge/hello` said. */
+export type OutboxGateState = (typeof OUTBOX_GATE_STATES)[number];
+
+export const OUTBOX_GATE_REASONS = [
+  'no_endpoints',
+  'contract',
+  'invalid_answer',
+  'unauthorized',
+  'forbidden',
+  'unreachable',
+] as const;
+/**
+ * Why the gate is closed:
+ * - `no_endpoints`: 404 – an app from before the contract (or another `APP_URL`); `hello` again in an hour.
+ * - `contract`: the app does not list the bridge's contract; again in an hour.
+ * - `invalid_answer`: a `hello` the bridge cannot read; again in an hour.
+ * - `unauthorized`, `forbidden`: 401, 403 – the token; again in 15 min or once the app is reached.
+ * - `unreachable`: no answer, a time-out, 5xx, 408, 429; again after the growing delay or once the app is reached.
+ */
+export type OutboxGateReason = (typeof OUTBOX_GATE_REASONS)[number];
+
+export const OutboxGateSchema = z
+  .object({
+    state: z.enum(OUTBOX_GATE_STATES).meta({
+      description:
+        "`open`: the app's `hello` lists the bridge's contract, entries are delivered. `closed`: nothing is " +
+        'delivered and nothing parked (`reason`). `unchecked`: not asked yet since the start',
+    }),
+    reason: z
+      .enum(OUTBOX_GATE_REASONS)
+      .nullable()
+      .meta({
+        description:
+          '`no_endpoints` (404: an app from before the contract), `contract` (another contract), `invalid_answer`, ' +
+          '`unauthorized`, `forbidden`, `unreachable`; `null` unless closed',
+      }),
+    message: z
+      .string()
+      .nullable()
+      .meta({ description: 'Why, in the language of the request; `null` unless closed' }),
+    status: z.number().int().nullable().meta({ description: "The app's HTTP status that closed it" }),
+    since: timestamp().meta({ description: 'Since when it has its state' }),
+    checked_at: timestamp().nullable().meta({ description: 'When `hello` last answered' }),
+    next_check_at: timestamp()
+      .nullable()
+      .meta({ description: 'When `hello` is asked next; `null` while open' }),
+    app_version: z.string().nullable().meta({ description: 'As the last `hello` named it' }),
+    contracts: z.array(z.number().int()).nullable().meta({ description: 'The contracts the app speaks' }),
+  })
+  .meta({ id: 'OutboxGate' });
+export type OutboxGate = z.infer<typeof OutboxGateSchema>;
 
 const appError = () =>
   z.object({
@@ -37,8 +99,8 @@ export const OutboxSummarySchema = z
   .object({
     worker: z.enum(OUTBOX_WORKER_STATES).meta({
       description:
-        '`off` (no app access; entries wait), `idle`, `waiting` (for the next try), `delivering`, `paused` (the ' +
-        'app refused the token), `stopped`',
+        '`off` (no app access; entries wait), `checking` (asking the app’s `hello`), `idle`, `waiting` (for the ' +
+        'next try), `delivering`, `paused` (the gate is closed, see `gate`), `stopped`',
     }),
     pending: z.number().int().min(0).meta({ description: 'Entries waiting for their delivery' }),
     parked: z.number().int().min(0).meta({ description: 'Entries the app refused for good' }),
@@ -46,10 +108,7 @@ export const OutboxSummarySchema = z
     oldest_pending_at: timestamp().nullable().meta({ description: 'When the oldest waiting entry was made' }),
     next_attempt_at: timestamp().nullable().meta({ description: 'When the next one is tried' }),
     last_delivered_at: timestamp().nullable(),
-    paused: appError().nullable().meta({
-      description:
-        'Why nothing goes out: the app refused the token (`unauthorized`) or its person (`forbidden`)',
-    }),
+    gate: OutboxGateSchema,
     last_error: appError().nullable().meta({
       description:
         'Why the next entry in line waits: how its last try failed; `null` when it was not tried yet',

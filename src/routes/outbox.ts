@@ -27,7 +27,17 @@ export function outboxSummary(status: OutboxStatus, m: ApiMessages): OutboxSumma
     oldest_pending_at: status.oldestPendingAt,
     next_attempt_at: status.nextAttemptAt,
     last_delivered_at: status.lastDeliveredAt,
-    paused: status.paused ? { ...status.paused, message: m.spools.failures[status.paused.code] } : null,
+    gate: {
+      state: status.gate.state,
+      reason: status.gate.reason,
+      message: status.gate.reason === null ? null : m.outbox.gate[status.gate.reason],
+      status: status.gate.status,
+      since: status.gate.since,
+      checked_at: status.gate.checkedAt,
+      next_check_at: status.gate.nextCheckAt,
+      app_version: status.gate.appVersion,
+      contracts: status.gate.contracts,
+    },
     last_error: status.lastError
       ? { ...status.lastError, message: m.spools.failures[status.lastError.code] }
       : null,

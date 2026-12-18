@@ -5,13 +5,16 @@
 //
 // Its generic receiver takes the outbox's deliveries (AP-27) on any path, as the app's intake for the bridge will:
 // an entry counts once per idempotency key, a repeat of the key is recognised and has no second effect. It can be
-// told to fail, time out, refuse or hang for the next deliveries.
+// told to fail, time out, refuse or hang for the next deliveries. It answers `GET /api/bridge/hello` by contract 1,
+// and can play an app without the channel (404 on `hello` and on every delivery) or one of another contract.
 
 import { isoNow } from '../../lib/time.ts';
 import type { AppFailure } from '../../shared/spools.ts';
 import {
+  APP_CHANNEL_CONTRACT,
   AppRequestError,
   type AppDelivery,
+  type AppHello,
   type AppDeliveryRequest,
   type AppInventory,
   type AppItem,
@@ -99,6 +102,11 @@ export type FakeDeliveryOutcome =
   | 'forbidden'
   /** 400: a permanent refusal. */
   | 'rejected'
+  /** 413 */
+  | 'payload_too_large'
+  /** 415 */
+  | 'unsupported_media_type'
+  /** 404 for this one delivery (`setHello('no_endpoints')` plays an app without the channel). */
   | 'not_found';
 
 /** An entry the fake took, once per idempotency key. */
@@ -111,9 +119,19 @@ export type FakeReceipt = {
   receipts: number;
 };
 
+/**
+ * What the fake's `hello` says: `ok` (contract 1), `no_endpoints` (an app from before the contract: 404 on `hello`
+ * and on every delivery), `other_contract` (it speaks only contract 2) or `invalid` (a 200 the bridge cannot read).
+ */
+export type FakeHelloMode = 'ok' | 'no_endpoints' | 'other_contract' | 'invalid';
+
 export type FakeAppControls = {
   /** Every call fails this way until cleared with `null`. */
   setFailure(failure: AppFailure | null): void;
+  /** How the fake answers `hello` (and, for `no_endpoints`, every delivery) from now on. Default `ok`. */
+  setHello(mode: FakeHelloMode): void;
+  /** How often `hello` was asked. */
+  helloCalls(): number;
   /** The next deliveries are answered so, one each, in order; afterwards they are taken. */
   queueDeliveryOutcomes(...outcomes: FakeDeliveryOutcome[]): void;
   /** The entries taken, each once, in the order the fake took them. */
@@ -157,6 +175,8 @@ const REFUSALS: Partial<Record<FakeDeliveryOutcome, { failure: AppFailure; statu
   unauthorized: { failure: 'unauthorized', status: 401 },
   forbidden: { failure: 'forbidden', status: 403 },
   rejected: { failure: 'rejected', status: 400 },
+  payload_too_large: { failure: 'rejected', status: 413 },
+  unsupported_media_type: { failure: 'rejected', status: 415 },
   not_found: { failure: 'not_found', status: 404 },
 };
 
@@ -183,6 +203,10 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
   const attempts: { id: string; outcome: FakeDeliveryOutcome | AppFailure }[] = [];
   let inFlight = 0;
   let maxInFlight = 0;
+  let helloMode: FakeHelloMode = 'ok';
+  let helloCount = 0;
+  const noEndpoint = () =>
+    new AppRequestError('not_found', 404, { code: 'not_found', message: 'Unknown path.' });
 
   // The app's read-only `filament_id` (AP-32): the spool's own, otherwise a default of its material.
   const clone = (item: AppItem): AppItem => {
@@ -316,6 +340,30 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
   }
 
   const delivery: AppDelivery = {
+    async hello(): Promise<AppHello> {
+      helloCount += 1;
+      await Promise.resolve();
+      check();
+      if (helloMode === 'no_endpoints') throw noEndpoint();
+      if (helloMode === 'invalid') throw new AppRequestError('invalid_response', 200);
+      const contracts = helloMode === 'other_contract' ? [2] : [APP_CHANNEL_CONTRACT];
+      return {
+        contract: Math.max(...contracts),
+        contracts,
+        app_version: '1.9.0',
+        now: isoNow(now()),
+        token: 'bridge',
+        limits: {
+          events_per_call: 5,
+          bookings_per_call: 10,
+          body_bytes: 65536,
+          progress_interval_seconds: 30,
+          progress_stale_seconds: 120,
+        },
+        event_types: ['job_started', 'job_completed', 'job_failed', 'job_cancelled', 'job_outcome'],
+      };
+    },
+
     async deliver(request: AppDeliveryRequest, callOptions: CallOptions = {}) {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
@@ -325,6 +373,10 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
         if (failure) {
           attempts.push({ id: request.idempotencyKey, outcome: failure });
           check();
+        }
+        if (helloMode === 'no_endpoints') {
+          attempts.push({ id: request.idempotencyKey, outcome: 'not_found' });
+          throw noEndpoint();
         }
         const outcome = outcomes.shift() ?? 'accept';
         attempts.push({ id: request.idempotencyKey, outcome });
@@ -361,6 +413,10 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
     setFailure(next) {
       failure = next;
     },
+    setHello(mode) {
+      helloMode = mode;
+    },
+    helloCalls: () => helloCount,
     queueDeliveryOutcomes(...next) {
       outcomes.push(...next);
     },

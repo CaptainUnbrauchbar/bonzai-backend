@@ -106,6 +106,9 @@ export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<F
       if (itemPath && req.method === 'PATCH') {
         return json(res, 200, await inventory.updateItem(Number(itemPath[1]), body as never));
       }
+      if (req.method === 'GET' && url.pathname === '/api/bridge/hello') {
+        return json(res, 200, await delivery.hello());
+      }
       if (url.pathname.startsWith('/api/bridge/') && (req.method === 'POST' || req.method === 'PUT')) {
         const idempotencyKey = req.headers['idempotency-key'];
         if (typeof idempotencyKey !== 'string')
