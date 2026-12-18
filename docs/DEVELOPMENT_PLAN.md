@@ -58,8 +58,8 @@ Three qualities rank above any single feature:
 | Host | One fanless x86-64 server at the printer, minimal Debian stable, amd64 only. One host, one process setup | Decisions, hardware |
 | Operation | Bridge and go2rtc as plain systemd services, no containers. Provisioning with an Ansible playbook in this repository, run on the server itself | Decisions, hardware |
 | Camera | go2rtc, unmodified. Passthrough as WebRTC with MSE as the fallback, no transcoding | Scope 4.6 |
-| Slicing | Only for the app's slicing view (phase 5): one STL, one filament, one plate, the existing profiles, turning only. OrcaSlicer's command line, unmodified and at the desktop's version, as its own confined process (own user, no network, a temporary folder, limits). The owner's profiles come from the desktop by git. No fork: what the command line of 2.5.4 lacks is worked around in the bridge – a 3MF with the plate type as input, `--ensure-on-bed`, the printer's model id – and proposed upstream | Decisions, 2026-12-15; scope module 8 |
-| Touch panel | `cage` with Chromium shows a page the bridge serves over loopback. A token of its own without file upload, G-code or settings. No text input | Decisions, scope module 6 |
+| Slicing | Only for the app's slicing view (phase 5): one STL, one filament, one plate, the existing profiles, turning only. OrcaSlicer's command line, unmodified and at the desktop's version, as its own confined process (own user, no network, a temporary folder, limits). The owner's profiles come from the desktop by git. No fork: what the command line of 2.5.4 lacks is worked around in the bridge – `--ensure-on-bed`, the printer's model id – and proposed upstream; the plate type is passed with `--curr-bed-type` (corrected 2026-12-18) | Decisions, 2026-12-15; scope module 8 |
+| Touch panel | `cage` with Chromium shows a page the bridge serves over loopback. A token of its own without file upload, G-code or settings. Touch only; `cage` has no on-screen keyboard, so the one text input, the spool form, brings a keyboard inside the page (decided 2026-12-18) | Decisions, scope modules 3 and 6 |
 | Smart plug | Voltcraft SEM6000, Bluetooth LE with an energy meter; less than a metre from the server | Sign-in and readings: the spike of AP-44 |
 | Plate clearance | A plate state per printer: `clear`, `occupied`, `unknown`. `unknown` after every start of the bridge. Only a person's deliberate confirmation sets `clear`. Nothing bypasses it | Scope 4.7 |
 | Confirmation from afar | The admin may confirm the plate in the app wherever they are; the dialog shows the live camera image. The bridge still refuses a confirmation while it cannot see the printer | Decisions, 2026-12-15 |
@@ -419,7 +419,8 @@ Notes:
   libraries plus 640 MB for itself. B18 and B19 are answered. Three things AP-60 has to do: hand OrcaSlicer a
   3MF that carries the plate type (no option or preset sets it), pass `--ensure-on-bed` with every turn (without
   it a turn silently cuts off what goes below the bed), and supply the printer's model id, which 2.5.4 leaves
-  empty. Open: the time on the N150, the owner's real presets, a start on the printer.
+  empty. *Corrected:* the plate type is an option after all, `--curr-bed-type "Textured PEI Plate"`, so no 3MF is
+  needed for it (spike D, `spikes/README.md`); two things remain. Open: the time on the N150, the owner's real presets, a start on the printer.
 - **0.7, second half, in part on 2026-12-16:** `setup.sh` on the server (packages 565 MB, OrcaSlicer 642 MB); the
   test models on the N150 in 0.6 to 13 s with at most 0.76 GB (`spikes/README.md`). Open: the owner's presets
   and real models, and a start on the printer after 0.3.
@@ -515,7 +516,7 @@ from afar: the printer switched on at "Print now" and off on cancel, the plate c
 
 It builds on the printer state and the live API (AP-11, AP-12), the camera (AP-15), the parser, upload, queue,
 pre-flight and start (AP-20 to AP-24), the spools in the slots (AP-33) and the plug (AP-44). Step 0.7 decides
-whether it is built this way; its first half, in WSL, says yes, with the three workarounds above. Laying the
+whether it is built this way; its first half, in WSL, says yes, with the workarounds above. Laying the
 model on a tapped face needs no geometry of our own: `--ground-face-point` does it with the point the app sends. The camera image in the confirmation dialog also belongs to AP-26 (addition 22),
 so it comes with phase 2.
 
@@ -535,10 +536,11 @@ Until 2026-12-14 this repository was committed to directly on `main`. Since then
   `Refs CaptainUnbrauchbar/bye-bye-bambu#7`.
 - One pull request per step, small enough to read in one sitting. Its description lists the checks that were run,
   because CI does not run while the repository is private.
-- The pull requests are opened without merging; the owner merges. Pushing and opening them is agreed for the
-  steps of this plan. GitHub offers no branch protection for a private
-  repository on this account, so this is a convention until the repository is public; then `main` gets the same
-  protection as the app.
+- The agents push, open the pull requests and, once reviewed and the checks pass, merge them with the owner's
+  go-ahead for that block of work. GitHub offers no branch protection for a private repository on this account, so
+  this is a convention until the repository is public; then `main` gets the same protection as the app.
+- Releases are tags `v0.x.y` with GitHub release notes (section "Versions and releases"); there is no
+  `CHANGELOG.md`.
 - Before finishing a change: `npm run format:check`, `npm run typecheck`, `npm run test`, `npm run build`.
 - After a merge the main repository moves its submodule pointer and runs its two check scripts.
 

@@ -45,7 +45,7 @@ is wrong (`SPIKE_DEBUG=1` shows the stack trace).
 | `nfc/node/openspool.ts` | NFC with `nfc-pcsc`, own package (spike C) |
 | `slicer/setup.sh` | OrcaSlicer's command line on Debian 13: packages, OrcaSlicer, data folder (spike D) |
 | `slicer/slice.sh` | slices one model as the bridge would: no display, no network; prints time and result |
-| `slicer/set-bed-type.sh` | sets the plate type in a 3MF, the only way to give it to the command line |
+| `slicer/set-bed-type.sh` | sets the plate type in a 3MF; not needed for the plate type, which `--curr-bed-type` sets (corrected 2026-12-18) |
 | `slicer/make-test-models.ts` | writes three STL test models with overhangs |
 | `slicer/profiles/` | presets in the form OrcaSlicer saves the user's own: `inherits` and the differences |
 | `orca-plugin/slots-server.ts` | serves the printer's AMS as `GET /api/printer` like the bridge, or a fixture (spike E) |
@@ -596,6 +596,12 @@ version on the owner's desktop. Where the behaviour was not documented, `src/Orc
   cannot carry it. The plate of a 3MF given as input can: `<metadata key="bed_type" value="Textured PEI Plate"/>`
   in `Metadata/model_settings.config` (`set-bed-type.sh`). It matters: PLA got a bed of 55 °C on the textured PEI
   plate and 35 °C on the cool plate. So the bridge hands OrcaSlicer a 3MF, not the bare STL.
+  **Corrected (measured again with the 2.5.4 AppImage):** the command line turns every setting key into an option
+  with hyphens for underscores, and only `--curr_bed_type` was tried. `--curr-bed-type "Textured PEI Plate"` gives
+  `bed_type` `textured_plate` and a bed of 55 °C for PLA; without it `cool_plate` and 35 °C; an unknown value ends
+  the run (exit 254). So the bridge passes the option with the STL, and `set-bed-type.sh` is not needed for the
+  plate type. Still true: without the option the command line takes Cool Plate whatever the printer (upstream
+  PR 15598 would change that default).
 - **Turning:** `--rotate-x`, `--rotate-y` and `--rotate` (about Z), in degrees, applied in the order given.
   **Without `--ensure-on-bed`, what a turn moves below the bed is cut off without a warning:** the tee turned by
   90° about X came out 5 mm high instead of 10. With it, right.
