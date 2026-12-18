@@ -794,8 +794,8 @@ when they need it. Read the section of the area you change; keep it current in t
     machine). The token is never logged, never part of an error, never answered; the URL is not logged either.
   - **Client** (`src/adapters/app/client.ts`, no Hono): `fetch` with a time limit per attempt (10 s, including the
     body; at most 8 MiB read), redirects refused. Network errors, time-outs and 5xx answers are tried again twice
-    after 0.5 s and 1 s – a GET or a PATCH (the whole `attributes` object, so the same change twice does no harm)
-    after any of them, a **POST only when the connection was never made** (`ECONNREFUSED`, `ENOTFOUND`, …), because
+    after 0.5 s and 1 s – a GET or the PATCH of spool fields (the same keys twice give the same item) after any of
+    them, a **POST only when the connection was never made** (`ECONNREFUSED`, `ENOTFOUND`, …), because
     the app may have created the item before its answer was lost – unless it carries an idempotency key (the
     outbox's deliveries, see "Outbox"). A 4xx answer is never tried again. Failures
     (`AppFailure` in `src/shared/spools.ts`): `network`, `timeout`, `server_error`, `unauthorized` (401: the app
@@ -836,11 +836,20 @@ when they need it. Read the section of the area you change; keep it current in t
     refresh, naming the spool that has it if the copy now knows it. The app's lookup route
     (`GET …/items/lookup`) is not used: the copy is the lookup, also without the internet. Writing the tag
     stays a request of its own (`POST /api/nfc/write`), so the panel asks for the tag again after the create.
-  - **Link** (`link`, the panel's "link an existing spool"): reads the item from the app, merges `nfc_uid`,
-    `bambu_tray_uuid` and/or `tray_info_idx` into **all** its attributes and sends them with `PATCH` – the app
-    replaces `attributes` as a whole, so nothing else is lost; a person changing the same item in the app in the
-    second between the read and the write would lose that change. A spool that already has another tag UID or AMS
-    spool ID is refused unless `replace` is `true`; one linked this way already is answered without a write.
+  - **Link** (`link`, the panel's "link an existing spool"; to-do `bridge-link-via-spool-fields`): reads the item
+    from the app (a part or an unknown ID is 404; a spool that already has another tag UID or AMS spool ID is refused
+    unless `replace` is `true`; one linked this way already is answered without a write), then sends **only the keys
+    that change** – `nfc_uid`, `bambu_tray_uuid`, `tray_info_idx` – to the app's key-only route
+    `PATCH /api/admin/inventory/items/{id}/spool-fields` (app v1.8.1 and newer; `setSpoolFields` of the client),
+    which changes them in one statement and no other attribute. So a weighing, a booking or an edit that reaches the
+    app between the bridge's read and its write keeps its values; a PATCH of the whole item would put back the
+    weight read before, and the read itself wakes the outbox, which may send a waiting booking in exactly that gap.
+    **The bridge sends no PATCH of a whole item** at all (the client has none), so the app's token for the bridge
+    needs no right to one. The route's 409 is answered as a create's. Its 404 is a spool removed meanwhile or an
+    **app older than v1.8.1** without the route; a second read of the spool tells which: 404 `not_found` for the
+    first, 503 `unavailable` with "the app is too old to link spools: it needs version 1.8.1 or newer"
+    (`spools.appOutdated`, a warning in the log) for the second. There is no fall-back to the whole item: nothing is
+    changed.
   - **API** (`src/routes/spools.ts`, `allow('admin', 'panel')`, not the slicer; schemas in `src/shared/spools.ts`):
     `GET /api/app-access` – `{ configured, source: app|fake|null, missing_variable, reachable, refreshing,
     last_attempt_at, last_success_at, spool_count, sync_interval_minutes, last_error: { code, message, at } | null }`
@@ -850,7 +859,7 @@ when they need it. Read the section of the area you change; keep it current in t
     `GET /api/spools/by-tray-uuid/{uuid}` – a `Spool` or 404; `POST /api/spools` – 201 with the `Spool`;
     `POST /api/spools/{id}/link` with `{ nfc_uid?, bambu_tray_uuid?, tray_info_idx?, replace? }` – 200 with the
     `Spool`. Errors: with the access off 503 naming the two variables; the app unreachable, refusing the token or
-    failing 503 (`unavailable`), a time-out 504; the app's validation 400 with its fields as `app.<field>` in
+    failing 503 (`unavailable`), a link to an app older than v1.8.1 503 (`spools.appOutdated`), a time-out 504; the app's validation 400 with its fields as `app.<field>` in
     `details`; 409 as `SpoolConflict`: the usual error plus `spool`, with the reason in `details[0].path` –
     `spools.nfc_uid_taken`, `spools.tray_uuid_taken` (`spool` the one that has it, `null` if unknown),
     `spools.already_linked` (`spool` the spool itself), `spools.conflict`. Texts in `en` and `de` (`spools` in the
@@ -1158,7 +1167,9 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Without the app** (decided with this step): the spool is assigned all the same – by its spool ID, which needs
     no internet – and the tag is not stored (`teach.status` `failed` once the link has given up, with the reason in
     English and German). Nothing is queued: the tag stays unknown, the next scan of it asks for the insertion again
-    and teaches then. The outbox of AP-27/AP-34 could carry such a link later.
+    and teaches then. The outbox of AP-27/AP-34 could carry such a link later. The same with an app too old for
+    the link (before v1.8.1, without the key-only route for spool fields): `teach.status` `failed` with the
+    text of `spools.appOutdated`, the spool assigned.
   - **Other scans:** the same tag again while the window waits starts its 60 s anew (`extended`). Another tag ends
     the window (`cancelled`, `replaced`) – whatever is pushed in next is no longer its spool – and opens its own if
     it has one; an unreadable one changes nothing. While a slot is read or set up a scan changes nothing
@@ -1336,7 +1347,8 @@ when they need it. Read the section of the area you change; keep it current in t
   enqueued in production yet** – the events and progress snapshots come with to-do `bridge-events-progress-wiring`,
   the usage bookings with AP-34): the scope's `Outbox`, events and usage bookings waiting for the app, each delivered
   exactly once, also across an outage of the internet and a restart of the bridge. `src/services/outbox/` (no Hono):
-  `service.ts` (the worker), `store.ts` (the SQL, table `outbox`, migration `0009_outbox.sql`);
+  `service.ts` (the worker), `store.ts` (the SQL, table `outbox`, migrations `0009_outbox.sql` and
+  `0010_outbox_app_error.sql`);
   `src/routes/outbox.ts`, schemas in `src/shared/outbox.ts`.
   - **Exactly once** is at least once from here and at most once in the app: every entry's id is a UUID made by the
     bridge and goes as `Idempotency-Key`; an entry whose fate is open is sent again with the same key, and the app
@@ -1373,25 +1385,43 @@ when they need it. Read the section of the area you change; keep it current in t
     waiting 2 s, 4 s, 8 s … at most 5 min for failures in a row (the row starts again once the app answers or is
     reached), and the entries behind it wait too. **A `404` never parks:** the entry waits its delay, the gate closes
     and `hello` is asked at once (contract, section 7). The entry's own refusals – **`400`, `413`, `415`** and any
-    other `4xx` but `401`, `403`, `404`, `408` and `429` – **park** it with its error (`parked`, never sent again by
-    itself) and the next one goes; the contract's table names `400`, `413` and `415` and says the app answers no other
-    `4xx` for an event or a booking. **`401` or `403` close the gate** (the token is wrong, or may not call the
+    other `4xx` but `401`, `403`, `404`, `408` and `429` – **park** it with its error and the app's own error code and
+    message (`parked`, never sent again by itself; an admin can, see "Sending a parked entry again") and the next one
+    goes; the contract's table names `400`, `413` and `415` and says the app answers no other `4xx` for an event or a
+    booking. **`401` or `403` close the gate** (the token is wrong, or may not call the
     channel). An entry whose **time to live** runs out before it went out is marked `expired` and never sent, also
-    while the gate is closed. **When the app is reached again** – any request of the spool copy that succeeds
+    while the gate is closed – a parked one too, at the next round, as it could not be sent again any more; so
+    `parked` counts the entries an admin can still send again. **When the app is reached again** – any request of the spool copy that succeeds
     (`signalReachable` wraps the inventory in `src/index.ts`: the refresh every `APP_SYNC_MINUTES`, a create, a link)
     – the waiting entries are due at once (through an open gate; see the gate for what it does there). The signal
     never changes the request's answer: should the outbox fail there, that is logged and the app's answer passed on (a
     create the app took must not look failed, or a person creates the spool twice). At the **stop** of the bridge the
     delivery or `hello` under way is cut off (an entry stays waiting) and nothing is asked any more; after a restart
     `hello` is asked if entries wait, and what waited goes on, the first entry after the wait it had. Delivered
-    entries are kept 7 days, parked and expired ones 30, then deleted.
+    entries are kept 7 days, parked and expired ones 30 after their last try (or their making, never tried), then
+    deleted.
+  - **Sending a parked entry again** (to-do `outbox-retry-parked`): a parked usage booking would be filament never
+    deducted, so the admin can send a parked entry again once the cause is fixed – `outbox.retry(id)`,
+    `POST /api/outbox/{id}/retry` (admin only). It waits again **at its old place in the order** (its `seq` stays),
+    due at once, with its **same id** as `Idempotency-Key`, so the app still takes it only once should an earlier
+    try have reached it after all. The old place rather than the end: the order is the outbox's promise, and the
+    entries made after it that still wait then follow it as they would have; the ones already delivered cannot be
+    called back either way. Its attempts and the error of its refusal (`last_error`, `app_error`) stay until the next
+    try, which replaces them; a refusal again parks it again, and the next one goes. Only a parked entry: a waiting
+    or delivered one is `409` (`conflict`, `outbox.notParked` in `en` and `de`), an unknown id `404`, and a parked
+    one whose time to live has run out becomes `expired` and is `409` as well – it is never sent. With the app
+    access off the entry waits like any other. The app's error code and message (`app_error_code`,
+    `app_error_message`, migration `0010_outbox_app_error.sql`) come from the app's error body of the last failed
+    try – never a header, the token or a payload; the message at most 500 characters, control characters replaced.
   - **API:** `GET /api/app-access` (admin, panel) carries the summary as `outbox`: `{ worker, pending, parked,
     expired, oldest_pending_at, next_attempt_at, last_delivered_at, gate: { state, reason, message, status, since,
     checked_at, next_check_at, app_version, contracts }, last_error: … | null }` (`null` without an outbox), so the
     panel and the app see a closed gate, since when and why (the gate's `message` in English or German from the
-    catalog's `outbox.gate`). `GET /api/outbox?state=&limit=` (admin only) – `{ summary, entries }`, newest first:
-    id, kind, method, path, state, created, time to live, attempts, the next try, the last error with the app's
-    status (messages from the catalog's `spools.failures`).
+    catalog's `outbox.gate`); its `parked` is the count for a hint that entries wait for an admin.
+    `GET /api/outbox?state=&limit=` (admin only) – `{ summary, entries }`, newest first: id, kind, method, path,
+    state, created, time to live, attempts, the next try, the last error with the app's status (messages from the
+    catalog's `spools.failures`) and `app_error: { code, message } | null`, the app's own error of the last failed
+    try as it sent it. `POST /api/outbox/{id}/retry` (admin only) – the entry, waiting again (see above).
   - **Fake app:** `createFakeApp()` returns a `delivery` beside the inventory – a generic receiver for any path
     that takes an entry once per key and counts repeats (`controls.received()`: id, method, path, body, `receipts`),
     and can be told how to answer the next deliveries (`controls.queueDeliveryOutcomes(...)`: `accept`,

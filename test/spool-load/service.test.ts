@@ -1619,6 +1619,25 @@ describe('an unknown tag of an original Bambu spool', () => {
     expect(win()).toMatchObject({ id: 2, mode: 'learn' });
   });
 
+  it('assigns the spool with an app too old to take the tag, and says that the app needs an update', async () => {
+    // The link goes through the app's key-only route for spool fields, which an app before v1.8.1 does not have.
+    const { nfc, load, win, push, fake, assignments, spools } = await setup();
+    fake.controls.setSpoolFieldsRoute(false);
+    nfc.place(bambuTag());
+
+    push(3, whiteSlot(3));
+    await load.settled();
+
+    expect(assignments()).toEqual([[0, 3, WHITE, 'bambu']]);
+    expect(win()).toMatchObject({ status: 'assigned', source: 'bambu', teach: { status: 'failed' } });
+    expect(win().teach?.message?.en).toContain('The app is too old to link spools: it needs version 1.8.1');
+    expect(win().teach?.message?.en).toContain('The spool is assigned all the same.');
+    expect(win().teach?.message?.de).toContain('Die App ist zu alt, um Spulen zu verknüpfen');
+    // Nothing reached the app, and the tag stays unknown.
+    expect(fake.controls.items().find((item) => item.id === WHITE)?.attributes.nfc_uid).toBeUndefined();
+    expect(spools.findByNfcUid(BAMBU_TAG)).toBeNull();
+  });
+
   it('hands a Bambu spool the copy does not know to the panel, with its spool ID and the tag', async () => {
     const { nfc, load, win, push, assignments, kinds } = await setup();
     nfc.place(bambuTag());

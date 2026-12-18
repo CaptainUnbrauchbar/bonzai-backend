@@ -211,9 +211,11 @@ export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRou
       tags: ['Spools'],
       summary: 'Link a spool of the app to a tag or a Bambu spool',
       description:
-        'Gives a spool of the app the tag UID and/or the Bambu spool ID (and optionally the filament ID), keeping ' +
-        'all its other values, and puts it into the copy at once. A spool that already has another one is ' +
-        'refused unless `replace` is `true`; one that already has these values is answered unchanged.',
+        'Gives a spool of the app the tag UID and/or the Bambu spool ID (and optionally the filament ID) and puts it ' +
+        'into the copy at once. Only these keys change in the app, through its key-only route (app v1.8.1 or ' +
+        'newer; an older app is 503 `unavailable` and nothing changes), so every other value stays as the app has ' +
+        'it. A spool that already has another one is refused unless `replace` is `true`; one that already has ' +
+        'these values is answered unchanged.',
       request: { params: SpoolIdParamSchema, body: jsonBody(SpoolLinkSchema) },
       responses: {
         200: jsonContent(SpoolSchema, 'Linked'),
