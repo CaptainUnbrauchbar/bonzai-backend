@@ -10,6 +10,7 @@ SupplementaryGroups=input {{ kiosk_i2c_group }}
 ExecStart=/usr/bin/node {{ kiosk_install_dir }}/display-idle.mjs
 Environment=KIOSK_IDLE_DIM_SECONDS={{ kiosk_idle_dim_seconds }}
 Environment=KIOSK_IDLE_OFF_SECONDS={{ kiosk_idle_off_seconds }}
+Environment=KIOSK_IDLE_STANDBY_MAX_SECONDS={{ kiosk_idle_standby_max_seconds }}
 Environment=KIOSK_BRIGHTNESS_ACTIVE={{ kiosk_brightness_active }}
 Environment=KIOSK_BRIGHTNESS_DIM={{ kiosk_brightness_dim }}
 Environment=KIOSK_BRIGHTNESS_STANDBY={{ kiosk_brightness_standby }}

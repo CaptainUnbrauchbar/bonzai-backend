@@ -2,10 +2,13 @@
 //   - Two-stage printer-aware idle state machine: active -> dimmed (after dimSeconds, default 30 s) -> standby
 //     (when the printer is reachable: dim ~10 % with standby image) or off (when the printer is off/unreachable);
 //     printer reachability transitions while idle switch directly between standby and off, and any touch input
-//     wakes immediately back to active.
+//     wakes immediately back to active. After standbyMaxSeconds (default 3600 s; 0 = no limit) in standby the display
+//     goes `off` even while the printer is reachable (backlight and image retention); from there only a touch wakes
+//     it, a printer reachability change never brings the standby image back.
 //   - Single-flight desired-state applicator so concurrent DDC/CI calls never overlap on the I2C bus and a touch
 //     during a dim transition wins immediately.
-//   - Parsers for /proc/bus/input/devices (matching the touch panel by name, never by-id) and `ddcutil detect --terse`.
+//   - Parsers for /proc/bus/input/devices (matching the touch panel by name, never by-id), `ddcutil detect --terse`
+//     and `wlr-randr` (output enabled state and scale, so the daemon can restore the scale after a display hotplug).
 //
 // Zero dependencies and no I/O so Vitest can test every transition and parser directly (test/kiosk-idle.test.ts).
 
@@ -94,6 +97,53 @@ export function parseDdcBus(terseOutput, preferMonitor = 'WaveShare') {
 }
 
 /**
+ * Parses the human-readable output of `wlr-randr` (no arguments) into `{ name, enabled, scale }` records, one per
+ * output. `scale` is `null` when the output prints no `Scale:` line (wlr-randr omits it for disabled outputs).
+ */
+export function parseWlrRandrOutputs(stdout) {
+  const outputs = [];
+  let current = null;
+  for (const line of String(stdout ?? '').split(/\r?\n/)) {
+    if (line.trim() === '') continue;
+    if (!/^\s/.test(line)) {
+      current = { name: line.trim().split(/\s+/)[0], enabled: true, scale: null };
+      outputs.push(current);
+      continue;
+    }
+    if (!current) continue;
+    const enabled = /^\s+Enabled:\s*(\S+)/.exec(line);
+    if (enabled) {
+      current.enabled = enabled[1].toLowerCase() === 'yes';
+      continue;
+    }
+    const scale = /^\s+Scale:\s*([0-9.]+)/.exec(line);
+    if (scale) {
+      const value = Number(scale[1]);
+      current.scale = Number.isFinite(value) ? value : null;
+    }
+  }
+  return outputs;
+}
+
+/**
+ * Decides whether the kiosk output lost its scale (cage recreates an output at scale 1 after a hotplug). Picks the
+ * output named `preferredOutput` when wlr-randr lists it, else the first enabled output. Returns
+ * `{ name, current }` when that output is enabled and its scale differs from `wantedScale`, else `null` (a disabled
+ * output is never touched: the idle daemon disables it on purpose in `off`).
+ */
+export function findScaleCorrection(stdout, wantedScale, preferredOutput = null) {
+  const wanted = Number(wantedScale);
+  if (!Number.isFinite(wanted) || wanted <= 0) return null;
+  const outputs = parseWlrRandrOutputs(stdout);
+  const target =
+    (preferredOutput ? outputs.find((o) => o.name === preferredOutput) : undefined) ??
+    outputs.find((o) => o.enabled);
+  if (!target || !target.enabled || target.scale === null) return null;
+  if (Math.abs(target.scale - wanted) < 0.001) return null;
+  return { name: target.name, current: target.scale };
+}
+
+/**
  * Two-stage printer-aware display idle controller (`active` -> `dimmed` -> `standby` | `off`) with single-flight
  * serialized hardware transitions so overlapping I2C/DDC commands never race and a touch during any transition
  * always wins.
@@ -101,6 +151,7 @@ export function parseDdcBus(terseOutput, preferMonitor = 'WaveShare') {
 export function createIdleController({
   dimSeconds = 30,
   offSeconds = 60,
+  standbyMaxSeconds = 0,
   initialPrinterReachable = false,
   applyState,
   onStateChange = () => {},
@@ -117,6 +168,8 @@ export function createIdleController({
   // state that really reached the display, and the next touch or stage change tries again.
   let stalled = false;
   let timer = null;
+  // Set when `off` was reached because standby lasted standbyMaxSeconds: printer changes then keep the display off.
+  let standbyExpired = false;
   let drainPromise = Promise.resolve();
 
   const deepIdleState = () => (printerReachable ? 'standby' : 'off');
@@ -146,6 +199,12 @@ export function createIdleController({
         timer = null;
         transitionTo(deepIdleState());
       }, offSeconds * 1000);
+    } else if (desired === 'standby' && standbyMaxSeconds > 0) {
+      timer = setTimer(() => {
+        timer = null;
+        standbyExpired = true;
+        transitionTo('off');
+      }, standbyMaxSeconds * 1000);
     }
   };
 
@@ -192,12 +251,17 @@ export function createIdleController({
     get printerReachable() {
       return printerReachable;
     },
+    /** True while `off` was reached through the standby time limit (only a touch wakes from it). */
+    get standbyExpired() {
+      return standbyExpired;
+    },
     /** Start the controller and ensure the display comes up active. */
     start() {
       stopped = false;
       desired = 'active';
       applied = null;
       stalled = false;
+      standbyExpired = false;
       onStateChange(desired);
       scheduleNext();
       return pump();
@@ -205,6 +269,7 @@ export function createIdleController({
     /** Called on every touch event: wakes immediately if dimmed/standby/off and restarts the idle timer. */
     activity() {
       if (stopped) return;
+      standbyExpired = false;
       const changed = desired !== 'active';
       const retry = applied !== desired;
       if (changed || retry) {
@@ -220,7 +285,8 @@ export function createIdleController({
     },
     /**
      * Updates whether the printer is currently reachable. When already past stage 2 (`standby` or `off`), switches
-     * immediately between the dimmed standby lockscreen and display-off.
+     * immediately between the dimmed standby lockscreen and display-off; after the standby time limit the display
+     * stays off until a touch.
      */
     setPrinterReachable(reachable) {
       const next = Boolean(reachable);
@@ -229,7 +295,7 @@ export function createIdleController({
       if (stopped) return;
       if (desired === 'standby' && !printerReachable) {
         transitionTo('off');
-      } else if (desired === 'off' && printerReachable) {
+      } else if (desired === 'off' && printerReachable && !standbyExpired) {
         transitionTo('standby');
       }
     },
@@ -241,6 +307,7 @@ export function createIdleController({
     async stop() {
       stopped = true;
       clearPendingTimer();
+      standbyExpired = false;
       const changed = desired !== 'active';
       desired = 'active';
       stalled = false;

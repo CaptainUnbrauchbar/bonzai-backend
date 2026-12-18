@@ -120,7 +120,18 @@
   diff: false
   notify: Restart the kiosk proxy
 
-- name: Install the optional standby lockscreen image
+# The role's own image (files/standby.jpg) unless kiosk_standby_image names another one on the server.
+- name: Install the standby lockscreen image of the role
+  ansible.builtin.copy:
+    src: standby.jpg
+    dest: '{{ kiosk_standby_image_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: kiosk_standby_image | length == 0
+  notify: Restart the kiosk
+
+- name: Install the standby lockscreen image from the server
   ansible.builtin.copy:
     src: '{{ kiosk_standby_image }}'
     dest: '{{ kiosk_standby_image_dest }}'

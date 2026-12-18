@@ -13,8 +13,9 @@
 //   - Follows `bonzai-kiosk-idle.service` via SSE (`GET /kiosk/events` on the kiosk loopback proxy):
 //       * `standby` (printer reachable, idle past dim+off): shows the full-screen standby image (`/kiosk/standby`,
 //         fallback black) while dimmed to ~10 %, pauses UI rendering and queue polling, and absorbs the wake tap.
-//       * `off` (printer unreachable, idle past dim+off): hides the panel UI and standby overlay and pauses polling
-//         so Chromium uses minimal CPU/GPU while HDMI is disabled.
+//       * `off` (printer unreachable, idle past dim+off, or standby past its time limit): hides the panel UI and
+//         standby overlay (pure black, no static image) and pauses polling so Chromium uses minimal CPU/GPU while
+//         HDMI is disabled.
 //     When opened directly without the kiosk proxy, falls back to the client-side timer (`?dim=&off=`).
 
 import {
