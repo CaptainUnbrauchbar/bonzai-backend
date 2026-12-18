@@ -350,7 +350,32 @@ when they need it. Read the section of the area you change; keep it current in t
   `kiosk_output_scale` to an enabled output that lost it (cage recreates the output after an HDMI hotplug); a disabled
   output is never touched. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
-  active brightness. NFC spool loading (AP-33) and smart plug power control (AP-44) attach later.
+  active brightness. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
+  grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
+  `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends
+  it) and a loaded slot without an assignment. The list comes from `GET /api/slots` at the start, on a fallback to
+  polling and every 10 s while polling, otherwise from the live `slots` messages (`parseLiveMessage`); a `released`
+  event the panel did not ask for leaves a line in the open slot's details (`releaseReasonText`, unknown reasons
+  read as released). The slot details add the assignment (source and time), the grams, the K profile last selected
+  (its name when this panel assigned it, otherwise `printer default` or the profile index; the list has no names)
+  and what the AMS reports, and offer **Assign spool**, **Link spool** for an unknown Bambu spool and **Remove
+  assignment** behind a confirm step (filled danger button; `DELETE`). The actions mirror the bridge's rules in
+  `slotActions` (disabled with a reason: printer unreachable, app access off per `GET /api/app-access`, refreshed
+  every 60 s and when the details open, slot assignment unavailable, slot feeding, empty, still being read, not
+  reported; a known Bambu spool offers nothing, releasing is always allowed); the bridge still decides and its
+  localised message is shown in the details with **Try again**. The **picker** has no text input: up to 200 spools
+  (`GET /api/spools?limit=200`), filter chips per material and a touch-scrolled list of 60 px rows (colour ring,
+  name, maker · material · colour, grams and fill bar, `[in A2]` for a spool that would move, `[in this slot]`), the
+  slot's reported material first, then its family, then by name (`spoolCandidates`, `materialChips`); a spool
+  without material, filament ID or colour is listed last, disabled, naming what to set in the app. A Bambu slot
+  offers only the spool with its `tray_uuid`; linking (`POST /api/spools/{id}/link` with `bambu_tray_uuid`) offers
+  only spools without a Bambu spool ID, and the bridge then assigns it by itself. The write shows `[writing]` until
+  the answer, then the outcome with the K profile (`kProfileOutcome`: name, `printer default` with the reason, or a
+  warning that it could not be selected). The list is rebuilt only on opening, loading and a chip, so a live update
+  keeps its scroll position. Creating a spool from the panel is the later to-do `panel-spool-dialogs`. Tried with
+  `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. Smart plug power control (AP-44)
+  attaches later.
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,

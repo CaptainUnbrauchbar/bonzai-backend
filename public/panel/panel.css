@@ -1417,6 +1417,271 @@ svg.i {
   line-height: 1.3;
 }
 
+/* Spools in the slots (AP-33): hints in the slot rows, the slot details' work view and the spool picker */
+.btn-danger {
+  background: var(--bad);
+  color: var(--ground);
+  font-weight: 600;
+}
+
+.slot-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.slot-sub .led {
+  flex: none;
+  font-size: 11px;
+}
+
+.slot-sub .slot-meta {
+  min-width: 0;
+}
+
+.ext-row .led {
+  flex: none;
+  font-size: 11px;
+}
+
+.modal-slot-box {
+  width: min(100%, 540px);
+}
+
+.slot-detail-code {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.slot-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.slot-reason {
+  color: var(--ink-2);
+}
+
+.detail-fill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.detail-fill .fill-bar {
+  width: 72px;
+}
+
+.work-state {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.work-state .led {
+  font-size: 13px;
+}
+
+.work-spool {
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modal-alert.ok {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.modal-alert.bad {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.modal-alert.muted {
+  color: var(--ink-2);
+}
+
+.picker-box {
+  height: calc(100dvh - 32px);
+  gap: 10px;
+  overflow: hidden;
+}
+
+.chip-row {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.chip-row::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--sunk);
+  color: var(--ink-2);
+  font: 500 13px/1 var(--f-sans);
+  cursor: pointer;
+}
+
+.chip[aria-pressed='true'] {
+  border-color: var(--mark);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.chip-count {
+  font: 500 12px/1 var(--f-mono);
+  color: var(--muted);
+}
+
+.chip[aria-pressed='true'] .chip-count {
+  color: var(--accent-ink);
+}
+
+.picker-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.picker-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.picker-list::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 3px;
+}
+
+.picker-list::-webkit-scrollbar-button {
+  display: none;
+}
+
+.pick-row {
+  --hole: var(--sunk);
+  flex: none;
+  width: 100%;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-field);
+  background: var(--sunk);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pick-row[aria-pressed='true'] {
+  --hole: var(--accent-soft);
+  border: 1.5px solid var(--mark);
+  padding: 7.5px 11.5px;
+  background: var(--accent-soft);
+}
+
+.pick-row:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.pick-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pick-name {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pick-meta {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pick-meta.is-missing {
+  color: var(--warn);
+}
+
+.pick-right {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 56px;
+}
+
+.pick-right .led {
+  font-size: 11px;
+}
+
+.picker-empty {
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 20px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-card);
+  text-align: center;
+}
+
+.picker-empty-line {
+  font-weight: 500;
+}
+
+.picker-empty-hint {
+  font-size: 13px;
+  color: var(--muted);
+}
+
 /* Standby lockscreen / wake shield: fills the viewport and absorbs the wake touch */
 .wake-shield {
   position: fixed;

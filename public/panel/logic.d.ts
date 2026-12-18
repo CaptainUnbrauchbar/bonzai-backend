@@ -17,6 +17,7 @@ export function pickIdleTimeouts(search: string): { dimSeconds: number; offSecon
 export type LiveMessage =
   | { type: 'snapshot'; snapshot: Record<string, unknown> }
   | { type: 'heartbeat' }
+  | { type: 'slots'; slots: unknown[]; event: Record<string, unknown> | null }
   | { type: 'ignored' }
   | { type: 'invalid' };
 export function parseLiveMessage(text: string): LiveMessage;
@@ -105,3 +106,118 @@ export function summarizePreflightChecks(
   plateType: string | null | undefined,
   t: Record<string, unknown>,
 ): PreflightCheckLine[];
+
+// Spools in the slots (AP-33). The slot is an entry of `GET /api/slots` (src/shared/slots.ts), read defensively.
+export const EXTERNAL_AMS_ID: number;
+export const EXTERNAL_TRAY_ID: number;
+export const TRAY_READY: number;
+export const LOW_FILL_PERCENT: number;
+export const SPOOL_PAGE_LIMIT: number;
+
+export type PanelSpool = {
+  id: number;
+  name: string;
+  material: string | null;
+  color_hex: string | null;
+  maker?: string | null;
+  quantity_g: number;
+  nominal_weight_g: number | null;
+  bambu_tray_uuid?: string | null;
+  filament_id?: string | null;
+  [key: string]: unknown;
+};
+export type PanelSlot = {
+  ams_id: number;
+  tray_id: number;
+  external?: boolean;
+  present?: boolean | null;
+  state?: number | null;
+  in_use?: boolean;
+  unverified?: boolean;
+  reported?: {
+    tray_type?: string | null;
+    bambu?: boolean | null;
+    tray_uuid?: string | null;
+    cali_idx?: number | null;
+    [key: string]: unknown;
+  } | null;
+  assignment?: {
+    spool_id: number;
+    source: string;
+    assigned_at?: string;
+    cali_idx: number | null;
+  } | null;
+  spool?: PanelSpool | null;
+  unknown_bambu_spool?: boolean;
+};
+export type SlotContext = { slotsAvailable: boolean; reachable: boolean; appConfigured: boolean | null };
+export type SlotBlockReason =
+  'printer_offline' | 'in_use' | 'empty' | 'reading' | 'not_reported' | 'app_off' | 'slots_off';
+export type SlotActions = {
+  primary: 'assign' | 'link' | null;
+  enabled: boolean;
+  reason: SlotBlockReason | null;
+  release: boolean;
+};
+export type SpoolFill = { grams: string | null; total: string | null; percent: number | null; low: boolean };
+export type SpoolCandidate = {
+  spool: PanelSpool;
+  material: string;
+  match: 0 | 1 | 2;
+  missing: ('material' | 'filament_id' | 'color')[];
+  current: boolean;
+  heldBy: string | null;
+};
+export type SlotSpoolView = {
+  present: boolean;
+  assigned: boolean;
+  title: string;
+  meta: string | null;
+  colorHex: string | null;
+  fill: SpoolFill | null;
+  hints: { tone: string; text: string }[];
+};
+
+export function findSlot(slots: unknown, amsId: number, trayId: number): PanelSlot | null;
+export function slotCode(amsId: number, trayId: number, t: Record<string, unknown>): string;
+export function normalMaterial(material: unknown): string;
+export function materialFamily(material: unknown): string;
+export function spoolFill(spool: Partial<PanelSpool> | null | undefined, lang: string): SpoolFill | null;
+export function spoolMissing(
+  spool: Partial<PanelSpool> | null | undefined,
+): ('material' | 'filament_id' | 'color')[];
+export function slotActions(slot: PanelSlot | null | undefined, ctx: SlotContext): SlotActions;
+export function spoolCandidates(
+  spools: readonly PanelSpool[] | null | undefined,
+  slot: PanelSlot | null | undefined,
+  slots: readonly PanelSlot[] | null | undefined,
+  mode: 'assign' | 'link',
+  t: Record<string, unknown>,
+): SpoolCandidate[];
+export function materialChips(
+  candidates: readonly SpoolCandidate[] | null | undefined,
+  reportedMaterial: string | null | undefined,
+): { material: string; count: number }[];
+export function filterCandidates(
+  candidates: readonly SpoolCandidate[] | null | undefined,
+  material: string | null,
+): SpoolCandidate[];
+export function slotSpoolView(
+  slot: PanelSlot | null | undefined,
+  tray: Record<string, unknown> | null | undefined,
+  t: Record<string, unknown>,
+  lang: string,
+): SlotSpoolView;
+export function kProfileLabel(
+  assignment: PanelSlot['assignment'] | undefined,
+  known: { cali_idx: number | null; name: string | null } | null | undefined,
+  t: Record<string, unknown>,
+): string | null;
+export function kProfileOutcome(
+  kProfile:
+    | { status: string; cali_idx: number | null; name: string | null; reason: string | null }
+    | null
+    | undefined,
+  t: Record<string, unknown>,
+): { tone: 'ok' | 'warn' | 'muted'; text: string };
+export function releaseReasonText(reason: unknown, t: Record<string, unknown>): string;

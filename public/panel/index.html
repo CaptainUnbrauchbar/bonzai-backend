@@ -69,6 +69,8 @@
             <span class="spool spool-sm empty" id="ext-spool"></span>
             <span class="slot-code mono" data-t="externalShort">Ext</span>
             <span class="ext-name" id="ext-name"></span>
+            <span class="led" id="ext-hint"></span>
+            <span class="slot-pct mono" id="ext-grams"></span>
             <span class="led s-print" id="ext-use" hidden></span>
           </button>
         </section>
@@ -286,19 +288,85 @@
       aria-labelledby="ms-title"
       hidden
     >
-      <div class="card modal-box">
+      <div class="card modal-box modal-slot-box">
         <div class="slot-detail-head">
           <span class="spool spool-lg" id="ms-spool"></span>
           <div class="slot-detail-titles">
-            <span class="mono muted" id="ms-slot-code"></span>
+            <span class="slot-detail-code" id="ms-code-row">
+              <span class="mono muted" id="ms-slot-code"></span>
+            </span>
             <h2 class="h modal-title" id="ms-title"></h2>
           </div>
         </div>
-        <dl class="detail-grid" id="ms-facts"></dl>
+
+        <!-- Details: the spool, what the AMS reports, the actions -->
+        <div class="slot-view" id="ms-view-details">
+          <p class="modal-alert warn" id="ms-alert-unverified" hidden></p>
+          <p class="modal-alert next" id="ms-alert-bambu" hidden></p>
+          <p class="modal-alert" id="ms-note" hidden></p>
+          <dl class="detail-grid" id="ms-facts"></dl>
+          <p class="muted modal-hint slot-reason" id="ms-reason" hidden></p>
+          <div class="modal-actions">
+            <button class="btn btn-danger-line modal-btn" id="btn-slot-release" type="button" hidden>
+              Remove assignment
+            </button>
+            <button class="btn btn-secondary modal-btn" id="btn-slot-close" type="button" data-t="close">
+              Close
+            </button>
+            <button
+              class="btn btn-primary modal-btn modal-btn-primary"
+              id="btn-slot-assign"
+              type="button"
+              hidden
+            >
+              Assign spool
+            </button>
+          </div>
+        </div>
+
+        <!-- Work: the release confirmation, the progress of a write and its outcome -->
+        <div class="slot-view" id="ms-view-work" hidden>
+          <div class="work-state">
+            <span class="led" id="ms-work-led"></span>
+            <span class="work-spool" id="ms-work-spool"></span>
+          </div>
+          <p class="modal-copy" id="ms-work-text"></p>
+          <p class="modal-alert" id="ms-work-k" hidden></p>
+          <div class="modal-actions">
+            <button class="btn btn-secondary modal-btn" id="btn-work-back" type="button"></button>
+            <button
+              class="btn btn-primary modal-btn modal-btn-primary"
+              id="btn-work-main"
+              type="button"
+            ></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Spool picker for a slot (no typing: material chips and a touch-scrolled list) -->
+    <div
+      class="modal-backdrop"
+      id="modal-picker"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mk-title"
+      hidden
+    >
+      <div class="card modal-box modal-wide picker-box">
+        <div class="modal-head">
+          <h2 class="h modal-title" id="mk-title"></h2>
+          <p class="muted modal-hint" id="mk-hint"></p>
+        </div>
+        <div class="chip-row" id="mk-chips" role="group"></div>
+        <div class="picker-list" id="mk-list"></div>
         <div class="modal-actions">
-          <button class="btn btn-secondary modal-btn" id="btn-slot-close" type="button" data-t="close">
-            Close
-          </button>
+          <button class="btn btn-secondary modal-btn" id="btn-picker-back" type="button"></button>
+          <button
+            class="btn btn-primary modal-btn modal-btn-primary"
+            id="btn-picker-confirm"
+            type="button"
+          ></button>
         </div>
       </div>
     </div>
