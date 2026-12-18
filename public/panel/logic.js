@@ -171,6 +171,7 @@ export const TEXTS = {
     moveDown: 'Move down',
     requeueJob: 'Queue again',
     requeueHint: 'Queues a new job on hold, with a fresh pre-flight check.',
+    requeueNoFile: 'The file is no longer stored on the bridge. Upload it again to print it.',
     deleteJob: 'Delete',
     deleteTitle: 'Delete job',
     deleteBody: (name) => `The bridge deletes “${name}” and its stored file.`,
@@ -201,6 +202,10 @@ export const TEXTS = {
     idleStartsSoon: (name) => `Starting next: ${name}`,
     doorOpen: 'door open',
     usbMissing: 'no usb stick',
+    firmwareOther: { older: 'older firmware', newer: 'newer firmware' },
+    slotsAwaiting: 'waiting for the ams',
+    slotsAsOf: (clock) => `as of ${clock}`,
+    slotsNoState: 'no state yet',
     left: (duration) => `${duration} left`,
     approxClock: (clock) => `~${clock}`,
     unnamedPrint: 'Active print',
@@ -299,6 +304,8 @@ export const TEXTS = {
       not_reported: 'Printer does not report this slot.',
       app_off: 'App access off: no spools.',
       slots_off: 'Slot assignment unavailable.',
+      awaiting_slots: 'The bridge is waiting for the AMS state from the printer.',
+      slots_stale: 'Last known state: the printer is not reporting right now.',
     },
     pickerTitle: (slot) => `Assign spool · ${slot}`,
     pickerLinkTitle: (slot) => `Link spool · ${slot}`,
@@ -502,6 +509,7 @@ export const TEXTS = {
     moveDown: 'Nach unten',
     requeueJob: 'Erneut einreihen',
     requeueHint: 'Reiht einen neuen Auftrag ein: zurückgehalten, mit neuer Vorabprüfung.',
+    requeueNoFile: 'Die Datei ist nicht mehr auf der Bridge. Lade sie neu hoch, um sie zu drucken.',
     deleteJob: 'Löschen',
     deleteTitle: 'Auftrag löschen',
     deleteBody: (name) => `Die Bridge löscht „${name}“ samt gespeicherter Datei.`,
@@ -532,6 +540,10 @@ export const TEXTS = {
     idleStartsSoon: (name) => `Startet gleich: ${name}`,
     doorOpen: 'tür offen',
     usbMissing: 'kein usb-stick',
+    firmwareOther: { older: 'ältere firmware', newer: 'neuere firmware' },
+    slotsAwaiting: 'wartet auf das ams',
+    slotsAsOf: (clock) => `stand ${clock}`,
+    slotsNoState: 'noch kein stand',
     left: (duration) => `noch ${duration}`,
     approxClock: (clock) => `ca. ${clock}`,
     unnamedPrint: 'Aktiver Druck',
@@ -630,6 +642,8 @@ export const TEXTS = {
       not_reported: 'Der Drucker meldet dieses Fach nicht.',
       app_off: 'App-Zugang aus: keine Spulen.',
       slots_off: 'Fachzuordnung nicht verfügbar.',
+      awaiting_slots: 'Die Bridge wartet auf den Stand des AMS vom Drucker.',
+      slots_stale: 'Letzter bekannter Stand: Der Drucker meldet gerade nichts.',
     },
     pickerTitle: (slot) => `Spule zuordnen · ${slot}`,
     pickerLinkTitle: (slot) => `Spule verknüpfen · ${slot}`,
@@ -774,7 +788,7 @@ export function parseLiveMessage(text) {
   if (message.type === 'slots') {
     if (!Array.isArray(message.slots)) return { type: 'invalid' };
     const event = message.event !== null && typeof message.event === 'object' ? message.event : null;
-    return { type: 'slots', slots: message.slots, event };
+    return { type: 'slots', slots: message.slots, event, freshness: slotFreshness(message) };
   }
   return { type: 'ignored' };
 }
@@ -1095,6 +1109,9 @@ const PREFLIGHT_DETAIL_PREFIX = 'preflight.';
 export function releaseRefusal(error, job) {
   const message = typeof error?.message === 'string' && error.message ? error.message : null;
   const status = error?.status;
+  // Since release-seen-mapping a refusal of what the person saw carries the job as it is now: it decides.
+  const conflictJob = status === 409 ? refusedReleaseJob(error) : null;
+  if (conflictJob) job = conflictJob;
   const queued = Boolean(job) && job.status === 'QUEUED';
   if (status === 409 && queued) {
     const details = Array.isArray(error.details) ? error.details : [];
@@ -1104,6 +1121,7 @@ export function releaseRefusal(error, job) {
         typeof d.message === 'string' && d.message ? d.message : d.path.slice(PREFLIGHT_DETAIL_PREFIX.length),
       );
     if (fromDetails.length > 0) return { kind: 'blocked', message, blockers: fromDetails };
+    if (conflictJob) return { kind: 'mapping_changed', message, blockers: [] };
     if (job.preflight === 'blocked') {
       const blockers = Array.isArray(job.preflight_result?.blockers) ? job.preflight_result.blockers : [];
       return {
@@ -1116,6 +1134,82 @@ export function releaseRefusal(error, job) {
   }
   if ((status === 404 || status === 409) && !queued) return { kind: 'gone', message, blockers: [] };
   return { kind: 'error', message, blockers: [] };
+}
+
+/** The job a 409 of a release carries (`ReleaseConflict.job`), or `null` (a bridge before release-seen-mapping). */
+export function refusedReleaseJob(error) {
+  const job = error?.job;
+  return job !== null && typeof job === 'object' && Number.isInteger(job.id) ? job : null;
+}
+
+/**
+ * The body of a release (`POST /api/jobs/{id}/release`): the job's `preflight_fingerprint` as the person was shown
+ * it – the same job object the card or the details drew – so the bridge releases only what was seen; `undefined`
+ * (no body, as before) for a job without one.
+ */
+export function releaseBody(job) {
+  const value = job?.preflight_fingerprint;
+  return typeof value === 'string' && value.length > 0 && value.length <= 400
+    ? { preflight_fingerprint: value }
+    : undefined;
+}
+
+/**
+ * How long Start and Release stay inert after the bridge refused a release and sent the job as it is now: the new
+ * mapping or warning is in view before any tap can release it (a second tap of a double tap lands 300–600 ms later,
+ * past the general TAP_ABSORB_MS).
+ */
+export const RELEASE_REFUSED_INERT_MS = 1_500;
+
+/** Whether Start and Release are held back at `nowMs` (`untilMs`: the refusal's time plus RELEASE_REFUSED_INERT_MS). */
+export function releaseInert(untilMs, nowMs) {
+  return Number.isFinite(untilMs) && Number.isFinite(nowMs) && nowMs < untilMs;
+}
+
+/**
+ * What the button of a job's work view sends: for the error view the failed run's action with the job as the person
+ * saw it when they started that run (`work.shownJob`) – never the job drawn since, whose fingerprint a re-check may
+ * have changed meanwhile, so that a changed mapping or a new warning comes back as a refusal with the job instead of
+ * a release nobody saw; for the delete confirm `delete`. `{ action, shownJob }`, or `null` without such a view.
+ */
+export function jobRetry(work) {
+  if (!work || typeof work !== 'object') return null;
+  if (work.kind === 'confirm-delete') return { action: 'delete', shownJob: null };
+  if (work.kind === 'error' && typeof work.action === 'string' && work.action) {
+    return { action: work.action, shownJob: work.shownJob ?? null };
+  }
+  return null;
+}
+
+/** The queue answer with `job` in place of the job of the same id (unchanged without one). */
+export function withJob(queue, job) {
+  if (!queue || !Array.isArray(queue.jobs) || !Number.isInteger(job?.id)) return queue;
+  if (!queue.jobs.some((other) => other?.id === job.id)) return queue;
+  return { ...queue, jobs: queue.jobs.map((other) => (other?.id === job.id ? job : other)) };
+}
+
+/** Whether an ended job can be queued again: its file is still stored (`has_file`; a bridge without it: yes). */
+export function canRequeue(job) {
+  return job?.has_file !== false;
+}
+
+/**
+ * The state word of the active print: the printer's stage (`stage.label`, in the page's language) while it prepares
+ * or prints – levelling the bed, heating the nozzle, cleaning the chamber air after the last layer – instead of the
+ * coarse state; `null` (the state word as before) while paused, without a stage, and for `none` and `printing`.
+ */
+export function stageWord(snapshot, lang) {
+  if (snapshot?.state !== 'printing' && snapshot?.state !== 'preparing') return null;
+  const stage = snapshot.stage;
+  if (!stage || stage.name === 'none' || stage.name === 'printing') return null;
+  const label = typeof stage.label === 'string' ? stage.label.trim() : '';
+  return label ? label.toLocaleLowerCase(lang) : null;
+}
+
+/** A quiet word when the printer runs another firmware than the bridge was tested with, else `null`. */
+export function firmwareWord(snapshot, t) {
+  const status = snapshot?.firmware?.check?.status;
+  return status === 'older' || status === 'newer' ? t.firmwareOther[status] : null;
 }
 
 /**
@@ -1294,12 +1388,18 @@ export function jobAnswerTarget(run, current, inspectedJobId) {
  */
 export function jobActionFailure(error, timedOut, t) {
   if (timedOut) {
-    return { status: 0, message: t.jobTimedOut(Math.round(JOB_ACTION_TIMEOUT_MS / 1000)), details: null };
+    return {
+      status: 0,
+      message: t.jobTimedOut(Math.round(JOB_ACTION_TIMEOUT_MS / 1000)),
+      details: null,
+      job: null,
+    };
   }
   return {
     status: typeof error?.status === 'number' ? error.status : 0,
     message: typeof error?.apiMessage === 'string' && error.apiMessage ? error.apiMessage : null,
     details: Array.isArray(error?.details) ? error.details : null,
+    job: refusedReleaseJob(error),
   };
 }
 
@@ -1500,6 +1600,11 @@ export function jobFilamentChips(job, t, lang) {
   const filaments = Array.isArray(job?.filaments) ? job.filaments : [];
   if (filaments.length === 0) return [];
   const mapping = job?.preflight_result?.print_mapping?.ams_mapping2;
+  // What the pre-flight read in each mapped slot (bridges since release-seen-mapping), by the file's filament id.
+  const seen = new Map();
+  for (const entry of Array.isArray(job?.preflight_result?.filaments) ? job.preflight_result.filaments : []) {
+    if (Number.isInteger(entry?.filament_id) && entry.target) seen.set(entry.filament_id, entry);
+  }
   const chips = [];
   for (let i = 0; i < filaments.length; i += 1) {
     const f = filaments[i];
@@ -1512,11 +1617,15 @@ export function jobFilamentChips(job, t, lang) {
       continue;
     }
     const slot = Array.isArray(mapping) ? formatMappingTarget(mapping[i], t) : null;
+    const target = slot ? (seen.get(f.id) ?? null) : null;
     chips.push({
       material: f.type || t.unknownValue,
       colorHex: cssColor(f.color_hex),
       grams: formatGrams(f.used_grams, lang),
       slot,
+      // "file colour → slot colour": the colour (and material) the mapped slot held when the pre-flight read it.
+      slotColorHex: target ? cssColor(target.target_color_hex) : null,
+      slotMaterial: target && typeof target.target_material === 'string' ? target.target_material : null,
     });
   }
   return chips;
@@ -1663,6 +1772,8 @@ function actionBlock(slot, action, ctx) {
   // Linking changes the spool in the app; the bridge assigns it by itself afterwards.
   if (action === 'link') return null;
   if (!ctx.reachable) return 'printer_offline';
+  const stale = staleBlock(ctx);
+  if (stale) return stale;
   if (!slot.reported) return 'not_reported';
   // An original Bambu spool is never written: the bridge only compares its spool ID – once the AMS read the slot.
   if (slot.reported.bambu === true) return slot.unverified === true ? 'unverified' : null;
@@ -1672,6 +1783,50 @@ function actionBlock(slot, action, ctx) {
     if (slot.state !== TRAY_READY || slot.reported.bambu === null) return 'reading';
   }
   return null;
+}
+
+/**
+ * A slot list that is not the printer's now (`ctx.slotsFresh` `false`): the bridge refuses putting a spool in, a
+ * feed check and a re-read (503) until it is again. While the printer is connected but has not yet said what is in
+ * the AMS (`awaiting_slots`) that is a wait for the AMS, never "printer unreachable".
+ */
+function staleBlock(ctx) {
+  if (ctx.slotsFresh !== false) return null;
+  return ctx.slotsStaleReason === 'awaiting_slots' ? 'awaiting_slots' : 'slots_stale';
+}
+
+/**
+ * Whether the slot list is the printer's now, from `GET /api/slots` or a live `slots` message: `{ fresh, since,
+ * reason }`. A bridge without the fields (before AP-33's freshness) counts as fresh.
+ */
+export function slotFreshness(source) {
+  const fresh = source?.fresh !== false;
+  if (fresh) return { fresh: true, since: null, reason: null };
+  return {
+    fresh: false,
+    since: typeof source.stale_since === 'string' && source.stale_since ? source.stale_since : null,
+    reason: typeof source.stale_reason === 'string' && source.stale_reason ? source.stale_reason : null,
+  };
+}
+
+/**
+ * The state word over the AMS for a list that is not fresh, or `null` for a fresh one: waiting for the AMS (connected,
+ * its state not yet reported), else the time it is as of, else that there is none yet. `clock` formats a time.
+ */
+export function slotsStaleWord(freshness, t, clock) {
+  if (!freshness || freshness.fresh !== false) return null;
+  if (freshness.reason === 'awaiting_slots') return t.slotsAwaiting;
+  const at = freshness.since ? clock(freshness.since) : null;
+  return at ? t.slotsAsOf(at) : t.slotsNoState;
+}
+
+/** Whether a refusal is the bridge's "waiting for the AMS's state" (503, `details[0].path` `slots.awaiting_slots`). */
+export function isAwaitingSlots(error) {
+  return (
+    error?.status === 503 &&
+    Array.isArray(error.details) &&
+    error.details.some((detail) => detail?.path === 'slots.awaiting_slots')
+  );
 }
 
 /** Printer states of an active print, during which the AMS neither checks nor reads a slot. */
@@ -1712,6 +1867,8 @@ export function slotFeederActions(slot, ctx) {
 function feederBlock(slot, ctx, reread) {
   if (!ctx?.slotsAvailable) return 'slots_off';
   if (!ctx.reachable) return 'printer_offline';
+  const stale = staleBlock(ctx);
+  if (stale) return stale;
   if (!slot.reported) return 'not_reported';
   if (ctx.printing) return 'printing';
   if (slot.present !== true) return 'empty';

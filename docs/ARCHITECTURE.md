@@ -534,7 +534,22 @@ when they need it. Read the section of the area you change; keep it current in t
   card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same
   overview, the latest 20 first, each with thumbnail, name, `[state]`, end time and the failure reason); their
   details offer **Queue again** (`POST …/requeue`: a new job on hold with a fresh pre-flight; the panel then shows
-  the queue with the new job marked and in view) and Delete. Live updates rebuild the lists in place (each view
+  the queue with the new job marked and in view) and Delete. A job whose file is no longer stored (`has_file`
+  `false`, `canRequeue`) keeps the button greyed out, and the hint in the same place says to upload the file again
+  (nothing moves when the value arrives); a 409 that comes anyway shows the bridge's text. A release (the card's
+  Start and Release, the details' release and its "Try again") sends the job's `preflight_fingerprint` as the body
+  (`releaseBody`), taken from the job object the card or the details were drawn from, so the bridge releases only
+  what was shown; a bridge without the field gets no body. A 409 that carries `job` (the fresh pre-flight maps or
+  warns otherwise) puts that job into the view at once (`withJob`), keeps or opens its details with the bridge's
+  message and the release offered again (`releaseRefusal` reads it); a 409 with `preflight.<code>` details stays the
+  blocked case. The notice counts in the layout key, so a second tap right after the refusal does not release what
+  nobody has looked at. Where the stored result names what a mapped slot held (`target_color_hex`,
+  `target_material`), the mapping chip draws file colour → slot colour (`jobFilamentChips`). The active print's
+  state word is the printer's stage while it prepares or prints (`stage.label` in the page's language, lower case:
+  `[automatische bettnivellierung]`, `[düse aufheizen]`, `[kammerluft reinigen]` after the last layer; `stageWord`),
+  the state word while paused, without a stage and for `printing`; the facts beside it give way so the row stays one
+  line. Another firmware than the bridge was tested with (`firmware.check.status` `older` or `newer`) is a quiet
+  muted word beside the printer's state in the top bar (`firmwareWord`); fans and the air duct are not shown. Live updates rebuild the lists in place (each view
   keeps its scroll position) and never close an open sheet; the details close only when their job has started or
   is gone. The
   header keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
@@ -599,7 +614,14 @@ when they need it. Read the section of the area you change; keep it current in t
   for an empty, loaded or still-read slot, without the printer, and the re-read while any filament is loaded –
   `printActive`, `extruderLoaded` of the snapshot), and the details show one reason line (`slotReasonText`: the
   main action's first, then the re-read's, then the feed check's). The alert of an unverified slot suggests
-  **Re-read tag**. The actions mirror the bridge's rules in
+  **Re-read tag**. A slot list that is not the printer's now (`fresh` `false` in `GET /api/slots` and the live
+  `slots` message, `slotFreshness`; a bridge without the field counts as fresh) keeps its rows, dimmed, with
+  `[stand 19:42]` (`stale_since`) or, for `awaiting_slots`, `[wartet auf das ams]` in the card's head
+  (`slotsStaleWord`), and Assign, Check feed and Re-read are disabled with the reason – waiting for the AMS's state
+  from the printer, never "printer unreachable" (linking and removing an assignment stay). A 503 with
+  `details[0].path` `slots.awaiting_slots` (`isAwaitingSlots`) is a passing note in the details, not an error, and the
+  list is read again. The slot details' coming and going parts (alerts, note, reason, actions) count in the layout
+  key, so a reason line that appears under a finger is covered by the tap guard. The actions mirror the bridge's rules in
   `slotActions` (disabled with a reason: printer unreachable, app access off per `GET /api/app-access`, refreshed
   every 60 s and when the details open, slot assignment unavailable, slot feeding, empty, still being read, not
   reported; a known Bambu spool offers nothing, releasing is always allowed); the bridge still decides and its
