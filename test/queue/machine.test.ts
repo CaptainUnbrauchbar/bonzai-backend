@@ -291,25 +291,65 @@ describe('what a person may do with a job', () => {
     expect(setPreflight(released, 'passed')).toMatchObject({ value: { onHold: false } });
   });
 
-  it('puts a released job back on hold when its pre-flight passes with another filament mapping', () => {
+  it('puts a released job back on hold, with the reason, when its pre-flight passes with another filament mapping', () => {
     const released = job({ preflight: 'passed', onHold: false });
 
-    expect(setPreflight(released, 'passed', { mappingChanged: true })).toMatchObject({
-      value: { preflight: 'passed', onHold: true },
+    expect(setPreflight(released, 'passed', { mappingChanged: true })).toEqual({
+      ok: true,
+      value: { ...released, onHold: true, holdReason: 'mapping_changed' },
     });
-    expect(setPreflight(released, 'passed', { mappingChanged: false })).toMatchObject({
-      value: { onHold: false },
+    expect(setPreflight(released, 'passed', { mappingChanged: false })).toEqual({
+      ok: true,
+      value: released,
     });
   });
 
   it.each(['blocked', 'pending'] as const)(
-    'puts a released job back on hold when its pre-flight turns %s',
+    'puts a released job back on hold, with the reason, when its pre-flight turns %s',
     (preflight) => {
       const released = job({ preflight: 'passed', onHold: false });
 
-      expect(setPreflight(released, preflight)).toMatchObject({ value: { preflight, onHold: true } });
+      expect(setPreflight(released, preflight)).toEqual({
+        ok: true,
+        value: { ...released, preflight, onHold: true, holdReason: 'preflight_blocked' },
+      });
+      // A blocked result outweighs a changed mapping.
+      expect(setPreflight(released, preflight, { mappingChanged: true })).toMatchObject({
+        value: { holdReason: 'preflight_blocked' },
+      });
     },
   );
+
+  it('gives no reason to a job that was on hold already: the pre-flight took no release back', () => {
+    const waiting = job();
+    for (const [preflight, mappingChanged] of [
+      ['blocked', false],
+      ['pending', false],
+      ['passed', true],
+      ['passed', false],
+    ] as const) {
+      expect(setPreflight(waiting, preflight, { mappingChanged }), `${preflight} ${mappingChanged}`).toEqual({
+        ok: true,
+        value: { ...waiting, preflight },
+      });
+    }
+    // One that the bridge put on hold before keeps that reason.
+    const aborted = job({ preflight: 'passed', holdReason: 'upload_failed' });
+    expect(setPreflight(aborted, 'blocked')).toMatchObject({
+      value: { onHold: true, holdReason: 'upload_failed' },
+    });
+    expect(setPreflight(aborted, 'passed', { mappingChanged: true })).toMatchObject({
+      value: { onHold: true, holdReason: 'upload_failed' },
+    });
+  });
+
+  it('clears the reason a pre-flight gave when a person releases the job again', () => {
+    const released = job({ preflight: 'passed', onHold: false });
+    const held = setPreflight(released, 'passed', { mappingChanged: true });
+    if (!held.ok) throw new Error('setPreflight refused');
+
+    expect(release(held.value)).toEqual({ ok: true, value: released });
+  });
 
   it.each(JOB_STATUSES)('deletes a %s job only if it is not active', (status) => {
     const expected = isActive(status) ? { ok: false, refusal: 'job_is_active' } : { ok: true, value: true };
