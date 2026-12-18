@@ -247,18 +247,33 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
     if (hit) throw takenError(hit.reason, spoolOf(hit.row));
   }
 
-  /** After the app's 409: refresh, so that the copy names the spool that has the value. */
-  async function conflictFromApp(input: SpoolLink | SpoolCreate, except: number | null): Promise<AppError> {
+  /**
+   * After the app's 409: refresh, so that the copy names the spool that has the value. The app names the field in
+   * `details` (`attributes.nfc_uid`, `attributes.bambu_tray_uuid`); without that, the one that was sent.
+   */
+  async function conflictFromApp(
+    input: SpoolLink | SpoolCreate,
+    except: number | null,
+    error: AppRequestError,
+  ): Promise<AppError> {
+    const paths = error.appError?.details?.map((d) => d.path) ?? [];
+    const reason =
+      paths.includes('attributes.bambu_tray_uuid') && !paths.includes('attributes.nfc_uid')
+        ? 'tray_uuid_taken'
+        : paths.includes('attributes.nfc_uid') || input.nfc_uid !== undefined
+          ? 'nfc_uid_taken'
+          : 'tray_uuid_taken';
     await refresh().catch(() => undefined);
-    const hit = holder(input, except);
-    if (hit) return takenError(hit.reason, spoolOf(hit.row));
-    // The app did not say which value; name the one that was sent.
-    return takenError(input.nfc_uid !== undefined ? 'nfc_uid_taken' : 'tray_uuid_taken', null);
+    const hit = holder(
+      reason === 'nfc_uid_taken' ? { nfc_uid: input.nfc_uid } : { bambu_tray_uuid: input.bambu_tray_uuid },
+      except,
+    );
+    return takenError(reason, hit ? spoolOf(hit.row) : null);
   }
 
   async function call<T>(
     work: () => Promise<T>,
-    onConflict: () => Promise<AppError>,
+    onConflict: (error: AppRequestError) => Promise<AppError>,
     onNotFound?: () => AppError,
   ): Promise<T> {
     try {
@@ -267,7 +282,7 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       return result;
     } catch (error) {
       noteOutcome(error);
-      if (error instanceof AppRequestError && error.failure === 'conflict') throw await onConflict();
+      if (error instanceof AppRequestError && error.failure === 'conflict') throw await onConflict(error);
       if (error instanceof AppRequestError && error.failure === 'not_found' && onNotFound) throw onNotFound();
       throw appFailureError(error);
     }
@@ -345,7 +360,7 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       await refuseTaken(input, null);
       const item = await call(
         () => appInventory.createItem(appItemCreateOf(input), callOptions(language)),
-        () => conflictFromApp(input, null),
+        (error) => conflictFromApp(input, null, error),
       );
       const spool = remember(item);
       log.info('Spool created in the app', {
@@ -362,7 +377,7 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       const missing = () => notFound((m) => m.spools.notFound(id));
       const item = await call(
         () => appInventory.getItem(id, callOptions(language)),
-        () => conflictFromApp(input, id),
+        (error) => conflictFromApp(input, id, error),
         missing,
       );
       if (item.item_type !== 'filament') throw missing();
@@ -403,7 +418,7 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
             { attributes: { ...item.attributes, ...changes } },
             callOptions(language),
           ),
-        () => conflictFromApp(input, id),
+        (error) => conflictFromApp(input, id, error),
         missing,
       );
       const spool = remember(updated);

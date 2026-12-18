@@ -114,6 +114,10 @@ export type AppClientOptions = {
 /** At most this much of an answer is read; the list of a workshop's spools is a few hundred kilobytes. */
 const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 const INVENTORY = '/api/admin/inventory';
+/** Items per page of the list (the app takes 1 to 500). */
+const PAGE_SIZE = 100;
+/** A stop for an app that keeps answering full pages: 100 000 spools are more than any workshop has. */
+const MAX_PAGES = 1000;
 
 /** Error codes of a connection that was never made: a POST is safe to send again after them. */
 const NOT_CONNECTED_CODES = new Set([
@@ -265,18 +269,33 @@ export function createAppClient(options: AppClientOptions): AppClient {
     request,
 
     async listFilaments(callOptions) {
-      const body = await request(
-        { method: 'GET', path: `${INVENTORY}/items?type=filament`, idempotent: true },
-        callOptions,
-      );
-      const list = z.object({ items: z.array(z.unknown()) }).safeParse(body);
-      if (!list.success) throw new AppRequestError('invalid_response');
       const items: AppItem[] = [];
+      const seen = new Set<number>();
       let skipped = 0;
-      for (const entry of list.data.items) {
-        const parsed = AppItemSchema.safeParse(entry);
-        if (parsed.success && parsed.data.item_type === 'filament') items.push(parsed.data);
-        else skipped += 1;
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const body = await request(
+          {
+            method: 'GET',
+            path: `${INVENTORY}/items?type=filament&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`,
+            idempotent: true,
+          },
+          callOptions,
+        );
+        const list = z.object({ items: z.array(z.unknown()) }).safeParse(body);
+        if (!list.success) throw new AppRequestError('invalid_response');
+        let fresh = 0;
+        for (const entry of list.data.items) {
+          const id = (entry as { id?: unknown } | null)?.id;
+          if (typeof id === 'number' && seen.has(id)) continue;
+          if (typeof id === 'number') seen.add(id);
+          fresh += 1;
+          const parsed = AppItemSchema.safeParse(entry);
+          if (parsed.success && parsed.data.item_type === 'filament') items.push(parsed.data);
+          else skipped += 1;
+        }
+        // A short page is the last. An app without paging ignores `limit` and `offset` and answers everything at
+        // once: more than a page, or the same items again.
+        if (list.data.items.length !== PAGE_SIZE || fresh === 0) break;
       }
       return { items, skipped };
     },

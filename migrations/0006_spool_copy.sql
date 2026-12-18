@@ -3,8 +3,9 @@
 -- refresh from the app replaces all rows in one transaction; otherwise only the app's answer to a create or a link
 -- writes a row. Nothing else edits it.
 -- `app_id`: the item's ID in the app, never reused there. Temperatures and weights as the app holds them (one
--- decimal place at most); `quantity_g` is the filament left (`quantity` in the app). `updated_at`: the item's own
--- time in the app; `synced_at`: when the bridge took it.
+-- decimal place at most); `quantity_g` is the filament left (`quantity` in the app). `tray_info_idx`: the filament
+-- ID set on the spool; `filament_id`: the one to use (the app's `filament_id`, which falls back to the default of the
+-- material). `updated_at`: the item's own time in the app; `synced_at`: when the bridge took it.
 
 CREATE TABLE spool_copy (
   app_id INTEGER PRIMARY KEY CHECK (app_id > 0),
@@ -23,6 +24,7 @@ CREATE TABLE spool_copy (
   nfc_uid TEXT CHECK (nfc_uid IS NULL OR (length(nfc_uid) IN (8, 14, 20) AND nfc_uid NOT GLOB '*[^0-9A-F]*')),
   bambu_tray_uuid TEXT CHECK (bambu_tray_uuid IS NULL OR (length(bambu_tray_uuid) = 32 AND bambu_tray_uuid NOT GLOB '*[^0-9A-F]*')),
   tray_info_idx TEXT,
+  filament_id TEXT,
   updated_at TEXT NOT NULL,
   synced_at TEXT NOT NULL
 ) STRICT;

@@ -104,9 +104,24 @@ describe('copyRowOf', () => {
       nfc_uid: '04A1B2C3D4E5F6',
       bambu_tray_uuid: '0123456789ABCDEF0123456789ABCDEF',
       tray_info_idx: 'GFG99',
+      filament_id: 'GFG99',
       updated_at: '2026-12-18T10:00:00Z',
       synced_at: '2026-12-18T11:00:00Z',
     });
+  });
+
+  it("prefers the app's filament_id, and takes no all-zero Bambu spool ID", () => {
+    const row = copyRowOf(
+      item(1, { material: 'PLA', bambu_tray_uuid: '0'.repeat(32) }, { filament_id: 'GFL99' }),
+      'now',
+    );
+    expect(row).toMatchObject({ tray_info_idx: null, filament_id: 'GFL99', bambu_tray_uuid: null });
+    expect(SpoolCreateSchema.safeParse({ material: 'PLA', bambu_tray_uuid: '0'.repeat(32) }).success).toBe(
+      false,
+    );
+    expect(
+      SpoolCreateSchema.safeParse({ material: 'PLA', nfc_uid: '04A1B2C3D4E5F6', tray_info_idx: 'G' }).success,
+    ).toBe(false);
   });
 
   it('leaves what it cannot read empty, and skips an item that is not filament', () => {

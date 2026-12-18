@@ -22,6 +22,7 @@ const COLUMNS = [
   'nfc_uid',
   'bambu_tray_uuid',
   'tray_info_idx',
+  'filament_id',
   'updated_at',
   'synced_at',
 ] as const satisfies readonly (keyof CopyRow)[];

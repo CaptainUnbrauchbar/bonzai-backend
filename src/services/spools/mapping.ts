@@ -78,7 +78,7 @@ export function trayUuidOf(value: AttributeValue | undefined): string | null {
   return TRAY_UUID_PATTERN.test(uuid) ? uuid : null;
 }
 
-function trayInfoIdxOf(value: AttributeValue | undefined): string | null {
+function trayInfoIdxOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const idx = value.trim();
   return TRAY_INFO_IDX_PATTERN.test(idx) ? idx : null;
@@ -107,6 +107,8 @@ export function copyRowOf(item: AppItem, syncedAt: string): CopyRow | null {
     nfc_uid: nfcUidOf(a.nfc_uid),
     bambu_tray_uuid: trayUuidOf(a.bambu_tray_uuid),
     tray_info_idx: trayInfoIdxOf(a.tray_info_idx),
+    // Read-only in the app since AP-32: the spool's own filament ID or the default of its material.
+    filament_id: trayInfoIdxOf(item.filament_id) ?? trayInfoIdxOf(a.tray_info_idx),
     updated_at: item.updated_at,
     synced_at: syncedAt,
   };

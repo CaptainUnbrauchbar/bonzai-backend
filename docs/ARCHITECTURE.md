@@ -641,12 +641,17 @@ when they need it. Read the section of the area you change; keep it current in t
   - **The copy** (`spool_copy`, migration `0006_spool_copy.sql`; SQL in `src/services/spools/copy.ts`, mapping in
     `mapping.ts`): per filament item the app's ID, name, material, colour name and `#RRGGBB`, maker, diameter,
     nozzle and bed temperature range (from the app's range texts "230–250"), filament left (`quantity`), nominal
-    weight (for the fill level), `nfc_uid`, `bambu_tray_uuid`, `tray_info_idx` (the app's attributes of AP-32),
-    the item's `updated_at` and the bridge's `synced_at`. A value the bridge cannot read is `null`, never guessed.
-    Tag UIDs (uppercase hex, 4/7/10 bytes) and AMS spool IDs (32 hex digits) are unique in the copy, as in the app;
+    weight (for the fill level), `nfc_uid`, `bambu_tray_uuid`, `tray_info_idx` (the app's attributes of AP-32:
+    uppercase hex of 4/7/10 bytes; 32 hex digits, never all zeros – the AMS reports zeros for a spool without a Bambu
+    tag; 2 to 16 letters and digits), `filament_id` (the filament ID to use: the app's read-only `filament_id`,
+    which falls back to the default of the material, or `tray_info_idx` from an app without it), the item's
+    `updated_at` and the bridge's `synced_at`. A value the bridge cannot read is `null`, never guessed.
+    Tag UIDs and AMS spool IDs are unique in the copy, as in the app;
     should the app hold one twice (data from before AP-32), the most recently changed item keeps it and a warning is
     logged. The copy changes only (1) by a **refresh**, which reads `GET /api/admin/inventory/items?type=filament`
-    and replaces all rows in one transaction – at the start, every `APP_SYNC_MINUTES`, and on demand; a refresh
+    page by page (`limit=100&offset=…` until a short page; an app from before AP-32 ignores the two and answers
+    everything at once – more than a page, or the same items again, ends the reading) and replaces all rows in one
+    transaction – at the start, every `APP_SYNC_MINUTES`, and on demand; a refresh
     under way is joined, never started twice – and (2) by the app's answer to a create or a link, written at once
     (a row that still holds the same tag UID loses it). A create or link that ends while a refresh runs is kept if
     it is newer than the refresh's list. **A failed refresh keeps the copy** and records its time and failure code in
@@ -659,8 +664,10 @@ when they need it. Read the section of the area you change; keep it current in t
     `durchmesser_mm`, `temp_duese`, `temp_bett`, `nenngewicht_g`, `leergewicht_g`, `bruttogewicht_g`, `nfc_uid`,
     `bambu_tray_uuid`, `tray_info_idx`) in category `Filament`. Without a name the app builds it; without a quantity
     the empty and gross weight give it, otherwise the nominal weight (a new spool is full). A tag UID that another
-    spool of the copy has is refused (after one refresh, in case the copy is out of date); the app's own 409 is
-    answered the same way after a refresh, naming the spool that has it if the copy now knows it. Writing the tag
+    spool of the copy has is refused (after one refresh, in case the copy is out of date); the app's own 409, whose
+    `details` name the field (`attributes.nfc_uid`, `attributes.bambu_tray_uuid`), is answered the same way after a
+    refresh, naming the spool that has it if the copy now knows it. The app's lookup route
+    (`GET …/items/lookup`) is not used: the copy is the lookup, also without the internet. Writing the tag
     stays a request of its own (`POST /api/nfc/write`), so the panel asks for the tag again after the create.
   - **Link** (`link`, the panel's "link an existing spool"): reads the item from the app, merges `nfc_uid`,
     `bambu_tray_uuid` and/or `tray_info_idx` into **all** its attributes and sends them with `PATCH` – the app

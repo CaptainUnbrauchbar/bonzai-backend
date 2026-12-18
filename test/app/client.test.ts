@@ -52,10 +52,43 @@ describe('requests', () => {
     expect(skipped).toBe(0);
     expect(server.requests[0]).toMatchObject({
       method: 'GET',
-      url: '/api/admin/inventory/items?type=filament',
+      url: '/api/admin/inventory/items?type=filament&limit=100&offset=0',
       authorization: `Bearer ${FAKE_APP_TOKEN}`,
       language: 'de',
     });
+  });
+
+  it('reads the list page by page until a short page', async () => {
+    await server.close();
+    server = await startFakeAppServer(
+      Array.from({ length: 250 }, (_, i) => ({
+        name: `Spool ${String(i).padStart(3, '0')}`,
+        quantity: 1,
+        attributes: {},
+      })),
+    );
+
+    const { items } = await client().listFilaments();
+
+    expect(new Set(items.map((item) => item.id)).size).toBe(250);
+    expect(server.requests.map((r) => r.url)).toEqual([
+      '/api/admin/inventory/items?type=filament&limit=100&offset=0',
+      '/api/admin/inventory/items?type=filament&limit=100&offset=100',
+      '/api/admin/inventory/items?type=filament&limit=100&offset=200',
+    ]);
+  });
+
+  it.each([3, 100, 250])('takes %i items from an app that ignores the paging, once each', async (count) => {
+    await server.close();
+    server = await startFakeAppServer(
+      Array.from({ length: count }, (_, i) => ({ name: `Spool ${i}`, quantity: 1, attributes: {} })),
+    );
+    server.setPaging(false);
+
+    const { items } = await client().listFilaments();
+
+    expect(items).toHaveLength(count);
+    expect(server.requests.length).toBeLessThanOrEqual(2);
   });
 
   it('leaves out items that are not in the form it reads', async () => {

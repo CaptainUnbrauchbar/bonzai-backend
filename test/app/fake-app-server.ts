@@ -5,7 +5,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { AppRequestError } from '../../src/adapters/app/client.ts';
-import { createFakeApp, type FakeAppControls } from '../../src/adapters/app/fake.ts';
+import { createFakeApp, type FakeAppControls, type SeedItem } from '../../src/adapters/app/fake.ts';
 
 /** A made-up token in the app's form. */
 export const FAKE_APP_TOKEN = 'pq_' + 'T0k3nT0k3nT0k3nT0k3nT0k3nT0k3nT0k3nT0k3nT0k';
@@ -27,6 +27,8 @@ export type FakeAppServer = {
     language: string | undefined;
     body: unknown;
   }[];
+  /** `false`: the app ignores `limit` and `offset`, as before AP-32. */
+  setPaging(paging: boolean): void;
   /** `false`: the token is valid but its person is no admin (403). */
   setAdmin(admin: boolean): void;
   close(): Promise<void>;
@@ -44,11 +46,12 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   return text === '' ? undefined : (JSON.parse(text) as unknown);
 }
 
-export async function startFakeAppServer(): Promise<FakeAppServer> {
-  const { inventory, controls } = createFakeApp({ now: () => new Date('2026-12-18T10:00:00Z') });
+export async function startFakeAppServer(items?: readonly SeedItem[]): Promise<FakeAppServer> {
+  const { inventory, controls } = createFakeApp({ items, now: () => new Date('2026-12-18T10:00:00Z') });
   const script: ScriptStep[] = [];
   const requests: FakeAppServer['requests'] = [];
   let admin = true;
+  let paging = true;
 
   async function answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = await readBody(req);
@@ -84,7 +87,10 @@ export async function startFakeAppServer(): Promise<FakeAppServer> {
     try {
       if (req.method === 'GET' && url.pathname === '/api/admin/inventory/items') {
         const { items } = await inventory.listFilaments();
-        return json(res, 200, { items });
+        const limit = url.searchParams.get('limit');
+        if (!paging || limit === null) return json(res, 200, { items });
+        const offset = Number(url.searchParams.get('offset') ?? '0');
+        return json(res, 200, { items: items.slice(offset, offset + Number(limit)) });
       }
       if (req.method === 'POST' && url.pathname === '/api/admin/inventory/items') {
         return json(res, 201, await inventory.createItem(body as never));
@@ -115,6 +121,9 @@ export async function startFakeAppServer(): Promise<FakeAppServer> {
     controls,
     script,
     requests,
+    setPaging(value) {
+      paging = value;
+    },
     setAdmin(value) {
       admin = value;
     },

@@ -13,10 +13,13 @@ const timestamp = () => z.string().meta({ description: 'ISO 8601 in UTC', exampl
 
 /** UID of an NFC tag as the copy holds it: 4, 7 or 10 bytes, uppercase hex without separators. */
 export const SPOOL_NFC_UID_PATTERN = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/;
-/** The spool ID of an original Bambu spool (`tray_uuid` of the AMS): 32 hex digits, uppercase. */
-export const TRAY_UUID_PATTERN = /^[0-9A-F]{32}$/;
-/** A filament ID such as Bambu's `GFA00` or OrcaSlicer's `OFL01` (`tray_info_idx`). */
-export const TRAY_INFO_IDX_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+/**
+ * The spool ID of an original Bambu spool (`tray_uuid` of the AMS): 32 hex digits, uppercase, not all zeros – the AMS
+ * reports zeros for a spool without a Bambu tag, which is no ID.
+ */
+export const TRAY_UUID_PATTERN = /^(?!0{32}$)[0-9A-F]{32}$/;
+/** A filament ID such as Bambu's `GFA00` or OrcaSlicer's `OFL01` (`tray_info_idx`): 2 to 16 letters and digits. */
+export const TRAY_INFO_IDX_PATTERN = /^[A-Za-z0-9]{2,16}$/;
 
 const nfcUidInput = () =>
   z
@@ -31,7 +34,7 @@ const nfcUidInput = () =>
 const trayUuidInput = () =>
   z
     .string()
-    .regex(/^[0-9A-Fa-f]{32}$/, { error: 'trayUuid' })
+    .regex(/^(?!0{32}$)[0-9A-Fa-f]{32}$/, { error: 'trayUuid' })
     .transform((value) => value.toUpperCase())
     .meta({
       description: 'Spool ID of an original Bambu spool as the AMS reports it (`tray_uuid`), 32 hex digits',
@@ -67,7 +70,19 @@ export const SpoolSchema = z
       .meta({ description: 'Filament on a full spool, in g, for the fill level; `null` when unknown' }),
     nfc_uid: z.string().nullable().meta({ example: '04A1B2C3D4E5F6' }),
     bambu_tray_uuid: z.string().nullable(),
-    tray_info_idx: z.string().nullable().meta({ example: 'GFA00' }),
+    tray_info_idx: z.string().nullable().meta({
+      description: 'The filament ID set on the spool in the app; `null` when none is set',
+      example: 'GFA00',
+    }),
+    filament_id: z
+      .string()
+      .nullable()
+      .meta({
+        description:
+          "The filament ID to use: the app's `filament_id` (the spool's `tray_info_idx`, otherwise the default of " +
+          'its material), or `tray_info_idx` from an app without it',
+        example: 'GFA00',
+      }),
     updated_at: timestamp().meta({ description: 'When the item last changed in the app' }),
     synced_at: timestamp().meta({ description: 'When the bridge took this state from the app' }),
   })

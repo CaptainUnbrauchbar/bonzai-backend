@@ -16,7 +16,7 @@ import {
 /** Unique per item in the app (AP-32); the fake refuses a second item with the same value, as the app does. */
 const UNIQUE_KEYS = ['nfc_uid', 'bambu_tray_uuid'] as const;
 
-type SeedItem = Pick<AppItem, 'name' | 'quantity' | 'attributes'>;
+export type SeedItem = Pick<AppItem, 'name' | 'quantity' | 'attributes'>;
 
 /** The spools the fake starts with: one original Bambu spool, one with a tag, one without either. */
 export const FAKE_APP_SPOOLS: readonly SeedItem[] = [
@@ -89,6 +89,9 @@ function numberOf(value: AttributeValue | undefined): number | undefined {
   return undefined;
 }
 
+/** Bambu's generic filament IDs, as defaults of the fake's `filament_id`. */
+const MATERIAL_DEFAULTS: Record<string, string> = { PLA: 'GFL99', PETG: 'GFG99', ABS: 'GFB99', TPU: 'GFU99' };
+
 const STATUS: Partial<Record<AppFailure, number>> = {
   unauthorized: 401,
   forbidden: 403,
@@ -107,7 +110,13 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
   let nextId = 1;
   let failure: AppFailure | null = null;
 
-  const clone = (item: AppItem): AppItem => ({ ...item, attributes: { ...item.attributes } });
+  // The app's read-only `filament_id` (AP-32): the spool's own, otherwise a default of its material.
+  const clone = (item: AppItem): AppItem => {
+    const own = item.attributes.tray_info_idx;
+    const material = String(item.attributes.material ?? '').toUpperCase();
+    const filamentId = typeof own === 'string' ? own : (MATERIAL_DEFAULTS[material] ?? null);
+    return { ...item, attributes: { ...item.attributes }, filament_id: filamentId };
+  };
 
   function add(seed: SeedItem): AppItem {
     const stamp = isoNow(now());
@@ -156,6 +165,7 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
         throw new AppRequestError('conflict', 409, {
           code: 'conflict',
           message: `${key} is already used by item #${other.id} “${other.name}”.`,
+          details: [{ path: `attributes.${key}`, message: `Already used by item #${other.id}.` }],
         });
       }
     }
