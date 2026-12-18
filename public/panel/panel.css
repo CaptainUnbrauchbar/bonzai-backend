@@ -965,7 +965,7 @@ svg.i {
   padding: 12px;
 }
 
-/* Queue | History: a segmented control in the card head (60 px targets at the kiosk's page zoom of 1.5) */
+/* Queue | History: a segmented control in the card head, as tall as the other segmented buttons (44 px) */
 .seg.view-seg {
   flex: none;
   display: inline-grid;
@@ -979,7 +979,7 @@ svg.i {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 14px;
   font-size: 13.5px;
 }
@@ -1452,6 +1452,11 @@ svg.i {
 
 .modal-btn-primary {
   flex: 1.5;
+}
+
+/* The job's delete confirm: the danger button on the left, away from "Delete" in the rail; "Cancel" in its place */
+.modal-actions.is-danger-left {
+  flex-direction: row-reverse;
 }
 
 /* Slot & Job detail modals */

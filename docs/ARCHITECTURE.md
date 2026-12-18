@@ -363,16 +363,27 @@ when they need it. Read the section of the area you change; keep it current in t
   move, queue again and delete, never upload): a queued job on hold whose pre-flight passed without warnings carries
   one main button on its card – **Start** when the release would start it right away (no active job, printer in
   sight and idle or ended, plate `clear`, no released job ahead: `startOutlook` over `GET /api/queue`'s decision
-  and plate and the live snapshot), otherwise **Release**, with the line why it waits (`startWaits`: plate
-  occupied or unknown, printer busy or offline, a job active, another job first); with warnings the button opens
+  and plate and the live snapshot; never while the printer reports no USB stick), otherwise **Release**, with the
+  line why it waits (`startWaits`: plate occupied or unknown, printer busy or offline, no USB stick, a job active,
+  another job first); with warnings the button opens
   the details, where the release sits under them (`cardAction`). Both are `POST /api/jobs/{id}/release`: the bridge
   runs the release pre-flight again, a release never confirms the plate, and the queue runner starts the job only
   once the plate is `clear`. The job details (a column of actions beside the facts) offer Start/Release or **Hold**
   for a released job, **Move up**/**Move down** (`POST …/move`, disabled at the ends: `moveOptions`), the re-check,
-  and **Delete** behind a confirm step (filled danger button). A refused release (`releaseRefusal`) shows the
-  blockers (the job keeps the fresh result) or, for a changed filament mapping, the bridge's message above the new
-  mapping with the button still there for a second release; any other failure the bridge's message with **Try
-  again**; a job that started or is gone meanwhile closes its details with the message in the banner. Why the
+  and **Delete** behind a confirm step (filled danger button on the left, away from Delete in the rail; Cancel takes
+  Delete's place). A refused release (`releaseRefusal`) shows the blockers (the job keeps the fresh result; the note
+  goes once a re-check gives another result: `preflightKey`) or, for a changed filament mapping, the bridge's
+  message above the new mapping with the button still there for a second release; any other failure the bridge's
+  message with **Try again**, also when the bridge has not answered within 15 s (`JOB_ACTION_TIMEOUT_MS`); a job
+  that started or is gone meanwhile closes its details with the message in the banner. Close, the backdrop and
+  Escape stay usable while an action runs and give it up (the request is aborted); an answer changes only the
+  details of its own job (`jobAnswerTarget`), with another job's details open it goes to the banner. **Taps after a
+  layout change are swallowed** for 0.4 s (`TAP_ABSORB_MS`, the wake shield's mechanism: it stays over the page,
+  transparent): whenever the visible top of the queue column, the open sheets, the job details' view or the
+  Queue/History view change (`layoutKey`, looked at after every render), so the second tap of a double tap never
+  reaches what moved under the finger – a card's Start behind a closed sheet, the delete confirm. The queue is read
+  again when the AMS trays change (`trayKey`; once more 1.5 s later, after the bridge's automatic re-check), so a
+  card's chips show the mapping its Start releases. Why the
   bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
   (`holdReasonText`; a reason added later reads generically). A segmented control **Queue | History** in the
   card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same

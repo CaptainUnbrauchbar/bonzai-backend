@@ -622,6 +622,38 @@ describe('Queue actions and file cleanup', () => {
     expect(queue.jobs()).toEqual([]);
   });
 
+  it('refuses the panel token with 409 where the job’s state does not allow the action', async () => {
+    const a = await createJob('a');
+    const b = await createJob('b');
+    const asPanel = (method: string, path: string) => app.request(path, { method, headers: as('panel') });
+
+    // Queue again a job that has not ended.
+    expect((await asPanel('POST', `/api/jobs/${b.id}/requeue`)).status).toBe(409);
+
+    // a is released (its pre-flight runs again and passes), starts and prints.
+    queue.setPlateType('textured_plate');
+    expect((await asPanel('POST', `/api/jobs/${a.id}/release`)).status).toBe(200);
+    queue.printerObserved({ at: 1000, connected: true, gcodeState: 'IDLE', printRef: null });
+    queue.confirmPlate();
+    queue.beginStart();
+    queue.startSent(a.id, 'task-a');
+    queue.printerObserved({ at: 2000, connected: true, gcodeState: 'RUNNING', printRef: 'task-a' });
+    expect(queue.job(a.id).status).toBe('PRINTING');
+
+    // Delete the active job, hold or release a job that is not queued.
+    expect((await asPanel('DELETE', `/api/jobs/${a.id}`)).status).toBe(409);
+    expect((await asPanel('POST', `/api/jobs/${a.id}/hold`)).status).toBe(409);
+    expect((await asPanel('POST', `/api/jobs/${a.id}/release`)).status).toBe(409);
+    expect((await asPanel('POST', `/api/jobs/${a.id}/requeue`)).status).toBe(409);
+    expect(queue.job(a.id).status).toBe('PRINTING');
+
+    // Ended: still nothing to hold.
+    queue.printerObserved({ at: 3000, connected: true, gcodeState: 'FINISH', printRef: 'task-a' });
+    expect(queue.job(a.id).status).toBe('COMPLETED');
+    expect((await asPanel('POST', `/api/jobs/${a.id}/hold`)).status).toBe(409);
+    expect(queue.job(b.id).status).toBe('QUEUED');
+  });
+
   it('documents all queue and plate schemas in GET /api/openapi.json', async () => {
     const doc = (await (await app.request('/api/openapi.json', { headers: as('admin') })).json()) as {
       components: { schemas: Record<string, unknown> };

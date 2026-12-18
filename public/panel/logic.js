@@ -1,7 +1,7 @@
 // The pure part of the touch panel (/panel): texts (en + de), language & idle-timeout parsing, formatting, live
 // WebSocket message parsing, mode derivation, AMS & queue selectors, filament mapping chips, pre-flight check
 // summaries, running the queue (what a job offers – start, release, hold, move –, why it waits, the history, a
-// refused release) and the spools in the slots (AP-33: what a slot shows, which actions it offers, the spool
+// refused release, the taps swallowed after a layout change, a job action's time limit) and the spools in the slots (AP-33: what a slot shows, which actions it offers, the spool
 // picker). No DOM and no network, so Vitest tests every rule directly (test/panel-logic.test.ts). Keep logic.d.ts
 // in sync.
 
@@ -158,6 +158,7 @@ export const TEXTS = {
       printer_busy: 'Waiting: printer busy',
       plate_unknown: 'Waiting: plate unknown',
       plate_occupied: 'Waiting: plate occupied',
+      usb_stick_missing: 'Waiting: no USB stick in the printer',
       other_job_next: 'Waiting: another job starts first',
     },
     queueTab: 'Queue',
@@ -183,6 +184,8 @@ export const TEXTS = {
       requeue: 'Queuing',
       delete: 'Deleting',
     },
+    jobTimedOut: (seconds) =>
+      `The bridge did not answer within ${seconds} s. It may still carry the action out.`,
     noJobReleased: 'No job released yet.',
     historyEmpty: 'No ended jobs yet.',
     historyLatest: (n) => `latest ${n}`,
@@ -486,6 +489,7 @@ export const TEXTS = {
       printer_busy: 'Wartet: Drucker beschäftigt',
       plate_unknown: 'Wartet: Platte unbekannt',
       plate_occupied: 'Wartet: Platte belegt',
+      usb_stick_missing: 'Wartet: kein USB-Stick im Drucker',
       other_job_next: 'Wartet: ein anderer Auftrag startet zuerst',
     },
     queueTab: 'Warteschlange',
@@ -511,6 +515,8 @@ export const TEXTS = {
       requeue: 'Reiht ein',
       delete: 'Löscht',
     },
+    jobTimedOut: (seconds) =>
+      `Die Bridge hat nicht innerhalb von ${seconds} s geantwortet. Vielleicht führt sie die Aktion noch aus.`,
     noJobReleased: 'Noch kein Auftrag freigegeben.',
     historyEmpty: 'Noch keine beendeten Aufträge.',
     historyLatest: (n) => `letzte ${n}`,
@@ -995,7 +1001,8 @@ export function selectHistoryJobs(queue, limit = HISTORY_LIMIT) {
  * Whether a queued job would start right now if it were released (or, for a released job, whether it is the one
  * that starts next), from the queue's decision and plate and the live snapshot: `{ startsNow, reason }`. `reason` is
  * a key of `t.startWaits` while it would wait: `job_active`, `printer_offline`, `printer_busy` (also a state the
- * panel does not know), `plate_unknown`, `plate_occupied`, or `other_job_next` (a released job ahead of it, or the
+ * panel does not know), `usb_stick_missing` (the printer reports no stick: the start would be refused, and the gate
+ * does not say so), `plate_unknown`, `plate_occupied`, or `other_job_next` (a released job ahead of it, or the
  * queue already starting another one). Releasing never starts anything by itself: the bridge's queue runner does,
  * and only while the plate is clear.
  */
@@ -1008,6 +1015,8 @@ export function startOutlook(job, queue, snapshot) {
   // The live snapshot can be fresher than the last queue overview.
   if (!snapshot?.connection?.reachable) return wait('printer_offline');
   if (!READY_STATES.has(snapshot.state)) return wait('printer_busy');
+  // Only a reported "no stick": an unknown one (`null`) is left to the start's own pre-flight.
+  if (snapshot.usb_stick === false) return wait('usb_stick_missing');
   const plate = queue?.plate?.state ?? snapshot.plate?.state ?? 'unknown';
   if (plate === 'unknown') return wait('plate_unknown');
   if (plate !== 'clear') return wait('plate_occupied');
@@ -1107,6 +1116,123 @@ export function releaseRefusal(error, job) {
   }
   if ((status === 404 || status === 409) && !queued) return { kind: 'gone', message, blockers: [] };
   return { kind: 'error', message, blockers: [] };
+}
+
+/**
+ * What a job's last pre-flight says, as a key: its state, the codes of its blockers and warnings and the filament
+ * mapping. A refused release's note in the details stays only while this key is the one it was shown with.
+ */
+export function preflightKey(job) {
+  const result = job?.preflight_result ?? null;
+  const codes = (list) => (Array.isArray(list) ? list.map((item) => item?.code ?? null) : []);
+  return JSON.stringify([
+    job?.preflight ?? null,
+    result?.status ?? null,
+    codes(result?.blockers),
+    codes(result?.warnings),
+    result?.print_mapping ?? null,
+  ]);
+}
+
+/**
+ * The filaments in the AMS slots and on the external holder, as a key (present, material, colour, filament id: the
+ * inputs of the bridge's automatic re-check). The panel reads the queue again when it changes, so that a card's
+ * chips show the mapping the re-check gave.
+ */
+export function trayKey(snapshot) {
+  const filament = (f) => [
+    f?.present ?? null,
+    f?.material ?? null,
+    f?.color_hex ?? null,
+    f?.filament_id ?? null,
+  ];
+  const units = Array.isArray(snapshot?.ams)
+    ? snapshot.ams.filter((unit) => unit && typeof unit === 'object')
+    : [];
+  return JSON.stringify([
+    [...units]
+      .sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
+      .map((unit) => [
+        unit.id ?? null,
+        (Array.isArray(unit.trays) ? unit.trays.filter((tray) => tray && typeof tray === 'object') : [])
+          .sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0))
+          .map((tray) => [tray.slot ?? null, ...filament(tray)]),
+      ]),
+    snapshot?.external_spool ? filament(snapshot.external_spool) : null,
+  ]);
+}
+
+// --- taps that land after the layout changed, and job actions that never answer ---------------------------------
+
+/**
+ * How long the page swallows taps after the layout under the finger changed: a sheet opened or closed, its view
+ * changed (the delete confirm), the queue switched to the history, the top of the queue column changed (the plate
+ * gate went away). The second tap of a double tap then never reaches what moved into its place.
+ */
+export const TAP_ABSORB_MS = 400;
+
+/**
+ * Until when taps are swallowed when the layout changes at `nowMs`: `ms` from now, never shorter than a window that
+ * is still running (`untilMs`).
+ */
+export function absorbUntil(untilMs, nowMs, ms = TAP_ABSORB_MS) {
+  const now = Number.isFinite(nowMs) ? nowMs : 0;
+  const running = Number.isFinite(untilMs) ? untilMs : 0;
+  return Math.max(running, now + Math.max(0, Number.isFinite(ms) ? ms : 0));
+}
+
+/**
+ * What decides the layout under the finger, as a key: the visible top of the queue column, the open sheets, the
+ * job whose details are open and their view (`details`, `confirm-delete`, `error`), the slot details' view, and the
+ * queue's view (`queue` or `history`). Content that changes in place (texts, chips, a busy word) is not part of it.
+ */
+export function layoutKey({
+  top = null,
+  sheets = [],
+  jobId = null,
+  jobView = null,
+  slotView = null,
+  view = 'queue',
+} = {}) {
+  return JSON.stringify([top, [...sheets].sort(), jobId, jobView, slotView, view]);
+}
+
+/** Whether the layout changed between two renders; the first render (`previous` `null`) is no change. */
+export function layoutChanged(previous, next) {
+  return previous !== null && previous !== undefined && previous !== next;
+}
+
+/** How long the panel waits for the answer to a job action before it shows the failure with "Try again". */
+export const JOB_ACTION_TIMEOUT_MS = 15_000;
+
+/**
+ * Where the answer of a job action goes. `run` is the action as it was started (`{ id, action }`), `current` the
+ * one under way now (`null` when none), `inspectedJobId` the job whose details are open (`null` when none):
+ * - `ignore`: the run is no longer the one under way – the person closed its details, which gives it up, or it
+ *   timed out and another started; only the queue, read again, shows what the bridge did;
+ * - `details`: the details show its job, or none are open (a card's action opens them for a failure);
+ * - `banner`: another job's details are open – an answer never changes the details of another job.
+ */
+export function jobAnswerTarget(run, current, inspectedJobId) {
+  if (!run || run !== current) return 'ignore';
+  if (inspectedJobId === null || inspectedJobId === undefined || inspectedJobId === run.id) return 'details';
+  return 'banner';
+}
+
+/**
+ * A failed job action as the panel shows it: `{ status, message, details }` from the bridge's refusal, or – when the
+ * panel gave up after `JOB_ACTION_TIMEOUT_MS` – status 0 and the time-out text (the bridge may still carry it out;
+ * the queue, read again, shows the outcome).
+ */
+export function jobActionFailure(error, timedOut, t) {
+  if (timedOut) {
+    return { status: 0, message: t.jobTimedOut(Math.round(JOB_ACTION_TIMEOUT_MS / 1000)), details: null };
+  }
+  return {
+    status: typeof error?.status === 'number' ? error.status : 0,
+    message: typeof error?.apiMessage === 'string' && error.apiMessage ? error.apiMessage : null,
+    details: Array.isArray(error?.details) ? error.details : null,
+  };
 }
 
 /**

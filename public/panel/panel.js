@@ -26,6 +26,7 @@
 //     When opened directly without the kiosk proxy, falls back to the client-side timer (`?dim=&off=`).
 
 import {
+  absorbUntil,
   actualPrintDurationSeconds,
   cardAction,
   checkVersion,
@@ -50,10 +51,15 @@ import {
   holdProgress,
   holdReasonText,
   isDarkColor,
+  JOB_ACTION_TIMEOUT_MS,
+  jobActionFailure,
+  jobAnswerTarget,
   jobDisplayName,
   jobFilamentChips,
   kProfileLabel,
   kProfileOutcome,
+  layoutChanged,
+  layoutKey,
   materialChips,
   moveOptions,
   parseLiveMessage,
@@ -64,6 +70,7 @@ import {
   plateConfirmOutcome,
   plateHoldBlock,
   plateTypeName,
+  preflightKey,
   preflightWarnings,
   printActive,
   printerDisplayName,
@@ -89,7 +96,9 @@ import {
   spoolFill,
   startOutlook,
   summarizePreflightChecks,
+  TAP_ABSORB_MS,
   TEXTS,
+  trayKey,
   unitLabel,
   WARM_BED_C,
   willStartAfterConfirm,
@@ -100,6 +109,10 @@ const QUEUE_REFRESH_MS = 10_000;
 const APP_ACCESS_REFRESH_MS = 60_000;
 const BANNER_AUTO_MS = 8_000;
 const WAKE_ABSORB_MS = 320;
+/** After the trays changed, the queue is read once more when the bridge's automatic re-check has run (0.5 s debounce). */
+const TRAY_RECHECK_SETTLE_MS = 1_500;
+/** The time limit of the queue read that follows a failed job action. */
+const QUEUE_AFTER_FAILURE_MS = 5_000;
 
 const lang = pickLanguage(location.search, navigator.languages);
 const idleConfig = pickIdleTimeouts(location.search);
@@ -159,8 +172,9 @@ async function apiRequest(path, init = {}) {
   return res.json();
 }
 
-async function apiPost(path, body = undefined) {
-  const init = { method: 'POST' };
+/** `extra` adds request options, e.g. `{ signal }` for a job action's time limit. */
+async function apiPost(path, body = undefined, extra = {}) {
+  const init = { ...extra, method: 'POST' };
   if (body !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body);
@@ -168,8 +182,13 @@ async function apiPost(path, body = undefined) {
   return apiRequest(path, init);
 }
 
-async function apiDelete(path) {
-  return apiRequest(path, { method: 'DELETE' });
+async function apiDelete(path, extra = {}) {
+  return apiRequest(path, { ...extra, method: 'DELETE' });
+}
+
+/** A signal that aborts after `ms`, or `undefined` where the browser has no `AbortSignal.timeout`. */
+function timeLimit(ms) {
+  return typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
 }
 
 async function apiPut(path, body) {
@@ -211,6 +230,8 @@ let latestSnapshot = null;
 let latestQueue = null;
 let selectedAmsUnitId = null;
 let lastQueueKey = '';
+let lastTrayKey = null;
+let trayRecheckTimer = 0;
 
 const busy = {
   light: false,
@@ -224,7 +245,10 @@ const busy = {
   plateConfirmKind: null,
   recheckJobId: null,
   slot: false,
-  /** The job action under way: `{ id, action }` (`start`, `release`, `hold`, `up`, `down`, `requeue`, `delete`). */
+  /**
+   * The job action under way: `{ id, action, controller, timedOut }` (`start`, `release`, `hold`, `up`, `down`,
+   * `requeue`, `delete`); `null` again once it answered, timed out or was given up by closing its details.
+   */
   job: null,
 };
 
@@ -259,7 +283,10 @@ let queueView = 'queue';
 const viewScroll = { queue: 0, history: 0 };
 /** What the job details show instead of the details: `{ kind: 'confirm-delete' }` or `{ kind: 'error', action, message }`. */
 let jobWork = null;
-/** A refused release shown in the job details: `{ jobId, kind: 'blocked' | 'mapping_changed', message, blockers }`. */
+/**
+ * A refused release shown in the job details: `{ jobId, kind: 'blocked' | 'mapping_changed', message, blockers,
+ * preflight }`; `preflight` is the job's `preflightKey` it was shown with: a re-check with another result clears it.
+ */
 let jobNotice = null;
 /** A job queued again from the history, marked in the queue for a few seconds: `{ id, until }`, or `null`. */
 let freshJob = null;
@@ -355,6 +382,8 @@ function scheduleWakeShield() {
   if (totalOffSeconds <= 0) return;
   offTimer = setTimeout(() => {
     if (kioskIdleManaged) return;
+    // A window of swallowed taps that is still running must not take the standby shield away when it ends.
+    clearTimeout(wakeReleaseTimer);
     shieldActive = true;
     const shield = $('wake-shield');
     shield.classList.remove('is-waking');
@@ -368,23 +397,80 @@ function noteTouchActivity() {
   scheduleWakeShield();
 }
 
+// --- swallowing taps: after a wake and after the layout changed ----------------------------------------------
+//
+// One mechanism for both: the wake shield stays over the page, transparent (`.is-waking`), and takes every tap until
+// the window ends. After a wake for WAKE_ABSORB_MS, so that the wake tap's synthetic click hits nothing; after the
+// layout under the finger changed for TAP_ABSORB_MS (`noteLayout`), so that the second tap of a double tap never
+// reaches what moved into its place (a card's Start behind a closed sheet, the confirm of a delete).
+
+let absorbUntilMs = 0;
+
+function absorbTaps(ms) {
+  const shield = $('wake-shield');
+  // Asleep: the opaque shield takes the tap itself and wakes the page.
+  if (!shield.hidden && !shield.classList.contains('is-waking')) return;
+  const now = performance.now();
+  absorbUntilMs = absorbUntil(absorbUntilMs, now, ms);
+  shield.classList.add('is-waking');
+  shield.hidden = false;
+  clearTimeout(wakeReleaseTimer);
+  wakeReleaseTimer = setTimeout(endAbsorb, absorbUntilMs - now);
+}
+
+function endAbsorb() {
+  const shield = $('wake-shield');
+  shield.hidden = true;
+  shield.classList.remove('is-waking');
+  if (!shieldActive) return;
+  shieldActive = false;
+  if (!kioskIdleManaged) scheduleWakeShield();
+}
+
 function dismissWakeShield(event) {
   event.preventDefault();
   event.stopPropagation();
   const shield = $('wake-shield');
   if (shield.classList.contains('is-waking')) return;
-  // Reveal the UI immediately on touch while keeping pointer absorption active for WAKE_ABSORB_MS so no
-  // synthetic click can leak through to a control underneath.
-  wakeUiFromSleep();
+  // Reveal the UI immediately on touch while the shield keeps absorbing, so no synthetic click can leak through to
+  // a control underneath.
   shield.classList.add('is-waking');
-  clearTimeout(wakeReleaseTimer);
-  wakeReleaseTimer = setTimeout(() => {
-    shieldActive = false;
-    shield.hidden = true;
-    shield.classList.remove('is-waking');
-    if (!kioskIdleManaged) scheduleWakeShield();
-  }, WAKE_ABSORB_MS);
+  wakeUiFromSleep();
+  absorbTaps(WAKE_ABSORB_MS);
 }
+
+const TOP_VIEWS = ['top-loading', 'top-offline', 'top-printing', 'top-plate', 'top-idle'];
+let lastLayout = null;
+
+/** The layout under the finger as it is shown now (`layoutKey`). */
+function currentLayout() {
+  const jobOpen = !$('modal-job').hidden;
+  const slotOpen = !$('modal-slot').hidden;
+  return layoutKey({
+    top: TOP_VIEWS.find((id) => !$(id).hidden) ?? null,
+    sheets: [...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
+    jobId: jobOpen ? inspectedJobId : null,
+    jobView: jobOpen ? (jobWork?.kind ?? 'details') : null,
+    slotView: slotOpen ? (slotWork?.kind ?? 'facts') : null,
+    view: queueView,
+  });
+}
+
+/** Swallows taps for TAP_ABSORB_MS whenever the layout changed since the last look. */
+function noteLayout() {
+  if (isSleeping()) return;
+  const layout = currentLayout();
+  if (layoutChanged(lastLayout, layout)) absorbTaps(TAP_ABSORB_MS);
+  lastLayout = layout;
+}
+
+// Every render shows and hides parts through `hidden`: look at the layout once after each burst of changes (a
+// microtask, so before the next tap is handled), whatever path rendered – an action, a live update, a closed sheet.
+new MutationObserver(noteLayout).observe(document.body, {
+  subtree: true,
+  attributes: true,
+  attributeFilter: ['hidden'],
+});
 
 $('wake-shield').addEventListener('pointerdown', dismissWakeShield);
 $('wake-shield').addEventListener('click', (event) => {
@@ -1742,11 +1828,23 @@ function openJobDetails(jobId) {
 }
 
 function closeJobDetails() {
-  if (busy.job) return;
+  abandonShownJobAction();
   inspectedJobId = null;
   jobWork = null;
   jobNotice = null;
-  renderJobModal();
+  renderAll();
+}
+
+/**
+ * Gives up the action of the job whose details are open (Close, the backdrop, Escape, the way back of the work
+ * view): its request is aborted and no late answer changes the page (`jobAnswerTarget`); the queue, read again,
+ * shows what the bridge did. A card's action for another job runs on.
+ */
+function abandonShownJobAction() {
+  const run = busy.job;
+  if (run === null || run.id !== inspectedJobId) return;
+  busy.job = null;
+  run.controller.abort();
 }
 
 /** The word of a job action for buttons and the failed-action view. */
@@ -1826,7 +1924,9 @@ function renderJobModal() {
     return;
   }
 
-  // A refused release: the bridge's message, and the blockers unless the checks below list them already.
+  // A refused release: the bridge's message, and the blockers unless the checks below list them already. A re-check
+  // with another result (a spool swapped, the plate type set) makes it stale: it goes.
+  if (jobNotice?.jobId === job.id && jobNotice.preflight !== preflightKey(job)) jobNotice = null;
   const notice = jobNotice && jobNotice.jobId === job.id ? jobNotice : null;
   const noticeEl = $('mj-notice');
   noticeEl.hidden = notice === null;
@@ -1959,7 +2059,7 @@ function renderJobModal() {
   const deleteBtn = $('btn-job-delete');
   deleteBtn.textContent = t.deleteJob;
   deleteBtn.disabled = locked;
-  $('btn-job-close').disabled = jobBusy;
+  // Close stays usable while an action runs: it gives the action up (`abandonShownJobAction`).
 }
 
 /** The work view of the job details: the delete confirmation, or a failed action with "Try again". */
@@ -1971,8 +2071,11 @@ function renderJobWork(job, name) {
   const back = $('btn-job-work-back');
   const main = $('btn-job-work-main');
   const running = busy.job?.id === job.id;
-  back.disabled = running;
+  // The way back stays usable while the action runs: it gives the action up, like Close.
   main.disabled = stopped || running;
+  // The delete confirm puts its danger button on the left, away from where "Delete" stood in the rail on the right,
+  // and "Cancel" where "Delete" was: a second tap on "Delete" can never confirm.
+  $('mj-work-actions').classList.toggle('is-danger-left', work.kind === 'confirm-delete');
 
   if (work.kind === 'confirm-delete') {
     setLed(led, '', '');
@@ -1998,6 +2101,7 @@ function renderJobWork(job, name) {
 }
 
 function closeModals() {
+  abandonShownJobAction();
   platePickerOpen = false;
   inspectedSlot = null;
   slotWork = null;
@@ -2028,10 +2132,10 @@ function renderAll() {
 
 // --- actions --------------------------------------------------------------------------------------------------
 
-async function refreshQueue() {
+async function refreshQueue(signal = undefined) {
   if (stopped) return;
   try {
-    latestQueue = await apiRequest('/api/queue');
+    latestQueue = await apiRequest('/api/queue', signal ? { signal } : {});
     renderAll();
   } catch (error) {
     refusal(error);
@@ -2331,82 +2435,126 @@ async function recheckJob(jobId) {
  * pre-flight again and decides; the queue runner starts the job only once the plate is clear), `hold`, `up` and
  * `down` (`POST …/move`), `requeue` (an ended job as a new job on hold) and `delete`. A refused release shows its
  * blockers or the changed mapping in the job details; any other failure the bridge's message with "Try again".
+ * The panel waits JOB_ACTION_TIMEOUT_MS for the answer, then shows the failure with "Try again"; closing the details
+ * gives the action up (`abandonShownJobAction`). An answer changes only the details of its own job
+ * (`jobAnswerTarget`): with another job's details open it goes to the banner, after it was given up nowhere.
  */
 async function runJobAction(jobId, action) {
   if (stopped || busy.job !== null || !Number.isInteger(jobId) || jobId < 1) return;
-  busy.job = { id: jobId, action };
+  const request = jobActionRequest(jobId, action);
+  if (request === null) return;
+  const controller = new AbortController();
+  const run = { id: jobId, action, controller, timedOut: false };
+  const timer = setTimeout(() => {
+    run.timedOut = true;
+    controller.abort();
+  }, JOB_ACTION_TIMEOUT_MS);
+  busy.job = run;
   if (jobNotice?.jobId === jobId) jobNotice = null;
   renderAll();
-  let created = null;
   let refreshed = false;
+  let showFresh = false;
   try {
-    if (action === 'start' || action === 'release') await apiPost(`/api/jobs/${jobId}/release`);
-    else if (action === 'hold') await apiPost(`/api/jobs/${jobId}/hold`);
-    else if (action === 'up' || action === 'down') await apiPost(`/api/jobs/${jobId}/move`, { to: action });
-    else if (action === 'requeue') created = await apiPost(`/api/jobs/${jobId}/requeue`);
-    else if (action === 'delete') await apiDelete(`/api/jobs/${jobId}`);
-    else return;
-    clearNotice('action');
-    if (inspectedJobId === jobId) jobWork = null;
-    // Done with the job: a started, released or deleted job closes its details (a moved or held one keeps them).
-    const closes = action === 'start' || action === 'release' || action === 'delete';
-    if (closes && inspectedJobId === jobId) inspectedJobId = null;
-    if (action === 'requeue' && Number.isInteger(created?.id)) {
-      // The new job waits on hold in the queue: show it there.
-      if (inspectedJobId === jobId) inspectedJobId = null;
-      viewScroll[queueView] = (queueView === 'history' ? $('history-list') : $('queue-list')).scrollTop;
-      queueView = 'queue';
-      freshJob = { id: created.id, until: Date.now() + FRESH_JOB_MS };
-      setTimeout(() => {
-        if (freshJob?.id === created.id) {
-          freshJob = null;
-          renderAll();
-        }
-      }, FRESH_JOB_MS + 100);
-    }
-  } catch (error) {
-    if (refusal(error)) {
+    const created = await request(controller.signal);
+    const target = jobAnswerTarget(run, busy.job, inspectedJobId);
+    if (target !== 'ignore') clearNotice('action');
+    if (target === 'details') {
       jobWork = null;
-    } else {
-      // The queue first, so that the details show the job as the bridge left it (a refused release keeps its result).
-      busy.job = null;
-      await refreshQueue();
-      refreshed = true;
-      const fresh = Array.isArray(latestQueue?.jobs)
-        ? latestQueue.jobs.find((j) => j.id === jobId)
-        : undefined;
-      const shown =
-        fresh !== undefined && (fresh.status === 'QUEUED' || own(ENDED_TONES, fresh.status) !== undefined);
-      const failure = error instanceof RequestError ? error : new RequestError(0);
-      const outcome =
-        action === 'start' || action === 'release'
-          ? releaseRefusal(
-              { status: failure.status, message: failure.apiMessage, details: failure.details },
-              fresh,
-            )
-          : null;
-      if (outcome?.kind === 'blocked' || outcome?.kind === 'mapping_changed') {
-        // The details show the blockers, or the new mapping with the button still there for a second release.
-        inspectedJobId = jobId;
-        jobWork = null;
-        jobNotice = { jobId, kind: outcome.kind, message: outcome.message, blockers: outcome.blockers };
-      } else if (!shown || outcome?.kind === 'gone') {
-        // The job started, ended or is gone meanwhile: its details close, the bridge's message stays in the banner.
-        if (inspectedJobId === jobId) inspectedJobId = null;
-        jobWork = null;
-        showActionError(failure);
-      } else {
-        inspectedJobId = jobId;
-        jobWork = { kind: 'error', action, message: failure.apiMessage || t.actionFailed };
+      // Done with the job: a started, released or deleted job closes its details (a moved or held one keeps them).
+      const closes = action === 'start' || action === 'release' || action === 'delete';
+      if (closes) inspectedJobId = null;
+      if (action === 'requeue' && Number.isInteger(created?.id)) {
+        // The new job waits on hold in the queue: show it there.
+        inspectedJobId = null;
+        viewScroll[queueView] = (queueView === 'history' ? $('history-list') : $('queue-list')).scrollTop;
+        queueView = 'queue';
+        freshJob = { id: created.id, until: Date.now() + FRESH_JOB_MS };
+        showFresh = true;
+        setTimeout(() => {
+          if (freshJob?.id === created.id) {
+            freshJob = null;
+            renderAll();
+          }
+        }, FRESH_JOB_MS + 100);
       }
     }
+  } catch (error) {
+    if (jobAnswerTarget(run, busy.job, inspectedJobId) === 'ignore') {
+      // Given up: the queue, read below, shows what the bridge did.
+    } else if (refusal(error)) {
+      if (inspectedJobId === jobId) jobWork = null;
+    } else {
+      // The queue first, so that the details show the job as the bridge left it (a refused release keeps its result);
+      // the action stays under way meanwhile, so that Close still gives it up.
+      await refreshQueue(timeLimit(QUEUE_AFTER_FAILURE_MS));
+      refreshed = true;
+      const target = jobAnswerTarget(run, busy.job, inspectedJobId);
+      if (target !== 'ignore') showJobFailure(run, error, target);
+    }
   } finally {
-    busy.job = null;
+    clearTimeout(timer);
+    if (busy.job === run) busy.job = null;
   }
   if (!refreshed) await refreshQueue();
   renderAll();
-  if (action === 'requeue' && freshJob !== null && queueView === 'queue') {
+  if (showFresh && freshJob !== null && queueView === 'queue') {
     $('queue-list').querySelector(`[data-job-id="${freshJob.id}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+/** The request of a job action, given the signal of its time limit; it resolves to the bridge's answer. */
+function jobActionRequest(jobId, action) {
+  if (action === 'start' || action === 'release') {
+    return (signal) => apiPost(`/api/jobs/${jobId}/release`, undefined, { signal });
+  }
+  if (action === 'hold') return (signal) => apiPost(`/api/jobs/${jobId}/hold`, undefined, { signal });
+  if (action === 'up' || action === 'down') {
+    return (signal) => apiPost(`/api/jobs/${jobId}/move`, { to: action }, { signal });
+  }
+  if (action === 'requeue') return (signal) => apiPost(`/api/jobs/${jobId}/requeue`, undefined, { signal });
+  if (action === 'delete') return (signal) => apiDelete(`/api/jobs/${jobId}`, { signal });
+  return null;
+}
+
+/**
+ * Shows a failed job action: in its details (`target` `details`: the blockers or the changed mapping of a refused
+ * release, else the message with "Try again"; a job that started or is gone closes them) or in the banner (`banner`:
+ * another job's details are open).
+ */
+function showJobFailure(run, error, target) {
+  const { id: jobId, action } = run;
+  const answer = jobActionFailure(error, run.timedOut, t);
+  const failure = new RequestError(answer.status, answer.message, answer.details);
+  if (target === 'banner') {
+    showActionError(failure);
+    return;
+  }
+  const fresh = Array.isArray(latestQueue?.jobs) ? latestQueue.jobs.find((j) => j.id === jobId) : undefined;
+  const shown =
+    fresh !== undefined && (fresh.status === 'QUEUED' || own(ENDED_TONES, fresh.status) !== undefined);
+  const outcome =
+    action === 'start' || action === 'release'
+      ? releaseRefusal({ status: answer.status, message: answer.message, details: answer.details }, fresh)
+      : null;
+  if (outcome?.kind === 'blocked' || outcome?.kind === 'mapping_changed') {
+    // The details show the blockers, or the new mapping with the button still there for a second release.
+    inspectedJobId = jobId;
+    jobWork = null;
+    jobNotice = {
+      jobId,
+      kind: outcome.kind,
+      message: outcome.message,
+      blockers: outcome.blockers,
+      preflight: preflightKey(fresh),
+    };
+  } else if (!shown || outcome?.kind === 'gone') {
+    // The job started, ended or is gone meanwhile: its details close, the bridge's message stays in the banner.
+    if (inspectedJobId === jobId) inspectedJobId = null;
+    jobWork = null;
+    showActionError(failure);
+  } else {
+    inspectedJobId = jobId;
+    jobWork = { kind: 'error', action, message: answer.message || t.actionFailed };
   }
 }
 
@@ -2653,9 +2801,9 @@ $('btn-job-delete').addEventListener('click', () => {
   renderJobModal();
 });
 $('btn-job-work-back').addEventListener('click', () => {
-  if (busy.job !== null) return;
+  abandonShownJobAction();
   jobWork = null;
-  renderJobModal();
+  renderAll();
 });
 $('btn-job-work-main').addEventListener('click', () => {
   if (inspectedJobId === null || busy.job !== null || !jobWork) return;
@@ -2667,15 +2815,10 @@ $('btn-pause-resume').addEventListener('click', () => void togglePauseResume());
 $('btn-ignore').addEventListener('click', () => void ignoreWarningPause());
 
 document.addEventListener('keydown', (event) => {
-  if (
-    event.key === 'Escape' &&
-    !busy.plateConfirm &&
-    !busy.plateType &&
-    !busy.plateDetect &&
-    !busy.slot &&
-    busy.job === null
-  ) {
+  // A job action under way does not keep the sheet open: closing gives it up (`abandonShownJobAction`).
+  if (event.key === 'Escape' && !busy.plateConfirm && !busy.plateType && !busy.plateDetect && !busy.slot) {
     closeModals();
+    renderAll();
   }
 });
 
@@ -2701,13 +2844,19 @@ function applySnapshot(snapshot) {
   feed.bridgeDown = false;
   latestSnapshot = snapshot;
 
+  // The trays are part of it: the bridge's automatic re-check rewrites the mapping of a job on hold after a spool
+  // swap, and a card must show what its Start releases.
+  const trays = trayKey(snapshot);
   const queueKey = [
     snapshot.state,
     snapshot.connection?.reachable,
     snapshot.plate?.state,
     snapshot.plate?.type,
     snapshot.job?.name,
+    trays,
   ].join('|');
+  const traysChanged = lastTrayKey !== null && trays !== lastTrayKey;
+  lastTrayKey = trays;
   if (isSleeping()) {
     lastQueueKey = queueKey;
     return;
@@ -2715,6 +2864,13 @@ function applySnapshot(snapshot) {
   if (queueKey !== lastQueueKey) {
     lastQueueKey = queueKey;
     void refreshQueue();
+  }
+  if (traysChanged) {
+    // Once more when the re-check has run (it waits for the reports to settle).
+    clearTimeout(trayRecheckTimer);
+    trayRecheckTimer = setTimeout(() => {
+      if (!stopped && !isSleeping()) void refreshQueue();
+    }, TRAY_RECHECK_SETTLE_MS);
   }
 
   renderAll();
