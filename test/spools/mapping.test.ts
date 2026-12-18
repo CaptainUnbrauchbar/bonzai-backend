@@ -10,6 +10,7 @@ import {
   rangeOf,
   rangeText,
   rowsOf,
+  trayUuidOf,
 } from '../../src/services/spools/mapping.ts';
 import { SpoolCreateSchema } from '../../src/shared/spools.ts';
 
@@ -64,6 +65,17 @@ describe('values of the app', () => {
     ['ZZZZZZZZ', null],
   ])('reads the tag UID %s', (value, expected) => {
     expect(nfcUidOf(value)).toBe(expected);
+  });
+
+  // As the app's normalizeTrayUuid (AP-32): spaces, colons and dashes dropped, never all zeros.
+  it.each([
+    ['a1b2c3d4e5f60718293a4b5c6d7e8f90', 'A1B2C3D4E5F60718293A4B5C6D7E8F90'],
+    ['A1B2C3D4-E5F6-0718-293A-4B5C6D7E8F90', 'A1B2C3D4E5F60718293A4B5C6D7E8F90'],
+    [' A1B2 C3D4:E5F6 0718 293A 4B5C 6D7E 8F90 ', 'A1B2C3D4E5F60718293A4B5C6D7E8F90'],
+    ['0'.repeat(32), null],
+    ['A1B2C3D4E5F60718293A4B5C6D7E8F9', null],
+  ])('reads the AMS spool ID %s', (value, expected) => {
+    expect(trayUuidOf(value)).toBe(expected);
   });
 });
 

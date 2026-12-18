@@ -65,16 +65,20 @@ export function colorHexOf(value: AttributeValue | undefined): string | null {
   return match ? `#${match[1]!.toUpperCase()}` : null;
 }
 
+/** Spaces, colons and dashes, as readers and apps print IDs; the app drops them as well (AP-32). */
+const SEPARATORS = /[\s:-]+/g;
+
 /** A tag UID in the form of the copy: uppercase hex; separators some tools write are dropped. */
 export function nfcUidOf(value: AttributeValue | undefined): string | null {
   if (typeof value !== 'string') return null;
-  const uid = value.replace(/[\s:-]/g, '').toUpperCase();
+  const uid = value.replace(SEPARATORS, '').toUpperCase();
   return SPOOL_NFC_UID_PATTERN.test(uid) ? uid : null;
 }
 
+/** An AMS spool ID in the form of the copy, normalised as the app does: uppercase hex, separators dropped. */
 export function trayUuidOf(value: AttributeValue | undefined): string | null {
   if (typeof value !== 'string') return null;
-  const uuid = value.trim().toUpperCase();
+  const uuid = value.replace(SEPARATORS, '').toUpperCase();
   return TRAY_UUID_PATTERN.test(uuid) ? uuid : null;
 }
 
