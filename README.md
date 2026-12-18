@@ -5,9 +5,10 @@ x86-64 server that stands at the printer, with the NFC reader, Bluetooth and a t
 MQTT and FTPS to the printer, reads the NFC tags on the filament spools and offers the apps a REST and WebSocket
 API – without Bambu Cloud and without the Bambu phone app.
 
-> **Status:** the skeleton is in place – configuration, errors in English and German, an OpenAPI document, tokens,
-> SQLite with migrations, logging – but nothing talks to a printer yet. The CI workflow is switched off while the
-> repo is private. The features are planned as work packages in
+> **Status (2026-12-18):** `v0.3.0` runs on the server – printer state and control, the machine queue with plate
+> clearance, the queue runner, the upload from OrcaSlicer, the touch panel and its kiosk, the NFC service and the
+> access to the app's spools; no print has gone through the queue yet. Versions: tags `v0.x.y` with GitHub releases,
+> the minor number following the phase. The CI workflow is switched off while the repo is private. The features are planned as work packages in
 > the main project [bye-bye-bambu](https://github.com/CaptainUnbrauchbar/bye-bye-bambu). The
 > [project scope](https://github.com/CaptainUnbrauchbar/bye-bye-bambu/blob/main/docs/PROJECT_SCOPE.md), the
 > decisions and the target architecture are in its `docs/` folder. The order of work for this repository is in
@@ -17,8 +18,8 @@ API – without Bambu Cloud and without the Bambu phone app.
 
 This repository is the backend of **bye-bye-bambu** and is included there as a Git submodule. The user interface
 is a separate app: [printing-queue-app](https://github.com/CaptainUnbrauchbar/printing-queue-app) – print requests,
-the inventory with the filament spools (which was a separate app, `inventory-app`, until it was merged in) and,
-planned, the printer view.
+the inventory with the filament spools (which was a separate app, `inventory-app`, until it was merged in) and
+the printer view with the bridge's queue.
 
 ## What belongs here
 

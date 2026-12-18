@@ -616,9 +616,10 @@ when they need it. Read the section of the area you change; keep it current in t
     record them, so the tests see which pages were read or written.
   - **Configuration:** `NFC_ENABLED` (default `true`), `NFC_READER_MATCH` (default `PICC`). Logs: reader status,
     tags placed and removed (kind and chip, no UID), write requests and their end; never the serial number.
-  - Tried against the fake nfc-pcsc and the mock only; on the reader still to try: the service against the real
-    reader and tags, replugging and `systemctl restart pcscd` while it runs, the hardened unit's access to pcscd
-    through polkit, and the native build in the playbook.
+  - Tried against the fake nfc-pcsc and the mock, and on 2026-12-18 on the server with the real reader, built and
+    run by the playbook: tags of Bambu spools `foreign` (MIFARE Classic) with their UID, OpenSpool and blank
+    NTAG215 read, an OpenSpool record written and read back (about 0.3 s, the tag stays writable), replugging and
+    `systemctl restart pcscd` while it runs recovered.
 - App access (to-do `bridge-app-access`): the bridge's own client of the app, for the spools. **Spools belong to the
   app** (inventory items of type filament); the bridge keeps a read-only copy, `SpoolCopy` of the main repository's
   data model, so that scanning, loading and printing work without the internet, and it creates and links spools in
@@ -697,5 +698,5 @@ when they need it. Read the section of the area you change; keep it current in t
     catalogs).
   - **Later:** the slot assignment (AP-33) looks spools up with `byNfcUid`/`byTrayUuid` of the service; the outbox
     (AP-27, AP-34) lives beside the copy and uses the same client. Tried with the fake app and against a fake of the
-    app's HTTP API (`test/app/fake-app-server.ts`); not yet against the app itself (AP-32 is released in app
-    v1.7.0).
+    app's HTTP API (`test/app/fake-app-server.ts`), and on 2026-12-18 against the app itself (v1.7.1, AP-32): the
+    token set on the server with `set-app-access.sh`, the first sync read the spools.
