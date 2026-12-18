@@ -7,10 +7,10 @@ owner slices in stealth mode without Bambu's network plug-in. It brings two capa
 - **Printer agent "bruno bridge":** chosen in the bridge's printer preset, it shows OrcaSlicer the AMS that the
   bridge reports, so OrcaSlicer's own **AMS sync button** appears next to the filament list's + and − and sets the
   number of filament slots and their colours on one click.
-- **Script "bruno filament sync":** a few seconds after that click it moves each slot that still holds OrcaSlicer's
-  own pick (a system preset or `Generic <material>`) to the preset the bridge names for the spool, or else to your
-  own filament preset with the spool's filament ID. The colours stay. A slot you changed by hand is left alone.
-  *Run* opens a small window with one row per spool and a *Sync now* button.
+- **Script "bruno filament sync":** right after that click it moves each slot that still holds OrcaSlicer's own
+  pick (a system preset or `Generic <material>`) to the preset the bridge names for the spool, or else to your own
+  filament preset with the spool's filament ID. The colours stay. A slot you changed by hand is left alone.
+  *Run* opens a small window with one row per spool, what *Sync now* would do, and the *Sync now* button.
 
 It talks to the bridge at the preset's **print host** with the preset's **API key**, the same ones the upload uses:
 there is no second place for the address or the key. The upload itself is unchanged (`.gcode.3mf` to the bridge,
@@ -32,9 +32,11 @@ number does not matter.
 
 ## Install (first time)
 
-1. OrcaSlicer: main menu **Plugins** › the split button **Browse plugins** › **Install local plugin**, and pick
-   `orca-plugin/bruno_filament_sync.py` from a checkout of `bruno-bridge` (OrcaSlicer copies it to
-   `%APPDATA%\OrcaSlicer\orca_plugins\bruno_filament_sync\`).
+1. OrcaSlicer: **File › Plugins › Install local plugin** (the way spike E2 took live; OrcaSlicer's wiki names it
+   *Plugins* › split button *Browse plugins* › *Install local plugin*), and pick
+   `orca-plugin/bruno_filament_sync.py` from a checkout of `bruno-bridge`. OrcaSlicer copies it into the folder
+   `bruno_filament_sync` under `orca_plugins` in its data folder (the wiki's `data_dir()/orca_plugins/`; on Windows
+   `%APPDATA%\OrcaSlicer\orca_plugins\`; *Help › Show Configuration Folder* opens the data folder).
 2. OrcaSlicer asks for **threads**: allow (without them nothing happens in the background). Tick **Activate** if
    the plug-in is not active; both capabilities (*bruno filament sync*, *bruno bridge printer agent*) stay ticked.
 3. Network: in the Plugins window select *bruno filament sync*, tab **Permissions**, add the print host's address
@@ -50,11 +52,13 @@ Nothing needs to go into the plug-in's *Config* tab.
 The spike registered the printer agent `bonzai-bridge` ("Bonzai Bridge"); the product registers `bruno-bridge`
 ("bruno bridge"). The preset stores the agent's id, so it keeps naming the old one until you change it, once:
 
-1. Install this plug-in as above (steps 1–3); for a while both plug-ins are listed.
-2. In the preset choose **Printer Agent: bruno bridge** and save the preset (step 4).
-3. Plugins window: right-click **Bonzai Filament Sync** › **Delete**.
+1. Plugins window: select **Bonzai Filament Sync** and untick its script capability (*Bonzai Filament Sync*), so
+   that it runs no automatic full syncs while the agent is switched. Leave its printer agent ticked for now.
+2. Install this plug-in as above (steps 1–3); for a while both plug-ins are listed.
+3. In the preset choose **Printer Agent: bruno bridge** and save the preset (step 4).
+4. Plugins window: right-click **Bonzai Filament Sync** › **Delete**.
 
-In this order the preset never names a missing plug-in. The spike's config (`bridge_url`, `key`, pointing at the
+In this order the preset never names a missing plug-in, and the spike's script never acts on the new agent's list. The spike's config (`bridge_url`, `key`, pointing at the
 spike's slots server) is not needed any more. Should OrcaSlicer still report a missing plug-in for the preset,
 open the preset's *Plugin configuration* group (Advanced mode) and remove the entry of the old plug-in.
 
@@ -74,9 +78,11 @@ starts with `[bruno-filament-sync]`. It never writes the key there.
 | `bridge at https://… (address from …, key from …)` | where the plug-in talks to, and where it took the address and the key from |
 | `printer agent: device … connected (bridge reachable)`, then `status to …: A1 PLA/…` | the bridge answered; the AMS reaches OrcaSlicer |
 | `sync (…)` with one line per slot | the upgrade to your presets after OrcaSlicer's sync |
+| `upgrade after OrcaSlicer's AMS sync dropped: …` | an opened project or another printer preset came right after; nothing changed by itself |
 
 Problems appear once each as a notification in OrcaSlicer (English or German, as OrcaSlicer's language) and in the
-log, and once more when they are over ("the bridge answers again"):
+log, and once more when they are over ("the bridge answers again", after three answers in a row, so a bridge that
+comes and goes gives one warning, not a series):
 
 | Notification | What to do |
 | --- | --- |
@@ -85,7 +91,19 @@ log, and once more when they are over ("the bridge answers again"):
 | the bridge refused the API key (HTTP 401) | enter the bridge's `SLICER_TOKEN` as the print host's API key |
 | cannot reach the bridge at … | the bridge or the tailnet is away; the AMS list stays as it is |
 | the bridge sends a newer printer snapshot (version n) | update the plug-in (below) |
-| your own filament presets could not be set by themselves | press *Run* in *Plugins › bruno filament sync*: it sets them |
+| … sent the plug-in to another address (HTTP 30x) | the print host redirects (e.g. `http` to `https`, or a path): enter the address it redirects to as the print host; the plug-in never sends the key elsewhere |
+| OrcaSlicer did not let the plug-in set your own filament presets | pick the presets in the slots by hand; *Run* lists which preset belongs to which slot. Tell the agent: the plug-in then cannot select presets on this OrcaSlicer |
+
+### If OrcaSlicer hangs
+
+Should OrcaSlicer stop responding after a step with the plug-in:
+
+1. End OrcaSlicer (Task Manager › *End task*). Unsaved changes are lost.
+2. While it is closed, delete the plug-in's folder `bruno_filament_sync` under `orca_plugins` in OrcaSlicer's data
+   folder (on Windows `%APPDATA%\OrcaSlicer\orca_plugins\bruno_filament_sync\`).
+3. Start OrcaSlicer. The Plugins window offers to remove the plug-in whose files are gone; accept. Set the
+   preset's *Printer Agent* back to its default and save the preset.
+4. Tell the agent the step and send the last `[bruno-filament-sync]` lines of the log.
 
 ## Update and remove
 
@@ -121,21 +139,28 @@ Per spool, in this order, among the presets the slot's dropdown offers (compatib
    its filament ID;
 3. a `Generic <material>` preset.
 
-After OrcaSlicer's sync only rules 1 and 2 with your own preset replace OrcaSlicer's pick; *Run* without the
-printer agent selects per slot by all three rules (it cannot add or remove slots or set colours). The upgrade runs
-by itself when the project's list has just become OrcaSlicer's sync result: as many slots as spools, the same
-colours, and every slot OrcaSlicer's own pick. One case it cannot tell from a new click on the sync button: if you
-put back *every* upgraded slot to OrcaSlicer's pick by hand, the upgrade runs again; set `upgrade_after_sync` to
-`false` if that gets in the way.
+After OrcaSlicer's sync only rule 1 or rule 2 with your own preset replace OrcaSlicer's pick (never another system
+preset); *Run* without the printer agent selects per slot by all three rules (it cannot add or remove slots or set
+colours). The upgrade runs by itself only right after a click on OrcaSlicer's sync button changed the number or the
+colours of the slots, and then only for the slots that hold OrcaSlicer's own pick. It never runs by itself for an
+opened project, another printer preset, a saved preset or a preset you picked by hand. A click on the sync button
+while the AMS has not changed changes neither number nor colours, so the upgrade does not follow it: use *Run*. A
+spool without a filament ID or material gets no slot from OrcaSlicer's sync and is not counted.
 
 Not shown: an AMS HT (the bridge reports it as unit 128 and up). Colours come only from OrcaSlicer's own sync;
 2.5.4 offers script plug-ins no way to set them.
 
 ## What the plug-in reads from the bridge
 
-`GET <print host>/api/printer` with the key in `X-API-Key`, as OrcaSlicer's upload sends it. The slicer token may
-read it (`docs/ARCHITECTURE.md`, "Device page"). Time limit 3 s per request; while the agent is connected every
-`poll_seconds`, and OrcaSlicer counts the device as gone after 30 s without a message.
+`GET <print host>/api/printer` with the key in `X-API-Key`, as OrcaSlicer's upload sends it, and to nowhere else:
+a redirect is not followed, and certificates are checked. The slicer token may read it (`docs/ARCHITECTURE.md`,
+"Device page"). Time limits: 3 s to connect and per read, 8 s for the whole request; at most 1 MB. While the agent
+is connected every `poll_seconds`, and OrcaSlicer counts the device as gone after 30 s without a message. An answer
+with `NaN` or `Infinity` counts as unreadable.
+
+The address: the plug-in's `bridge_url` if set, else the print host of a printer preset that chose the agent (it
+carries the scheme you typed), else what OrcaSlicer passes the agent; an `https` print host is never used as `http`,
+and port 443 means `https`.
 
 - `schema_version`: must be 1. A newer version stops the sync with the notification above; an older or missing
   one counts as "not a printer snapshot". New fields do not matter.
@@ -161,35 +186,51 @@ The plug-in matches it as described above (exact, alias, without the printer suf
 OrcaSlicer's preset list. Once the field is in, refresh `fixtures/bridge-mock-snapshot.json` from a bridge with
 `MOCK_HARDWARE=true`.
 
-## Live checks for the owner (about ten minutes)
+## Live checks for the owner (about twenty minutes)
 
-These need OrcaSlicer; the tests cannot prove them. Watch the sidebar, OrcaSlicer's notifications and the log.
+These need OrcaSlicer; the tests cannot prove them. Watch the sidebar, OrcaSlicer's notifications and the log. Save
+any project you care about before you start; keep *If OrcaSlicer hangs* (above) at hand.
 
-1. **Load:** after the install (or the switch from the spike) the log shows `loaded, version 0.3.0, Python 3.x.y`
-   and `printer agent 'bruno-bridge' loaded`. Note the Python version.
-2. **The preset's address and key:** select *Bambu Lab P2S Bridge*. Expected: `connect_printer for device … (print
-   host https://…, API key passed)`, `bridge at https://… (address from the printer agent's connection, key from
-   the printer agent's connection)`, then `connected` and `status to …`; the AMS sync icon is next to + and −. Note
-   if it says `not passed` or `from the printer preset` instead.
+1. **Load (harmless):** with the project saved, install (or switch from the spike). The log shows `loaded, version
+   0.3.0, Python 3.x.y` and `printer agent 'bruno-bridge' loaded`. Note the Python version.
+2. **The preset's address and key:** select *Bambu Lab P2S Bridge*. Expected: `connect_printer for device …`, `bridge
+   at https://… (address from the printer preset, key from the printer preset)`, then `connected` and `status to …`;
+   the AMS sync icon is next to + and −. If a line shows `http://…:443`: stop here and tell the agent (the plug-in
+   should never take the https print host as http); until it is fixed, put the print host's full `https://…`
+   address into the plug-in's Config as `bridge_url`.
 3. **OrcaSlicer's sync:** *File › New project*, press the sync icon: one slot per spool, AMS order, the right
    colours, the empty slot skipped.
 4. **Your own preset that inherits from a system preset:** in a slot that shows a system preset (e.g. *Generic
    PCTG @BBL P2S*) change one value in the filament settings and save it as a preset of your own (e.g. *My PCTG*).
-   *File › New project*, press sync. Expected within about 5 s: that slot switches to *My PCTG*, the notification
+   *File › New project*, press sync. Expected within about 2 s: that slot switches to *My PCTG*, the notification
    "After the AMS sync: 1 slot(s) set to your own filament preset", and the colour stays.
-5. **A slot changed by hand stays:** choose another preset in that slot by hand and wait 15 s: it stays.
-6. **Selecting the printer:** select another printer preset, then *Bambu Lab P2S Bridge* again. Expected:
-   `disconnect_printer`, `connect_printer` in the log; press sync: the list and your preset as in steps 3–4.
-7. **An opened project** keeps its list until you press sync.
-8. **An AMS change:** pull or swap a spool. Within about 5 s a new `status to …` line; press sync: the list
+5. **A slot changed by hand stays:** in that slot choose the system preset *Generic PCTG @BBL P2S* again by hand,
+   add an object and wait 15 s: it stays *Generic PCTG @BBL P2S*.
+6. **Selecting the printer:** select another printer preset: its list stays as it is. Then *Bambu Lab P2S Bridge*
+   again: `disconnect_printer`, `connect_printer` in the log, and no slot changes by itself; *File › New project*
+   and sync: the list and your preset as in steps 3–4.
+7. **An opened project stays:** make a project whose slots hold the system presets in the AMS's number and colours:
+   *File › New project*, sync, set the slot of step 4 back to *Generic PCTG @BBL P2S* by hand, save it (e.g.
+   `stock-presets.3mf`). *File › New project*, then open `stock-presets.3mf`: every slot keeps its system preset,
+   no notification.
+8. **An unsaved filament edit:** change a value in the filament settings of slot 1 without saving it, then
+   *File › New project* and sync. OrcaSlicer may ask what to do with the unsaved change; answer it. Expected:
+   OrcaSlicer stays responsive; note whether the slot switched and what the log says (`cancelled` or `set`).
+9. **An AMS change:** pull or swap a spool. Within about 5 s a new `status to …` line; press sync: the list
    follows, and your preset follows for its spool.
-9. **A second AMS** (only if one is connected): its slots B1 … come after A4 and before the external spool.
-   Without one, skip it.
-10. **A refused key:** add one character to the print host's API key, wait 10 s: the notification "the bridge
-    refused the API key (HTTP 401)"; undo it: "the bridge answers again".
-11. **Run:** *Plugins › bruno filament sync › Run*: a window with one row per spool; *Sync now* says "Nothing to
-    change …" after step 4.
-12. **The upload** is unchanged: slice, upload; the job is in the bridge's queue.
+10. **A second AMS** (only if one is connected): its slots B1 … come after A4 and before the external spool.
+    Without one, skip it.
+11. **A refused key:** add one character to the print host's API key, wait 10 s: the notification "the bridge
+    refused the API key (HTTP 401)"; undo it: "the bridge answers again" within about 15 s.
+12. **The bridge away:** stop the bridge on the server (or take the server off the tailnet) for a minute. One
+    notification "cannot reach the bridge"; meanwhile move the 3D view and open menus: OrcaSlicer stays responsive.
+    Start the bridge again: "the bridge answers again".
+13. **Run, late and with the project saved:** *Plugins › bruno filament sync › Run*. Expected: the window opens at
+    once and OrcaSlicer stays responsive; a moment later one row per spool with what *Sync now* would do. *Sync
+    now* says "Nothing to change …" after step 4, or sets the slots. If OrcaSlicer freezes: *If OrcaSlicer hangs*.
+14. **Close and restart:** close OrcaSlicer: it closes without hanging. Start it again: step 1's lines and step 2's
+    connection come back, and no slot changes by itself.
+15. **The upload** is unchanged: slice, upload; the job is in the bridge's queue.
 
 Tell the agent the Python version from step 1 and any step that looked different; the log lines with
 `[bruno-filament-sync]` say why.
@@ -214,8 +255,9 @@ against a stub of the `orca` module that knows only the names the plug-in uses. 
   bridge itself answered with `MOCK_HARDWARE=true`, and a map in the shape of `bambu_filament_ids.json` with
   invented ids.
 
-Threads: OrcaSlicer calls the agent and fires lifecycle events on its UI thread; the plug-in only reads presets and
-records there, never waits for the network. The agent's own thread fetches the bridge; the script's own thread
-runs the upgrade; *Run* runs on OrcaSlicer's Script worker, the documented place for `begin_update()`. If
-OrcaSlicer refuses `begin_update()` on the plug-in's own thread, the plug-in says so once and leaves the upgrade
-to *Run*.
+Threads: OrcaSlicer calls the agent, fires lifecycle events, calls *Run* (`execute()`, on its main/UI thread as
+OrcaSlicer's wiki says) and delivers the window's messages on its UI thread; the plug-in only reads presets, records
+a request and wakes its own thread there, and never waits: `execute()` opens the window and returns. The agent's
+own thread fetches the bridge; the script's own thread runs the upgrade and *Run*'s work and posts the result to
+the window (`win.post`, as the wiki advises). `begin_update()` runs only on that thread; the wiki does not say
+where it may run, so if OrcaSlicer refuses it there, the plug-in says so once and the presets are picked by hand.

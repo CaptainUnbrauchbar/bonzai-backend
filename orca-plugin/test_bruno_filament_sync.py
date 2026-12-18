@@ -16,6 +16,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import tomllib
 import types
 import unittest
@@ -184,6 +185,20 @@ class SnapshotTest(unittest.TestCase):
         with self.assertRaises(sync.BridgeError):
             sync.build_print_status(snapshot)
 
+    def test_only_present_true_counts_as_a_spool(self):
+        snapshot = load_snapshot()
+        snapshot["ams"][0]["trays"][0]["present"] = None
+        snapshot["ams"][0]["trays"][2]["present"] = "true"
+        snapshot["external_spool"]["present"] = 1
+        self.assertEqual([s["position"] for s in sync.spools_from_snapshot(snapshot)], ["A4"])
+
+    def test_a_state_that_is_no_string_is_a_clean_error(self):
+        for state in (["printing"], {"name": "printing"}, 3):
+            with self.assertRaises(sync.BridgeError) as caught:
+                sync.build_print_status(dict(load_snapshot(), state=state))
+            self.assertEqual(caught.exception.kind, "invalid")
+        self.assertEqual(sync.build_print_status(dict(load_snapshot(), state=None))["print"]["gcode_state"], "IDLE")
+
     def test_new_fields_do_not_matter(self):
         snapshot = load_snapshot()
         snapshot["some_new_field"] = {"x": 1}
@@ -237,7 +252,7 @@ class SettingsTest(unittest.TestCase):
 
     def test_every_problem_has_a_text_in_both_languages(self):
         values = {"url": "https://bridge.example", "origin": "https://bridge.example", "code": 401, "version": 2, "known": 1}
-        for kind in ("no_address", "bad_address", "permission", "refused", "http", "unreachable", "invalid", "version"):
+        for kind in ("no_address", "bad_address", "permission", "refused", "http", "unreachable", "invalid", "version", "redirect"):
             for lang in ("en", "de"):
                 message = sync.BridgeError(kind, "log text", **values).user_text(lang)
                 self.assertTrue(message.startswith("bruno: "), (kind, lang))
@@ -262,6 +277,12 @@ class ConnectionTest(unittest.TestCase):
         self.assertEqual(f(""), "")
         self.assertEqual(f(None), "")
         self.assertEqual(f("https://"), "")
+        # Port 443 means https, and the default port goes; a scheme the address names is never changed.
+        self.assertEqual(f("bridge.example.ts.net:443"), "https://bridge.example.ts.net")
+        self.assertEqual(f("bridge.example.ts.net", "443"), "https://bridge.example.ts.net")
+        self.assertEqual(f("https://bridge.example.ts.net:443/"), "https://bridge.example.ts.net")
+        self.assertEqual(f("http://bridge:443"), "http://bridge:443")
+        self.assertEqual(f("[::1]:443"), "https://[::1]")
 
     def test_origin_for_the_permission(self):
         self.assertEqual(sync.origin_of("https://bridge.example:8443/x"), "https://bridge.example")
@@ -285,9 +306,9 @@ class ConnectionTest(unittest.TestCase):
         self.assertEqual(sync.connection_from_params(object()), {"url": "", "key": "", "dev_id": ""})
 
     def test_connection_from_preset(self):
-        conn = sync.connection_from_preset("https://bridge.example.ts.net", "", KEY)
-        self.assertEqual(conn, {"url": "https://bridge.example.ts.net", "key": KEY})
-        self.assertEqual(sync.connection_from_preset("", "", ""), {"url": "", "key": ""})
+        conn = sync.connection_from_preset("https://bridge.example.ts.net", "", KEY, names_agent=True)
+        self.assertEqual(conn, {"url": "https://bridge.example.ts.net", "key": KEY, "names_agent": True})
+        self.assertEqual(sync.connection_from_preset("", "", ""), {"url": "", "key": "", "names_agent": False})
 
     def test_resolve_connection_order(self):
         settings = sync.effective_settings({})
@@ -307,6 +328,21 @@ class ConnectionTest(unittest.TestCase):
         self.assertEqual(conn, {"url": "", "key": "", "source": "address from nowhere, no key"})
         for c in (agent, preset):
             self.assertNotIn(c["key"], sync.resolve_connection(settings, agent, preset)["source"])
+
+    def test_the_preset_that_names_the_agent_wins_and_https_stays(self):
+        settings = sync.effective_settings({})
+        preset = {"url": "https://bridge.example.ts.net", "key": "preset-key", "names_agent": True}
+        # What an OrcaSlicer may pass connect_printer: the device id alone, read as plain http.
+        agent = {"url": "http://bridge.example.ts.net:8443", "key": "agent-key"}
+        conn = sync.resolve_connection(settings, agent, preset)
+        self.assertEqual((conn["url"], conn["key"]), ("https://bridge.example.ts.net", "preset-key"))
+        self.assertIn("from the printer preset", conn["source"])
+        # A preset without the agent comes after the agent's connection, but its https is never downgraded.
+        preset["names_agent"] = False
+        conn = sync.resolve_connection(settings, {"url": "http://bridge.example.ts.net", "key": ""}, preset)
+        self.assertEqual((conn["url"], conn["key"]), ("https://bridge.example.ts.net", "preset-key"))
+        conn = sync.resolve_connection(settings, {"url": "http://other.example", "key": ""}, preset)
+        self.assertEqual(conn["url"], "http://other.example")
 
 
 class ConfigStringsTest(unittest.TestCase):
@@ -537,6 +573,28 @@ class PlanUpgradeTest(unittest.TestCase):
         self.assertEqual([r["action"] for r in plan["rows"]], ["leave"] * 4)
         self.assertFalse(plan["ready"])
 
+    def test_another_system_preset_never_replaces_orcaslicers_pick(self):
+        # Rule 2 points at a system preset with the spool's filament id; only a user preset or slicer_preset may
+        # replace OrcaSlicer's own pick.
+        catalog = [p for p in self.CATALOG if p["name"] != "My PETG"] + [P("Some PETG @BBL P2S", "GFG03", "PETG", system=True)]
+        self.assertEqual(sync.choose_preset(self.spools[2], catalog, None, ID_MAP)[0], "Some PETG @BBL P2S")
+        plan = sync.plan_upgrade(self.spools, catalog, list(self.NATIVE), self.COLOURS, ID_MAP)
+        self.assertEqual(plan["rows"][2]["action"], "leave")
+        self.assertIn("OrcaSlicer's pick stands", plan["rows"][2]["reason"])
+        self.assertEqual(sync.upgrade_targets(plan), ((1, "My PCTG"),))
+
+    def test_a_spool_orcaslicers_sync_skips_is_not_counted(self):
+        # A present tray without a filament id (or material): OrcaSlicer's sync gives it no slot.
+        self.spools[1]["filament_id"] = None
+        self.assertEqual(len(sync.spools_orcaslicer_syncs(self.spools)), 3)
+        native = [self.NATIVE[0], self.NATIVE[2], self.NATIVE[3]]
+        colours = [self.COLOURS[0], self.COLOURS[2], self.COLOURS[3]]
+        plan = sync.plan_upgrade(self.spools, self.CATALOG, native, colours, ID_MAP)
+        self.assertTrue(plan["aligned"])
+        self.assertEqual(sync.upgrade_targets(plan), ((1, "My PCTG"), (2, "My PETG")))
+        self.spools[1]["filament_id"], self.spools[1]["material"] = "GFU98", None
+        self.assertTrue(sync.plan_upgrade(self.spools, self.CATALOG, native, colours, ID_MAP)["aligned"])
+
     def test_slicer_preset_wins(self):
         self.spools[1]["slicer_preset"] = "Generic PCTG @BBL P2S"
         plan = sync.plan_upgrade(self.spools, self.CATALOG, list(self.NATIVE), self.COLOURS, ID_MAP)
@@ -557,23 +615,27 @@ class PlanUpgradeTest(unittest.TestCase):
         self.assertFalse(sync.plan_upgrade([], self.CATALOG, [], None, ID_MAP)["aligned"])
 
 
-class UpgradeTriggerTest(unittest.TestCase):
-    T1 = ((1, "My PCTG"),)
+class SyncEventTest(unittest.TestCase):
+    """The automatic upgrade's trigger: an event that changed the number or the colours of the slots."""
 
-    def test_fires_once_when_the_list_becomes_orcaslicers_sync(self):
-        trigger = sync.UpgradeTrigger()
-        self.assertFalse(trigger.should_fire(False, ()))  # before the sync
-        self.assertTrue(trigger.should_fire(True, self.T1))  # right after it
-        self.assertFalse(trigger.should_fire(True, self.T1))  # nothing changed (e.g. the selection failed)
-        self.assertFalse(trigger.should_fire(False, ()))  # upgraded, or changed by hand
-        self.assertTrue(trigger.should_fire(True, self.T1))  # OrcaSlicer's sync button again
+    def view(self, printer="Bambu Lab P2S Bridge", assigned=("a", "b"), colours=("#FFFFFF", "#000000")):
+        return {"printer": printer, "assigned": list(assigned), "colours": None if colours is None else list(colours)}
 
-    def test_fires_when_the_targets_change_and_never_without_targets(self):
-        trigger = sync.UpgradeTrigger()
-        self.assertFalse(trigger.should_fire(True, ()))  # nothing to upgrade
-        self.assertTrue(trigger.should_fire(True, self.T1))  # e.g. the user saved a preset of their own
-        self.assertTrue(trigger.should_fire(True, self.T1 + ((2, "My PETG"),)))
-        self.assertFalse(trigger.should_fire(True, self.T1 + ((2, "My PETG"),)))
+    def test_count_or_colours_changed_on_the_same_printer(self):
+        before = sync.list_signature(self.view())
+        self.assertTrue(sync.sync_happened(before, sync.list_signature(self.view(assigned=("a", "b", "c"), colours=("#FFFFFF",) * 3))))
+        self.assertTrue(sync.sync_happened(before, sync.list_signature(self.view(colours=("#FFFFFF", "#FF0000")))))
+        # A preset picked by hand changes neither count nor colours.
+        self.assertFalse(sync.sync_happened(before, sync.list_signature(self.view(assigned=("x", "b")))))
+        # The same colour written another way is the same colour.
+        self.assertFalse(sync.sync_happened(before, sync.list_signature(self.view(colours=("#ffffffff", "#000000")))))
+
+    def test_never_for_the_first_view_or_another_printer(self):
+        after = sync.list_signature(self.view(assigned=("a",), colours=("#FF0000",)))
+        self.assertIsNone(sync.list_signature(None))
+        self.assertFalse(sync.sync_happened(None, after))
+        other = sync.list_signature(self.view(printer="Bambu Lab P2S 0.4 nozzle"))
+        self.assertFalse(sync.sync_happened(other, after))
 
 
 class AgentMessagesTest(unittest.TestCase):
@@ -671,7 +733,7 @@ class SharedStateTest(unittest.TestCase):
         self.assertIsNone(shared.recent_snapshot(10, now=111.0))
 
     def test_problems_are_reported_once(self):
-        problems = sync.ProblemReporter()
+        problems = sync.ProblemReporter(answers_until_back=1)
         down = sync.BridgeError("unreachable", "cannot reach: timed out", url="http://bridge")
         self.assertTrue(problems.report(down))
         self.assertFalse(problems.report(sync.BridgeError("unreachable", "cannot reach: refused", url="http://bridge")))
@@ -680,6 +742,16 @@ class SharedStateTest(unittest.TestCase):
         self.assertFalse(problems.clear())
         self.assertTrue(problems.report(down))
         self.assertTrue(problems.report(ValueError("other")))
+
+    def test_a_bridge_that_comes_and_goes_gives_one_warning(self):
+        problems = sync.ProblemReporter()
+        down = sync.BridgeError("unreachable", "cannot reach: timed out", url="http://bridge")
+        shown = [problems.report(down)]
+        for _ in range(5):  # one answer, one failure, again and again
+            shown.append(problems.clear())
+            shown.append(problems.report(down))
+        self.assertEqual(shown.count(True), 1)
+        self.assertEqual([problems.clear() for _ in range(sync.ANSWERS_UNTIL_BACK)], [False] * (sync.ANSWERS_UNTIL_BACK - 1) + [True])
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -690,34 +762,71 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     seen = []
     body = b"{}"
     status = 200
+    redirect_to = None  # answer 302 to this URL
+    drip = 0  # seconds between two bytes of the body
 
     def do_GET(self):  # noqa: N802
-        type(self).seen.append((self.path, self.headers.get("X-API-Key"), self.headers.get("Authorization")))
+        cls = type(self)
+        cls.seen.append((self.path, self.headers.get("X-API-Key"), self.headers.get("Authorization")))
+        if cls.redirect_to:
+            self.send_response(302)
+            self.send_header("Location", cls.redirect_to)
+            self.end_headers()
+            return
         self.send_response(self.status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(cls.body)))
         self.end_headers()
-        self.wfile.write(self.body)
+        if not cls.drip:
+            self.wfile.write(cls.body)
+            return
+        try:
+            for i in range(len(cls.body)):
+                self.wfile.write(cls.body[i : i + 1])
+                self.wfile.flush()
+                time.sleep(cls.drip)
+        except OSError:  # the plug-in gave up
+            pass
 
     def log_message(self, *args):
         pass
 
 
+class _Elsewhere(_Handler):
+    """Another server, where a redirect points."""
+
+    seen = []
+    redirect_to = None
+    drip = 0
+
+
 class FetchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
-        cls.url = "http://127.0.0.1:%d" % cls.server.server_address[1]
+        cls.servers = []
+        cls.url = cls.serve(_Handler)
+        cls.elsewhere = cls.serve(_Elsewhere)
+
+    @classmethod
+    def serve(cls, handler):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.servers.append(server)
+        return "http://127.0.0.1:%d" % server.server_address[1]
 
     @classmethod
     def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
+        for server in cls.servers:
+            server.shutdown()
+            server.server_close()
 
     def setUp(self):
         _Handler.seen.clear()
+        _Elsewhere.seen.clear()
         _Handler.status = 200
+        _Handler.redirect_to = None
+        _Handler.drip = 0
         with open(SNAPSHOT_FILE, "rb") as f:
             _Handler.body = f.read()
         self.real_opener = sync._build_opener
@@ -753,8 +862,30 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(self.kind_of(self.url), "invalid")
         _Handler.body = json.dumps({"error": "x"}).encode()
         self.assertEqual(self.kind_of(self.url), "invalid")
-        _Handler.body = b" " * (sync.MAX_RESPONSE_BYTES + 10)
-        self.assertEqual(self.kind_of(self.url), "invalid")
+        _Handler.body = b'{"schema_version": 1, "ams": [], "x": NaN}'
+        self.assertEqual(self.kind_of(self.url), "invalid")  # NaN and Infinity never reach OrcaSlicer
+
+    def test_an_answer_over_the_size_limit(self):
+        _Handler.body = json.dumps(dict(load_snapshot(), pad="x" * sync.MAX_RESPONSE_BYTES)).encode()
+        with self.assertRaises(sync.BridgeError) as caught:
+            sync.fetch_snapshot(self.url, KEY)
+        self.assertEqual(caught.exception.kind, "invalid")
+        self.assertIn("too large", str(caught.exception))
+
+    def test_never_follows_a_redirect_with_the_key(self):
+        _Handler.redirect_to = self.elsewhere + "/api/printer"
+        _Elsewhere.body = _Handler.body
+        with self.assertRaises(sync.BridgeError) as caught:
+            sync.fetch_snapshot(self.url, KEY)
+        self.assertEqual((caught.exception.kind, caught.exception.values), ("redirect", {"url": self.url, "code": 302}))
+        self.assertEqual(_Elsewhere.seen, [])  # the key went nowhere else
+        self.assertIn("HTTP 302", caught.exception.user_text("en"))
+
+    def test_a_slow_answer_ends_at_the_limit_for_the_whole_request(self):
+        _Handler.drip = 0.1  # each read within the per-read limit, the whole answer far beyond the total
+        started = time.monotonic()
+        self.assertEqual(self.kind_of(self.url, KEY, total=0.5), "unreachable")
+        self.assertLess(time.monotonic() - started, 3)
 
     def test_newer_snapshot(self):
         _Handler.body = json.dumps(dict(load_snapshot(), schema_version=2)).encode()
@@ -877,11 +1008,13 @@ def make_orca_stub(bundle, ui_thread):
         if threading.get_ident() == ui_thread:
             raise AssertionError("begin_update() on the UI thread")
         if threading.current_thread().name in refuse_threads:
-            raise RuntimeError("begin_update() is valid only on the Script worker")
+            raise RuntimeError("begin_update() is not allowed on this thread")
         if slot_number > len(bundle.assigned):
             raise IndexError("Filament slot %d is out of range" % slot_number)
         if preset_name == "Forbidden":
             raise ValueError("not offered by the slot selector")
+        if preset_name == "Explode":
+            raise KeyError("an answer nobody expected")
         calls.append(("begin_update", slot_number, preset_name))
         bundle.assigned[slot_number - 1] = preset_name
         return types.SimpleNamespace(selection_changed=True)
@@ -922,6 +1055,35 @@ def make_orca_stub(bundle, ui_thread):
             push_notification=lambda level, message, *a: calls.append(("notify", level.name, message)),
         ),
     )
+    windows = []
+
+    class Window:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.posts = []
+            self.open = True
+
+        def is_open(self):
+            return self.open
+
+        def post(self, payload):
+            self.posts.append(payload)
+
+        def message(self, payload):  # what the page sends, delivered on the UI thread
+            self.kwargs["on_message"](payload)
+
+        def close(self):
+            self.open = False
+            self.kwargs["on_close"]()
+
+    def create_window(**kwargs):
+        calls.append(("create_window", threading.get_ident()))
+        window = Window(**kwargs)
+        windows.append(window)
+        return window
+
+    orca.host.ui.create_window = create_window
+    orca.windows = windows
     orca.refuse_threads = refuse_threads
     return orca, calls
 
@@ -939,7 +1101,7 @@ def load_plugin_with(orca_stub):
 
 
 def run_on_worker(fn, *args, name=None):
-    """Runs fn on another thread (OrcaSlicer's Script worker or the plug-in's own thread) and returns its result."""
+    """Runs fn on another thread than the UI thread (the plug-in's own thread) and returns its result."""
     box = {}
 
     def target():
@@ -1008,7 +1170,7 @@ class OrcaSideTest(unittest.TestCase):
         self.cap.on_lifecycle_event(self.orca.LifecycleEvent.ObjectAdded, EVENT)
         view = self.cap._view
         self.assertEqual(view["printer"], "Bambu Lab P2S Bridge")
-        self.assertEqual(view["connection"], {"url": "https://bridge.example.ts.net", "key": KEY})
+        self.assertEqual(view["connection"], {"url": "https://bridge.example.ts.net", "key": KEY, "names_agent": False})
         self.assertEqual(self.module.SHARED.preset_connection(), view["connection"])
         self.assertEqual(len(view["catalog"]), 6)
         self.assertEqual(view["catalog"][1]["filament_type"], "TPU")
@@ -1019,7 +1181,23 @@ class OrcaSideTest(unittest.TestCase):
         self.bundle.printer.config = {}
         self.bundle.full = {"print_host": "bridge:8787", "printhost_apikey": KEY}
         self.cap.on_lifecycle_event(self.orca.LifecycleEvent.ObjectAdded, EVENT)
-        self.assertEqual(self.cap._view["connection"], {"url": "http://bridge:8787", "key": KEY})
+        self.assertEqual(self.cap._view["connection"], {"url": "http://bridge:8787", "key": KEY, "names_agent": False})
+
+    def test_one_unreadable_preset_leaves_the_others(self):
+        broken = self.bundle.filaments._presets[1]
+
+        def refuse(key):
+            if key == "inherits":
+                raise RuntimeError("inherits not readable")
+            return None
+
+        broken.config_value = refuse
+        self.cap.on_lifecycle_event(self.orca.LifecycleEvent.ObjectAdded, EVENT)
+        view = self.cap._view
+        self.assertEqual(len(view["catalog"]), 5)
+        self.assertNotIn("Generic TPU for AMS @BBL P2S", [p["name"] for p in view["catalog"]])
+        self.assertEqual(len(view["skipped"]), 1)
+        self.assertIn("inherits not readable", view["skipped"][0])
 
     def test_nothing_happens_by_itself_without_the_printer_agent(self):
         self.cap.on_lifecycle_event(self.orca.LifecycleEvent.NewProject, EVENT)
@@ -1058,15 +1236,74 @@ class OrcaSideTest(unittest.TestCase):
         self.assertIn("not offered", result["rows"][0]["reason"])
         self.assertEqual(result["rows"][1]["result"], "set")
 
+    def test_an_unexpected_answer_of_begin_update_stays_in_its_row(self):
+        self.bundle.filaments._presets[1].name = "Explode"
+        self.cap.on_lifecycle_event(self.orca.LifecycleEvent.ObjectAdded, EVENT)
+        result = run_on_worker(self.cap.run_sync)
+        self.assertEqual([r["result"] for r in result["rows"]], ["set", "error", "set"])
+        self.assertIn("KeyError", result["rows"][1]["reason"])
+
     def test_run_before_the_view(self):
         with self.assertRaises(ValueError):
             run_on_worker(self.cap.run_sync)
+
+    def test_run_opens_the_window_and_returns_at_once(self):
+        ui = threading.get_ident()
+        threads = []
+        real_fetch = self.module.fetch_snapshot
+
+        def fetch(url, key, timeout=3):
+            threads.append(threading.get_ident())
+            return real_fetch(url, key, timeout)
+
+        self.module.fetch_snapshot = fetch
+        started = time.monotonic()
+        result = self.cap.execute()  # on the UI thread, as OrcaSlicer calls it
+        self.assertEqual(result[0], "ok")
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual((threads, self.selected()), ([], []))  # nothing waited, nothing fetched or selected
+        window = self.orca.windows[0]
+        self.assertEqual(self.cap._view["printer"], "Bambu Lab P2S Bridge")  # read while on the UI thread
+
+        # The page is ready: labels at once, the plan comes from the plug-in's own thread, nothing is selected.
+        window.message({"cmd": "ready"})
+        self.assertEqual(window.posts[0]["busy"], True)
+        self.assertEqual(threads, [])
+        run_on_worker(self.cap._poll_safely, self.cap._settings(), name="bruno-filament-sync")
+        preview = window.posts[-1]
+        self.assertEqual((preview["busy"], self.selected()), (False, []))
+        self.assertIn("Speichere das Projekt vorher", preview["message"])
+        self.assertEqual([r["result"].split(" - ")[0] for r in preview["rows"]], ["select", "select", "select"])
+
+        # Sync now: the plug-in's own thread selects; never the UI thread.
+        window.message({"cmd": "sync"})
+        self.assertEqual(self.selected(), [])
+        run_on_worker(self.cap._poll_safely, self.cap._settings(), name="bruno-filament-sync")
+        self.assertEqual(len(self.selected()), 3)
+        self.assertEqual([r["result"].split(" ")[0] for r in window.posts[-1]["rows"]], ["set", "set", "set"])
+        self.assertNotIn(ui, threads)
+
+        # A second Run while the window is open opens no second one; a closed window takes no work.
+        self.assertEqual(self.cap.execute()[0], "ok")
+        self.assertEqual(len(self.orca.windows), 1)
+        window.message({"cmd": "sync"})
+        window.close()
+        run_on_worker(self.cap._poll_safely, self.cap._settings(), name="bruno-filament-sync")
+        self.assertEqual(len(self.selected()), 3)
+
+    def test_run_off_the_ui_thread_opens_the_window_and_returns(self):
+        # Should an OrcaSlicer call execute() on a worker after all: the same, without waiting.
+        result = run_on_worker(self.cap.execute)
+        self.assertEqual(result[0], "ok")
+        self.assertEqual(len(self.orca.windows), 1)
+        self.assertEqual((self.fetched, self.selected()), ([], []))
 
 
 class AgentSideTest(unittest.TestCase):
     """The printer agent and the script capability together, against the orca stub."""
 
     NATIVE = ["Generic PCTG @BBL P2S", "Generic TPU for AMS @BBL P2S", "Generic PETG @BBL P2S", "Generic PPA-CF @BBL P2S"]
+    AMS_COLOURS = ["#161616", "#161616", "#FFFFFF", "#161616"]
 
     def setUp(self):
         presets = [
@@ -1079,9 +1316,10 @@ class AgentSideTest(unittest.TestCase):
             _FakePreset("Hand-picked PLA", "GFL99", "PLA", user=True),
         ]
         self.bundle = _FakeBundle("Bambu Lab P2S Bridge", list(self.NATIVE), presets, dict(BRIDGE_PRINTER))
-        self.bundle.colours = ["#161616", "#161616", "#FFFFFF", "#161616"]
+        self.bundle.colours = list(self.AMS_COLOURS)
         self.orca, self.calls = make_orca_stub(self.bundle, threading.get_ident())
         self.module = load_plugin_with(self.orca)
+        self.module.UPGRADE_SETTLE_SECONDS = 0  # the tests drop a request by an event before they poll
         self.snapshot = load_snapshot()
         self.fetched = []
         self.failure = None
@@ -1120,6 +1358,19 @@ class AgentSideTest(unittest.TestCase):
     def poll(self):
         run_on_worker(self.cap._poll_safely, self.settings, name="bruno-filament-sync")
 
+    def new_project(self):
+        """File > New project: one slot of another filament. A baseline: nothing happens by itself."""
+        self.bundle.assigned[:] = ["Hand-picked PLA"]
+        self.bundle.colours = ["#F2F2F2"]
+        self.event("NewProject")
+
+    def orcaslicers_sync(self):
+        """A click on OrcaSlicer's AMS sync button: one slot per spool in the AMS colours, each OrcaSlicer's own
+        pick, ending with slot 1's preset selected in the filament tab."""
+        self.bundle.assigned[:] = list(self.NATIVE)
+        self.bundle.colours = list(self.AMS_COLOURS)
+        self.event("PresetSelected", self.NATIVE[0], "filament")
+
     def test_identity(self):
         info = self.agent.get_agent_info()
         self.assertEqual((info.id, info.name), ("bruno-bridge", "bruno bridge"))
@@ -1140,18 +1391,24 @@ class AgentSideTest(unittest.TestCase):
         self.assertEqual(len(status), 1)
         self.assertEqual(status[0]["ams"]["ams"][0]["tray"][0]["tray_info_idx"], "OFtest001")  # map from the config
 
-    def test_falls_back_to_the_printer_preset_then_honours_the_config(self):
-        self.event("ObjectAdded")  # the script reads the preset's print host and key
+    def test_the_presets_print_host_wins_and_https_stays(self):
+        self.event("ObjectAdded")  # the script reads the preset's print host and key; the preset names the agent
         self.agent.connect_printer(types.SimpleNamespace(dev_id="bridge.example.ts.net:443"))
         self.agent._tick(self.settings, now=1000.0)
-        # The device id alone gives http://; the preset's key fills in.
-        self.assertEqual(self.fetched[-1], ("http://bridge.example.ts.net:443", KEY))
-        self.agent.connect_printer(types.SimpleNamespace(dev_id=""))
+        self.assertEqual(self.fetched[-1], ("https://bridge.example.ts.net", KEY))
+        # Parameters that say otherwise (plain http, another port, another key) do not override that preset.
+        other = types.SimpleNamespace(dev_id="x", host="bridge.example.ts.net", port=8787, password="other", use_ssl=False)
+        self.agent.connect_printer(other)
         self.agent._tick(self.settings, now=1001.0)
         self.assertEqual(self.fetched[-1], ("https://bridge.example.ts.net", KEY))
         overridden = self.module.effective_settings({"bridge_url": "http://other:8787", "key": "own-key"})
         self.agent._tick(overridden, now=1002.0)
         self.assertEqual(self.fetched[-1], ("http://other:8787", "own-key"))
+
+    def test_without_the_preset_a_device_id_on_443_is_https(self):
+        self.agent.connect_printer(types.SimpleNamespace(dev_id="bridge.example.ts.net:443"))
+        self.agent._tick(self.settings, now=1000.0)
+        self.assertEqual(self.fetched[-1], ("https://bridge.example.ts.net", ""))
 
     def test_status_on_change_on_request_and_as_keep_alive(self):
         self.agent.connect_printer(self.params)
@@ -1181,8 +1438,11 @@ class AgentSideTest(unittest.TestCase):
         self.assertEqual(self.sent, [])  # no connect, no status while the bridge is away
         self.failure = None
         self.agent._tick_safely(self.settings, now=1010.0)
-        self.assertEqual(self.notes()[-1], "bruno: die Bridge antwortet wieder.")
         self.assertEqual(self.sent[0][0], "connect")
+        self.assertEqual(len(self.notes()), 1)  # "answers again" only after a few answers in a row
+        self.agent._tick_safely(self.settings, now=1011.0)
+        self.agent._tick_safely(self.settings, now=1012.0)
+        self.assertEqual(self.notes()[-1], "bruno: die Bridge antwortet wieder.")
         self.failure = self.module.BridgeError("version", "newer", version=2, known=1)
         self.agent._tick_safely(self.settings, now=1015.0)
         self.assertIn("Version 2", self.notes()[-1])
@@ -1243,37 +1503,87 @@ class AgentSideTest(unittest.TestCase):
 
     def test_upgrade_after_orcaslicers_sync(self):
         self.connect()
+        self.new_project()
+        self.poll()
+        self.assertEqual(self.selected(), [])
         fetches = len(self.fetched)
-        # OrcaSlicer's sync ends with selecting slot 1's preset in the filament tab.
-        self.event("PresetSelected", "Generic PCTG @BBL P2S", "filament")
+        self.orcaslicers_sync()
         self.poll()
         self.assertEqual(self.selected(), [("begin_update", 1, "My PCTG"), ("begin_update", 3, "My PETG")])
         self.assertEqual(len(self.fetched), fetches)  # the agent's snapshot was fresh
         self.assertIn("Nach dem AMS-Abgleich: 2 Slot(s) auf dein eigenes Filament-Profil gesetzt.", self.notes())
 
-        # The view is stale after our own selection: nothing happens until OrcaSlicer reports it.
+        # Nothing more by itself: the view is read back at the next event, and no event changes the list.
         self.calls.clear()
         self.poll()
         self.event("ObjectAdded")
         self.poll()
-        self.assertEqual(self.selected(), [])  # slot 1 and 3 hold the user's presets: left
+        self.assertEqual(self.selected(), [])
 
         # The user changes slot 3 back to OrcaSlicer's pick by hand: it stays.
         self.bundle.assigned[2] = "Generic PETG @BBL P2S"
+        self.event("PresetSelected", "Generic PETG @BBL P2S", "filament")
+        self.poll()
+        self.assertEqual(self.selected(), [])
+
+        # OrcaSlicer's sync changing the list again: the upgrade follows.
+        self.new_project()
+        self.orcaslicers_sync()
+        self.poll()
+        self.assertEqual(self.selected(), [("begin_update", 1, "My PCTG"), ("begin_update", 3, "My PETG")])
+
+    def test_an_opened_project_that_lines_up_stays_as_it_is(self):
+        self.connect()
+        # A saved project with stock presets in the AMS's count and colours (the state of setUp).
+        self.event("ProjectOpened")
+        self.poll()
+        self.assertEqual(self.selected(), [])
+        # Also when loading it selected the presets before the event came, from a list of another length.
+        self.new_project()
+        self.bundle.assigned[:] = list(self.NATIVE)
+        self.bundle.colours = list(self.AMS_COLOURS)
+        self.event("PresetSelected", self.NATIVE[0], "filament")
+        self.event("ProjectOpened")
+        self.poll()
+        self.assertEqual(self.selected(), [])
+        run_on_worker(self.cap.run_sync)  # Run does it on request
+        self.assertEqual(len(self.selected()), 2)
+
+    def test_a_stock_preset_picked_back_by_hand_stays(self):
+        # Only slot 1 has a preset of the user's own; after the upgrade the user picks the stock one back.
+        self.bundle.filaments._presets = [p for p in self.bundle.filaments._presets if p.name != "My PETG"]
+        self.connect()
+        self.new_project()
+        self.orcaslicers_sync()
+        self.poll()
+        self.assertEqual(self.selected(), [("begin_update", 1, "My PCTG")])
+        self.calls.clear()
+        self.event("ObjectAdded")  # reads the upgraded list back
+        self.bundle.assigned[0] = self.NATIVE[0]
+        self.event("PresetSelected", self.NATIVE[0], "filament")
+        self.poll()
+        self.event("ObjectAdded")
         self.event("PresetSaved")
         self.poll()
         self.assertEqual(self.selected(), [])
 
-        # A new click on OrcaSlicer's sync button sets OrcaSlicer's picks again: the upgrade follows.
-        self.bundle.assigned[:] = list(self.NATIVE)
-        self.event("PresetSelected", "Generic PCTG @BBL P2S", "filament")
+    def test_another_printer_preset_is_never_touched(self):
+        self.connect()  # the agent is live
+        self.bundle.printer.name = "Bambu Lab P2S 0.4 nozzle"
+        self.bundle.printer.config = {}
+        self.event("PresetSelected", "Bambu Lab P2S 0.4 nozzle", "printer")
+        self.new_project()
+        self.orcaslicers_sync()
         self.poll()
-        self.assertEqual(self.selected(), [("begin_update", 1, "My PCTG"), ("begin_update", 3, "My PETG")])
+        self.assertEqual(self.selected(), [])
+        result = run_on_worker(self.cap.run_sync)
+        self.assertEqual((result["note"], self.selected()), ("not_bridge_preset", []))
 
-    def test_slot_changed_by_hand_before_the_upgrade_survives(self):
-        self.bundle.assigned[0] = "Hand-picked PLA"
+    def test_no_upgrade_on_a_view_not_read_back_yet(self):
         self.connect()
-        self.event("PresetSelected", "Hand-picked PLA", "filament")
+        self.new_project()
+        self.orcaslicers_sync()
+        self.cap._view = dict(self.cap._view, stale=True)  # as right after a selection of its own
         self.poll()
         self.assertEqual(self.selected(), [])
 
@@ -1291,35 +1601,68 @@ class AgentSideTest(unittest.TestCase):
         self.cap.config = json.dumps({"bambu_filament_ids": ID_MAP_FILE, "upgrade_after_sync": False})
         self.settings = self.cap._settings()
         self.connect()
-        self.event("PresetSelected", "Generic PCTG @BBL P2S", "filament")
+        self.new_project()
+        self.orcaslicers_sync()
         self.poll()
         self.assertEqual(self.selected(), [])
         run_on_worker(self.cap.run_sync)  # Run still does it
         self.assertEqual(len(self.selected()), 2)
 
-    def test_a_host_that_refuses_the_plugins_thread_leaves_it_to_run(self):
+    def test_a_host_that_refuses_the_plugins_thread_says_so_once(self):
         self.orca.refuse_threads.add("bruno-filament-sync")
         self.connect()
-        self.event("PresetSelected", "Generic PCTG @BBL P2S", "filament")
+        self.new_project()
+        self.orcaslicers_sync()
         self.poll()
         self.assertEqual(self.selected(), [])
         self.assertEqual([n for n in self.notes() if "Run" in n], [self.module.text("de", "auto_blocked")])
-        self.bundle.assigned[:] = list(self.NATIVE)
-        self.event("NewProject")
-        self.event("PresetSelected", "Generic PCTG @BBL P2S", "filament")
+        self.new_project()
+        self.orcaslicers_sync()
         self.poll()  # not tried again by itself
         self.assertEqual(len([n for n in self.notes() if "Run" in n]), 1)
-        result = run_on_worker(self.cap.run_sync)  # on the Script worker it works
-        self.assertEqual(self.selected(), [("begin_update", 1, "My PCTG"), ("begin_update", 3, "My PETG")])
-        self.assertEqual([r.get("result") for r in result["rows"]], ["set", "left", "set", "left"])
+        # Run's Sync now tries on request and says in its window that the presets are to be picked by hand.
+        result = run_on_worker(self.cap.run_sync, name="bruno-filament-sync")
+        self.assertEqual(self.selected(), [])
+        self.assertEqual(result["rows"][0]["result"], "error")
+        self.assertIn("von Hand", self.module.FilamentSync._window_payload(result, "de")["message"])
 
     def test_problem_during_the_upgrade_is_reported(self):
         self.agent.connect_printer(self.params)  # no snapshot stored yet: the script fetches itself
+        self.new_project()
         self.failure = self.module.BridgeError("refused", "the bridge refused the key (HTTP 401)", code=401)
-        self.event("PresetSelected", "Generic PCTG @BBL P2S", "filament")
+        self.orcaslicers_sync()
         self.poll()
         self.assertEqual(self.notes(), [self.module.text("de", "problem_refused", code=401)])
 
+    def test_no_discovery_for_a_preset_without_the_agent(self):
+        self.bundle.printer.config = {"print_host": "https://elsewhere.example"}  # a stock preset, no agent
+        self.event("ObjectAdded")
+        self.agent.start_discovery(True, False)
+        self.agent._tick(self.settings, now=1000.0)
+        self.assertEqual((self.fetched, self.sent), ([], []))
+
+    def test_no_message_for_a_device_disconnected_during_the_request(self):
+        self.agent.connect_printer(self.params)
+        fetch = self.module.fetch_snapshot
+
+        def fetch_then_disconnect(url, key, timeout=3):
+            snapshot = fetch(url, key, timeout)
+            self.agent.disconnect_printer()  # OrcaSlicer's UI thread, while the agent's thread waited
+            return snapshot
+
+        self.module.fetch_snapshot = fetch_then_disconnect
+        self.agent._tick(self.settings, now=1000.0)
+        self.assertEqual(self.sent, [])
+
+    def test_version_requests_do_not_pile_up_while_the_bridge_is_away(self):
+        self.agent.connect_printer(self.params)
+        self.failure = self.module.BridgeError("unreachable", "cannot reach: timed out", url="https://bridge.example.ts.net")
+        for i in range(10):
+            self.agent.send_message_to_printer("d", '{"info": {"command": "get_version", "sequence_id": "%d"}}' % i, 0, 0)
+            self.agent._tick_safely(self.settings, now=1000.0 + i)
+        self.failure = None
+        self.agent._tick(self.settings, now=1100.0)
+        self.assertEqual([m["sequence_id"] for m in self.messages("info")], ["6", "7", "8", "9"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -368,8 +368,9 @@ when they need it. Read the section of the area you change; keep it current in t
   preset, turns `GET /api/printer` into printer-shaped status messages, so OrcaSlicer's own AMS sync sets the
   filament slots and colours; its script part then moves each slot to the preset the snapshot names
   (`slicer_preset`, still to come per tray and for the external spool) or to the user's preset with the slot's
-  `filament_id`. It reads with the preset's print host and API key (the slicer token, in `X-API-Key`) and stops
-  with a notice on a `schema_version` other than 1, so a change that raises it needs a new plug-in too. Install
+  `filament_id`. It reads with the preset's print host and API key (the slicer token, in `X-API-Key`), follows no
+  redirect (the key goes to the print host only, so the bridge must answer `/api/printer` at that address itself)
+  and stops with a notice on a `schema_version` other than 1, so a change that raises it needs a new plug-in too. Install
   guide, the fields it reads and the `slicer_preset` contract: `orca-plugin/README.md`; tests:
   `python -m unittest` in that folder.
 - Touch panel (AP-45, `touch-panel-layout` done 2026-12-18, B12): `GET /panel` serves the kiosk page for the 8-inch display

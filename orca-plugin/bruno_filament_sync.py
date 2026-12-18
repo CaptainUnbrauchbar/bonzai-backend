@@ -22,6 +22,8 @@ AMS from the bruno bridge (``GET <print host>/api/printer``) and offers it to Or
   the user's own preset with the spool's filament ID; the colours stay. Its *Run* opens a small window with the
   plan per slot and a *Sync now* button.
 
+The key goes only to the print host: no redirect is followed, and certificates are checked.
+
 The address of the bridge and its key are the print host and the API key of the printer preset, the same ones
 OrcaSlicer's upload uses: the agent gets them from OrcaSlicer when it connects, and the script reads them from the
 active printer preset. The plug-in's config can override both, but needs nothing.
@@ -30,10 +32,12 @@ Everything that does not need the ``orca`` module (the snapshot, the address, th
 printer-shaped messages, the HTTP request) is plain functions, tested without OrcaSlicer by
 test_bruno_filament_sync.py. Threads (OrcaSlicer 2.5.4):
 
-- OrcaSlicer calls the agent and fires lifecycle events on its UI thread: those only read presets, record and
-  wake a thread, never wait for the network.
-- The bridge is fetched by the agent's own thread; the script's own thread runs the upgrade after OrcaSlicer's
-  sync, and *Run* runs on OrcaSlicer's Script worker. ``begin_update()`` blocks only those threads.
+- OrcaSlicer calls the agent, fires lifecycle events, calls ``execute()`` (Run) and delivers the window's messages
+  on its UI thread: there the plug-in only reads presets, records a request and wakes a thread; it never waits
+  for the network, the window or a preset selection.
+- The agent's own thread fetches the bridge and sends the status messages; the script's own thread runs the
+  upgrade after OrcaSlicer's sync and Run's work, and posts to Run's window. ``begin_update()`` runs only there;
+  if OrcaSlicer refuses it on that thread, the plug-in says so and the presets are picked by hand.
 
 Licence: MIT, like the repository. Written against OrcaSlicer's documented plug-in API; no OrcaSlicer code is
 copied. The background-thread shape follows the MIT example plug-in orca-creality-cfs-sync.
@@ -43,7 +47,6 @@ import http.client
 import json
 import logging
 import os
-import queue
 import sys
 import threading
 import time
@@ -85,8 +88,14 @@ DEFAULTS = {
 
 MIN_POLL_SECONDS = 2
 MAX_POLL_SECONDS = 60
-FETCH_TIMEOUT_SECONDS = 3
+FETCH_TIMEOUT_SECONDS = 3  # per connect and per read
+FETCH_TOTAL_SECONDS = 8  # for the whole request, however slowly the answer trickles in
 MAX_RESPONSE_BYTES = 1_000_000
+# A problem counts as over (the "answers again" notice) only after this many answers in a row, so that a bridge
+# that comes and goes does not alternate the notices.
+ANSWERS_UNTIL_BACK = 3
+# The automatic upgrade waits this long after OrcaSlicer's sync changed the list; an opened project drops it.
+UPGRADE_SETTLE_SECONDS = 1.5
 # What OrcaSlicer passes as the printer agent's password when the print host has no API key.
 DEFAULT_ACCESS_CODE = "88888888"
 USER_AGENT = "bruno-filament-sync/" + PLUGIN_VERSION
@@ -124,8 +133,8 @@ TEXTS = {
         "nothing_to_upgrade": "Nothing to change: every slot already has the best preset.",
         "press_sync": "The project's filament list does not match the AMS yet: press OrcaSlicer's AMS sync "
         "button first.",
-        "auto_blocked": "bruno: your own filament presets could not be set by themselves. Open Plugins > "
-        "bruno filament sync and press Run.",
+        "auto_blocked": "bruno: OrcaSlicer did not let the plug-in set your own filament presets. Pick them in "
+        "the slots by hand; Plugins > bruno filament sync > Run shows which preset belongs to which slot.",
         "not_bridge_preset": "The active printer preset does not use the bruno bridge.",
         "unmapped": "AMS {pos}: no matching filament preset ({what}).",
         "add_slots": "The project has {have} filament slot(s), the AMS {want} spool(s): "
@@ -141,6 +150,8 @@ TEXTS = {
         "problem_http": "bruno: the bridge answered HTTP {code}; the AMS list is not updated.",
         "problem_unreachable": "bruno: cannot reach the bridge at {url}; the AMS list is not updated.",
         "problem_invalid": "bruno: the bridge's answer could not be read; the AMS list is not updated.",
+        "problem_redirect": "bruno: {url} sent the plug-in to another address (HTTP {code}); it sends the key "
+        "only to the print host itself. Enter the bridge's own address as the print host.",
         "problem_version": "bruno: the bridge sends a newer printer snapshot (version {version}). Update the "
         "plug-in; this one reads version {known}.",
         "back": "bruno: the bridge answers again.",
@@ -148,6 +159,8 @@ TEXTS = {
         "sync": "Sync now",
         "close": "Close",
         "working": "Working...",
+        "preview": "What Sync now would do. Save the project first: OrcaSlicer may ask about unsaved changes.",
+        "sync_failed_here": "OrcaSlicer did not let the plug-in set the presets; pick them by hand as listed.",
         "col_slot": "Slot",
         "col_ams": "AMS",
         "col_spool": "Spool",
@@ -160,8 +173,9 @@ TEXTS = {
         "nothing_to_upgrade": "Nichts zu ändern: jeder Slot hat schon das beste Profil.",
         "press_sync": "Die Filamentliste des Projekts passt noch nicht zum AMS: drück zuerst OrcaSlicers "
         "AMS-Abgleich-Knopf.",
-        "auto_blocked": "bruno: deine eigenen Filament-Profile ließen sich nicht von selbst setzen. Öffne "
-        "Plugins > bruno filament sync und drück Run.",
+        "auto_blocked": "bruno: OrcaSlicer hat dem Plug-in nicht erlaubt, deine eigenen Filament-Profile zu "
+        "setzen. Wähl sie in den Slots von Hand; Plugins > bruno filament sync > Run zeigt, welches Profil in "
+        "welchen Slot gehört.",
         "not_bridge_preset": "Das aktive Druckerprofil nutzt die bruno-Bridge nicht.",
         "unmapped": "AMS {pos}: kein passendes Filament-Profil ({what}).",
         "add_slots": "Das Projekt hat {have} Filament-Slot(s), das AMS {want} Spule(n): "
@@ -178,6 +192,9 @@ TEXTS = {
         "problem_unreachable": "bruno: die Bridge unter {url} ist nicht erreichbar; die AMS-Liste bleibt, wie "
         "sie ist.",
         "problem_invalid": "bruno: die Antwort der Bridge ist nicht lesbar; die AMS-Liste bleibt, wie sie ist.",
+        "problem_redirect": "bruno: {url} hat das Plug-in an eine andere Adresse verwiesen (HTTP {code}); es "
+        "schickt den Schlüssel nur an den Druck-Host selbst. Trag die Adresse der Bridge selbst als Druck-Host "
+        "ein.",
         "problem_version": "bruno: die Bridge schickt einen neueren Drucker-Snapshot (Version {version}). "
         "Aktualisiere das Plug-in; dieses liest Version {known}.",
         "back": "bruno: die Bridge antwortet wieder.",
@@ -185,6 +202,10 @@ TEXTS = {
         "sync": "Jetzt abgleichen",
         "close": "Schließen",
         "working": "Läuft ...",
+        "preview": "Was Jetzt abgleichen tun würde. Speichere das Projekt vorher: OrcaSlicer fragt vielleicht nach "
+        "ungespeicherten Änderungen.",
+        "sync_failed_here": "OrcaSlicer hat dem Plug-in nicht erlaubt, die Profile zu setzen; wähl sie von Hand "
+        "wie aufgeführt.",
         "col_slot": "Slot",
         "col_ams": "AMS",
         "col_spool": "Spule",
@@ -254,10 +275,17 @@ def _has_port(hostport):
     return ":" in hostport
 
 
+def _port_of(hostport):
+    if hostport.startswith("["):  # IPv6 literal
+        return hostport.split("]:", 1)[1] if "]:" in hostport else ""
+    return hostport.rsplit(":", 1)[1] if ":" in hostport else ""
+
+
 def base_url_from_print_host(print_host, port="", use_ssl=None):
     """The bridge's base URL from a print host as OrcaSlicer keeps it: 'https://bridge.example' stays,
-    'bridge:8787' becomes 'http://bridge:8787' ('https://' with use_ssl), a separate port is added when the
-    address has none, a trailing slash goes. '' when there is no host."""
+    'bridge:8787' becomes 'http://bridge:8787' ('https://' with use_ssl, or when the port is 443, which then goes),
+    a separate port is added when the address has none, a trailing slash goes. A scheme the address names is
+    never changed. '' when there is no host."""
     value = (print_host or "").strip()
     if not value:
         return ""
@@ -266,6 +294,7 @@ def base_url_from_print_host(print_host, port="", use_ssl=None):
         if value.lower().startswith(prefix):
             scheme, value = prefix[:-3], value[len(prefix):]
             break
+    explicit = scheme is not None
     if scheme is None:
         scheme = "https" if use_ssl else "http"
     hostport, _, path = value.partition("/")
@@ -275,8 +304,16 @@ def base_url_from_print_host(print_host, port="", use_ssl=None):
     port = str(port or "").strip()
     if port and port != "0" and not _has_port(hostport):
         hostport += ":" + port
+    if _port_of(hostport) == "443" and (scheme == "https" or not explicit):
+        scheme, hostport = "https", hostport[: -len(":443")]
     path = path.strip().strip("/")
     return scheme + "://" + hostport + ("/" + path if path else "")
+
+
+def host_of(url):
+    """'https://bridge.example:8443/x' -> 'bridge.example' (lower case); '' for none."""
+    origin = origin_of(url)
+    return origin.partition("://")[2].lower() if "://" in origin else ""
 
 
 def origin_of(url):
@@ -307,24 +344,37 @@ def connection_from_params(params):
     return {"url": url, "key": key_from_access_code(getattr(params, "password", "")), "dev_id": dev_id}
 
 
-def connection_from_preset(print_host, port, api_key):
-    """The printer preset's print_host, printhost_port and printhost_apikey -> {'url', 'key'}."""
-    return {"url": base_url_from_print_host(print_host, port), "key": key_from_access_code(api_key)}
+def connection_from_preset(print_host, port, api_key, names_agent=False):
+    """The printer preset's print_host, printhost_port and printhost_apikey -> {'url', 'key', 'names_agent'};
+    names_agent: the preset's printer_agent is this plug-in's agent."""
+    return {
+        "url": base_url_from_print_host(print_host, port),
+        "key": key_from_access_code(api_key),
+        "names_agent": bool(names_agent),
+    }
 
 
 def resolve_connection(settings, agent=None, preset=None):
     """The address and key to use, each from the first place that has one: the plug-in's config (an override),
-    the printer agent's connection, the active printer preset. Returns {'url', 'key', 'source'}; 'source' says
-    where both came from and never contains the key."""
+    then the printer preset that names the agent, then the printer agent's connection (what connect_printer was
+    passed: its fields are not proven), then any printer preset. The preset's print host carries the scheme the
+    owner typed: an https address is never taken as http. Returns {'url', 'key', 'source'}; 'source' says where
+    both came from and never contains the key."""
     url, url_from = settings.get("bridge_url") or "", "the plug-in config"
     key, key_from = settings.get("key") or "", "the plug-in config"
-    for conn, name in ((agent, "the printer agent's connection"), (preset, "the printer preset")):
+    places = [(agent, "the printer agent's connection"), (preset, "the printer preset")]
+    if preset and preset.get("names_agent"):
+        places.reverse()
+    for conn, name in places:
         if not conn:
             continue
         if not url and conn.get("url"):
             url, url_from = conn["url"], name
         if not key and conn.get("key"):
             key, key_from = conn["key"], name
+    preset_url = (preset or {}).get("url") or ""
+    if url.startswith("http://") and preset_url.startswith("https://") and host_of(url) == host_of(preset_url):
+        url, url_from = preset_url, "the printer preset (its https)"
     source = "address from %s, %s" % (url_from if url else "nowhere", "key from " + key_from if key else "no key")
     return {"url": url, "key": key, "source": source}
 
@@ -349,10 +399,39 @@ class BridgeError(Exception):
             return text(lang, "failed", error=str(self))
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect: the request carries the key, which goes only to the print host itself. A 3xx then
+    reaches fetch_snapshot as an HTTPError."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _build_opener():
     # No proxy: the bridge is in the local network or the tailnet, and Windows' system proxy must not get in
-    # between. A function of its own so that the tests can stand in for the network.
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    # between. No redirect (_NoRedirect). Certificates are checked (urllib's default context). A function of its
+    # own so that the tests can stand in for the network.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def _refuse_constant(name):
+    # json.loads would turn NaN and Infinity into floats, which no JSON reader on OrcaSlicer's side expects.
+    raise ValueError("%s is not JSON" % name)
+
+
+def _read_body(response, deadline):
+    """The answer's body, at most MAX_RESPONSE_BYTES + 1 bytes, read before the deadline (time.monotonic())."""
+    chunks, size = [], 0
+    read = getattr(response, "read1", None) or response.read
+    while size <= MAX_RESPONSE_BYTES:
+        if time.monotonic() > deadline:
+            raise TimeoutError("the answer took longer than %d s" % FETCH_TOTAL_SECONDS)
+        chunk = read(min(65536, MAX_RESPONSE_BYTES + 1 - size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
 
 
 def _refused_by_orcaslicer(error):
@@ -385,27 +464,39 @@ def check_snapshot(snapshot):
         )
     if not isinstance(snapshot.get("ams"), list):
         raise BridgeError("invalid", "the snapshot has no 'ams' list")
+    if snapshot.get("state") is not None and not isinstance(snapshot.get("state"), str):
+        raise BridgeError("invalid", "the snapshot's 'state' is not a string")
     return snapshot
 
 
-def fetch_snapshot(base_url, key, timeout=FETCH_TIMEOUT_SECONDS):
+def fetch_snapshot(base_url, key, timeout=FETCH_TIMEOUT_SECONDS, total=FETCH_TOTAL_SECONDS):
     """GET <base_url>/api/printer with the key as X-API-Key (as OrcaSlicer's upload sends it); returns the
-    checked snapshot. Raises BridgeError."""
+    checked snapshot. timeout bounds the connect and each read, total the whole request. Follows no redirect.
+    Raises BridgeError."""
     if not base_url:
         raise BridgeError("no_address", "no address of the bridge: the printer preset has no print host")
     url = base_url + "/api/printer"
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     if key:
         headers["X-API-Key"] = key
+    deadline = time.monotonic() + total
     try:
         request = urllib.request.Request(url, headers=headers, method="GET")
         with _build_opener().open(request, timeout=timeout) as response:
-            body = response.read(MAX_RESPONSE_BYTES + 1)
+            body = _read_body(response, deadline)
     except urllib.error.HTTPError as error:
         try:
             error.close()  # it holds the connection
         except Exception:
             pass
+        if 300 <= error.code < 400:
+            raise BridgeError(
+                "redirect",
+                "the bridge at %s answered HTTP %d with a redirect, which the plug-in does not follow"
+                % (base_url, error.code),
+                url=base_url,
+                code=error.code,
+            ) from error
         if error.code in (401, 403):
             raise BridgeError("refused", "the bridge refused the key (HTTP %d)" % error.code, code=error.code) from error
         raise BridgeError("http", "the bridge answered HTTP %d for /api/printer" % error.code, code=error.code) from error
@@ -425,7 +516,7 @@ def fetch_snapshot(base_url, key, timeout=FETCH_TIMEOUT_SECONDS):
     if len(body) > MAX_RESPONSE_BYTES:
         raise BridgeError("invalid", "the answer of the bridge is too large")
     try:
-        document = json.loads(body.decode("utf-8"))
+        document = json.loads(body.decode("utf-8"), parse_constant=_refuse_constant)
     except (UnicodeDecodeError, ValueError) as error:
         raise BridgeError("invalid", "the bridge did not answer with JSON") from error
     return check_snapshot(document)
@@ -510,6 +601,12 @@ def spools_from_snapshot(snapshot, include_external=True):
     if include_external and isinstance(external, dict) and external.get("present") is True:
         spools.append(_spool("Ext", None, None, external))
     return spools
+
+
+def spools_orcaslicer_syncs(spools):
+    """The spools OrcaSlicer's own sync gives a slot: it skips a position without a filament id or material, as
+    the printer-shaped status sends them (bambu_tray: empty tray_info_idx or tray_type)."""
+    return [spool for spool in spools if spool.get("filament_id") and spool.get("material")]
 
 
 def describe_spool(spool):
@@ -888,13 +985,14 @@ def is_native_pick(spool, preset, id_map=None):
 def plan_upgrade(spools, catalog, assigned, colours=None, id_map=None):
     """What the script changes after OrcaSlicer's own AMS sync set count, order and colours.
 
-    Acts only when the project's slots line up with the spools (same count, same colours where known), and
-    only on a slot that still holds OrcaSlicer's own pick (is_native_pick), moving it to the preset the bridge
-    names (rule 'slicer_preset') or to the user's own preset with the spool's filament id. Every other slot,
-    and a slot the user changed by hand, is left. Returns plan_sync's shape plus 'aligned', 'ready' (aligned
-    and every slot OrcaSlicer's own pick: the list is what OrcaSlicer's sync has just set) and 'reason';
-    rows: action 'select' or 'leave'.
+    Counts only the spools OrcaSlicer's sync gives a slot (spools_orcaslicer_syncs). Acts only when the
+    project's slots line up with them (same count, same colours where known), and only on a slot that still
+    holds OrcaSlicer's own pick (is_native_pick), moving it to the preset the bridge names (rule
+    'slicer_preset') or to the user's own preset with the spool's filament id; never to another system preset.
+    Every other slot, and a slot the user changed by hand, is left. Returns plan_sync's shape plus 'aligned',
+    'ready' (aligned and every slot OrcaSlicer's own pick) and 'reason'; rows: action 'select' or 'leave'.
     """
+    spools = spools_orcaslicer_syncs(spools)
     result = {"rows": [], "missing": 0, "untouched": [], "aligned": False, "ready": False, "reason": ""}
     if len(assigned) != len(spools) or not spools:
         result["reason"] = "the project has %d filament slot(s), the AMS %d spool(s)" % (len(assigned), len(spools))
@@ -931,20 +1029,25 @@ def upgrade_targets(plan):
     return tuple((row["slot_number"], row["wanted"]) for row in plan.get("rows", []) if row["action"] == "select")
 
 
-class UpgradeTrigger:
-    """When the automatic upgrade runs: when the project's list has just become OrcaSlicer's own sync result
-    (the plan is 'ready': lined up with the spools, every slot OrcaSlicer's pick), or what it would select
-    changed while it stays so. A slot the user changes by hand afterwards leaves that state, so it stays; a new
-    click on OrcaSlicer's sync button enters it again."""
+def list_signature(view):
+    """What OrcaSlicer's own AMS sync changes in a view: (printer preset, number of filament slots, their colours
+    or None when not readable). None without a view."""
+    if view is None:
+        return None
+    colours = view.get("colours")
+    return (
+        view.get("printer"),
+        len(view.get("assigned") or []),
+        tuple(_rgb(c) or str(c) for c in colours) if colours is not None else None,
+    )
 
-    def __init__(self):
-        self._ready = False
-        self._targets = None
 
-    def should_fire(self, ready, targets):
-        fire = bool(ready and targets and (not self._ready or targets != self._targets))
-        self._ready, self._targets = bool(ready), (targets if ready else None)
-        return fire
+def sync_happened(before, after):
+    """The automatic upgrade's trigger: True when one event changed the number or the colours of the filament
+    slots on the same printer preset, which is what a click on OrcaSlicer's AMS sync button does (when the AMS
+    changed). Not for the first view, an opened project or another printer preset (the caller takes a baseline
+    there), and never for a slot's preset changed by hand: that changes neither count nor colours."""
+    return before is not None and after is not None and before[0] == after[0] and before[1:] != after[1:]
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -956,6 +1059,7 @@ EMPTY_TAG_UID = "0000000000000000"
 CONNECT_OK = 0  # on_local_connect status: 0 ok, 1 failed, 2 lost
 NETWORK_CMD_NOT_SUPPORTED = -7010
 KEEPALIVE_SECONDS = 10  # OrcaSlicer counts a device as disconnected after 30 s without a message
+MAX_VERSION_REQUESTS = 4  # get_version requests kept while the bridge does not answer; older ones go
 SSDP_SECONDS = 15
 GCODE_STATES = {
     "idle": "IDLE",
@@ -1036,7 +1140,7 @@ def build_print_status(snapshot, include_external=True, id_map=None, sequence_id
         "command": "push_status",
         "msg": 0,
         "sequence_id": str(sequence_id),
-        "gcode_state": GCODE_STATES.get(snapshot.get("state"), "IDLE"),
+        "gcode_state": GCODE_STATES.get(snapshot.get("state") or "", "IDLE"),
         "ams": {"ams": units, "ams_exist_bits": "%x" % ams_bits, "tray_exist_bits": "%x" % tray_bits},
     }
     if include_external:
@@ -1128,11 +1232,14 @@ def parse_printer_commands(json_str):
 
 
 class ProblemReporter:
-    """Each new problem with the bridge is reported once (log and notification), and once that it is over."""
+    """Each new problem with the bridge is reported once (log and notification), and once that it is over: after
+    ANSWERS_UNTIL_BACK answers in a row, so that a bridge that comes and goes shows one warning, not a series."""
 
-    def __init__(self):
+    def __init__(self, answers_until_back=ANSWERS_UNTIL_BACK):
         self._lock = threading.Lock()
         self._current = None
+        self._answers = 0
+        self._needed = max(1, answers_until_back)
 
     def report(self, error):
         """True when the problem is new: the caller logs and shows it. A BridgeError counts as the same problem
@@ -1143,16 +1250,23 @@ class ProblemReporter:
         else:
             key = (getattr(error, "kind", "other"), str(error))
         with self._lock:
+            self._answers = 0
             if key == self._current:
                 return False
             self._current = key
         return True
 
     def clear(self):
-        """True when a problem had been reported: the caller says that the bridge answers again."""
+        """An answer came. True once a reported problem is over (enough answers in a row): the caller says that
+        the bridge answers again."""
         with self._lock:
-            had, self._current = self._current is not None, None
-        return had
+            if self._current is None:
+                return False
+            self._answers += 1
+            if self._answers < self._needed:
+                return False
+            self._current, self._answers = None, 0
+        return True
 
 
 class SharedState:
@@ -1190,6 +1304,11 @@ class SharedState:
     def preset_connection(self):
         with self._lock:
             return self._preset_connection
+
+    def preset_names_agent(self):
+        """The active printer preset (as last read) chose this plug-in's printer agent."""
+        with self._lock:
+            return bool(self._preset_connection and self._preset_connection.get("names_agent"))
 
     def connection(self, settings):
         """resolve_connection over what is known now; logs once whenever the address or its source changes."""
@@ -1281,7 +1400,8 @@ if orca is not None:
 
     def read_orca_view():
         """The presets as plain data. Call on the UI thread only (the live preset objects belong to it).
-        The view holds the printer preset's API key: never log it whole."""
+        The view holds the printer preset's API key: never log it whole. A filament preset that cannot be read
+        is left out (named in 'skipped'); it never hides the others."""
         bundle = orca.host.preset_bundle()
         printer_preset = bundle.current_printer_preset()
 
@@ -1299,39 +1419,47 @@ if orca is not None:
 
         assigned = [str(name) for name in bundle.current_filament_preset_names()]
         filaments = bundle.filaments
-        catalog = []
+        catalog, skipped = [], []
         for index in range(filaments.size()):
-            preset = filaments.preset(index)
-            if preset.is_default:
-                continue
-            catalog.append(
-                make_preset(
-                    preset.name,
-                    first_config_string(preset.config_value("filament_id")),
-                    first_config_string(preset.config_value("filament_type")),
-                    user=preset.is_user(),
-                    compatible=preset.is_compatible,
-                    visible=preset.is_visible,
-                    system=getattr(preset, "is_system", False),
-                    alias=getattr(preset, "alias", None),
-                    inherits=first_config_string(preset.config_value("inherits")),
+            try:
+                preset = filaments.preset(index)
+                if preset.is_default:
+                    continue
+                catalog.append(
+                    make_preset(
+                        preset.name,
+                        first_config_string(preset.config_value("filament_id")),
+                        first_config_string(preset.config_value("filament_type")),
+                        user=preset.is_user(),
+                        compatible=preset.is_compatible,
+                        visible=preset.is_visible,
+                        system=getattr(preset, "is_system", False),
+                        alias=getattr(preset, "alias", None),
+                        inherits=first_config_string(preset.config_value("inherits")),
+                    )
                 )
-            )
+            except Exception as error:  # one unreadable preset must not switch off the script
+                skipped.append("#%d (%s: %s)" % (index, type(error).__name__, error))
         resolve_inherited(catalog)
         # The slots' colours live in the project config (filament_colour), part of the full config.
         try:
             colours = parse_config_strings(bundle.full_config_value("filament_colour"))
         except Exception:  # not offered: the upgrade then checks no colours
             colours = None
+        printer_agent = printer_value("printer_agent")
         return {
             "printer": printer_preset.name,
-            "printer_agent": printer_value("printer_agent"),
+            "printer_agent": printer_agent,
             "connection": connection_from_preset(
-                printer_value("print_host"), printer_value("printhost_port"), printer_value("printhost_apikey")
+                printer_value("print_host"),
+                printer_value("printhost_port"),
+                printer_value("printhost_apikey"),
+                names_agent=printer_agent == AGENT_ID,
             ),
             "assigned": assigned,
             "catalog": catalog,
             "colours": colours,
+            "skipped": skipped,
             "taken_at": time.time(),
         }
 
@@ -1340,7 +1468,11 @@ if orca is not None:
         return view.get("printer_agent") == AGENT_ID or printer_matches(view["printer"], settings["printer_preset_match"])
 
     class FilamentSync(orca.script.ScriptPluginCapabilityBase):
-        """Script capability: the upgrade after OrcaSlicer's AMS sync (own thread), and Run (a status window)."""
+        """Script capability: the upgrade after OrcaSlicer's AMS sync, and Run (a status window).
+
+        Threads: OrcaSlicer fires the lifecycle events, calls execute() and delivers the window's messages on its
+        UI thread. There the plug-in only reads presets, records a request and wakes its own thread; it never
+        waits. The plug-in's own thread fetches the bridge, selects presets and posts to the window."""
 
         def __init__(self):
             super().__init__()
@@ -1349,18 +1481,17 @@ if orca is not None:
             self._view = None  # plain-data presets, taken on the UI thread
             self._ui_thread = None
             self._lang = "en"
-            self._force_reason = None
-            self._trigger = UpgradeTrigger()
+            self._upgrade_request = None  # (reason, time): an event in which OrcaSlicer's sync changed the list
+            self._run_request = None  # 'preview' or 'apply', from Run's window
             self._applying = False
-            self._apply_lock = threading.Lock()  # the thread and Run never select presets at the same time
+            self._apply_lock = threading.Lock()  # one selection at a time
             self._auto_blocked = False
             self._wake = threading.Event()
             self._stop = threading.Event()
             self._thread = None
             self._last_problem = None
-            self._waiting_logged = False
             self._colour_note_logged = False
-            self._commands = None
+            self._skipped_logged = None
             self._window = None
 
         # -- identity and config ----------------------------------------------------------------------
@@ -1383,14 +1514,16 @@ if orca is not None:
         def on_unload(self):
             self._stop.set()
             self._wake.set()
-            self._enqueue({"cmd": "close"})
+            with self._lock:
+                self._run_request = self._upgrade_request = None
+            self._window = None
 
         def on_cancelled(self):
-            self._enqueue({"cmd": "close"})
+            with self._lock:
+                self._run_request = None
 
         def on_lifecycle_event(self, event, context):
-            # Runs on the thread that fires the event; in 2.5.4 the UI thread for the events used here. Must
-            # stay fast and never wait: it reads the presets and wakes the thread.
+            # UI thread (2.5.4 fires the events used here on it): read the presets, record, wake; never wait.
             if not self._on_ui_thread():
                 return
             events = orca.LifecycleEvent
@@ -1399,33 +1532,48 @@ if orca is not None:
             if event == events.PresetSelected:
                 if self._applying:
                     return  # our own selection; the view is read again at the next event
+                before = list_signature(self._view)
                 self._refresh_view("preset selected: %s %r" % (kind, name))
-                if kind == "filament":
-                    # OrcaSlicer's own AMS sync ends with selecting slot 1's preset in the filament tab.
-                    self._request("filament preset selected")
+                if kind == "filament" and sync_happened(before, list_signature(self._view)):
+                    # OrcaSlicer's own AMS sync ends with selecting slot 1's preset in the filament tab, and it
+                    # changed the number or the colours of the slots in this very event.
+                    self._request_upgrade("OrcaSlicer's AMS sync changed the filament list")
                 elif kind == "printer":
-                    self._request("printer preset selected: %s" % name)
+                    self._cancel_upgrade("another printer preset")  # a baseline, nothing by itself
                     self._start_thread()
-            elif event == events.NewProject:
-                self._refresh_view("new project")
-                self._request("new project")
-            elif event == events.ProjectOpened:
-                self._refresh_view("project opened")
-                self._request("project opened")
-            elif event == events.PresetSaved:
-                self._refresh_view("preset saved")
-                self._request("preset saved")
+            elif event in (events.NewProject, events.ProjectOpened, events.PresetSaved):
+                # A baseline: an opened project or a saved preset changes nothing by itself.
+                self._cancel_upgrade(str(event))
+                self._refresh_view(str(event))
             elif self._view is None or self._view.get("stale"):
                 self._refresh_view("event %s" % event)
 
-        # -- Run: a small status window; the work runs on this Script worker -------------------------
+        def _request_upgrade(self, reason):
+            with self._lock:
+                self._upgrade_request = (reason, time.monotonic())
+            self._wake.set()
+
+        def _cancel_upgrade(self, why):
+            with self._lock:
+                had, self._upgrade_request = self._upgrade_request is not None, None
+            if had:
+                log.info("upgrade after OrcaSlicer's AMS sync dropped: %s", why)
+
+        def _request_run(self, mode):
+            with self._lock:
+                self._run_request = mode
+            self._wake.set()
+
+        # -- Run: a small status window -------------------------------------------------------------
 
         def execute(self):
-            if self._window is not None and _call_quietly("window state", self._window.is_open):
-                return orca.ExecutionResult.success("The window is already open.")
-            commands = queue.Queue()
-            self._commands = commands
+            # On OrcaSlicer's main/UI thread (its wiki: "a slow execute() freezes the UI"): opens the window and
+            # returns at once. Nothing here waits for the network, the window or a preset selection.
             try:
+                window = self._window
+                if window is not None and _call_quietly("window state", window.is_open):
+                    return orca.ExecutionResult.success("The window is already open.")
+                self._refresh_view("Run")  # only on the UI thread; reading presets is quick
                 self._start_thread()
                 self._window = orca.host.ui.create_window(
                     title=TEXTS[self._lang]["title"],
@@ -1433,45 +1581,27 @@ if orca is not None:
                     width=780,
                     height=380,
                     on_message=self._on_window_message,
-                    on_close=lambda: self._enqueue({"cmd": "close"}),
+                    on_close=self._on_window_closed,
                 )
-                while not self._stop.is_set():
-                    try:
-                        command = commands.get(timeout=1.0)
-                    except queue.Empty:
-                        continue
-                    if command.get("cmd") == "close":
-                        break
-                    lang = command.get("lang", "en")
-                    try:
-                        result = self.run_sync()
-                        self._post(self._window_payload(result, lang))
-                    except BridgeError as error:
-                        log.warning("Run: %s", error)
-                        self._post({"busy": False, "error": True, "message": error.user_text(lang)})
-                    except Exception as error:
-                        log.warning("Run: %s", error)
-                        self._post({"busy": False, "error": True, "message": text(lang, "failed", error=error)})
-                return orca.ExecutionResult.success("bruno filament sync closed.")
+                return orca.ExecutionResult.success("bruno filament sync: window opened.")
             except Exception as error:
                 return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "bruno filament sync: %s" % error)
-            finally:
-                if self._commands is commands:
-                    self._commands = None
-                self._window = None
 
         def _on_window_message(self, message):
-            # UI thread: take the view here, hand the network and the selection to the Script worker.
+            # UI thread: take the view here, hand the network and the selection to the plug-in's own thread.
             message = dict(message) if isinstance(message, dict) else {}
             self._refresh_view("Run window")
-            if message.get("cmd") == "ready":
+            command = message.get("cmd")
+            if command == "ready":
                 self._post({"labels": TEXTS[self._lang], "busy": True})
-            self._enqueue({"cmd": "sync", "lang": self._lang})
+                self._request_run("preview")
+            elif command == "sync":
+                self._request_run("apply")
 
-        def _enqueue(self, command):
-            commands = self._commands
-            if commands is not None:
-                commands.put(command)
+        def _on_window_closed(self):
+            self._window = None
+            with self._lock:
+                self._run_request = None
 
         def _post(self, payload):
             window = self._window
@@ -1495,6 +1625,8 @@ if orca is not None:
                     }
                 )
             notes = [text(lang, result["note"])] if result.get("note") else []
+            if result.get("refused_here"):
+                notes.append(text(lang, "sync_failed_here"))
             if result.get("message"):
                 notes.append(result["message"])
             if result.get("missing"):
@@ -1503,24 +1635,41 @@ if orca is not None:
                 )
             return {"busy": False, "error": False, "message": "\n".join(notes), "rows": rows}
 
-        def run_sync(self):
-            """Run's 'Sync now' (Script worker): with the printer agent live the upgrade, whatever changed;
-            without it a full sync of the presets per slot for the bridge's printer preset. Raises BridgeError."""
+        def _run_window(self, mode):
+            """Run's window asked for the plan ('preview', when it opens) or for 'Sync now' ('apply'); the
+            plug-in's own thread does it and posts the result."""
+            lang = self._lang
+            try:
+                result = self.run_sync(apply=mode == "apply")
+                self._post(self._window_payload(result, lang))
+            except BridgeError as error:
+                log.warning("Run: %s", error)
+                self._post({"busy": False, "error": True, "message": error.user_text(lang)})
+            except Exception as error:
+                log.warning("Run: %s", error)
+                self._post({"busy": False, "error": True, "message": text(lang, "failed", error=error)})
+
+        def run_sync(self, apply=True):
+            """Run (the plug-in's own thread): on the bridge's printer preset only. With the printer agent live the
+            upgrade after OrcaSlicer's sync; without it a full sync of the presets per slot. apply=False only
+            plans. Raises BridgeError."""
             settings = self._settings()
             with self._lock:
                 view = self._view
             if view is None:
                 raise ValueError("OrcaSlicer's preset list is not read yet; select the printer preset once")
-            if SHARED.agent_live():
-                return self._upgrade(settings, view, "Run", force=True)
             if not uses_bridge(view, settings):
                 return {"rows": [], "note": "not_bridge_preset"}
+            if SHARED.agent_live():
+                return self._upgrade(settings, view, "Run", apply=apply, automatic=False)
             spools = spools_from_snapshot(self._fetch(settings), settings["include_external_spool"])
             id_map = ID_MAPS.get(settings["bambu_filament_ids"])
             plan = plan_sync(spools, view["catalog"], view["assigned"], id_map)
+            if not apply:
+                return dict(plan, note="preview", spools=len(spools), slots=len(view["assigned"]))
             return self._apply(plan, spools, view, "Run without the printer agent", notify_user=False)
 
-        # -- the thread: the upgrade after OrcaSlicer's own sync --------------------------------------
+        # -- the plug-in's own thread -----------------------------------------------------------------
 
         def _start_thread(self):
             if self._thread is not None and self._thread.is_alive():
@@ -1533,19 +1682,14 @@ if orca is not None:
             except Exception as error:  # threading permission refused
                 log.warning("cannot start the plug-in's thread (%s); allow threads in Plugins > Permissions", error)
 
-        def _request(self, reason):
-            with self._lock:
-                self._force_reason = reason
-            self._wake.set()
-
         def _loop(self):
-            log.info("upgrade thread started")
+            log.info("plug-in thread started")
             while not self._stop.is_set():
                 settings = self._settings()
                 self._poll_safely(settings)
                 self._wake.wait(settings["poll_seconds"])
                 self._wake.clear()
-            log.info("upgrade thread stopped")
+            log.info("plug-in thread stopped")
 
         def _poll_safely(self, settings):
             try:
@@ -1557,18 +1701,34 @@ if orca is not None:
 
         def _poll_once(self, settings):
             with self._lock:
-                view = self._view
-                reason, self._force_reason = self._force_reason, None
-            if view is None:
-                if not self._waiting_logged:
-                    log.info("waiting for OrcaSlicer's preset list: select the printer preset or press Run")
-                    self._waiting_logged = True
+                run, self._run_request = self._run_request, None
+            if run is not None:
+                self._run_window(run)
+            self._upgrade_if_requested(settings)
+
+        def _upgrade_if_requested(self, settings):
+            """The automatic upgrade: only after an event in which OrcaSlicer's sync changed the list, once a short
+            while has passed without a project being opened (which would drop the request)."""
+            with self._lock:
+                request = self._upgrade_request
+            if request is None:
                 return
-            if not SHARED.agent_live() or not settings["upgrade_after_sync"]:
-                return  # without the printer agent nothing happens by itself: Run syncs on request
+            wait = UPGRADE_SETTLE_SECONDS - (time.monotonic() - request[1])
+            if wait > 0:
+                self._stop.wait(wait)
+            with self._lock:
+                request, self._upgrade_request = self._upgrade_request, None
+                view = self._view
+            if request is None or view is None:
+                return  # dropped meanwhile
             if view.get("stale"):
-                return  # our own selection is not read back yet; the next UI event reads the view again
-            self._upgrade(settings, view, reason or "the view or the AMS changed", force=False)
+                return  # our own selection is not read back yet
+            if not SHARED.agent_live() or not settings["upgrade_after_sync"] or not uses_bridge(view, settings):
+                return
+            if self._auto_blocked:
+                self._problem("upgrade by itself is off for this session: OrcaSlicer refused the selection")
+                return
+            self._upgrade(settings, view, request[0], apply=True, automatic=True)
 
         def _fetch(self, settings):
             conn = SHARED.connection(settings)
@@ -1577,30 +1737,25 @@ if orca is not None:
             report_answer()
             return snapshot
 
-        def _upgrade(self, settings, view, reason, force):
+        def _upgrade(self, settings, view, reason, apply, automatic):
             """Printer agent live: OrcaSlicer's own sync sets count, order and colours on the user's click; this
             moves the slots that still hold OrcaSlicer's pick to the bridge's slicer_preset or the user's own
-            preset (plan_upgrade). Automatically only when UpgradeTrigger says so; with force (Run) always."""
+            preset (plan_upgrade). apply=False only plans."""
             snapshot = SHARED.recent_snapshot(2 * settings["poll_seconds"]) or self._fetch(settings)
             spools = spools_from_snapshot(snapshot, settings["include_external_spool"])
             id_map = ID_MAPS.get(settings["bambu_filament_ids"])
             plan = plan_upgrade(spools, view["catalog"], view["assigned"], view.get("colours"), id_map)
-            targets = upgrade_targets(plan)
-            if not force:
-                if not self._trigger.should_fire(plan["ready"], targets):
-                    if not plan["aligned"]:
-                        self._problem("upgrade after OrcaSlicer's AMS sync waits: %s" % plan["reason"])
-                    return plan
-                if self._auto_blocked:
-                    self._problem("upgrade by itself is off for this session: press Run to apply")
-                    return plan
             self._last_problem = None
             if not plan["aligned"]:
+                if automatic:
+                    self._problem("upgrade after OrcaSlicer's AMS sync skipped: %s" % plan["reason"])
                 return dict(plan, note="press_sync")
-            if not targets:
+            if not apply:
+                return dict(plan, note="preview")
+            if not upgrade_targets(plan):
                 log.info("after OrcaSlicer's AMS sync: nothing to upgrade (%s)", reason)
                 return dict(plan, note="nothing_to_upgrade")
-            return self._apply(plan, spools, view, reason, notify_user=not force, automatic=not force)
+            return self._apply(plan, spools, view, reason, notify_user=automatic, automatic=automatic)
 
         def _problem(self, message):
             if message != self._last_problem:
@@ -1633,11 +1788,11 @@ if orca is not None:
             for line in summary_lines(result):
                 log.info("  %s", line)
             log.info("sync done in %.2f s", time.monotonic() - started)
-            if automatic and result.get("refused_here"):
-                # begin_update() refused this thread (its documented place is the Script worker): Run instead.
-                self._auto_blocked = True
-                log.warning("begin_update() refused the plug-in's own thread; the upgrade needs Run from now on")
-                notify(True, text(self._lang, "auto_blocked"))
+            if result.get("refused_here"):
+                log.warning("OrcaSlicer refused begin_update() on the plug-in's thread; presets stay to be picked by hand")
+                if automatic and not self._auto_blocked:
+                    self._auto_blocked = True
+                    notify(True, text(self._lang, "auto_blocked"))
             elif notify_user:
                 self._notify(result)
             return result
@@ -1675,7 +1830,7 @@ if orca is not None:
                     if "cancel" in str(error).lower():
                         result["message"] = "stopped: the selection was cancelled in OrcaSlicer's dialog"
                         break
-                    result["refused_here"] = True  # e.g. not the Script worker; Run can do it
+                    result["refused_here"] = True  # e.g. OrcaSlicer allows it on another thread only
                     continue
                 except Exception as error:  # never let an unexpected answer end the plug-in
                     row["result"] = "error"
@@ -1747,6 +1902,9 @@ if orca is not None:
             with self._lock:
                 first = self._view is None
                 self._view = view
+            if view["skipped"] and view["skipped"] != self._skipped_logged:
+                log.warning("%d filament preset(s) could not be read and are left out: %s", len(view["skipped"]), view["skipped"])
+                self._skipped_logged = view["skipped"]
             if first:
                 log.info(
                     "preset list read (%s): printer %r (printer agent %r, print host %s, API key %s), "
@@ -1759,7 +1917,6 @@ if orca is not None:
                     len(view["catalog"]),
                     view["assigned"],
                 )
-            self._wake.set()
 
     if getattr(orca, "printer_agent", None) is not None:
         _agent_api = orca.printer_agent
@@ -1954,7 +2111,7 @@ if orca is not None:
                             self._push_requested = True
                             continue
                         if section == "info" and command == "get_version":
-                            self._version_requests.append(sequence_id)
+                            self._version_requests = (self._version_requests + [sequence_id])[-MAX_VERSION_REQUESTS:]
                             continue
                         first = (section, command) not in self._ignored
                         self._ignored.add((section, command))
@@ -2036,8 +2193,8 @@ if orca is not None:
                 now = time.monotonic() if now is None else now
                 with self._lock:
                     dev_id, discovery = self._dev_id, self._discovery
-                if dev_id is None and not discovery:
-                    return
+                if dev_id is None and not (discovery and SHARED.preset_names_agent()):
+                    return  # nothing connected, and discovery only for a printer preset that chose this agent
                 conn = SHARED.connection(settings)
                 snapshot = fetch_snapshot(conn["url"], conn["key"])
                 SHARED.store_snapshot(snapshot)
@@ -2052,6 +2209,8 @@ if orca is not None:
                             log.info("printer agent: announced device %s (model %s)", announced, settings["model_id"])
                     return
                 with self._lock:
+                    if self._dev_id != dev_id:
+                        return  # disconnected or connected anew while the bridge was asked: the next tick sends
                     report_connect = not self._connect_reported
                     self._connect_reported = True
                     versions, self._version_requests = self._version_requests, []
