@@ -4,9 +4,10 @@ Bridge between the web app (`../printing-queue-app`) and a Bambu Lab P2S with AM
 server at the printer (NFC reader, Bluetooth, touch display). Submodule of `bye-bye-bambu` (`../`): its `CLAUDE.md`
 has the agent workflow (to-do list, worktrees in `../.work/`).
 
-> **Status (2026-12-14):** skeleton complete (AP-10): config, errors in English and German, OpenAPI, tokens by
-> purpose, SQLite with migrations, logging, orderly stop; no printer or NFC code yet. Next: phase 0 at the hardware
-> (`spikes/`), then the printer connection. Order and state: `docs/DEVELOPMENT_PLAN.md` (update its status table at
+> **Status (2026-12-18):** v0.3.0 runs on the server – printer state and control, the machine queue with plate
+> clearance, the queue runner, the slicer upload, the touch panel and kiosk, the NFC service and the access to the
+> app; next the spools in the slots (AP-33). Versions: tags `v0.x.y` with GitHub releases (the minor number follows
+> the phase of `docs/DEVELOPMENT_PLAN.md`). Order and state: `docs/DEVELOPMENT_PLAN.md` (update its status table at
 > the end of every step).
 
 **Details live in `docs/ARCHITECTURE.md`** (layers, config, routes and access, origins, database, logging, start and
