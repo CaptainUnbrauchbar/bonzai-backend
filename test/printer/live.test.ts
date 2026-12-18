@@ -35,6 +35,8 @@ function fakePrinter() {
           ...entry,
           message: `${entry.code} ${language ?? 'default'}`,
         })),
+        stage: null,
+        airduct_mode: null,
       };
     },
   };

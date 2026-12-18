@@ -9,7 +9,7 @@
 //     last values stay and the state is `unknown`
 //   - the start time of a print: the time of the first report of a print that the bridge saw begin. A print that
 //     was already running when the bridge first heard from the printer has no known start (`null`)
-//   - the firmware, from the answer to `get_version`
+//   - the firmware, from the answer to `get_version`, and whether it is the tested one (./firmware.ts)
 //   - which slot values are the printer's of this connection: the merge keeps every value across an outage, so
 //     after a (re)connect the slot details are those of before until the reports of the new connection have
 //     carried them. A first report that is partial would otherwise pass an old slot list off as fresh – an empty
@@ -20,7 +20,16 @@
 //     its slot commands. The queue has the same rule for `gcode_state` (../queue/wiring.ts)
 
 import type { FirmwareModule, PrinterReading, PrinterSourceKind } from '../../shared/printer.ts';
-import { decodeStatus, slotPartsCarried, slotPartsHeld, type PrinterStatus, type SlotPart } from './model.ts';
+import { firmwareCheck } from './firmware.ts';
+import {
+  decodeStatus,
+  namedAirductMode,
+  namedStage,
+  slotPartsCarried,
+  slotPartsHeld,
+  type PrinterStatus,
+  type SlotPart,
+} from './model.ts';
 import {
   classifyMessage,
   parseCommandReply,
@@ -157,7 +166,11 @@ export function readingOf(state: PrinterState): PrinterReading {
     return {
       ...emptyReading(connection.since),
       connection: { ...connection },
-      firmware: { printer: printerFirmware, modules: firmware ? structuredClone(firmware) : null },
+      firmware: {
+        printer: printerFirmware,
+        modules: firmware ? structuredClone(firmware) : null,
+        check: firmwareCheck(printerFirmware),
+      },
     };
   }
   return {
@@ -180,7 +193,11 @@ export function readingOf(state: PrinterState): PrinterReading {
       firmware: amsFirmware.get(unit.id) ?? unit.firmware,
     })),
     external_spool: structuredClone(status.external_spool),
-    firmware: { printer: printerFirmware, modules: firmware ? structuredClone(firmware) : null },
+    firmware: {
+      printer: printerFirmware,
+      modules: firmware ? structuredClone(firmware) : null,
+      check: firmwareCheck(printerFirmware),
+    },
     usb_stick: status.usb_stick,
     usb_stick_space: status.usb_stick_space ? { ...status.usb_stick_space } : null,
     door_open: status.door_open,
@@ -191,6 +208,9 @@ export function readingOf(state: PrinterState): PrinterReading {
     hms: status.hms.map((entry) => ({ ...entry })),
     detected_plate_id: status.detected_plate_id,
     detected_plate_type: status.detected_plate_type,
+    stage: namedStage(status.stage),
+    fans: status.fans ? { ...status.fans } : null,
+    airduct_mode: namedAirductMode(status.airduct_mode),
   };
 }
 

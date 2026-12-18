@@ -54,6 +54,41 @@
 //                     catalogue (AP-43, src/services/hms/), not from here
 //   print_error       p.print_error: 50348044 after a stop, 83918929 plate mismatch, 83918946 marker unread; 0 when
 //                     none (spike B, plate-detection-spike)
+//   stage             p.stg_cur, named as ha-bambulab (MIT, `CURRENT_STAGE_IDS`) names the number, and only the
+//                     numbers the P2S sent in the recordings (`STAGES` below; p.stg is the printer's plan of stages
+//                     for the print, not used). -1 is `none`: every report outside a print and the first seconds of
+//                     one; any other number `unknown` with its code. What each one looked like (times: `print-ams`
+//                     unless named): 13 at 22:29:12 and 22:36:41 with the bed heating and again after the levelling;
+//                     2 for a second at 23:13:14 (`pause-resume-stop`, the bed target just set); 11 at 22:30:11
+//                     (the screen says "Identifying build plate type", plate-detection spike); 4 from 22:30:17 with
+//                     ams_status 261–263 (loading the slot); 8 at 22:32:14, only in this print, whose plan has it;
+//                     14 from 22:32:24, the nozzle cooling from 180 to 140 for about 200 s; 3 at 22:35:46; 54 at
+//                     22:35:53; 1 at 22:35:59 for about 40 s, only in the prints whose plan has it; 7 at 22:37:11, the
+//                     nozzle heating to 255; 51 at 22:37:34, at 255 °C right before the first layer; 0 from 22:37:51,
+//                     the layers counting up, also while paused (`pause-resume-stop` 23:21:27); 66 from 00:26:03
+//                     (`print-external`), the heaters off, the chamber fan at 100 % for about 3 min until FINISH
+//                     ("purify air at print end", HARDWARE.md). A paused plate check stays at 11 (HARDWARE.md). A
+//                     filament change from the screen outside a print leaves -1 (`filament-change`)
+//   fans              percent. Part cooling: p.device.airduct.parts[] entry id 16 `state` (0–100 in steps of 10, as
+//                     the screen shows it), else p.cooling_fan_speed (a step 0–15, scaled to percent). The two agree
+//                     as a whole (steps 5–6 ↔ 40 %, 8–9 ↔ 60 %, 14–15 ↔ 100 %), not report by report: `state`
+//                     differs from its `tar_state` in 245 of the 5512 status reports (a ramp), and the step, which is
+//                     measured, disagrees with `state` in 712 – it lags during a ramp and wobbles; p.fan_gear's low
+//                     byte (0–255) follows them too. Chamber: the parts
+//                     entry id 32, else p.big_fan2_speed (ha-bambulab's chamber fan); p.big_fan1_speed (its auxiliary
+//                     fan) equals big_fan2 in all 5512 reports, so the P2S reports one fan twice, and p.aux_part_fan
+//                     is always false. It runs at 50 % while a print is prepared, is off while the layers print and
+//                     runs at 100 % in stage 66, the air purification: the chamber fan (it still reports 50 % for the
+//                     first 3 s of the first layer). Heat break: p.heatbreak_fan_speed (step 0–15), 14 or 15 whenever
+//                     the nozzle is at 50 °C or more, 0 when it is cold; it wobbles between 14 and 15 in 2099 report
+//                     pairs, so it is rounded up to steps of 10 % (14 and 15 both 100 %), which leaves 28 changes in
+//                     the recordings. Not used: p.device.fan, a packed number whose layout the recordings do not
+//                     settle
+//   airduct mode      p.device.airduct.modeCur, sent as `unknown` with its number: the recordings show only 1, in all
+//                     5512 reports, idle and printing alike, so nothing in them says what 1 means. ha-bambulab
+//                     (`AIRDUCT_MODES`) names 0 cooling and 1 heating; those names are ready (AIRDUCT_MODE_NAMES)
+//                     and switched on once someone has read the mode on the printer's screen while the snapshot
+//                     shows 1 (to-do snapshot-fans-airduct-recording)
 //   slot details      every AMS tray and the external holder as the printer reports them, for the slot assignment
 //                     (AP-33): the raw tray `state` (10 empty, 1/17 inserted, 5/21 reading, 27 read or rotating,
 //                     11 ready; spike B), tray_type, tray_info_idx, tray_color (RRGGBBAA, as reported),
@@ -74,12 +109,17 @@ import { plateTypeFromDetectedId, type PlateType } from '../../shared/plate.ts';
 import {
   formatHmsCode,
   hmsSeverity,
+  type AirductMode,
+  type AirductModeName,
   type AmsTray,
   type AmsUnit,
   type ExternalSpool,
   type HmsCode,
+  type PrinterFans,
   type PrinterJob,
   type PrinterReading,
+  type PrinterStage,
+  type PrinterStageName,
   type PrinterStateName,
   type SpeedLevel,
   type Temperature,
@@ -96,6 +136,10 @@ export type PrinterStatus = {
   gcode_state: string | null;
   /** p.stg_cur: the stage of the print (66 is the air purification at the end, while the state stays RUNNING). */
   stage: number | null;
+  /** The fans in percent (see the header); `null` when the report names none of them. */
+  fans: PrinterFans | null;
+  /** p.device.airduct.modeCur; `null` when absent. */
+  airduct_mode: number | null;
   /** p.print_error: 50348044 after a stop, 83918929 plate mismatch, 83918946 marker unread; 0 when none. */
   print_error: number | null;
   /** The active HMS entries (p.hms), without texts; `[]` when there are none or the report has no list. */
@@ -195,6 +239,49 @@ const SPEED_LEVELS_BY_CODE = new Map<number, SpeedLevel>([
 ]);
 /** High byte of `ams_status` while the printer loads, unloads or purges filament (confirmed in spike B). */
 const AMS_MAIN_FILAMENT_CHANGE = 1;
+
+/** The stage numbers the P2S sent in the recordings, with ha-bambulab's names (see the header for each one's proof). */
+export const STAGES: ReadonlyMap<number, Exclude<PrinterStageName, 'unknown'>> = new Map([
+  [-1, 'none'],
+  [0, 'printing'],
+  [1, 'auto_bed_leveling'],
+  [2, 'heatbed_preheating'],
+  [3, 'sweeping_xy_mech_mode'],
+  [4, 'changing_filament'],
+  [7, 'heating_hotend'],
+  [8, 'calibrating_extrusion'],
+  [11, 'identifying_build_plate_type'],
+  [13, 'homing_toolhead'],
+  [14, 'cleaning_nozzle_tip'],
+  [51, 'print_calibration_lines'],
+  [54, 'waiting_for_heatbed_temperature'],
+  [66, 'purifying_chamber_air'],
+]);
+
+/** The air duct's modes by number, as ha-bambulab names them; not confirmed on the P2S (see the header). */
+const AIRDUCT_MODE_NAMES: ReadonlyMap<number, Exclude<AirductModeName, 'unknown'>> = new Map([
+  [0, 'cooling'],
+  [1, 'heating'],
+]);
+/** Switched on once the names are compared with the printer's screen; until then every mode is `unknown`. */
+const AIRDUCT_MODE_NAMES_CONFIRMED = false;
+
+/** The entries of p.device.airduct.parts of the P2S, by id: what the recordings show each one follows. */
+const AIRDUCT_PART_COOLING = 16;
+const AIRDUCT_CHAMBER = 32;
+/** The legacy fan fields count in steps from 0 to 15. */
+const FAN_STEPS = 15;
+
+/** A stage number as the snapshot names it; every number stays, an unseen one as `unknown`. */
+export function namedStage(code: number | null): PrinterStage | null {
+  return code === null ? null : { code, name: STAGES.get(code) ?? 'unknown' };
+}
+
+/** An air duct mode number as the snapshot names it: `unknown` with its number until the names are confirmed. */
+export function namedAirductMode(code: number | null): AirductMode | null {
+  if (code === null) return null;
+  return { code, name: (AIRDUCT_MODE_NAMES_CONFIRMED && AIRDUCT_MODE_NAMES.get(code)) || 'unknown' };
+}
 
 function num(value: Json | undefined): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -524,6 +611,36 @@ function decodeHms(value: Json | undefined): HmsCode[] {
   return entries;
 }
 
+/** The `state` of an entry of p.device.airduct.parts in percent (0–100); `null` when absent or out of range. */
+function airductPart(p: JsonObject, id: number): number | null {
+  const parts = at(p, 'device', 'airduct', 'parts');
+  const part = (Array.isArray(parts) ? parts.filter(isObject) : []).find((entry) => int(entry.id) === id);
+  const state = part ? int(part.state) : null;
+  return state !== null && state >= 0 && state <= 100 ? state : null;
+}
+
+/** A legacy fan field (a step from 0 to 15, sent as a string) in percent; `null` when absent or out of range. */
+function stepPercent(value: Json | undefined): number | null {
+  const step = int(value);
+  return step !== null && step >= 0 && step <= FAN_STEPS ? Math.round((step * 100) / FAN_STEPS) : null;
+}
+
+/** The same, rounded up to steps of 10 %: the heat break fan's measured step wobbles between 14 and 15. */
+function stepPercentByTens(value: Json | undefined): number | null {
+  const percent = stepPercent(value);
+  return percent === null ? null : Math.ceil(percent / 10) * 10;
+}
+
+/** The fans of a report (see the header); `null` when it names none of them. */
+function decodeFans(p: JsonObject): PrinterFans | null {
+  const fans: PrinterFans = {
+    part_cooling_percent: airductPart(p, AIRDUCT_PART_COOLING) ?? stepPercent(p.cooling_fan_speed),
+    chamber_percent: airductPart(p, AIRDUCT_CHAMBER) ?? stepPercent(p.big_fan2_speed),
+    heatbreak_percent: stepPercentByTens(p.heatbreak_fan_speed),
+  };
+  return Object.values(fans).every((value) => value === null) ? null : fans;
+}
+
 function positiveNum(value: Json | undefined): number | null {
   const n = num(value);
   return n !== null && n > 0 ? n : null;
@@ -626,6 +743,8 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
     state,
     gcode_state: gcodeState,
     stage: int(p.stg_cur),
+    fans: decodeFans(p),
+    airduct_mode: int(at(p, 'device', 'airduct', 'modeCur')),
     print_error: int(p.print_error),
     hms: decodeHms(p.hms),
     detected_plate_id: detectedPlateId,
