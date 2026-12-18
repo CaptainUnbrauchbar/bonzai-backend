@@ -114,9 +114,19 @@ export function releaseRefusal(
   job: PanelJob | null | undefined,
 ): ReleaseRefusal;
 export function preflightKey(job: PanelJob | null | undefined): string;
-export function trayKey(snapshot: unknown): string;
+export function recheckKey(snapshot: unknown): string;
 export const TAP_ABSORB_MS: number;
 export function absorbUntil(untilMs: number, nowMs: number, ms?: number): number;
+export const CLICK_AFTER_UP_MS: number;
+export type TapGuard = {
+  pointerDown(id: number, absorbed?: boolean): void;
+  layoutChanged(): void;
+  pointerUp(id: number, nowMs: number): void;
+  pointerCancel(id: number): void;
+  click(id: number, nowMs: number): boolean;
+  swallowedIds(): number[];
+};
+export function createTapGuard(): TapGuard;
 export function layoutKey(parts?: {
   top?: string | null;
   sheets?: string[];

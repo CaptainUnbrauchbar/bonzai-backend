@@ -30,6 +30,7 @@ import {
   actualPrintDurationSeconds,
   cardAction,
   checkVersion,
+  createTapGuard,
   cssColor,
   derivePanelMode,
   describePrintWarning,
@@ -70,6 +71,7 @@ import {
   preflightWarnings,
   printActive,
   printerDisplayName,
+  recheckKey,
   reconnectDelay,
   releaseAction,
   releaseReasonText,
@@ -94,7 +96,6 @@ import {
   summarizePreflightChecks,
   TAP_ABSORB_MS,
   TEXTS,
-  trayKey,
   unitLabel,
   WARM_BED_C,
   willStartAfterConfirm,
@@ -105,8 +106,11 @@ const QUEUE_REFRESH_MS = 10_000;
 const APP_ACCESS_REFRESH_MS = 60_000;
 const BANNER_AUTO_MS = 8_000;
 const WAKE_ABSORB_MS = 320;
-/** After the trays changed, the queue is read once more when the bridge's automatic re-check has run (0.5 s debounce). */
-const TRAY_RECHECK_SETTLE_MS = 1_500;
+/**
+ * After the inputs of the bridge's automatic re-check changed (plate type, nozzle, trays), the queue is read once more
+ * when the re-check has run (0.5 s debounce).
+ */
+const RECHECK_SETTLE_MS = 1_500;
 /** The time limit of the queue read that follows a failed job action. */
 const QUEUE_AFTER_FAILURE_MS = 5_000;
 
@@ -225,8 +229,8 @@ let latestSnapshot = null;
 let latestQueue = null;
 let selectedAmsUnitId = null;
 let lastQueueKey = '';
-let lastTrayKey = null;
-let trayRecheckTimer = 0;
+let lastRecheckKey = null;
+let recheckReadTimer = 0;
 
 const busy = {
   light: false,
@@ -452,9 +456,34 @@ function currentLayout() {
 function noteLayout() {
   if (isSleeping()) return;
   const layout = currentLayout();
-  if (layoutChanged(lastLayout, layout)) absorbTaps(TAP_ABSORB_MS);
+  if (layoutChanged(lastLayout, layout)) {
+    // A finger that is down now lifts onto what moved under it: its click goes nowhere.
+    tapGuard.layoutChanged();
+    absorbTaps(TAP_ABSORB_MS);
+  }
   lastLayout = layout;
 }
+
+// A pointer the shield took stays swallowed until it has clicked: Chromium hit-tests a touch's click at the lift,
+// when the shield may be gone and a card's Start lies under the finger. Tracked by pointer id in the capture phase
+// (a click carries the `pointerId` of its touch); the same for a pointer that was down while the layout changed.
+const tapGuard = createTapGuard();
+window.addEventListener(
+  'pointerdown',
+  (event) => tapGuard.pointerDown(event.pointerId, event.target === $('wake-shield')),
+  true,
+);
+window.addEventListener('pointerup', (event) => tapGuard.pointerUp(event.pointerId, performance.now()), true);
+window.addEventListener('pointercancel', (event) => tapGuard.pointerCancel(event.pointerId), true);
+window.addEventListener(
+  'click',
+  (event) => {
+    if (!tapGuard.click(event.pointerId, performance.now())) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  },
+  true,
+);
 
 // Every render shows and hides parts through `hidden`: look at the layout once after each burst of changes (a
 // microtask, so before the next tap is handled), whatever path rendered – an action, a live update, a closed sheet.
@@ -2811,19 +2840,18 @@ function applySnapshot(snapshot) {
   feed.bridgeDown = false;
   latestSnapshot = snapshot;
 
-  // The trays are part of it: the bridge's automatic re-check rewrites the mapping of a job on hold after a spool
-  // swap, and a card must show what its Start releases.
-  const trays = trayKey(snapshot);
+  // The inputs of the bridge's automatic re-check are part of it: after a spool swap or another plate type the
+  // re-check rewrites the result and mapping of the queued jobs, and a card must show what its Start releases.
+  const recheck = recheckKey(snapshot);
   const queueKey = [
     snapshot.state,
     snapshot.connection?.reachable,
     snapshot.plate?.state,
-    snapshot.plate?.type,
     snapshot.job?.name,
-    trays,
+    recheck,
   ].join('|');
-  const traysChanged = lastTrayKey !== null && trays !== lastTrayKey;
-  lastTrayKey = trays;
+  const recheckChanged = lastRecheckKey !== null && recheck !== lastRecheckKey;
+  lastRecheckKey = recheck;
   if (isSleeping()) {
     lastQueueKey = queueKey;
     return;
@@ -2832,12 +2860,12 @@ function applySnapshot(snapshot) {
     lastQueueKey = queueKey;
     void refreshQueue();
   }
-  if (traysChanged) {
+  if (recheckChanged) {
     // Once more when the re-check has run (it waits for the reports to settle).
-    clearTimeout(trayRecheckTimer);
-    trayRecheckTimer = setTimeout(() => {
+    clearTimeout(recheckReadTimer);
+    recheckReadTimer = setTimeout(() => {
       if (!stopped && !isSleeping()) void refreshQueue();
-    }, TRAY_RECHECK_SETTLE_MS);
+    }, RECHECK_SETTLE_MS);
   }
 
   renderAll();
