@@ -604,7 +604,7 @@ function openReplay(label: string, options: { hints?: boolean; until?: string; r
   const queue = createQueueService({ db, log: silentLogger });
   let mono = 0;
   const wired = wirePrinterStoreToQueue(store, queue, { log: silentLogger, monotonicMs: () => mono });
-  const handle: typeof wired = (event) => {
+  const handle = (event: Parameters<typeof wired>[0]): void => {
     vi.setSystemTime(new Date(event.at));
     mono = Date.parse(event.at);
     wired(event);
@@ -656,7 +656,10 @@ function openReplay(label: string, options: { hints?: boolean; until?: string; r
     queue,
     handle,
     notices: sink.notices,
-    close: () => end(),
+    close: () => {
+      end();
+      wired.stop();
+    },
   };
 }
 
