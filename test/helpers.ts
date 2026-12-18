@@ -105,6 +105,8 @@ export function testApp(
     queue?: QueueService;
     jobFiles?: JobFileStore;
     runner?: AppDeps['runner'];
+    /** The app access; off unless given. */
+    spools?: AppDeps['spools'];
     /** `null`: NFC off. Default: the mock reader (with its routes). */
     nfc?: { nfc: NfcService; mock: MockNfcControls | null } | null;
   } = {},
@@ -141,6 +143,7 @@ export function testApp(
     runner: extra.runner,
     nfc: nfc?.nfc ?? null,
     nfcMock: nfc?.mock ?? null,
+    spools: extra.spools,
   });
 }
 
