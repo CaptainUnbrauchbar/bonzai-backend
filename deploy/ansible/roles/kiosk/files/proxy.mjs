@@ -12,6 +12,11 @@
 //    from this proxy sends `Origin: http://<proxy>`; the proxy rewrites that to `http://<bridge>`. Host is
 //    rewritten to the bridge as well. Any other origin is passed on unchanged and refused by the bridge.
 //
+//  - A page the browser navigates to (not /api/*) that the bridge cannot answer – it is down or still starting –
+//    gets a small page of the proxy's own instead of an error: it says that the bridge is starting and loads the
+//    same address again every 3 s, so the kiosk comes back by itself (Chromium never retries a failed navigation,
+//    and its plain error page has no script). Self-contained, no token, no external asset.
+//
 //  - Local kiosk helper routes (never forwarded to the bridge, never carry a token):
 //      * GET /kiosk/standby  serves KIOSK_STANDBY_IMAGE (JPEG/PNG/WebP) when present, else 404.
 //      * GET /kiosk/events   Server-Sent Events pushing power-state changes from KIOSK_STATE_FILE (tmpfs) so
@@ -278,6 +283,67 @@ function servePowerEvents(request, response) {
   response.on('error', () => sseClients.delete(response));
 }
 
+// --- the page while the bridge is not there ------------------------------------------------------------------
+
+/** Seconds between two tries of the waiting page. */
+const WAITING_RETRY_S = 3;
+
+/**
+ * Whether a request is the browser loading a page (a navigation), not a call of the page's script: a GET outside
+ * /api/ that Chromium marks as a document (`Sec-Fetch-Dest`), or – without that header – one that accepts HTML.
+ */
+function isPageLoad(request) {
+  if (request.method !== 'GET' || isApi(request.url ?? '')) return false;
+  const dest = request.headers['sec-fetch-dest'];
+  if (typeof dest === 'string' && dest !== '') return dest === 'document' || dest === 'iframe';
+  return String(request.headers.accept ?? '').includes('text/html');
+}
+
+const WAITING_PAGE = `<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="${WAITING_RETRY_S}">
+<title>bruno</title>
+<style>
+html,body{height:100%;margin:0;background:#242428;color:#efeff0;font:15px/1.45 system-ui,'Segoe UI',Roboto,sans-serif}
+body{display:flex;align-items:center;justify-content:center}
+main{display:flex;flex-direction:column;gap:10px;padding:24px;text-align:center}
+.state{font:500 13px/1.3 ui-monospace,'DejaVu Sans Mono',Consolas,monospace;color:#4db6ac}
+.state::before{content:'[ ';color:#a3a3a8}.state::after{content:' ]';color:#a3a3a8}
+h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-0.01em}
+p{margin:0;color:#b3b3b5}
+.en{color:#a3a3a8;font-size:13px}
+</style>
+</head>
+<body>
+<main>
+<span class="state">bridge startet</span>
+<h1>Die Bridge startet …</h1>
+<p>Das Panel lädt neu, sobald sie bereit ist – alle ${WAITING_RETRY_S} s ein neuer Versuch.</p>
+<p class="en" lang="en">The bridge is starting. The panel reloads once it is ready – a new try every ${WAITING_RETRY_S} s.</p>
+</main>
+</body>
+</html>
+`;
+
+/** The waiting page: 503 with Retry-After, never stored, nothing loaded from anywhere. */
+function serveWaitingPage(response) {
+  const body = Buffer.from(WAITING_PAGE, 'utf8');
+  response.writeHead(503, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': String(body.length),
+    'cache-control': 'no-store',
+    'retry-after': String(WAITING_RETRY_S),
+    'content-security-policy':
+      "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  });
+  response.end(body);
+}
+
 function pathnameOf(rawUrl) {
   try {
     return new URL(rawUrl || '/', ownOrigin).pathname;
@@ -300,8 +366,15 @@ const server = http.createServer((request, response) => {
   const upstream = bridgeRequest(request, {
     headers: bridgeHeaders(request, { addToken: isApi(request.url ?? '') }),
   });
+  const pageLoad = isPageLoad(request);
 
   upstream.on('response', (answer) => {
+    // A bridge that answers a page load with a gateway error is not there yet either.
+    if (pageLoad && [502, 503, 504].includes(answer.statusCode ?? 0)) {
+      answer.resume();
+      serveWaitingPage(response);
+      return;
+    }
     const headers = {};
     for (const [name, value] of Object.entries(answer.headers)) {
       if (!hopByHop.has(name)) headers[name] = value;
@@ -314,6 +387,8 @@ const server = http.createServer((request, response) => {
     console.error(`kiosk-proxy: bridge request failed (${error.code ?? 'error'})`);
     if (response.headersSent) {
       response.destroy();
+    } else if (pageLoad) {
+      serveWaitingPage(response);
     } else {
       response.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
       response.end('The bridge is not reachable.\n');

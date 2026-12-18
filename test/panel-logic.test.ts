@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   absorbUntil,
+  BUILD_CHECK_MS,
   activeFilamentInfo,
   actualPrintDurationSeconds,
   cardAction,
@@ -47,6 +48,7 @@ import {
   materialFamily,
   moveOptions,
   normalMaterial,
+  pageBuildFromHtml,
   parseLiveMessage,
   pickIdleTimeouts,
   pickLanguage,
@@ -67,6 +69,10 @@ import {
   releaseAction,
   releaseReasonText,
   releaseRefusal,
+  RELOAD_IDLE_MS,
+  RELOAD_RECHECK_MS,
+  reloadDecision,
+  reloadAsleepState,
   rereadOutcome,
   selectActiveJob,
   selectHistoryJobs,
@@ -91,6 +97,7 @@ import {
   TRAY_READY,
   TEXTS,
   unitLabel,
+  validBuild,
   WARM_BED_C,
   willStartAfterConfirm,
   type PanelJob,
@@ -1498,5 +1505,89 @@ describe('the spools in the slots (AP-33)', () => {
       tone: 'muted',
       text: 'Bambu spool: the printer reads its values from the tag.',
     });
+  });
+});
+
+describe('reloading the page after a deploy', () => {
+  const safe = {
+    loaded: 'aaaaaaaaaaaaaaaa',
+    current: 'bbbbbbbbbbbbbbbb',
+    attempted: null,
+    bridgeHealthy: true,
+    sheetOpen: false,
+    busy: false,
+    pointerDown: false,
+    inputFocused: false,
+    idleMs: 30_000,
+  };
+
+  it('reload once the bridge names another build and nobody is at the display', () => {
+    expect(RELOAD_IDLE_MS).toBe(30_000);
+    expect(RELOAD_RECHECK_MS).toBe(5_000);
+    expect(BUILD_CHECK_MS).toBe(30_000);
+    expect(reloadDecision(safe)).toBe('reload');
+    // The same build, a restart of the same release, or a build unknown on either side: nothing.
+    expect(reloadDecision({ ...safe, current: safe.loaded })).toBe('none');
+    expect(reloadDecision({ ...safe, current: null })).toBe('none');
+    expect(reloadDecision({ ...safe, loaded: '' })).toBe('none');
+    expect(reloadDecision({ ...safe, current: '../../etc' })).toBe('none');
+  });
+
+  it('at the kiosk reload only while the display sleeps, never while it is active or dimmed', () => {
+    const kiosk = { ...safe, kiosk: true, asleep: true, idleMs: 0 };
+    // Standby or off (or the shield after a lost stream): the first touch only wakes, whatever the clock says.
+    expect(reloadDecision(kiosk)).toBe('reload');
+    // A sheet left open counts for nothing there: whoever left it is gone, and the touch only wakes.
+    expect(reloadDecision({ ...kiosk, sheetOpen: true })).toBe('reload');
+    // Active or dimmed: someone may be about to touch it, however long ago the last touch was.
+    expect(reloadDecision({ ...kiosk, asleep: false, idleMs: 3_600_000 })).toBe('wait');
+    for (const [key, value] of [
+      ['bridgeHealthy', false],
+      ['busy', true],
+      ['pointerDown', true],
+      ['inputFocused', true],
+    ] as const) {
+      expect(reloadDecision({ ...kiosk, [key]: value }), `${key}=${String(value)}`).toBe('wait');
+    }
+    expect(reloadDecision({ ...kiosk, attempted: kiosk.current })).toBe('given_up');
+    expect(reloadAsleepState('standby')).toBe('standby');
+    expect(reloadAsleepState('off')).toBe('off');
+    expect(reloadAsleepState('shield')).toBe('shield');
+    for (const other of ['active', 'dimmed', null, '', 42]) expect(reloadAsleepState(other)).toBeNull();
+  });
+
+  it('in a browser without the kiosk helper wait for: the bridge back, no sheet, nothing under way, no finger, 30 s without a touch', () => {
+    for (const [key, value] of [
+      ['bridgeHealthy', false],
+      ['sheetOpen', true],
+      ['busy', true],
+      ['pointerDown', true],
+      ['inputFocused', true],
+      ['idleMs', 29_999],
+      ['idleMs', Number.NaN],
+    ] as const) {
+      expect(reloadDecision({ ...safe, [key]: value }), `${key}=${String(value)}`).toBe('wait');
+    }
+  });
+
+  it('never loop: one attempt per build, then give up quietly', () => {
+    // The page reloaded for this build already and is still the old one (a cache or proxy served it).
+    expect(reloadDecision({ ...safe, attempted: safe.current })).toBe('given_up');
+    // Even when nothing else would stop it; an attempt for an older build does not count.
+    expect(reloadDecision({ ...safe, attempted: 'cccccccccccccccc' })).toBe('reload');
+    // A rollback to the build the page has: nothing to do.
+    expect(reloadDecision({ ...safe, current: safe.loaded, attempted: safe.current })).toBe('none');
+  });
+
+  it('read the build from the page and accept only hex digits', () => {
+    expect(pageBuildFromHtml('<head><meta name="panel-build" content="0123456789abcdef" /></head>')).toBe(
+      '0123456789abcdef',
+    );
+    expect(pageBuildFromHtml('<meta name="panel-build" content="" />')).toBeNull();
+    expect(pageBuildFromHtml('<meta name="other" content="0123456789abcdef" />')).toBeNull();
+    expect(pageBuildFromHtml(null)).toBeNull();
+    expect(validBuild('0123456789ABCDEF')).toBeNull();
+    expect(validBuild('1234567')).toBeNull();
+    expect(validBuild(42)).toBeNull();
   });
 });

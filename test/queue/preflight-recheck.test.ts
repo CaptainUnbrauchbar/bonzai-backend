@@ -4,18 +4,15 @@ import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { isoNow } from '../../src/lib/time.ts';
 import { REPORT_STALE_MS } from '../../src/services/printer/control.ts';
+import { TRAY_READ_STATES } from '../../src/services/printer/model.ts';
 import { createPrinterService, type PrinterService } from '../../src/services/printer/snapshot.ts';
-import {
-  createPrinterStateStore,
-  type PrinterEvent,
-  type PrinterStateStore,
-} from '../../src/services/printer/state.ts';
+import { createPrinterStateStore, type PrinterStateStore } from '../../src/services/printer/state.ts';
 import {
   createPreflightRechecker,
   type PreflightRechecker,
 } from '../../src/services/queue/preflight-recheck.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
-import { wirePrinterStoreToQueue } from '../../src/services/queue/wiring.ts';
+import { type PrinterWiring, wirePrinterStoreToQueue } from '../../src/services/queue/wiring.ts';
 import type { PrintAmsMapping } from '../../src/shared/preflight.ts';
 import type { ParsedFilament } from '../../src/shared/threemf.ts';
 import { capturingLogger } from '../helpers.ts';
@@ -81,7 +78,8 @@ let db: Database;
 let queue: QueueService;
 let store: PrinterStateStore;
 let printer: PrinterService;
-let handle: (event: PrinterEvent) => void;
+/** The wiring of the test; its watch for silence is stopped after it. */
+let handle: PrinterWiring | undefined;
 let rechecker: PreflightRechecker | null;
 let nowMs: number;
 let monoMs: number;
@@ -124,16 +122,22 @@ function advance(ms: number) {
   vi.advanceTimersByTime(ms);
 }
 
+/** The wiring of `setup()`. */
+function wired(): PrinterWiring {
+  if (!handle) throw new Error('setup() first');
+  return handle;
+}
+
 function connect() {
-  handle({ type: 'connected', at: isoNow(new Date(nowMs)) });
+  wired()({ type: 'connected', at: isoNow(new Date(nowMs)) });
 }
 
 function disconnect() {
-  handle({ type: 'disconnected', at: isoNow(new Date(nowMs)) });
+  wired()({ type: 'disconnected', at: isoNow(new Date(nowMs)) });
 }
 
 function send(payload: unknown) {
-  handle({ type: 'message', at: isoNow(new Date(nowMs)), payload });
+  wired()({ type: 'message', at: isoNow(new Date(nowMs)), payload });
 }
 
 function addJob(
@@ -166,6 +170,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  handle?.stop();
+  handle = undefined;
   rechecker?.close();
   rechecker = null;
   db?.close();
@@ -618,7 +624,17 @@ describe('automatic release pre-flight re-check', () => {
   });
 
   it('tracks spool pull and Bambu RFID read in the real P2S slot-insert recording', () => {
-    setup({ debounceMs: 50 });
+    // Waits while a slot is read, as src/index.ts wires it: the pre-flight itself blocks during a read
+    // (`ams_reading`), and a re-check then would put a released job back on hold.
+    setup({
+      debounceMs: 50,
+      inFlux: () =>
+        store
+          .state()
+          .status?.slots.some(
+            (slot) => slot.reading === true || (slot.state !== null && TRAY_READ_STATES.has(slot.state)),
+          ) ?? false,
+    });
     queue.setPlateType('textured_plate');
     const petgJob = addJob('petg-part', { filaments: [WHITE_PETG] });
 
