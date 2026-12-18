@@ -28,9 +28,15 @@ import {
 /** Unique per item in the app (AP-32); the fake refuses a second item with the same value, as the app does. */
 const UNIQUE_KEYS = ['nfc_uid', 'bambu_tray_uuid'] as const;
 
-export type SeedItem = Pick<AppItem, 'name' | 'quantity' | 'attributes'>;
+export type SeedItem = Pick<AppItem, 'name' | 'quantity' | 'attributes'> & {
+  /** The OrcaSlicer preset of the item's category in the app (derived there); none when left out. */
+  slicer_preset?: string | null;
+};
 
-/** The spools the fake starts with: one original Bambu spool, one with a tag, one without either. */
+/**
+ * The spools the fake starts with: one original Bambu spool, one with a tag, one without either; the first two with
+ * the OrcaSlicer preset of their category, the third without one.
+ */
 export const FAKE_APP_SPOOLS: readonly SeedItem[] = [
   {
     name: 'PLA Basic White',
@@ -50,6 +56,7 @@ export const FAKE_APP_SPOOLS: readonly SeedItem[] = [
       bambu_tray_uuid: '0123456789ABCDEF0123456789ABCDEF',
       tray_info_idx: 'GFA00',
     },
+    slicer_preset: 'Bambu PLA Basic @BBL P2S',
   },
   {
     name: 'PETG Black',
@@ -66,6 +73,7 @@ export const FAKE_APP_SPOOLS: readonly SeedItem[] = [
       nfc_uid: '04A1B2C3D4E5F6',
       tray_info_idx: 'GFG99',
     },
+    slicer_preset: 'eSUN PETG @BBL P2S',
   },
   {
     name: 'PLA Matte Grey',
@@ -136,6 +144,13 @@ export type FakeAppControls = {
   helloCalls(): number;
   /** `false`: plays an app older than v1.8.1, without the key-only route for spool fields (404). Default `true`. */
   setSpoolFieldsRoute(available: boolean): void;
+  /**
+   * Sets the OrcaSlicer preset of an item as the app derives it from the item's category: as there, the item's
+   * `updated_at` stays.
+   */
+  setSlicerPreset(id: number, name: string | null): void;
+  /** `false`: plays an app without the derived `slicer_preset` (v1.9.0 and older): the field is absent. Default `true`. */
+  setSlicerPresetField(available: boolean): void;
   /** The next deliveries are answered so, one each, in order; afterwards they are taken. */
   queueDeliveryOutcomes(...outcomes: FakeDeliveryOutcome[]): void;
   /** The entries taken, each once, in the order the fake took them. */
@@ -210,15 +225,20 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
   let helloMode: FakeHelloMode = 'ok';
   let helloCount = 0;
   let spoolFieldsRoute = true;
+  let slicerPresetField = true;
+  /** The OrcaSlicer preset per item, as the app derives it from the category. */
+  const presets = new Map<number, string | null>();
   const noEndpoint = () =>
     new AppRequestError('not_found', 404, { code: 'not_found', message: 'Unknown path.' });
 
-  // The app's read-only `filament_id` (AP-32): the spool's own, otherwise a default of its material.
+  // The app's read-only `filament_id` (AP-32): the spool's own, otherwise a default of its material. And its
+  // read-only `slicer_preset`, the preset of the item's category (absent from an app without it).
   const clone = (item: AppItem): AppItem => {
     const own = item.attributes.tray_info_idx;
     const material = String(item.attributes.material ?? '').toUpperCase();
     const filamentId = typeof own === 'string' ? own : (MATERIAL_DEFAULTS[material] ?? null);
-    return { ...item, attributes: { ...item.attributes }, filament_id: filamentId };
+    const derived = slicerPresetField ? { slicer_preset: presets.get(item.id) ?? null } : {};
+    return { ...item, attributes: { ...item.attributes }, filament_id: filamentId, ...derived };
   };
 
   function add(seed: SeedItem): AppItem {
@@ -235,6 +255,7 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
       updated_at: stamp,
     };
     items.set(item.id, item);
+    presets.set(item.id, seed.slicer_preset ?? null);
     return item;
   }
   for (const seed of options.items ?? FAKE_APP_SPOOLS) add(seed);
@@ -438,6 +459,13 @@ export function createFakeApp(options: { items?: readonly SeedItem[]; now?: () =
     helloCalls: () => helloCount,
     setSpoolFieldsRoute(available) {
       spoolFieldsRoute = available;
+    },
+    setSlicerPreset(id, name) {
+      found(id);
+      presets.set(id, name);
+    },
+    setSlicerPresetField(available) {
+      slicerPresetField = available;
     },
     queueDeliveryOutcomes(...next) {
       outcomes.push(...next);

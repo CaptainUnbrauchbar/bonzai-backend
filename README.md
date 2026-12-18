@@ -82,6 +82,20 @@ reader stands in; `POST /api/nfc/mock/tag` (admin) puts a tag on it, for example
 `{"openspool":{"type":"PLA","color_hex":"FFAA00","brand":"Generic","min_temp":190,"max_temp":220}}` or
 `{"chip":"mifare_classic_1k"}`. Details in `docs/ARCHITECTURE.md`, "NFC reader".
 
+A scanned spool goes into the slot it is pushed into: the scan of a tag a spool has opens a window of 60 s
+(`GET /api/spool-load`, `spool_load` events on the live WebSocket); once the AMS reports the insertion and has read
+the slot, the bridge writes the slot and selects its K profile, or assigns an original Bambu spool by its spool ID.
+Only a tag a person places is a scan: one that lies on the reader when the bridge starts or the reader is plugged in
+again opens nothing by itself, nor does one the reader lost for a moment, that was lifted for less than 10 s or that
+lay under the scanned one (`POST /api/spool-load` opens its window on purpose). The bridge never writes values it is
+not sure of: when another tag shows on the reader while a window waits – a spool picked up again within seconds, a
+tag that rests there, a card that cannot be read – the window ends (`cancelled`, `other_tag`) and nothing is written;
+take everything off the reader for 10 s and scan again. Leave nothing lying on the reader.
+With mock hardware `POST /api/slots/mock/0/3/insert` (admin, body `{}`) pushes a spool into the simulated AMS after
+`POST /api/nfc/mock/tag` with `{"uid":"04A1B2C3D4E5F6"}` (later than 5 s after the start: before that the tag counts
+as one that lay on the reader; and the same tag again only 10 s after `DELETE /api/nfc/mock/tag` took it off).
+Details in `docs/ARCHITECTURE.md`, "Load window after a scan".
+
 ## Stack
 
 Node.js · TypeScript (strict) · [Hono](https://hono.dev) · Vitest – the same conventions as the two apps.

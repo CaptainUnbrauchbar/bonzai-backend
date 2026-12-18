@@ -454,6 +454,24 @@ describe('slot routes', () => {
     expect(doc.paths['/api/slots/{ams_id}/{tray_id}/check']?.post?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/slots/{ams_id}/{tray_id}/reread']?.post?.['x-roles']).toEqual(['admin', 'panel']);
   });
+
+  it('let only the admin take spools out of the simulated AMS and push them in', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/slots/mock/{ams_id}/{tray_id}/insert']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/slots/mock/{ams_id}/{tray_id}/remove']?.post?.['x-roles']).toEqual(['admin']);
+  });
+});
+
+describe('load window routes', () => {
+  it('are for the admin and the panel, never the slicer', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/spool-load']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/spool-load']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/spool-load']?.delete?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/spool-load/slot']?.put?.['x-roles']).toEqual(['admin', 'panel']);
+  });
 });
 
 describe('history and outbox routes', () => {
