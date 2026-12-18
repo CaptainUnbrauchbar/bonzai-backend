@@ -13,6 +13,7 @@ import type { PrinterStateSource } from '../../src/services/printer/source.ts';
 import { createPrinterService, type PrinterService } from '../../src/services/printer/snapshot.ts';
 import { createJobFileStore, type JobFileStore } from '../../src/services/queue/files.ts';
 import { releasePreflightCheck } from '../../src/services/queue/intake.ts';
+import { createQueueRevision } from '../../src/services/queue/revision.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import type { AmsTray } from '../../src/shared/printer.ts';
 import { JobSchema, type Job } from '../../src/shared/queue.ts';
@@ -443,5 +444,103 @@ describe('PUT /api/jobs/{id}/request', () => {
 
     expect((await link(uploaded.id, { request_id: 7 })).status).toBe(409);
     expect(queue.job(uploaded.id).requestId).toBeNull();
+  });
+});
+
+describe('power off after the print (AP-44, the owner’s decision of 2026-12-19)', () => {
+  const powerOffAfter = (id: number, body: unknown, kind: 'admin' | 'panel' | 'slicer' = 'panel') =>
+    app.request(`/api/jobs/${id}/power-off-after`, {
+      method: 'PUT',
+      headers:
+        kind === 'slicer'
+          ? { 'X-API-Key': TEST_TOKENS.slicer, 'Content-Type': 'application/json' }
+          : as(kind, { 'Content-Type': 'application/json', 'Accept-Language': 'de' }),
+      body: JSON.stringify(body),
+    });
+  const releaseWith = (id: number, body: unknown) =>
+    app.request(`/api/jobs/${id}/release`, {
+      method: 'POST',
+      headers: as('panel', { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body),
+    });
+  /** A job that passes: the ambiguous green PLA in slot 2. */
+  async function passing(): Promise<Job> {
+    const uploaded = await upload();
+    return JobSchema.parse(await (await patch(uploaded.id, bySlot2)).json());
+  }
+  const setStatus = (id: number, status: 'PRINTING' | 'COMPLETED' | 'FAILED' | 'CANCELLED') =>
+    db.run(
+      "UPDATE jobs SET status = ?, queue_position = NULL, on_hold = 0, started_at = '2026-12-18T10:10:00Z', " +
+        'failure_reason = ? WHERE id = ?',
+      status,
+      status === 'FAILED' ? 'printer_lost_print' : null,
+      id,
+    );
+
+  it('is off for a new job and set with the release', async () => {
+    const job = await passing();
+    expect(job.power_off_after).toBe(false);
+    const res = await releaseWith(job.id, {
+      preflight_fingerprint: job.preflight_fingerprint,
+      power_off_after: true,
+    });
+    expect(res.status).toBe(200);
+    expect(JobSchema.parse(await res.json())).toMatchObject({ on_hold: false, power_off_after: true });
+    expect(newQueue().job(job.id).powerOffAfter).toBe(true);
+    // In the queue's list as in every job answer.
+    const list = (await (await app.request('/api/jobs', { headers: as('panel') })).json()) as { jobs: Job[] };
+    expect(list.jobs.find((entry) => entry.id === job.id)?.power_off_after).toBe(true);
+  });
+
+  it('is kept only when the release goes through, and left as it was without the field', async () => {
+    const job = await passing();
+    // A value seen before a change: refused, nothing kept.
+    const refused = await releaseWith(job.id, { preflight_fingerprint: 'stale', power_off_after: true });
+    expect(refused.status).toBe(409);
+    expect(queue.job(job.id).powerOffAfter).toBe(false);
+
+    expect((await powerOffAfter(job.id, { value: true })).status).toBe(200);
+    const released = await releaseWith(job.id, { preflight_fingerprint: job.preflight_fingerprint });
+    expect(JobSchema.parse(await released.json()).power_off_after).toBe(true);
+  });
+
+  it('changes until the job ends, also while it prints; the queue revision moves with it', async () => {
+    const revision = createQueueRevision({ db, queue });
+    const job = await passing();
+    const before = revision.current().revision;
+    const on = await powerOffAfter(job.id, { value: true });
+    expect(on.status).toBe(200);
+    expect(JobSchema.parse(await on.json()).power_off_after).toBe(true);
+    expect(revision.current().revision).not.toBe(before);
+
+    setStatus(job.id, 'PRINTING');
+    const off = await powerOffAfter(job.id, { value: false }, 'admin');
+    expect(off.status).toBe(200);
+    expect(JobSchema.parse(await off.json())).toMatchObject({ status: 'PRINTING', power_off_after: false });
+    revision.stop();
+  });
+
+  it.each(['COMPLETED', 'FAILED', 'CANCELLED'] as const)(
+    'is refused for a job that ended %s (409)',
+    async (status) => {
+      const job = await passing();
+      setStatus(job.id, status);
+      const res = await powerOffAfter(job.id, { value: true });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as ErrorResponse).error).toMatchObject({
+        code: 'conflict',
+        message: 'Dieser Job ist beendet: „Nach dem Druck ausschalten“ lässt sich nicht mehr ändern.',
+      });
+    },
+  );
+
+  it('refuses a body that is not { value: boolean }, an unknown job, and the slicer', async () => {
+    const job = await passing();
+    for (const body of [{}, { value: 'yes' }, { value: true, x: 1 }, true]) {
+      expect((await powerOffAfter(job.id, body)).status).toBe(400);
+    }
+    expect((await powerOffAfter(9999, { value: true })).status).toBe(404);
+    expect((await powerOffAfter(job.id, { value: true }, 'slicer')).status).toBe(403);
+    expect((await releaseWith(job.id, { power_off_after: 'yes' })).status).toBe(400);
   });
 });

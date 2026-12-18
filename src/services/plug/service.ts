@@ -36,7 +36,7 @@ import type { PrinterReading } from '../../shared/printer.ts';
 import type { QueueService } from '../queue/service.ts';
 import { plugAutoOffWarned, plugOffNeedsEmergency, plugUnavailable } from './errors.ts';
 import { autoOffHolds, offHold, offWarnings, printerForSafety, type OffSafetyInput } from './safety.ts';
-import type { PlugEnergyReading, PlugService } from './types.ts';
+import type { PlugEnergyReading, PlugService, PlugSwitchBy } from './types.ts';
 
 /** A published switch whose state has not followed is forgotten after this long. */
 export const PENDING_MS = 30_000;
@@ -318,7 +318,7 @@ export function createPlugService({
 
   async function switchTo(
     target: PlugState,
-    by: 'person' | 'auto',
+    by: PlugSwitchBy,
     options: { emergency?: boolean } = {},
   ): Promise<PlugSwitchResult> {
     const unavailable = unavailableReason();
@@ -330,6 +330,10 @@ export function createPlugService({
         // The automatic off stays strict: it found something to warn about after all.
         log.info('The automatic off of the plug was held back', { reason: warnings[0] });
         throw plugAutoOffWarned(warnings);
+      }
+      if (by === 'after_print' && hold === 'emergency') {
+        // Power off after the print is a normal off: never the emergency stop.
+        throw plugOffNeedsEmergency(warnings);
       }
       if (by === 'person' && hold === 'emergency') {
         if (options.emergency !== true) {
