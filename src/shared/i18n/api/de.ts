@@ -39,6 +39,14 @@ export const de = {
     invalidFormField: (field: string) => `Das Formularfeld \`${field}\` muss eine positive ganze Zahl sein.`,
     mappingChanged:
       'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+    newWarning:
+      'Die Vorabprüfung hat eine neue Warnung gefunden, seit der Job angezeigt wurde. Prüfe den Job und gib ihn erneut frei.',
+    spoolChanged:
+      'In einem Fach, aus dem dieser Job druckt, liegt jetzt eine andere Spule als bei der Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+    notChecked:
+      'Dieser Job wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
+    resultChanged:
+      'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Job erneut an und gib ihn frei.',
     fileGone:
       'Die Datei dieses Jobs ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
     refusals: {
@@ -149,6 +157,46 @@ export const de = {
     timeoutReadStart: 'Das AMS hat nicht rechtzeitig angefangen, den Tag zu lesen.',
     timeoutRead: 'Das AMS ist nicht rechtzeitig mit dem Lesen des Tags fertig geworden.',
     emptiedDuringRead: 'Die Spule wurde herausgezogen, während das AMS sie gelesen hat.',
+    mockSlotOccupied: 'In diesem Fach des simulierten AMS steckt eine Spule. Nimm sie zuerst heraus.',
+  },
+  spoolLoad: {
+    off: 'Das Laden einer gescannten Spule gibt es auf dieser Bridge nicht: Dafür braucht sie den NFC-Leser und die Zuordnung der Spulen zu den Fächern.',
+    noWindow: 'Gerade wartet keine gescannte Spule auf ein Fach. Scanne die Spule zuerst.',
+    noTag: 'Auf dem NFC-Leser liegt kein Tag. Leg den Tag der Spule darauf.',
+    slotAlreadySet: 'Das Fach dieser Spule steht schon fest. Warte, bis die Bridge damit fertig ist.',
+    slotNotReady:
+      'Dieses Fach ist gerade weder bereit noch wird es vom AMS gelesen, deshalb kann die Bridge es nicht einrichten. Wähl es noch einmal, sobald es bereit ist.',
+    writingNow:
+      'Das Fach wird gerade eingerichtet; das lässt sich nicht abbrechen. Es dauert nur einen Moment.',
+    otherTagShowed:
+      'Auf dem NFC-Leser lag ein anderer Tag oder einer, der sich nicht lesen ließ, während die Spule erwartet wurde. Damit ist nicht mehr sicher, welche Spule als Nächstes kommt, und es wurde nichts geschrieben. Nimm alles vom Leser, warte zehn Sekunden und scanne die Spule noch einmal.',
+    learnNeedsInsertion:
+      'Dieser Tag gehört noch zu keiner Spule. Schieb die Spule in ein AMS-Fach: Die Bridge lernt den Tag aus dem, was das AMS liest, deshalb lässt sich dafür kein Fach von Hand wählen.',
+    failures: {
+      not_read:
+        'Das AMS hat die Spule nicht gelesen: Während eines Drucks oder solange Filament geladen ist, liest es keinen Tag. Es wurde nichts geschrieben. Lies den Tag des Fachs neu, sobald der Drucker nichts tut und entladen ist.',
+      bambu_mismatch:
+        'Das AMS hat in diesem Fach eine Original-Bambu-Spule gelesen, aber nicht die gescannte. Die Bridge beschreibt so ein Fach nie; es wurde nichts zugeordnet.',
+      bambu_not_recognised:
+        'Das AMS hat in diesem Fach keine Original-Bambu-Spule gefunden, deshalb weiß die Bridge nicht, welche Spule es ist. Es wurde nichts zugeordnet.',
+      read_timeout:
+        'Das AMS ist nicht rechtzeitig mit dem Lesen des Fachs fertig geworden. Es wurde nichts geschrieben.',
+      printer_unreachable:
+        'Die Bridge hat den Drucker aus dem Blick verloren, bevor das Fach eingerichtet war. Es wurde nichts geschrieben.',
+      awaiting_slots:
+        'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau noch nicht gemeldet, was im AMS steckt, deshalb konnte die Bridge das Fach nicht einrichten. Es wurde nichts geschrieben. Scanne die Spule gleich noch einmal oder ordne sie dem Fach von Hand zu.',
+      control_busy:
+        'Ein anderer Druckerbefehl war zu lange unterwegs. Es wurde nichts geschrieben: Ordne die Spule dem Fach von Hand zu.',
+      internal: 'Die Bridge ist beim Einrichten des Fachs gescheitert. Es wurde nichts weiter getan.',
+    },
+    teach: {
+      alreadyLinked: (name: string) =>
+        `Die Spule „${name}“ hat in der App schon einen anderen Tag, deshalb wurde dieser nicht gespeichert. Eine Original-Bambu-Spule hat zwei Tags; die App merkt sich einen.`,
+      failed: (reason: string) =>
+        `Der Tag ließ sich nicht in der App speichern: ${reason} Die Spule ist trotzdem zugeordnet. Um den Tag zu speichern, scanne die Spule später noch einmal und schieb sie wieder ein.`,
+      notVerified:
+        'Das AMS hat einen anderen Tag gelesen als den gescannten: den zweiten Tag dieser Spule oder eine andere Spule. Deshalb wurde der gescannte Tag nicht gespeichert. Die Spule im Fach ist trotzdem zugeordnet, nach dem, was das AMS gelesen hat.',
+    },
   },
   ftps: {
     invalidRemoteName:
@@ -199,12 +247,14 @@ export const de = {
         `Filament ${filamentId} braucht ${expected}, aber im gewählten Slot liegt ${actual}.`,
       filament_target_empty: (filamentId: string) =>
         `Im gewählten Slot für Filament ${filamentId} ist keine Spule geladen.`,
+      ams_reading: (filamentId: string) =>
+        `Das AMS liest gerade noch eine Spule ein, Filament ${filamentId} lässt sich noch nicht zuordnen. Versuche es gleich noch einmal.`,
       external_spool_multi_filament:
         'Die externe Spule kann nur für Drucke mit einem einzelnen Filament genutzt werden.',
     },
     warnings: {
       color_mismatch: (filamentId: string, expected: string, actual: string) =>
-        `Filament ${filamentId} verlangt ${expected}, im gewählten Slot liegt aber ${actual}.`,
+        `Filament ${filamentId} verlangt ${expected}, im gewählten Slot liegt aber ${actual}, eine deutlich andere Farbe.`,
       color_unknown: (filamentId: string, expected: string) =>
         `Filament ${filamentId} verlangt ${expected}, die Farbe im gewählten Slot ist aber unbekannt.`,
       low_filament: (required: string, remaining: string) =>
