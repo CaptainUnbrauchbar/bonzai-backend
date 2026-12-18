@@ -93,7 +93,7 @@
               <span class="top-msg" data-t="loadingTitle">Connecting to bridge</span>
             </div>
 
-            <!-- The printer is off at its plug (AP-44): no alarm; one tap switches it on (switching on is harmless) -->
+            <!-- The printer is off at its plug (AP-44): no alarm; a hold of 2 s switches it on -->
             <div class="top-stack" id="top-power-off" hidden>
               <div class="top-row">
                 <strong class="top-heading" data-t-power="offTitle">Printer is off</strong>
@@ -102,8 +102,14 @@
               <p class="top-sub" id="power-off-hint"></p>
               <p class="top-warn" id="power-off-reason" hidden></p>
               <div class="top-actions">
-                <button class="btn btn-primary top-btn power-on-btn" id="btn-power-on" type="button">
-                  Switch the printer on
+                <!-- On a hold of 2 s, as the plate's and the switch-off (owner, 2026-12-18) -->
+                <button
+                  class="btn btn-primary top-btn power-on-btn plate-hold"
+                  id="btn-power-on"
+                  type="button"
+                >
+                  <span class="plate-hold-label" id="power-on-label">Switch the printer on</span>
+                  <span class="hold-hint" id="power-on-hint">hold 2 s</span>
                 </button>
               </div>
             </div>

@@ -1623,14 +1623,16 @@ export function plateConfirmOutcome(lastJob, button) {
 // --- the printer's smart plug (AP-44) ------------------------------------------------------------------------------
 //
 // The plug belongs to an MQTT bridge on the server; the bruno bridge reads it and switches it (`GET /api/plug`,
-// `POST /api/plug/switch`, the live `plug` message). Switching on is harmless: one tap. Switching off cuts the
-// printer's power: a hold of 2 s at the panel (it stands at the printer), never offered while it prints, and shown
-// disabled with the reason whenever the bridge would refuse it.
+// `POST /api/plug/switch`, the live `plug` message). Both switches are a hold of 2 s at the panel, as the plate's
+// confirmation (it stands at the printer; owner, 2026-12-18). Switching off cuts the printer's power: never offered
+// while it prints, and shown disabled with the reason whenever the bridge would refuse it.
 
 /** How long after the plug went on the panel shows "starting" while the printer has not reported (boot: ~1 min). */
 export const PRINTER_BOOT_MS = 180_000;
 /** The hold that switches the printer off: as the plate's, since the panel stands at the printer. */
 export const POWER_OFF_HOLD_MS = 2_000;
+/** The hold that switches it on: the same 2 s, so that switching never happens by a stray tap (owner, 2026-12-18). */
+export const POWER_ON_HOLD_MS = 2_000;
 
 /** Refusals of an `off` that mean the printer prints: the button is not offered at all then. */
 const PRINTING_REFUSALS = new Set(['off_job_active', 'off_printing']);
@@ -1754,6 +1756,22 @@ export function plugOffBlock(ctx, phase = 'start') {
 }
 
 /**
+ * Why a hold on the off view's "Switch the printer on" may not start (`phase` `start`) or must stop (`keep`), or
+ * `null` when it may: `stopped`, `busy` (a switch is under way), `waking` (only at the start), `not_off` (the
+ * off view is not shown: the printer reports, starts or is unreachable on a plug that is on), `refused` (the plug
+ * cannot be switched now, or a switch on is under way). `ctx`: `{ plug, mode, stopped, busy, powerState }`.
+ */
+export function plugOnBlock(ctx, phase = 'start') {
+  if (ctx?.stopped) return 'stopped';
+  if (ctx?.busy) return 'busy';
+  if (phase === 'start' && WAKING_POWER_STATES.has(ctx?.powerState)) return 'waking';
+  if (ctx?.mode !== 'power_off') return 'not_off';
+  const sw = ctx.plug?.switch;
+  if (sw?.can_on !== true || sw?.pending === 'on') return 'refused';
+  return null;
+}
+
+/**
  * The plug sheet (opened from the top bar's reading): `{ state, stale, facts, note, offShown, offEnabled }` –
  * `state` the head's word (`{ text, tone, live }`: on, off, or a switch under way), `stale` "as of …" when the values
  * are older than the bridge trusts, `facts` the readings (`{ label, value, mono }`: mono for figures), `note` why
@@ -1823,7 +1841,7 @@ export function plugSheet(plug, ctx, t, lang) {
 /**
  * The main area while the printer is off at its plug: `{ facts, hint, canOn, reason }` – today's energy as a fact
  * (`null` without it), the hint (`{ text, next }`: the released job that starts once the printer is on and ready on
- * a clear plate, `next` true; otherwise that jobs wait), whether "Switch the printer on" can be tapped, and why not.
+ * a clear plate, `next` true; otherwise that jobs wait), whether "Switch the printer on" can be held, and why not.
  */
 export function powerOffView(plug, queue, t, lang) {
   const kwh = formatKwh(plug?.today_kwh, lang);

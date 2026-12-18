@@ -16,7 +16,7 @@
 //     (`POST /api/jobs/{id}/requeue`). Releasing never confirms the plate: the bridge starts a released job only
 //     once the plate is clear.
 //   - The printer's smart plug (AP-44; `GET /api/plug`, live `plug` messages): while the plug is off the queue
-//     column says "Printer is off" with "Switch the printer on" (one tap, `POST /api/plug/switch`), then "starting"
+//     column says "Printer is off" with "Switch the printer on" (a hold of 2 s, `POST /api/plug/switch`), then "starting"
 //     until the printer's first report – no "unreachable" alarm meanwhile. The top bar shows the power beside the
 //     printer's state; a tap opens the plug sheet, which switches the printer off on a hold of 2 s, never while it
 //     prints, disabled with the reason whenever the bridge would refuse the off.
@@ -82,6 +82,8 @@ import {
   plugSheet,
   plugWentOn,
   POWER_OFF_HOLD_MS,
+  POWER_ON_HOLD_MS,
+  plugOnBlock,
   powerOffView,
   powerReasonText,
   printerPower,
@@ -174,7 +176,8 @@ $('plate-clear-label').textContent = t.plateClearBtn;
 $('plate-failed-label').textContent = t.plateFailedBtn;
 $('plate-clear-hint').textContent = t.plateHoldHint;
 $('plate-failed-hint').textContent = t.plateHoldHint;
-$('btn-power-on').textContent = t.power.switchOn;
+$('power-on-label').textContent = t.power.switchOn;
+$('power-on-hint').textContent = t.plateHoldHint;
 $('power-off-label').textContent = t.plug.switchOff;
 $('power-off-hold-hint').textContent = t.plateHoldHint;
 
@@ -1008,7 +1011,7 @@ function renderQueueTop(mode, snapshot, queue) {
     $('power-off-reason').textContent = reason ?? '';
     const onBtn = $('btn-power-on');
     onBtn.disabled = stopped || busy.plug !== null || !view.canOn;
-    onBtn.textContent = busy.plug === 'on' ? t.power.switchingOn : t.power.switchOn;
+    $('power-on-label').textContent = busy.plug === 'on' ? t.power.switchingOn : t.power.switchOn;
     return;
   }
 
@@ -3028,7 +3031,8 @@ cancelBtn.addEventListener('contextmenu', (event) => event.preventDefault());
 //
 // The panel stands at the printer: a hold of PLATE_HOLD_MS on a button of the plate gate confirms the plate, without
 // a confirmation sheet (the app keeps its sheet, as it may confirm from afar); a hold of POWER_OFF_HOLD_MS on the plug
-// sheet's "Switch the printer off" switches the plug off the same way (the app keeps its two steps). A fill grows over
+// sheet's "Switch the printer off", and of POWER_ON_HOLD_MS on the off view's "Switch the printer on", switch the plug
+// the same way. A fill grows over
 // the button while it is held; released early, moved off the button, or stopped by the state (the gate closes because
 // the printer is out of sight or a job is active, a confirmation is under way; the bridge would refuse the off now,
 // a print began), it runs back and nothing is sent. A press on the dimmed display holds (the kiosk helper wakes the
@@ -3164,6 +3168,14 @@ attachHold($('btn-power-off'), {
   run: () => switchPlug('off'),
 });
 
+// Switching on is a hold too (owner, 2026-12-18): a finger that was down before the view turned to "printer off"
+// never pressed this button, so it cannot complete a hold on it.
+attachHold($('btn-power-on'), {
+  holdMs: POWER_ON_HOLD_MS,
+  block: (phase) => plugOnBlock(plugHoldContext(), phase),
+  run: () => switchPlug('on'),
+});
+
 // --- button & modal wiring ------------------------------------------------------------------------------------
 
 $('btn-plate-type').addEventListener('click', () => {
@@ -3271,7 +3283,6 @@ $('btn-plug-close').addEventListener('click', () => closePlugSheet());
 $('modal-plug').addEventListener('click', (event) => {
   if (event.target === $('modal-plug') && busy.plug === null) closePlugSheet();
 });
-$('btn-power-on').addEventListener('click', () => void switchPlug('on'));
 $('btn-pause-resume').addEventListener('click', () => void togglePauseResume());
 $('btn-ignore').addEventListener('click', () => void ignoreWarningPause());
 

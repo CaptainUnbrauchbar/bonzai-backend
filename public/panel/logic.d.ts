@@ -184,6 +184,15 @@ export function plateConfirmOutcome(
 ): 'good' | 'bad' | null;
 export const PRINTER_BOOT_MS: number;
 export const POWER_OFF_HOLD_MS: number;
+export const POWER_ON_HOLD_MS: number;
+export type PlugOnBlock = 'stopped' | 'busy' | 'waking' | 'not_off' | 'refused';
+export function plugOnBlock(
+  ctx:
+    | { plug: unknown; mode: PanelMode | string; stopped: boolean; busy: boolean; powerState: string | null }
+    | null
+    | undefined,
+  phase?: 'start' | 'keep',
+): PlugOnBlock | null;
 export function plugUnavailable(plug: unknown): string | null;
 export function printerPower(
   plug: unknown,

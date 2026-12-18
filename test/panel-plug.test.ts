@@ -10,11 +10,13 @@ import {
   layoutKey,
   parseLiveMessage,
   plugOffBlock,
+  plugOnBlock,
   plugReading,
   plugSheet,
   plugUnavailable,
   plugWentOn,
   POWER_OFF_HOLD_MS,
+  POWER_ON_HOLD_MS,
   powerOffView,
   powerReasonText,
   PRINTER_BOOT_MS,
@@ -88,6 +90,7 @@ describe('the panel and the smart plug', () => {
       expect(Object.keys(t.plug.unavailable).sort()).toEqual([...PLUG_UNAVAILABLE_REASONS].sort());
     }
     expect(POWER_OFF_HOLD_MS).toBe(2_000);
+    expect(POWER_ON_HOLD_MS).toBe(2_000);
     expect(PRINTER_BOOT_MS).toBeGreaterThanOrEqual(120_000);
   });
 
@@ -386,6 +389,36 @@ describe('the panel and the smart plug', () => {
         'en',
       );
       expect(due.facts.at(-1)?.value).toMatch(/^at \d\d:30$/);
+    });
+  });
+
+  describe('switching on', () => {
+    const ctx = (over: Record<string, unknown> = {}) => ({
+      plug: plug({ state: 'off', power_w: 0, switch: { can_off: false } }),
+      mode: 'power_off',
+      stopped: false,
+      busy: false,
+      powerState: 'active',
+      ...over,
+    });
+
+    it('may be held only in the off view while the plug can be switched, as the other holds', () => {
+      expect(plugOnBlock(ctx())).toBeNull();
+      expect(plugOnBlock(ctx({ stopped: true }))).toBe('stopped');
+      expect(plugOnBlock(ctx({ busy: true }))).toBe('busy');
+      expect(plugOnBlock(ctx({ powerState: 'standby' }))).toBe('waking');
+      expect(plugOnBlock(ctx({ powerState: 'off' }), 'keep')).toBeNull();
+      expect(plugOnBlock(ctx({ powerState: 'dimmed' }))).toBeNull();
+      // The view turned away during the hold (the printer reports, or it starts): the hold stops.
+      for (const mode of ['power_starting', 'idle', 'printing', 'offline']) {
+        expect(plugOnBlock(ctx({ mode }), 'keep'), mode).toBe('not_off');
+      }
+      expect(
+        plugOnBlock(
+          ctx({ plug: plug({ state: 'off', switch: { can_on: false, unavailable: 'unavailable' } }) }),
+        ),
+      ).toBe('refused');
+      expect(plugOnBlock(ctx({ plug: plug({ state: 'off', switch: { pending: 'on' } }) }))).toBe('refused');
     });
   });
 
