@@ -31,7 +31,8 @@ when they need it. Read the section of the area you change; keep it current in t
   other kinds with 403 and writes `x-roles` into the OpenAPI document. `test/access.test.ts` walks the document:
   a route without `x-roles`, or one that lets a kind in that it does not name, fails the test; so does a route
   that is missing from the document. Give a new route the fewest kinds it needs – the panel never gets file
-  upload, G-code or settings; the slicer may upload, read the printer and watch the camera, and nothing else (a test
+  upload, G-code or settings (it runs the queue, the plate and the slots at the printer; a test lists what it must
+  never get); the slicer may upload, read the printer and watch the camera, and nothing else (a test
   lists its routes; see "Device page" for why it reads and watches). A WebSocket handshake from a browser cannot
   carry a header token; it carries a ticket instead (`?ticket=…`, `src/lib/tickets.ts`, B5): fetched over REST with a token, 256 random bits, valid
   for 30 s, once, for the path it was issued for, and of the kind of the token that fetched it, so `allow(...)`
@@ -89,11 +90,24 @@ when they need it. Read the section of the area you change; keep it current in t
   (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
   a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
   repeats the rules that must never break (one active job, one plate, valid `plate_type` values); keep it that way
-  in later migrations. `POST /api/jobs` reads the multipart body in memory, cut off by Hono's `bodyLimit` at the
-  file limit (256 MiB by default) plus 64 KiB for the form, also when it comes chunked (413 `payload_too_large`);
+  in later migrations. `POST /api/jobs` reads the multipart body in memory, cut off at the file limit (256 MiB by
+  default) plus 64 KiB for the form, also when it comes chunked (413 `payload_too_large`). The limit
+  (`src/lib/body-limit.ts`, in place of Hono's `bodyLimit`) reads the rest of a body over it and throws it away
+  before it answers: a browser reads the answer only after sending the whole body, and `@hono/node-server` closes
+  the connection half a second after an answer, so a client still sending met a reset instead of the 413 (Chrome
+  sent the upload again). Bounded: at most 1 GiB beyond the limit and 60 s; past that, or when `Content-Length`
+  announces more, the 413 goes at once with `Connection: close` (to-do `upload-413-drain-body`);
   `files.ts` and `intake.ts` write the file to `DATA_DIR/files/` (held to the file limit), parse it with AP-20,
   extract plate thumbnails to `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted;
-  internal paths never leave the bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
+  internal paths never leave the bridge. `src/services/retention/service.ts` removes the files of old ended jobs at
+  the start and every hour (stopped on shutdown; skipped while a job is uploading or starting; only a plain
+  `files/<name>` regular file inside the real `files` folder, each deletion re-checked under the database's write
+  lock): never a file of a queued or active job or of the job on the plate; of the ended ones the newest `ENDED_JOB_FILES_KEEP` (default 100) keep theirs, together at
+  most `ENDED_JOB_FILES_MAX_GIB` (default 20), the oldest going first; rows and thumbnails stay, and a job tells
+  whether its file is still there (`has_file`, checked on disk per request); `queue.requeue` refuses a job whose
+  file is gone (409, `QueueDeps.fileAvailable`), and `GET /api/queue` and `GET /api/jobs` hold only the newest 50
+  ended jobs (`?ended=`, `ended_total`; the SQL limit is in `listJobs`) – the rules in `docs/QUEUE.md`, "The files
+  of ended jobs". `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
   `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
   not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. `wiring.ts`
@@ -110,9 +124,9 @@ when they need it. Read the section of the area you change; keep it current in t
   Cool Plate SuperTack) never overwrites a manual plate selection, and `plate.state` never changes.
   REST routes live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type`,
   `POST /api/plate/detect` – admin, panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
-  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` – admin, panel;
-  `POST /api/jobs`, `release` (runs the pre-flight first),
-  `hold`, `move`, `requeue`, `DELETE` – admin only). `plate.type` flows into `GET /api/printer` and
+  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight`, `release` (runs
+  the pre-flight first), `hold`, `move`, `requeue`, `DELETE` – admin, panel: the touch panel runs the queue at the
+  printer, by the same rules; `POST /api/jobs` – admin only). `plate.type` flows into `GET /api/printer` and
   `GET /api/printer/live`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
@@ -149,7 +163,32 @@ when they need it. Read the section of the area you change; keep it current in t
   so do (AP-43, "HMS texts" below) `hms` – the active entries of `print.hms`, each
   `{ code: "0300-9600-0003-0001", severity, message }` (`attr` and `code` in hex as the printer's screen shows them,
   severity `fatal`/`serious`/`common`/`info` from the upper half of `code`, `[]` when there are none) – and
-  `print_error_message`, the text of `print_error`;
+  `print_error_message`, the text of `print_error`. The same holds for what the printer is doing and its fans
+  (AP-11, decoded only from what the recordings show; the `model.ts` header names the recording behind each value):
+  `stage` – `{ code, name, label }` from `stg_cur`, finer than `state`: the 14 numbers the P2S sent in the
+  recordings named as ha-bambulab names them (`none` for -1 between prints, `printing`, `homing_toolhead`,
+  `identifying_build_plate_type`, `changing_filament`, `cleaning_nozzle_tip`, `auto_bed_leveling`, `heating_hotend`,
+  `print_calibration_lines`, `purifying_chamber_air` …, `PRINTER_STAGES`), any other number `unknown` with its
+  code, never dropped; `label` in the reader's language from the API catalogs (`printer.stages`, "Unknown stage
+  (n)"); `fans` – `{ part_cooling_percent, chamber_percent, heatbreak_percent }` in percent, from the parts of
+  `device.airduct` (ids 16 and 32) or the older 0–15 steps (`cooling_fan_speed`, `big_fan2_speed`,
+  `heatbreak_fan_speed`, the last rounded up to steps of 10 % because its measured step wobbles between 14 and 15);
+  the P2S reports no auxiliary fan; `airduct_mode` – `{ code, name, label }` from `device.airduct.modeCur`, for
+  now always `name: unknown` with the code ("Unknown mode (1)"): the P2S sent 1 in every recorded report, idle and
+  printing alike, so the recordings cannot confirm ha-bambulab's names (0 cooling, 1 heating). The names are ready
+  in `model.ts` and are switched on once someone has read the mode on the printer's screen while the snapshot shows
+  1 (to-do `snapshot-fans-airduct-recording`). And `firmware.check` – the **firmware guard**
+  (`src/services/printer/firmware.ts`): `TESTED_FIRMWARE` names the printer firmware the bridge was tested with
+  (01.03.00.00, with the AMS 2 Pro and filament buffer versions beside it and the date), and the check says
+  `tested`, `older`, `newer` or `unknown` (no `get_version` answer yet), comparing the printer's own (`ota`) version
+  segment by segment. `watchFirmware` logs one warning per connection when it differs, wired to the store of the
+  printer and of the replay in `src/index.ts`; it checks only after the connection's own `get_version` answer,
+  because the state keeps the previous connection's versions until then. It informs and refuses nothing: a refusal
+  would lock the owner out after an automatic update. It sits in the snapshot rather than `GET /api/health` because
+  the app and the panel read the snapshot and its firmware already. **After a new firmware is tested** (the owner's
+  checks at the printer pass on it): raise the versions and the date in `TESTED_FIRMWARE`, with scope section 4 item
+  1 and `docs/HARDWARE.md` of the main repository, then release and deploy the bridge – the running bridge compares
+  with the constant of its own build, so it warns until the release is on the server;
   unconfirmed values (probable chamber temperature) stay in `unverified` and never reach the snapshot. `state.ts` is the reducer over time: events `connected`, `disconnected` and `message`, each
   with its own time; it keeps reachable since / unreachable since, the time of the last report, the start of a
   print the bridge saw begin (`null` for one already running at the first report) and the firmware from the answer
@@ -383,9 +422,60 @@ when they need it. Read the section of the area you change; keep it current in t
   metadata, remaining fill bars, multi-AMS/AMS-HT tabs, tap-for-details sheet, and external spool); the right column
   is dedicated to the **print queue and plate clearance** (compact active-print bar with pause/resume, warning
   banner + "Ignore issue" action on ignorable build-plate warnings `0500-8051` / `0500-8062` via
-  `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent two-step plate clearance gate with
-  warm-bed alert and optional outcome when needed, and the scrollable list of all queued jobs with thumbnails,
-  released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details). The
+  `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent plate clearance gate that names
+  the job the confirmation starts – the first released one – or says that none is released yet, shows a warm bed
+  (≥ 45 °C) as an alert line (its place kept while the gate shows, invisible on a cool bed, so the buttons and the
+  queue never move when the bed crosses 45 °C), and confirms on a **hold of 2 s** (to-do `panel-plate-hold-confirm`, owner
+  2026-12-18: the panel stands at the printer, so there is no confirmation sheet; the app keeps its sheet, as it
+  may confirm from afar): **Plate is clear** and, after a print of the queue, **Print failed**, each with the hint
+  `hold 2 s`; a teal fill grows over the button (`--hold` through the CSSOM, on animation frames only while held),
+  runs back when the finger lets go early or leaves the button, and the one `POST /api/plate/confirm` goes out
+  when the hold completes (`holdProgress`, `PLATE_HOLD_MS`). **Plate is clear** records the outcome `good` after a
+  completed print and none after a failed or cancelled one, **Print failed** records `bad`
+  (`plateConfirmOutcome`). A press on the dimmed display holds (and wakes it: the display dims 30 s after the last
+  touch, so the hold after taking the part off usually starts there); a touch on the standby image or the black
+  screen only wakes it and starts no hold, also while the finger stays down as the page appears, and a hold
+  stops when the gate closes – the printer out of sight, a job active – or a confirmation is under way
+  (`plateHoldBlock`); live updates change the buttons' texts in place, so a hold survives them. Then the
+  scrollable list of all queued jobs with thumbnails,
+  released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details).
+  **The panel runs the queue** (to-do `panel-queue-control`, owner 2026-12-18; the panel token may release, hold,
+  move, queue again and delete, never upload): a queued job on hold whose pre-flight passed without warnings carries
+  one main button on its card – **Start** when the release would start it right away (no active job, printer in
+  sight and idle or ended, plate `clear`, no released job ahead: `startOutlook` over `GET /api/queue`'s decision
+  and plate and the live snapshot; never while the printer reports no USB stick), otherwise **Release**, with the
+  line why it waits (`startWaits`: plate occupied or unknown, printer busy or offline, no USB stick, a job active,
+  another job first); with warnings the button opens
+  the details, where the release sits under them (`cardAction`). Both are `POST /api/jobs/{id}/release`: the bridge
+  runs the release pre-flight again, a release never confirms the plate, and the queue runner starts the job only
+  once the plate is `clear`. The job details (a column of actions beside the facts) offer Start/Release or **Hold**
+  for a released job, **Move up**/**Move down** (`POST …/move`, disabled at the ends: `moveOptions`), the re-check,
+  and **Delete** behind a confirm step (filled danger button on the left, away from Delete in the rail; Cancel takes
+  Delete's place). A refused release (`releaseRefusal`) shows the blockers (the job keeps the fresh result; the note
+  goes once a re-check gives another result: `preflightKey`) or, for a changed filament mapping, the bridge's
+  message above the new mapping with the button still there for a second release; any other failure the bridge's
+  message with **Try again**, also when the bridge has not answered within 15 s (`JOB_ACTION_TIMEOUT_MS`); a job
+  that started or is gone meanwhile closes its details with the message in the banner. Close, the backdrop and
+  Escape stay usable while an action runs and give it up (the request is aborted); an answer changes only the
+  details of its own job (`jobAnswerTarget`), with another job's details open it goes to the banner. **Taps after a
+  layout change are swallowed** for 0.4 s (`TAP_ABSORB_MS`, the wake shield's mechanism: it stays over the page,
+  transparent): whenever the visible top of the queue column, the open sheets, the job details' view or the
+  Queue/History view change (`layoutKey`, looked at after every render), so the second tap of a double tap never
+  reaches what moved under the finger – a card's Start behind a closed sheet, the delete confirm, a card that moved
+  up when a completed plate hold closed the gate (there the lift of the holding finger swallows taps as well). A
+  pointer the shield took, or one that was down while the layout changed, stays swallowed until it has clicked, also
+  after the window: Chromium hit-tests a touch's click at the lift, where the shield may be gone (`createTapGuard`,
+  by pointer id in the capture phase; `pointerup` passes, as only the ends of holds listen to it). The queue is read
+  again when an input of the bridge's automatic re-check changes – plate type, nozzle, AMS trays (`recheckKey`; once
+  more 1.5 s later, after the re-check) –, so a card shows the result and mapping its Start releases. Why the
+  bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
+  (`holdReasonText`; a reason added later reads generically). A segmented control **Queue | History** in the
+  card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same
+  overview, the latest 20 first, each with thumbnail, name, `[state]`, end time and the failure reason); their
+  details offer **Queue again** (`POST …/requeue`: a new job on hold with a fresh pre-flight; the panel then shows
+  the queue with the new job marked and in view) and Delete. Live updates rebuild the lists in place (each view
+  keeps its scroll position) and never close an open sheet; the details close only when their job has started or
+  is gone. The
   header keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
   `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear) beside the chamber
   light toggle (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
@@ -406,7 +496,13 @@ when they need it. Read the section of the area you change; keep it current in t
   `kiosk_output_scale` to an enabled output that lost it (cage recreates the output after an HDMI hotplug); a disabled
   output is never touched. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
-  active brightness. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  active brightness (a finger still down as the page appears clicks nothing). When that stream breaks, the panel
+  runs its own idle timer until the stream is back (`streamLossView`): after `active` or `dimmed` it treats the
+  display as awake; after `off` or `standby` the display may still be dark (only the helper switches it on), so
+  the page stays behind the standby shield and the first touch only reveals it, never acting on what lies under the
+  finger. A touch on the standby image counts as awake at once, so a helper that stopped in `standby` or `off`
+  never keeps the plate gate from confirming. The tap guard forgets, at each press, the lifted pointers whose click
+  can no longer come. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
   and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
   grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
   `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends
