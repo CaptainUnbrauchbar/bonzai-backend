@@ -14,8 +14,10 @@
 // printer's model is known (the answer to `get_version`), since without it every job is blocked and every released
 // job would go back on hold. It waits, too, while the inputs are in flux (`inFlux`: an AMS slot being read, or a
 // slot command of the control under way – during a read the AMS reports the slot without its filament for about
-// 20 s, which would take a release back for nothing); the next report after that decides. Existing queue rules (`setPreflight`) apply unchanged: a blocked job or a released
-// job whose filament mapping shifted goes back on hold; a passing check never releases a job by itself.
+// 20 s, which would take a release back for nothing); the next report after that decides. Existing queue rules
+// (`setPreflight`) apply unchanged: a blocked job or a released job whose filament mapping shifted goes back on hold,
+// a released one with its hold reason (`preflight_blocked`, `mapping_changed`); a passing check never releases a job
+// by itself.
 
 import { nodeTimers, type Timers } from '../../adapters/printer/connection.ts';
 import type { Logger } from '../../lib/log.ts';

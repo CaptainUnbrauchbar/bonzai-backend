@@ -135,7 +135,11 @@ describe('what a person may do', () => {
   it('puts a released job back on hold when its pre-flight no longer passes', () => {
     const job = ready('a');
 
-    expect(queue.setPreflight(job.id, 'blocked')).toMatchObject({ onHold: true, preflight: 'blocked' });
+    expect(queue.setPreflight(job.id, 'blocked')).toMatchObject({
+      onHold: true,
+      preflight: 'blocked',
+      holdReason: 'preflight_blocked',
+    });
   });
 
   it('keeps the filament mapping of the release pre-flight, and holds a job whose mapping changed', () => {
@@ -156,9 +160,10 @@ describe('what a person may do', () => {
       onHold: true,
       preflight: 'passed',
       printMapping: slot1,
+      holdReason: 'mapping_changed',
     });
-    // Released again, the new mapping is the one released.
-    expect(queue.release(job.id)).toMatchObject({ onHold: false, printMapping: slot1 });
+    // Released again, the new mapping is the one released, and the reason is gone.
+    expect(queue.release(job.id)).toMatchObject({ onHold: false, printMapping: slot1, holdReason: null });
   });
 
   it('answers 404 for a job that does not exist', () => {
