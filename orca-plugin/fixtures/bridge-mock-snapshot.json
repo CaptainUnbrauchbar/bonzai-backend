@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-18T18:09:59Z",
+  "generated_at": "2026-12-18T19:53:02Z",
   "source": "simulation",
   "connection": {
     "reachable": true,
-    "since": "2026-12-18T18:09:46Z",
-    "last_report_at": "2026-12-18T18:09:59Z"
+    "since": "2026-12-18T19:52:39Z",
+    "last_report_at": "2026-12-18T19:53:02Z"
   },
   "state": "idle",
   "job": null,
@@ -39,18 +39,20 @@
           "remain_percent": 80,
           "bambu_spool": true,
           "in_use": false,
-          "filament_id": "GFA00"
+          "filament_id": "GFA00",
+          "slicer_preset": "Bambu PLA Basic @BBL P2S"
         },
         {
           "slot": 1,
           "present": true,
           "material": "PETG",
           "name": "PETG",
-          "color_hex": "#1A1A1A",
+          "color_hex": "#1A1A1AFF",
           "remain_percent": null,
           "bambu_spool": false,
           "in_use": false,
-          "filament_id": "GFG99"
+          "filament_id": "GFG99",
+          "slicer_preset": "eSUN PETG @BBL P2S"
         },
         {
           "slot": 2,
@@ -61,7 +63,8 @@
           "remain_percent": 35,
           "bambu_spool": true,
           "in_use": false,
-          "filament_id": "GFA01"
+          "filament_id": "GFA01",
+          "slicer_preset": null
         },
         {
           "slot": 3,
@@ -72,7 +75,8 @@
           "bambu_spool": null,
           "material": null,
           "filament_id": null,
-          "in_use": false
+          "in_use": false,
+          "slicer_preset": null
         }
       ]
     }
@@ -85,7 +89,8 @@
     "remain_percent": null,
     "bambu_spool": null,
     "in_use": false,
-    "filament_id": null
+    "filament_id": null,
+    "slicer_preset": null
   },
   "firmware": {
     "printer": "01.02.00.00",
@@ -95,16 +100,38 @@
         "product": "Bambu Lab P2S",
         "version": "01.02.00.00"
       }
-    ]
+    ],
+    "check": {
+      "status": "older",
+      "tested": "01.03.00.00",
+      "tested_on": "2026-12-16"
+    }
   },
   "usb_stick": true,
   "door_open": false,
   "speed_level": "standard",
   "chamber_light": true,
   "nozzle_diameter": 0.4,
+  "stage": {
+    "code": -1,
+    "name": "none",
+    "label": "No print step"
+  },
+  "fans": {
+    "part_cooling_percent": 0,
+    "chamber_percent": 0,
+    "heatbreak_percent": 0
+  },
+  "airduct_mode": {
+    "code": 1,
+    "name": "unknown",
+    "label": "Unknown mode (1)"
+  },
   "plate": {
     "state": "unknown",
-    "since": "2026-12-18T18:09:46Z",
+    "since": "2026-12-18T19:52:39Z",
     "type": null
-  }
+  },
+  "hms": [],
+  "print_error_message": null
 }

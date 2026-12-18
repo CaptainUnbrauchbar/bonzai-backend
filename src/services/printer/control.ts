@@ -53,10 +53,11 @@ import type { KProfileResult } from '../../shared/slots.ts';
 import {
   formatPreflightBlocker,
   preflightPrinterFromSnapshot,
+  spoolIdsOfSlots,
   runPreflight,
   type PreflightFileInfo,
 } from '../preflight/check.ts';
-import { samePrintMapping, type SpoolRemainingInfo } from '../preflight/mapping.ts';
+import { samePrintMapping, type SpoolIds, type SpoolRemainingInfo } from '../preflight/mapping.ts';
 import type { PlateState } from '../queue/machine.ts';
 import type { JobRecord } from '../queue/store.ts';
 import {
@@ -393,14 +394,18 @@ export class StartRefusedError extends AppError {
 export function prepareStart(
   input: StartPrintInput,
   sequenceId: string,
-  printer: { reading: PrinterReading; plate: PlateView; filamentChanging: boolean },
+  printer: { reading: PrinterReading; plate: PlateView; filamentChanging: boolean; spoolIds: SpoolIds },
 ): PrinterCommand {
   if (printer.filamentChanging) throw conflict((m) => m.control.filamentChanging);
 
   const result = runPreflight(
     {
       file: input.file,
-      printer: preflightPrinterFromSnapshot({ ...printer.reading, plate: printer.plate }),
+      printer: {
+        ...preflightPrinterFromSnapshot({ ...printer.reading, plate: printer.plate }),
+        // As the release read them: a result the start keeps (a refused start) has the same value for the same spools.
+        spool_ids: printer.spoolIds,
+      },
       overrides: input.overrides,
       spools: input.spools,
     },
@@ -921,6 +926,7 @@ export function createPrinterControlService({
         reading: readingOf(current),
         plate: plate(),
         filamentChanging: current.status?.filament_changing === true,
+        spoolIds: spoolIdsOfSlots(current.status?.slots),
       });
       const taskId = input.taskId;
       beforeSend();

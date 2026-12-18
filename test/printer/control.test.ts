@@ -102,8 +102,12 @@ function manualTimers() {
 
 let fake: FakePrinter | null = null;
 let conn: MqttPrinterConnection | null = null;
+/** What a test started beyond the fake printer and its connection; stopped after it. */
+let cleanups: (() => void)[] = [];
 
 afterEach(async () => {
+  for (const cleanup of cleanups) cleanup();
+  cleanups = [];
   await conn?.stop();
   await fake?.close();
   conn = null;
@@ -316,10 +320,13 @@ describe('print start over MQTT (fake printer)', () => {
     migrate(db);
     const queue = createQueueService({ db, log: silentLogger });
     const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
+    // Its watch for a printer that has gone quiet ends with the test.
+    const wiring = wirePrinterStoreToQueue(store, queue, { log: silentLogger });
+    cleanups.push(() => wiring.stop());
     conn = createMqttPrinterConnection({
       printer: { host: '127.0.0.1', serial: SERIAL, accessCode: ACCESS_CODE },
       log: silentLogger,
-      onEvent: wirePrinterStoreToQueue(store, queue, { log: silentLogger }),
+      onEvent: wiring,
       port: fake.port,
     });
     conn.start();
