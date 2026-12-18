@@ -1,14 +1,37 @@
 #!/bin/sh
 # Managed by Ansible (role kiosk). Runs inside cage (the Wayland compositor) as the account {{ kiosk_user }}:
-# scales the display, then replaces itself with Chromium. When Chromium ends, cage ends, and systemd starts the
-# kiosk again.
+# sets the output scale and Chromium's page zoom, then replaces itself with Chromium. When Chromium ends, cage ends,
+# and systemd starts the kiosk again.
 
-# Scale the output (the first one) rather than Chromium: --force-device-scale-factor is wrong under cage, the page
-# then fills only a quarter of the screen (tried on 2026-12-17). 1.5 on the 1280x800 panel is about 853x533 CSS px.
+# The output stays at a whole scale (1): cage 0.2 has no fractional-scale protocol, and a scale of 1.5 there makes
+# the text blurry. The size of the UI comes from Chromium's page zoom below (kiosk_scale in the role's defaults).
 output=$(wlr-randr | awk '/^[^ ]/ { print $1; exit }')
 if [ -n "$output" ]; then
-  wlr-randr --output "$output" --scale "${KIOSK_SCALE:-{{ kiosk_scale }}}" || echo "session: could not scale $output" >&2
+  wlr-randr --output "$output" --scale "${KIOSK_OUTPUT_SCALE:-{{ kiosk_output_scale }}}" || echo "session: could not scale $output" >&2
 fi
+
+# Chromium's default page zoom in the kiosk profile, written while Chromium is not running (Chromium keeps the zoom
+# level as log base 1.2 of the factor, under the key "x" of the default partition). A broken Preferences file is
+# left alone: Chromium then starts at 100 % and repairs it.
+python3 - "{{ kiosk_home }}/chromium/Default/Preferences" "${KIOSK_SCALE:-{{ kiosk_scale }}}" <<'EOF' || echo "session: could not set the page zoom" >&2
+import json, math, os, sys
+
+path, factor = sys.argv[1], float(sys.argv[2])
+try:
+    with open(path, encoding="utf-8") as f:
+        prefs = json.load(f)
+except FileNotFoundError:
+    prefs = {}
+level = math.log(factor) / math.log(1.2)
+zoom = prefs.setdefault("partition", {}).setdefault("default_zoom_level", {})
+if zoom.get("x") != level:
+    zoom["x"] = level
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".zoom-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(prefs, f)
+    os.replace(tmp, path)
+EOF
 
 exec /usr/bin/chromium \
   --ozone-platform=wayland \

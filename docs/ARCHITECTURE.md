@@ -306,7 +306,8 @@ when they need it. Read the section of the area you change; keep it current in t
   the printer preset; a 403 says to add the page's origin to `APP_ORIGINS`. Not tried inside OrcaSlicer yet; in
   Chromium through a proxy that adds `X-API-Key` as OrcaSlicer does, against the simulation.
 - Touch panel (AP-45, to-do `touch-panel-layout`, B12): `GET /panel` serves the kiosk page for the 8-inch display
-  next to the printer (Waveshare 8DP-CAPLCD, landscape `1280 × 800` at `kiosk_scale: 1.5` → `853 × 533` CSS px).
+  next to the printer (Waveshare 8DP-CAPLCD, landscape `1280 × 800` at `kiosk_scale: 1.5` → `853 × 533` CSS px;
+  the scale is Chromium's page zoom, the output of cage stays at 1 so that text is sharp).
   Same serving model as `/device`: outside `/api` and without a token, static files from `public/panel/` (`index.html`,
   `panel.js`, pure `logic.js` + `logic.d.ts` tested in `test/panel-logic.test.ts`, `panel.css`, `icon.svg`) served by
   `src/routes/panel.ts` from a fixed allowlist (`/panel`, `/panel/`, `/panel/assets/<name>`), reusing both vendored
@@ -341,8 +342,8 @@ when they need it. Read the section of the area you change; keep it current in t
   `0xD6 = 4`). After `kiosk_idle_standby_max_seconds` (3600 s, `0` = no limit; env
   `KIOSK_IDLE_STANDBY_MAX_SECONDS`) in `standby` it turns the screen off the same way even while the printer is
   reachable (backlight, image retention); only a touch wakes it from there, printer reachability changes keep it
-  off. It keeps the output scale: every 15 s and on every wake it reads `wlr-randr` and re-applies `kiosk_scale`
-  to an enabled output that lost it (cage recreates the output at scale 1 after an HDMI hotplug); a disabled
+  off. It keeps the output scale: every 15 s and on every wake it reads `wlr-randr` and re-applies
+  `kiosk_output_scale` to an enabled output that lost it (cage recreates the output after an HDMI hotplug); a disabled
   output is never touched. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
   active brightness. NFC spool loading (AP-33) and smart plug power control (AP-44) attach later.

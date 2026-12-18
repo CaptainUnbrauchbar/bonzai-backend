@@ -14,7 +14,7 @@
 //   - After KIOSK_IDLE_STANDBY_MAX_SECONDS (default 3600 s) in `standby`, turns the display `off` the same way even
 //     though the printer is reachable (saves the backlight, avoids image retention of the static lockscreen); from
 //     there only a touch wakes it, printer reachability changes keep it off.
-//   - Keeps the Wayland output scale at KIOSK_SCALE: checks `wlr-randr` every 15 s and on every wake to active and
+//   - Keeps the Wayland output scale at KIOSK_OUTPUT_SCALE: checks `wlr-randr` every 15 s and on every wake to active and
 //     re-applies the scale when an enabled output lost it (cage recreates the output at scale 1 after an HDMI
 //     hotplug); never touches an output that is disabled.
 //   - Publishes its current state (`active` | `dimmed` | `standby` | `off`) to KIOSK_STATE_FILE (tmpfs) so the
@@ -30,7 +30,7 @@
 //   KIOSK_BRIGHTNESS_STANDBY  DDC/CI VCP 0x10 value in printer-on standby, 0..100 (default 10)
 //   KIOSK_OFF_MODE            wlr-randr | ddc-dpms | ddc-zero (default wlr-randr)
 //   KIOSK_IDLE_INPUT_MATCH    substring of the touchscreen name in /proc/bus/input/devices (default Waveshare)
-//   KIOSK_SCALE               Wayland output scale, restored on wake and after a hotplug (default 1.5)
+//   KIOSK_OUTPUT_SCALE        Wayland output scale, restored on wake and after a hotplug (default 1)
 //   KIOSK_PROXY_URL           loopback proxy URL for printer reachability (default http://127.0.0.1:8788; off disables)
 //   KIOSK_STATE_FILE          tmpfs path for JSON state shared with proxy.mjs (default /run/bonzai-kiosk-idle/state.json)
 
@@ -65,7 +65,7 @@ const brightnessDim = intEnv('KIOSK_BRIGHTNESS_DIM', 24, 0, 100);
 const brightnessStandby = intEnv('KIOSK_BRIGHTNESS_STANDBY', 10, 0, 100);
 const offMode = (process.env.KIOSK_OFF_MODE ?? 'wlr-randr').trim();
 const inputMatch = (process.env.KIOSK_IDLE_INPUT_MATCH ?? 'Waveshare').trim();
-const kioskScale = (process.env.KIOSK_SCALE ?? '1.5').trim();
+const kioskScale = (process.env.KIOSK_OUTPUT_SCALE ?? '1').trim();
 const rawProxyUrl = (process.env.KIOSK_PROXY_URL ?? 'http://127.0.0.1:8788').trim();
 const proxyUrl =
   rawProxyUrl === '' || rawProxyUrl.toLowerCase() === 'off' ? null : rawProxyUrl.replace(/\/+$/, '');
@@ -186,7 +186,7 @@ async function setWaylandPower(on) {
   }
 }
 
-// Re-applies KIOSK_SCALE when the enabled output lost it (after an HDMI hotplug cage recreates the output at scale
+// Re-applies KIOSK_OUTPUT_SCALE when the enabled output lost it (after an HDMI hotplug cage recreates the output at scale
 // 1). Never touches a disabled output: in `off` (wlr-randr mode) the daemon disabled it on purpose.
 async function ensureOutputScale(reason) {
   if (scaleCheckRunning) return;

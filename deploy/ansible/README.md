@@ -329,7 +329,7 @@ the main repository.
   `kiosk_idle_standby_max_seconds` (`3600`, 1 h; `0` = no limit) in `standby` the display turns off the same way
   even while the printer is reachable (backlight, image retention); from there only a touch wakes it, a printer
   that comes and goes keeps it off. The daemon also checks the output scale (`wlr-randr`) every 15 s and on every
-  wake and restores `kiosk_scale` when cage recreated the output at scale 1 after an HDMI hotplug (it logs each
+  wake and restores `kiosk_output_scale` when cage recreated the output after an HDMI hotplug (it logs each
   correction; a disabled output is left alone). `proxy.mjs` pushes state
   updates over SSE (`/kiosk/events`) from `/run/bonzai-kiosk-idle/state.json` so `/panel` hides its DOM and pauses
   queue polling and CSS animations while sleeping. Any touch wakes immediately back to active brightness.
@@ -339,15 +339,17 @@ the main repository.
   (`PAMName`, systemd-logind) that runs `cage -d -s -- session.sh` and restarts after any exit (3 s). It
   conflicts with `getty@tty1`, which the role disables; the default boot target is `graphical.target`.
 
-Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_url`, `kiosk_proxy_port` (8788),
+Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_output_scale` (1), `kiosk_url`, `kiosk_proxy_port` (8788),
 `kiosk_idle_dim_seconds` (30), `kiosk_idle_off_seconds` (60), `kiosk_idle_standby_max_seconds` (3600),
 `kiosk_brightness_active` (80),
 `kiosk_brightness_dim` (24), `kiosk_brightness_standby` (10), `kiosk_off_mode` (`wlr-randr`),
 `kiosk_standby_image`, `kiosk_idle_input_match` (`Waveshare`), `kiosk_user`,
 `kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives
 about 853x533 CSS pixels ("like a tablet"). Change it with `ansible-playbook site.yml --tags kiosk -e kiosk_scale=1.25`
-(or in the defaults), which restarts Chromium. The output scale of cage is the right way; Chromium's
-`--force-device-scale-factor` is wrong under cage (the page fills a quarter of the screen). The language is set in
+(or in the defaults), which restarts Chromium. It is Chromium's page zoom, which `session.sh` writes into the kiosk
+profile before every start; the output of cage stays at `kiosk_output_scale` 1. An output scale of 1.5 made the text
+blurry (cage 0.2 has no fractional-scale protocol, so Chromium rendered at 2 and cage scaled the picture down), and
+Chromium's `--force-device-scale-factor` is wrong under cage (the page fills a quarter of the screen). The language is set in
 `kiosk_url` (`lang=de` or `lang=en`; the touch panel is always dark per `docs/DESIGN.md`).
 
 **Get the console back** (there is no keyboard shortcut on the display; do it over SSH):
