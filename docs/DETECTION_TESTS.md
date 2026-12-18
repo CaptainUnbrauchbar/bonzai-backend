@@ -9,28 +9,34 @@ decides. Findings go to `docs/HARDWARE.md` of the main repository afterwards.
 
 **Proven:**
 
-- In every one of the 5512 status reports, in LAN-only mode, the printer reports its camera checks switched on:
-  `xcam.spaghetti_detector`, `printing_monitor`, `print_halt` (pause when it detects something), `first_layer_inspector`
-  and `buildplate_marker_detector` are `true`, `halt_print_sensitivity` is `"medium"`, `allow_skip_parts` is `false`.
-  No value changed when a print was started over MQTT.
+- In all 5512 reports with the camera fields (LAN-only mode; overlapping recordings count some twice), the printer
+  reports its camera checks switched on: `xcam.spaghetti_detector`, `printing_monitor`, `print_halt` (pause when it
+  detects something), `first_layer_inspector` and `buildplate_marker_detector` are `true`, `halt_print_sensitivity`
+  is `"medium"`, `allow_skip_parts` is `false`. No value changed when a print was started over MQTT.
 - Every recorded print was started over LAN MQTT with `project_file`, the command the bridge sends (from spike B's
   `send.ts`); none was started from the screen, so there is no comparison with a screen start yet.
 - The start command switches no camera check off. The bridge's `project_file` sends `layer_inspect: true` and
-  `timelapse: false`, and nothing else about the camera checks. The printer's answer has `cfg: "0"`, which is not one
-  of the camera checks. The camera checks are settings on the printer's screen (`xcam_control_set` in OpenBambuAPI),
-  and the bridge never sends that command.
-- The camera's AI runs for prints started over MQTT in LAN-only mode. The build plate marker detection
-  (`buildplate_marker_detector`, another check of the same camera) paused MQTT-started prints with `print_error`
-  0500-8051 (wrong plate) and 0500-8062 (marker not read) in the plate-detection spike.
+  `timelapse: false`, and nothing else about the camera checks. The printer's answer echoes the command with `cfg: "0"`
+  (meaning unknown). The camera checks are switched by `xcam_control_set` (OpenBambuAPI: `module_name`
+  `spaghetti_detector`, `printing_monitor`, `first_layer_inspector`, `buildplate_marker_detector`, `pileup_detector`,
+  `airprint_detector` or `clump_detector`, with `control` and `print_halt`) or on the screen, and the bridge never
+  sends that command.
+- The printer's camera vision works in LAN-only mode and answers MQTT: the plate-detection spike read the plate
+  marker with the P2S's own `M972` macro sent as `gcode_line`, and the marker check paused prints with `print_error`
+  0500-8051 (wrong plate) and 0500-8062 (marker not read), skipped with the MQTT command `ignore`
+  (`spikes/README.md`, step 10).
 - No spaghetti, detached print or other camera alarm happened in any recording, so none of their codes was ever seen.
 
-**Likely:** the spaghetti detection works as well. It is a setting of the same camera on the printer, it reports
-itself as on, and it needs no cloud: forum reports and other printers' documentation say it keeps working in
-LAN-only mode. Bambu's own LAN-mode page could not be read for this, and nothing official confirms it for the P2S.
+**Likely:** the spaghetti detection works as well, for prints the bridge starts. It is a setting of the same camera,
+it reports itself as on, and it runs on the printer: the P2S has a 2 TOPS neural processor (its published
+specifications), and forum reports for other Bambu printers say the detection keeps working in LAN-only mode.
+Bambu's own LAN-mode page refuses automated reads, and nothing official confirms it for the P2S. That the plate
+warnings came during prints started over MQTT is likely too (the spike used its MQTT scripts) but not written down.
 
 **Unknown:** whether it detects anything on the P2S in LAN-only mode, how fast it is, and which of the codes below the
-P2S sends. Also unknown: what the changing `cfg` and `fun` bit fields mean. Neither changed with a camera setting
-in the recordings; both change at a print's start and end.
+P2S sends. Also unknown: what the bit fields mean. `xcam.cfg` (8089015, the same in every report) is probably the
+switches of all modules, including the three the report does not name (pile-up, air printing, clumping); `cfg` and
+`fun` change at a print's start and end, never with a camera setting in the recordings.
 
 **The codes to watch for** (from the HMS catalogue, `src/services/hms/`; which ones the P2S uses is part of the test):
 
@@ -62,20 +68,24 @@ pause with an unknown code as "printer paused" with *Resume* and *Stop*; only th
 
 ## Test 1 – the report mirrors the screen (two minutes, harmless)
 
-1. Idle printer, recorder running. On the screen switch *Spaghetti detection* off, wait 10 s, switch it on again;
-   the same for *Pause printing when a defect is detected*, if the screen has it.
+1. Idle printer, recorder running. On the screen switch *Spaghetti detection* off, wait 10 s, switch it on again.
+   Then the same, one at a time with 10 s between, for every other switch of the AI monitoring menu (pause on a
+   defect, nozzle clumping, air printing, waste chute pile-up, whatever the screen shows) and the sensitivity. Write
+   down the order and the time of each switch.
 2. **The recording must show** `xcam.spaghetti_detector` (and `print_halt`) going `false` and back to `true`, and
-   whether `xcam.cfg`, `print.cfg` or `fun` change with it.
-3. **Decides:** if the fields follow the screen, the bridge can read the setting and show it (and warn when it is off).
-   If nothing changes, the report's `true` values prove nothing about the setting, and test 2 decides alone.
+   which bits of `xcam.cfg`, `print.cfg` or `fun` change with each switch.
+3. **Decides:** if the fields follow the screen, the bridge can read every setting (the unnamed ones from
+   `xcam.cfg`), show it and warn when one is off. If nothing changes, the report's `true` values prove nothing about
+   the setting, and test 2 decides alone.
 
 ## Test 2 – spaghetti, a print started by the bridge (about 15 minutes)
 
 1. Recorder running. Release the box in the app or at the panel and let the bridge start it. Let it print about
    5 mm (a few minutes after the first layer).
 2. **Pause** it from the panel. When the toolhead has moved away and the state is paused, open the door and lift the
-   part off the plate by hand (leave the purge line). Close the door and **resume** from the panel. The printer now
-   prints into the air above an empty plate: spaghetti forms.
+   part off the plate by hand (leave the purge line); the open door shows as `hms` 0300-9600-0003-0001, which is
+   expected. Close the door and **resume** from the panel. The printer now prints into the air above an empty
+   plate: spaghetti forms.
 3. Watch the camera image and the screen. **Stop the print by hand** (panel *Stop*, or the screen) as soon as either
    happens:
    - 3 minutes have passed since the resume without a detection, or
@@ -96,21 +106,57 @@ pause with an unknown code as "printer paused" with *Resume* and *Stop*; only th
 ## Test 3 – only if test 2 detected nothing: a print started at the screen (about 15 minutes)
 
 Repeat test 2 with the same file, started from the printer's screen (its file list on the USB stick), not by the
-bridge. With the queue, the plate is confirmed clear in the panel first, as always.
+bridge. Have no job waiting in the queue, so that the bridge starts nothing after it; the plate is clear before the
+start, as always.
 
 - **Detected here, not in test 2:** something in the bridge's start switches it off; compare the two recordings' start
   commands and reports. A fix in the bridge's `project_file`.
 - **Not detected here either:** the P2S does not detect spaghetti in LAN-only mode (or not this kind). Then the
-  self-hosted alternative in the findings applies.
+  self-hosted alternative below applies.
 
 ## Not tested, on purpose
 
-- **Foreign objects on the bed:** the nozzle probes the whole bed at the levelling, so an object the printer misses
-  could be hit. Not provoked.
+- **Foreign objects on the bed:** the levelling touches the bed with the nozzle, so an object the check misses could
+  be hit. Not provoked.
 - **Air printing, nozzle clumping, waste chute pile-up:** cannot be provoked without risking the hotend or the
   extruder. Their codes are in the table above. When one happens in normal use, the bridge logs and shows it, and
   that report is the evidence.
-- **First layer inspection:** the P2S has no lidar. Its codes are listed; it is not provoked.
+- **First layer inspection:** the P2S's published specifications name no Micro Lidar, so what `first_layer_inspector`
+  does on it is unknown. Its codes are listed; it is not provoked.
+
+## If the built-in detection does not work
+
+The recommendation (research of 2026-12-18; every number is an estimate from published figures, not measured here):
+**Obico's detection service `ml_api` alone, as a separate container on the server**, asked by the bridge. It is
+never code in this repository.
+
+- **What is installed:** Docker Engine or Podman from Debian (Apache-2.0), and the `ml_api` image built unmodified
+  from a pinned tag of `TheSpaghettiDetective/obico-server` (AGPL-3.0). The image downloads Obico's model weights,
+  whose licence is not stated; treat them as AGPL as well. It listens on the loopback only (port 3333), with a
+  token in `ML_API_TOKEN`. Obico's full server (web app, database, OctoPrint agent) is not needed. Also `ffmpeg`,
+  because go2rtc needs it for a still picture of the H.264 stream.
+- **What the bridge calls:** while a print runs, every 10 s,
+  `GET /p/?img=<go2rtc's /api/frame.jpeg address>` with `Authorization: Bearer <token>`. The answer is the boxes
+  the model found, each with a confidence (its threshold for a box is 0.08).
+- **Load on the N150:** the model is YOLOv2 at 416 × 416, about 35 billion operations a picture. On the four cores
+  that is about 0.5–1.5 s a picture. One picture every 10 s comes to 5–15 % of the processor while printing, about
+  0.3–0.8 W more, about 1 GB of memory and no heat problem for the fanless box. Through the integrated graphics
+  (OpenVINO, Obico's `docker-compose.intel.yml`) a picture should take about 0.1–0.2 s.
+- **Stopping:** the bridge decides, with its own smoothing (several pictures in a row above a level, written by us,
+  not copied). First a warning with the picture to the owner, then the bridge's own `pause`, never `stop`;
+  *Resume* or *Stop* from the app or the panel.
+- **False alarms:** Obico names bad light and unusual shapes. The bridge would keep the chamber light on while
+  printing and not judge the first minutes (purge line, skirt); the levels are tuned with the owner over a few prints.
+- **Work:** about 2–3 days: an Ansible role, a detection service in the bridge (config, the loop, the smoothing, tests
+  on stored pictures, the push), then one tuning session.
+
+Not chosen:
+
+- **PrintGuard** is lighter: a ShuffleNetV2 model, 5–30 ms a picture on one thread of an Apple M1 Max (published),
+  and it runs on a Raspberry Pi 4. But its code is GPL-2.0 and its weights are AGPL-3.0 or commercial. It is young
+  (2025), its accuracy on real failures is not published beyond the dissertation it comes from, and it wants to
+  command the printer itself, which must stay the bridge's job.
+- **A permissively licensed model inside the bridge:** none was found; training one is a project of its own.
 
 ## After the session
 
