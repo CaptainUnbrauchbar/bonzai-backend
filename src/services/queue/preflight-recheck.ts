@@ -155,7 +155,7 @@ export function createPreflightRechecker({
     // Began meanwhile: the next report after it schedules again.
     if (inFlux()) return;
 
-    const fingerprint = preflightInputFingerprint(snapshot);
+    const fingerprint = preflightInputFingerprint(snapshot, printer.spoolIds());
     // A `pending` run checks only some jobs: inputs that changed since it was scheduled need every job checked.
     const runMode = fingerprint === lastCheckedFingerprint ? mode : 'all';
     const reportMs = Date.parse(snapshot.connection.last_report_at ?? '');
@@ -169,7 +169,7 @@ export function createPreflightRechecker({
           .filter((job) => job.status === 'QUEUED')
           .map((job) => [job.id, { preflight: job.preflight, onHold: job.onHold }]),
       );
-      const check = releasePreflightCheck(() => printer.snapshot());
+      const check = releasePreflightCheck(printer);
       const checked = queue.recheckQueued(check, { onlyPending: runMode === 'pending' });
       lastCheckedFingerprint = fingerprint;
       failing = false;
@@ -236,7 +236,7 @@ export function createPreflightRechecker({
         return;
       }
 
-      const fingerprint = preflightInputFingerprint(snapshot);
+      const fingerprint = preflightInputFingerprint(snapshot, printer.spoolIds());
       if (fingerprint !== lastCheckedFingerprint) {
         schedule('all', fingerprint);
         return;

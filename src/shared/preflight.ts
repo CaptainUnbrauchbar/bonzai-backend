@@ -74,13 +74,19 @@ export const FilamentMappingEntrySchema = z
       description:
         'The colour the mapped slot reported, `#RRGGBB` or `#RRGGBBAA` as given. Only with a `target`.',
     }),
-    target_tray_uuid: z.string().nullable().optional().meta({
-      description:
-        "The spool's id from its Bambu tag in the mapped slot (`null` without a tag). Only with a `target`.",
-    }),
   })
   .meta({ id: 'FilamentMappingEntry' });
-export type FilamentMappingEntry = z.infer<typeof FilamentMappingEntrySchema>;
+
+/**
+ * A mapping entry as the bridge keeps it inside: also the spool's tag id in the mapped slot (`target_tray_uuid`,
+ * `null` without a tag), part of the job's `preflight_fingerprint`. Never in an answer – the slicer's key reads a
+ * job answer at its upload, and the id is for admin and panel only (the slots routes) – so the API's
+ * `FilamentMappingEntry` has no such field and the answer leaves it out (`serializePreflightResult`).
+ */
+export const CheckedFilamentEntrySchema = FilamentMappingEntrySchema.extend({
+  target_tray_uuid: z.string().nullable().optional(),
+});
+export type FilamentMappingEntry = z.infer<typeof CheckedFilamentEntrySchema>;
 
 export const PREFLIGHT_BLOCKER_CODES = [
   'printer_unreachable',
@@ -207,7 +213,7 @@ export const PreflightResultSchema = z
     status: z.enum(['passed', 'blocked']),
     blockers: z.array(PreflightBlockerSchema),
     warnings: z.array(PreflightWarningSchema),
-    filaments: z.array(FilamentMappingEntrySchema),
+    filaments: z.array(CheckedFilamentEntrySchema),
     print_mapping: PrintAmsMappingSchema.nullable(),
   })
   .meta({ id: 'PreflightResult' });
@@ -226,7 +232,7 @@ export const StoredPreflightResultSchema = z.object({
   blockers: z.array(PreflightBlockerSchema),
   warnings: z.array(PreflightWarningSchema),
   print_mapping: PrintAmsMappingSchema.nullable(),
-  filaments: z.array(FilamentMappingEntrySchema).optional(),
+  filaments: z.array(CheckedFilamentEntrySchema).optional(),
 });
 export type StoredPreflightResult = z.infer<typeof StoredPreflightResultSchema>;
 
@@ -266,7 +272,7 @@ export const JobPreflightResultSchema = z
       .meta({
         description:
           'Each used filament of the file: its colour, where it was mapped and what that slot held when the check ' +
-          'read it (`target_material`, `target_color_hex`, `target_tray_uuid`), for "file colour → slot colour". ' +
+          'read it (`target_material`, `target_color_hex`), for "file colour → slot colour". ' +
           'Absent for a result stored before the bridge kept it',
       }),
   })

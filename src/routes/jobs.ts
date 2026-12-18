@@ -101,7 +101,7 @@ export function jobRoutes({
     const m = requestMessages(c, defaultLanguage);
     return (job: JobRecord) => serializeJob(job, m, hasStoredFile(files, job.filePath));
   };
-  const check = releasePreflightCheck(() => printer.snapshot());
+  const check = releasePreflightCheck(printer);
 
   // The body of an upload is read in memory before the form is parsed: refuse it at the limit, also when it comes
   // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved. A body

@@ -20,6 +20,8 @@ import {
   type PrinterStageName,
 } from '../../shared/printer.ts';
 import { createHmsCatalogue, type HmsCatalogue } from '../hms/catalogue.ts';
+import { spoolIdsOfSlots, type SpoolIdSlot } from '../preflight/check.ts';
+import type { SpoolIds } from '../preflight/mapping.ts';
 import type { PrinterStateSource } from './source.ts';
 
 /** The stage in words; every named stage has a text in every language (a missing one is a type error). */
@@ -39,6 +41,11 @@ export function airductModeLabel(mode: AirductMode, language: Language): string 
 export type PrinterService = {
   /** The snapshot, its texts in `language` (default: the instance's default language). */
   snapshot(language?: Language): PrinterSnapshot;
+  /**
+   * The tag ids of the spools in the slots, for the release pre-flight; inside the bridge only, never in the
+   * snapshot (which the slicer's key reads).
+   */
+  spoolIds(): SpoolIds;
 };
 
 export type PrinterServiceDeps = {
@@ -50,6 +57,8 @@ export type PrinterServiceDeps = {
   hms?: HmsCatalogue;
   /** The language of a snapshot asked for without one. */
   defaultLanguage?: Language;
+  /** The slot details of the printer's reports (the slot source), for the spools' tag ids; none without. */
+  slots?: () => readonly SpoolIdSlot[] | null | undefined;
 };
 
 export function createPrinterService({
@@ -58,8 +67,10 @@ export function createPrinterService({
   now = isoNow,
   hms = createHmsCatalogue(),
   defaultLanguage = 'en',
+  slots = () => null,
 }: PrinterServiceDeps): PrinterService {
   return {
+    spoolIds: () => spoolIdsOfSlots(slots()),
     snapshot: (language = defaultLanguage) => {
       const reading = source.current();
       return {

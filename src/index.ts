@@ -247,6 +247,8 @@ const printer = createPrinterService({
   },
   hms,
   defaultLanguage: config.defaultLanguage,
+  // The spools' tag ids for the release pre-flight: from the slot details, never in the snapshot.
+  slots: () => slotSource.current()?.slots,
 });
 /** The NFC reader (AP-30): PC/SC with real hardware, the mock reader with mock hardware; none when off. */
 function openNfc(): { nfc: NfcService | null; nfcMock: MockNfcControls | null } {
