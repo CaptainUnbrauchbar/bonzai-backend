@@ -1,6 +1,7 @@
 // The channel end to end with mock hardware (MOCK_HARDWARE=true as src/index.ts wires it): the simulation, the
-// control mock, the FTPS mock and the runner print a job of a request; the job events go through the outbox and the
-// progress snapshots straight to the fake app, which checks every body against contract 1 as the app does.
+// control mock, the FTPS mock and the runner print a job of a request; the job events and the notices go through the
+// outbox and the progress snapshots straight to the fake app, which checks every body against contract 1 as the app
+// does.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,8 +16,10 @@ import { migrate } from '../../src/db/migrate.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { isoNow } from '../../src/lib/time.ts';
 import { createJobEvents } from '../../src/services/channel/events.ts';
+import { createNoticeWatch } from '../../src/services/channel/notices.ts';
 import { createProgressReporter } from '../../src/services/channel/progress.ts';
 import { createPrintHistory } from '../../src/services/history/service.ts';
+import { createHmsCatalogue } from '../../src/services/hms/catalogue.ts';
 import { createOutbox } from '../../src/services/outbox/service.ts';
 import { createJobFileStore } from '../../src/services/queue/files.ts';
 import { createQueueRunner } from '../../src/services/queue/runner.ts';
@@ -86,6 +89,16 @@ function mockHardware() {
     now: () => new Date(now),
   });
   progress.start();
+  const notices = createNoticeWatch({
+    db,
+    log: silentLogger,
+    outbox,
+    queue,
+    reading: () => simulated.source.current(),
+    hms: createHmsCatalogue(),
+    now: stamp,
+  });
+  notices.start();
   const runner = createQueueRunner({
     queue,
     control: simulated.control,
@@ -99,6 +112,7 @@ function mockHardware() {
   cleanups.push(async () => {
     await runner.close();
     await progress.stop();
+    notices.stop();
     await outbox.stop();
     watcher.stop();
     unwatch();
@@ -144,7 +158,7 @@ function mockHardware() {
 const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 3000, interval: 10 });
 
 describe('the channel with mock hardware', () => {
-  it('a job of a request printed: job_started and job_completed delivered, the progress from preparing to finished', async () => {
+  it('a job of a request printed: job_started, job_completed and print_finished delivered, the progress from preparing to finished', async () => {
     const sim = mockHardware();
     sim.advance(1_000);
     await waitFor(() => expect(sim.queue.printerView()?.activity).toBe('ready'));
@@ -161,14 +175,13 @@ describe('the channel with mock hardware', () => {
         .received()
         .filter((receipt) => receipt.path === EVENTS_PATH)
         .map((receipt) => receipt.body as EventsBody);
-    await waitFor(() => expect(events()).toHaveLength(2));
+    await waitFor(() => expect(events()).toHaveLength(3));
+    const job = { id: sim.job.id, request_id: 7, filename: 'cube.gcode.3mf', plate: 1 };
+    // The notice of the end follows the job event of the same job: the app pairs them (one push per person).
     expect(events().map((body) => body.events[0])).toEqual([
-      expect.objectContaining({
-        type: 'job_started',
-        job: { id: sim.job.id, request_id: 7, filename: 'cube.gcode.3mf', plate: 1 },
-        data: { estimated_seconds: 600 },
-      }),
+      expect.objectContaining({ type: 'job_started', job, data: { estimated_seconds: 600 } }),
       expect.objectContaining({ type: 'job_completed', data: expect.objectContaining({ open_jobs: 0 }) }),
+      expect.objectContaining({ type: 'print_finished', job, data: { name: null } }),
     ]);
     for (const body of events()) expect(EventsBodySchema.safeParse(body).success).toBe(true);
 

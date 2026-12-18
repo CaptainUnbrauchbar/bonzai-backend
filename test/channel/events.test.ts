@@ -15,7 +15,7 @@ import { createPrintHistory, type PrintHistory } from '../../src/services/histor
 import { createOutbox, type Outbox } from '../../src/services/outbox/service.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
-import { EVENTS_PATH, EventsBodySchema, type EventsBody } from '../../src/shared/channel.ts';
+import { EVENTS_PATH, EventsBodySchema, type EventsBody, type JobEvent } from '../../src/shared/channel.ts';
 import type { PrinterJob, PrinterReading } from '../../src/shared/printer.ts';
 import { capturingLogger } from '../helpers.ts';
 
@@ -131,7 +131,8 @@ function start(ref = 'ref'): number {
 }
 
 const delivered = () => fake.controls.received().filter((receipt) => receipt.path === EVENTS_PATH);
-const bodies = () => delivered().map((receipt) => receipt.body as EventsBody);
+/** The bodies delivered: job events only, the job events service writes nothing else. */
+const bodies = () => delivered().map((receipt) => receipt.body as { events: JobEvent[] });
 const types = () => bodies().map((body) => body.events[0]?.type);
 
 describe('the events of a job of a request', () => {

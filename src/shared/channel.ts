@@ -6,7 +6,7 @@
 // Written from the contract, in the stricter reading wherever the app's own schemas are looser (they take any UUID
 // version, fractions of a second, unknown fields, and leave `cost_eur`, `eur_per_kwh`, `print_seconds` and `energy`
 // optional): the bridge sends nothing that only one of the two would take, and always sends the optional fields of
-// an end event, `null` when unknown. Bookings (AP-34) and notices (AP-40) are not built yet.
+// an end event and of a notice, `null` when unknown. Bookings (AP-34) are not built yet.
 
 import { z } from 'zod';
 import { PRINT_OUTCOMES } from '../services/queue/store.ts';
@@ -118,9 +118,103 @@ export const JobEventSchema = z.discriminatedUnion('type', [
 ]);
 export type JobEvent = z.infer<typeof JobEventSchema>;
 
+export const NOTICE_TYPES = ['print_finished', 'print_failed', 'print_paused', 'hms_error'] as const;
+export type NoticeType = (typeof NOTICE_TYPES)[number];
+
+/** Why the printer paused, as far as the bridge can tell (section 4.3). */
+export const PAUSE_CAUSES = ['filament_runout', 'filament_change', 'error', 'user', 'unknown'] as const;
+export type PauseCause = (typeof PAUSE_CAUSES)[number];
+
+/** Why a print failed, as far as the printer named it (the bridge's addition to section 4.3). */
+export const FAILURE_CAUSES = ['filament_runout', 'error', 'unknown'] as const;
+export type FailureCause = (typeof FAILURE_CAUSES)[number];
+
+/** How long a notice is worth anything after it happened (`expires_at` = `occurred_at` + this; section 4.3). */
+export const NOTICE_TTL_MS: Record<NoticeType, number> = {
+  print_finished: 6 * 60 * 60 * 1000,
+  print_failed: 6 * 60 * 60 * 1000,
+  print_paused: 60 * 60 * 1000,
+  hms_error: 60 * 60 * 1000,
+};
+
+/** The job of a notice: a queue job, which may have no request. A print without a job sends `null`. */
+export const NoticeJobSchema = z.strictObject({
+  id: positive(),
+  request_id: positive().nullable(),
+  filename: z.string().min(1).max(255),
+  plate: z.number().int().min(1),
+});
+export type NoticeJob = z.infer<typeof NoticeJobSchema>;
+
+/** A notice expires; the bridge always names its job, `null` for a print without one. */
+const notice = {
+  id: channelId(),
+  occurred_at: timestamp(),
+  expires_at: timestamp(),
+  job: NoticeJobSchema.nullable(),
+};
+
+/** The catalogue's text of a code in both languages; `null` when it has none. */
+const noticeMessage = () =>
+  z.strictObject({ en: z.string().min(1).max(500), de: z.string().min(1).max(500) }).nullable();
+
+export const NoticeSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    ...notice,
+    type: z.literal('print_finished'),
+    /** What was printed when there is no job (the printer's name of the print); `null` with a job. */
+    data: z.strictObject({ name: z.string().min(1).max(255).nullable() }),
+  }),
+  z.strictObject({
+    ...notice,
+    type: z.literal('print_failed'),
+    data: z.strictObject({
+      reason: z.enum(FAILURE_CAUSES),
+      /** The printer's `print_error` at the failure; `null` when it reports none. */
+      print_error: positive().nullable(),
+      /** The text of `print_error`, else of the HMS error that stopped the print. */
+      message: noticeMessage(),
+      /** What was printed when there is no job; `null` with a job. */
+      name: z.string().min(1).max(255).nullable(),
+    }),
+  }),
+  z.strictObject({
+    ...notice,
+    type: z.literal('print_paused'),
+    data: z.strictObject({
+      /** Never `user`: the bridge sends no pause a person made. */
+      cause: z.enum(PAUSE_CAUSES),
+      /** The printer's `print_error` at the pause; `null` when it reports none. */
+      print_error: positive().nullable(),
+      /**
+       * The text of `print_error`, else of the HMS error that explains the pause: the bridge's addition, which it
+       * always sends; optional, so that the contract's example without it fits.
+       */
+      message: noticeMessage().optional(),
+    }),
+  }),
+  z.strictObject({
+    ...notice,
+    type: z.literal('hms_error'),
+    data: z.strictObject({
+      code: z
+        .string()
+        .regex(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/)
+        .max(40),
+      /** The text of the bridge's HMS catalogue in both languages; `null` when it has none. */
+      message: noticeMessage(),
+    }),
+  }),
+]);
+export type Notice = z.infer<typeof NoticeSchema>;
+
+/** Every event the bridge sends: a job event or a notice. */
+export const ChannelEventSchema = z.union([JobEventSchema, NoticeSchema]);
+export type ChannelEvent = z.infer<typeof ChannelEventSchema>;
+
 /** The body of `POST /api/bridge/events`: the outbox sends one event per call. */
 export const EventsBodySchema = z.strictObject({
-  events: z.array(JobEventSchema).min(1).max(CHANNEL_LIMITS.eventsPerCall),
+  events: z.array(ChannelEventSchema).min(1).max(CHANNEL_LIMITS.eventsPerCall),
 });
 export type EventsBody = z.infer<typeof EventsBodySchema>;
 
