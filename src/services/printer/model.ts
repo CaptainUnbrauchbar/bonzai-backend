@@ -55,6 +55,9 @@
 //                     loaded, and for about 1.3 s during a feed check, `ams_select_slot`). Bit unit × 4 + slot, as
 //                     tray_exist_bits; `null` for an AMS HT and when the field is missing. Internal: never in the
 //                     snapshot
+//   slot parts        the pieces of a report all of that is decoded from (`SLOT_PARTS`): the tracker (state.ts) notes
+//                     which of them a report of the current connection has carried, because the merge keeps the
+//                     values of before an outage and a partial report would pass them off as the printer's now
 //   unverified        p.device.ctc.info.temp (rises from 35 to 41 °C during a print; probably the chamber). Kept in
 //                     the model, not in the snapshot, until confirmed
 
@@ -482,6 +485,71 @@ function usbStickSpace(p: JsonObject, stick: boolean | null): PrinterStatus['usb
 function positiveNum(value: Json | undefined): number | null {
   const n = num(value);
   return n !== null && n > 0 ? n : null;
+}
+
+/**
+ * The pieces of a report's `print` object the slot details are decoded from – everything `decodeUnits`,
+ * `externalHolder` and `decodeFeed` read:
+ *
+ *   units               p.ams.ams (an array): the AMS units with their trays
+ *   tray_exist_bits     p.ams.tray_exist_bits: `present`
+ *   tray_reading_bits   p.ams.tray_reading_bits: `reading`, and whether a slot named as the feed is only being read
+ *   tray_hall_out_bits  p.ams.tray_hall_out_bits: `hall_out`
+ *   snow                p.device.extruder.info (an array; `snow` of its first entry): `in_use`
+ *   tray_now            p.ams.tray_now: `in_use` without `snow`
+ *   gcode_state         p.gcode_state: a print is active, so a slot named as the feed is not merely being read
+ *   vir_slot, vt_tray   the external holder
+ *
+ * A piece is one value of the merge (./report.ts): an array or a plain value, which a report replaces whole, or –
+ * `vt_tray`, and `vir_slot` where it is no array – an object, which a report may also change key by key.
+ */
+export const SLOT_PARTS = [
+  'units',
+  'tray_exist_bits',
+  'tray_reading_bits',
+  'tray_hall_out_bits',
+  'snow',
+  'tray_now',
+  'gcode_state',
+  'vir_slot',
+  'vt_tray',
+] as const;
+export type SlotPart = (typeof SLOT_PARTS)[number];
+
+const arrayOnly = (value: Json | undefined): Json | undefined => (Array.isArray(value) ? value : undefined);
+
+/** Where each piece sits in a `print` object; `undefined` when the object does not hold it. */
+const SLOT_PART_VALUE: Record<SlotPart, (p: JsonObject) => Json | undefined> = {
+  // Anything but an array decodes to no units and no feed at all: such a value is no piece.
+  units: (p) => arrayOnly(at(p, 'ams', 'ams')),
+  tray_exist_bits: (p) => at(p, 'ams', 'tray_exist_bits'),
+  tray_reading_bits: (p) => at(p, 'ams', 'tray_reading_bits'),
+  tray_hall_out_bits: (p) => at(p, 'ams', 'tray_hall_out_bits'),
+  snow: (p) => arrayOnly(at(p, 'device', 'extruder', 'info')),
+  tray_now: (p) => at(p, 'ams', 'tray_now'),
+  gcode_state: (p) => p.gcode_state,
+  vir_slot: (p) => p.vir_slot,
+  vt_tray: (p) => p.vt_tray,
+};
+
+/** The slot parts a `print` object holds: a merged report, or one report alone. */
+export function slotPartsHeld(p: JsonObject): SlotPart[] {
+  return SLOT_PARTS.filter((part) => SLOT_PART_VALUE[part](p) !== undefined);
+}
+
+/**
+ * The slot parts one status report carries whole, so that nothing of them in `merged` – the state after the report –
+ * is older than the report. An array or a plain value replaces what was there. An object merges key by key: it
+ * carries the part whole only if it leaves out none of the keys the merged one has.
+ */
+export function slotPartsCarried(report: JsonObject, merged: JsonObject): SlotPart[] {
+  return SLOT_PARTS.filter((part) => {
+    const carried = SLOT_PART_VALUE[part](report);
+    if (carried === undefined) return false;
+    const after = SLOT_PART_VALUE[part](merged);
+    if (!isObject(carried) || !isObject(after)) return true;
+    return Object.keys(after).every((key) => Object.hasOwn(carried, key));
+  });
 }
 
 /** What a merged status report (the `print` object) means. Missing fields are `null`, never a guess. */
