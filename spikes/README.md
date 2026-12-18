@@ -3,7 +3,8 @@
 Throw-away scripts that check the protocol assumptions of the
 [scope, section 4](https://github.com/CaptainUnbrauchbar/bruno/blob/main/docs/PROJECT_SCOPE.md) on the
 real hardware ([development plan](../docs/DEVELOPMENT_PLAN.md), phase 0, steps 0.2–0.4), OrcaSlicer's command
-line for phase 5 (step 0.7), and an OrcaSlicer plug-in that lets the filament list follow the AMS (step 0.8).
+line for phase 5 (step 0.7), an OrcaSlicer plug-in that lets the filament list follow the AMS (step 0.8), and the
+first step of the smart plug (AP-44, spike F).
 They are never imported by `src/`, are not part of the build and have their own `package.json`, so the bridge's
 dependencies stay clean.
 
@@ -51,6 +52,7 @@ is wrong (`SPIKE_DEBUG=1` shows the stack trace).
 | `orca-plugin/slots-server.ts` | serves the printer's AMS as `GET /api/printer` like the bridge, or a fixture (spike E) |
 | `orca-plugin/bonzai_filament_sync.py` | the OrcaSlicer plug-in: the filament list follows the AMS |
 | `orca-plugin/fixtures/` | the AMS of 2026-12-16 as a report and as the snapshot made from it |
+| `plug/sem6000.ts` | the smart plug: scan, sign in, read once, switch only when asked (spike F) |
 
 ---
 
@@ -971,13 +973,151 @@ Only if E2 fails, and with the wall described first.
 
 ---
 
+## Spike F – smart plug (AP-44)
+
+Runs on the server with the **Voltcraft SEM6000** in its socket and the printer plugged into it. It answers the
+first step of AP-44 (development plan, phase 4): does the server's own Bluetooth reach the plug, does the sign-in
+with the PIN work, what does one reading give – and so decision B9, how the bridge's later `PowerService` talks to
+the plug.
+
+**How it is built** (the candidate for B9): Node, in the spike's own process, over BlueZ's D-Bus interface with
+[`@homebridge/dbus-native`](https://github.com/homebridge/dbus-native) 0.7.9 (MIT, pure JavaScript, no native
+build, maintained; its dependencies are MIT, Apache-2.0 and BlueOak-1.0.0). Nothing new comes onto the server but
+that npm package: no Python, no apt package besides `bluez`. The plug's protocol is our own code
+(`plug/protocol.ts`), written from the protocol descriptions of
+[voltcraft-sem-6000](https://github.com/Heckie75/voltcraft-sem-6000/blob/master/API.md) (MIT) and
+[sem6000](https://github.com/trimm-b/sem6000/blob/master/PROTOCOL.md) (MIT); no code was taken. The alternatives,
+compared on 2026-12-18:
+
+| | Needs on the server | For the bridge later |
+| --- | --- | --- |
+| **Node + `@homebridge/dbus-native` (chosen)** | one npm package (pure JavaScript) | the same code moves into the bridge's process, as `nfc-pcsc` did for B8; the bridge's unit already allows Unix sockets |
+| Python + `python3-bleak` from Debian | an apt package, a second language | a helper service with its own IPC, or the client rewritten in TypeScript |
+| Python + `python3-dbus` + `python3-gi` | two apt packages, GLib main loop | as above, and lower level than bleak |
+
+`dbus-next` (MIT) has the nicer API but no release since 2022 and pulls `xml2js` 0.4 (an advisory); `node-ble` builds
+on it. `sem6000-mqtt` is GPL-3.0: not read.
+
+Files: `plug/sem6000.ts` (the command), `plug/spike.ts` (the flow: scan, connect, sign in, read, switch),
+`plug/bluez.ts` (BlueZ's object tree, scan, connect, the line to the plug), `plug/dbus-link.ts` (the system bus),
+`plug/protocol.ts` (frames, pure). Everything but the radio is tested on the development machine: the protocol
+against the byte captures of both documents, the flow against a fake BlueZ with a simulated plug
+(`test/plug/` of the bridge, run by `npm run check`), dbus-native's marshalling in `plug/dbus-link.test.ts`, and
+`dbus-link.ts` once against a real `dbus-daemon` with a stand-in for bluetoothd (2026-12-18, in WSL: the object tree,
+a property, an error reply, a notification and a write came through as expected).
+
+### Before the first run
+
+1. The Ansible role `bluetooth` (`deploy/ansible/README.md`) with your login in its group:
+
+   ```
+   cd ~/bruno-bridge/deploy/ansible
+   ansible-playbook site.yml --tags bluetooth -e '{"bluetooth_access_users": ["<your login>"]}'
+   ```
+
+   The last task prints `Bluetooth controller hci0: on, not discoverable, not pairable.` Log out and in again;
+   `id` then lists the group `bluetooth`.
+2. The spikes' packages (once, and after this branch brought `@homebridge/dbus-native`): `cd ~/bruno-bridge/spikes`
+   and `npm install`.
+3. **Close the plug's own app** on every phone, or switch the phone's Bluetooth off: the plug takes one connection
+   at a time and stops advertising while a phone holds it.
+4. The PIN: the one set in the plug's app (factory setting `0000`). The script asks for it without showing it.
+   Never write it into a file in the repository, an issue or a chat; `PLUG_PIN` in `spikes/.env` (git-ignored) or the
+   environment is possible, the prompt is safest.
+
+### Steps
+
+All from `~/bruno-bridge/spikes`, as your login (not root):
+
+```
+node plug/sem6000.ts --help
+node plug/sem6000.ts --scan-only                  # 1. is the plug heard at all? (no PIN asked)
+node plug/sem6000.ts                              # 2. connect, sign in, read once
+node plug/sem6000.ts                              # 3. the same twice more: how stable is it?
+node plug/sem6000.ts --switch on                  # 4. only if it was off; asks you to type ON
+node plug/sem6000.ts --switch off --printer-idle-and-cold   # 5. only with the printer idle and cold; type OFF
+```
+
+Step 5 cuts the printer's power. Only when the printer's screen shows no print running or paused and the nozzle
+below 50 °C – and with the switch on the printer's back still on, so step 4 brings it back. Without
+`--printer-idle-and-cold` the script refuses before it touches the radio; without typing exactly `OFF` it switches
+nothing. With several plugs in range, the script lists them and asks which; `PLUG_ADDRESS` names one directly.
+
+### What you should see
+
+The numbers are examples; the address is never printed in full (`…:EE:FF` is enough to tell devices apart):
+
+```
+Controller hci0: on
+Scanning up to 10 s for Bluetooth LE devices ...
+Scan done after 10.0 s: heard 14 device(s), 1 candidate(s) (the others are not listed).
+  [1] Voltcraft  address …:EE:FF  RSSI -48 dBm  service fff0: yes
+Using [1].
+Connecting ...
+Connected in 1.4 s (attempt 1), services read in 0.8 s. Writes to fff3: without response (flags write-without-response), MTU 23
+Device info (fff1): vendor VOLCFT, firmware 1.15, hardware 2.0  [56 4f 4c 43 46 54 04 00 03 00 00 01 0f 02 00 19]
+Signed in with the PIN (attempt 1, 0.2 s).
+Measurement:
+  State:            on
+  Power:            11.204 W
+  Voltage:          231 V
+  Current:          0.093 A
+  Frequency:        50 Hz
+  Lifetime counter: 0 Wh (hardware below 3 always reports 0)
+  Raw answer: 0f 11 04 00 01 00 2b c4 e7 00 5d 32 00 00 00 00 00 00 …
+History, last 24 hours (Wh, oldest first): 0 0 … 12  sum 210 Wh
+History, last 30 days (Wh, oldest first): …  sum … Wh
+History, last 12 months (Wh, oldest first): …  sum … Wh
+Disconnected.
+```
+
+The history needs the plug's clock: after a power cut it reads only zeros until the plug's app (or a later
+`set time` command) sets it again (PROTOCOL.md). The power reading lags about one sampling window behind a switch,
+so the script reads again 2 s after switching.
+
+### What can go wrong
+
+| What you see | Why, and what to do |
+| --- | --- |
+| `The plug was not found` | Not in range, not in a socket, or its app holds the connection: close the app, `--seconds 30`. `--scan-only` shows how many devices were heard at all (0 means the controller hears nothing: `journalctl -u bluetooth -b`) |
+| `AccessDenied … this login may not talk to BlueZ` | Your login is not in the group `bluetooth`: the role with `bluetooth_access_users`, then log in again |
+| `Bluetooth controller hci0 is off` / `no Bluetooth controller` | Run the role `bluetooth`; `rfkill` state and firmware: `deploy/ansible/README.md` |
+| `org.bluez.Error.Failed … le-connection-abort-by-local` or `Page Timeout` | The connection did not come up three times: the app connected, the plug out of range, or the metal case of the server in the way; run again, note how often |
+| `no answer to the sign-in after 3 tries` | Most often the plug's app is connected at the same time; otherwise the device is not a SEM6000 |
+| `the plug rejected the PIN` | Wrong PIN: the one from the plug's app; a reset of the plug sets it back to `0000` |
+| `BlueZ forgot the device` | More than about 30 s between the scan and the connect: run again |
+| The plug stays connected after the script was killed | `bluetoothctl disconnect <address>` (prints the address: do not paste it), or wait until the plug drops the link |
+
+### Findings to note
+
+Write them here, without the plug's address, the PIN or a serial number; the raw answers above may be pasted (they
+carry none of these).
+
+- [ ] Role `bluetooth` applied: the line of its last task, and whether `--check` before showed only the expected
+      changes
+- [ ] `--scan-only`: plug heard? Its name, RSSI, `service fff0: yes`? How many seconds until it appeared?
+- [ ] Connect: attempts and times of three runs; MTU; write type and flags of fff3
+- [ ] Device info: vendor, firmware, hardware (hardware 3 or later means the lifetime counter is real)
+- [ ] Sign-in: which attempt worked (the plug is said to ignore the first command often); a wrong PIN once on
+      purpose: does it answer "rejected" or stay silent?
+- [ ] Measurement with the printer idle: W, V, A, Hz; the raw answer once. Does the lifetime counter match the total
+      in the plug's app? (Bytes 12–15 per API.md; sem6000's code reads bytes 10–13: the raw answer settles it)
+- [ ] History: zeros (clock not set) or values? Does the current hour grow between two runs?
+- [ ] Switching (if done): the answer, the time until the printer was dark / started, the power 2 s later
+- [ ] Anything that disagrees with scope section 4 item 9 or this README
+- [ ] **B9:** keep the Node client over D-Bus for the `PowerService`, or a reason against it
+
+---
+
 ## Tests without hardware
 
 ```
-npm test                                  # node:test: scrubber, payloads, NDEF, reader choice, slots server, smoke tests
+npm test                                  # node:test: scrubber, payloads, NDEF, reader choice, slots server, smoke tests, D-Bus values of the plug
 cd nfc/py && python3 -m unittest -v       # Python NDEF and reader choice
 cd orca-plugin && python3 -m unittest -v  # the OrcaSlicer plug-in (Python 3.12+; on Windows py -3)
 ```
+
+The plug's protocol, BlueZ client and flow are tested from the bridge's root with `npm run check` (`test/plug/`).
 
 The smoke test runs `record.ts`, `send.ts` and `upload.ts` as child processes against a fake broker (aedes) and
 a fake implicit-FTPS server on 127.0.0.1 that refuses data connections without TLS session reuse; it needs the
