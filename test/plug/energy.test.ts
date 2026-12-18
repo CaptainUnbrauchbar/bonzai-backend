@@ -47,6 +47,9 @@ function fakePlug() {
   };
 }
 
+/** The tests' local day: UTC, so that they run alike in every time zone. */
+const utcDay = (iso: string) => iso.slice(0, 10);
+
 function setup(options: { eurPerKwh?: number | null; db?: Database } = {}) {
   const db = options.db ?? openDatabase(':memory:');
   if (!options.db) migrate(db);
@@ -57,6 +60,7 @@ function setup(options: { eurPerKwh?: number | null; db?: Database } = {}) {
     plug,
     eurPerKwh: options.eurPerKwh ?? null,
     monotonicMs: () => Date.now(),
+    localDay: utcDay,
   });
   energy.start();
   return { db, plug, energy };
@@ -108,21 +112,33 @@ function run(plug: ReturnType<typeof fakePlug>, minutes: number, watts: number, 
 }
 
 describe('the counter of a print', () => {
+  const empty = { day_start_kwh: null, last_kwh: null, carried_wh: 0 };
+
   it('takes what the counter rose from the start to the end', () => {
-    expect(counterWh(takeCounter({ day_start_kwh: null, last_kwh: null, carried_wh: 0 }, 0.5))).toBe(0);
-    let row = takeCounter({ day_start_kwh: null, last_kwh: null, carried_wh: 0 }, 0.5);
-    row = takeCounter(row, 0.62);
+    expect(counterWh(takeCounter(empty, 0.5, false))).toBe(0);
+    let row = takeCounter(empty, 0.5, false);
+    row = takeCounter(row, 0.62, false);
     expect(counterWh(row)).toBeCloseTo(120, 6);
   });
 
-  it('adds the day up to its last value when the counter starts again at midnight', () => {
-    let row = takeCounter({ day_start_kwh: null, last_kwh: null, carried_wh: 0 }, 2.4);
-    row = takeCounter(row, 2.55);
-    row = takeCounter(row, 0.03);
+  it('adds the day up to its last value when the counter starts again on a new day', () => {
+    let row = takeCounter(empty, 2.4, false);
+    row = takeCounter(row, 2.55, false);
+    row = takeCounter(row, 0.03, true);
     expect(row).toMatchObject({ day_start_kwh: 0, last_kwh: 0.03 });
-    row = takeCounter(row, 0.1);
+    row = takeCounter(row, 0.1, false);
     expect(counterWh(row)).toBeCloseTo(150 + 100, 6);
-    expect(counterWh({ day_start_kwh: null, last_kwh: null, carried_wh: 0 })).toBeNull();
+    expect(counterWh(empty)).toBeNull();
+  });
+
+  it('D3 (review): a counter that dips on the same day (the MQTT bridge restarts and sends 0 once) is ignored', () => {
+    let row = takeCounter(empty, 0.4, false);
+    row = takeCounter(row, 0.42, false);
+    const dipped = takeCounter(row, 0, false);
+    expect(dipped).toBe(row);
+    row = takeCounter(dipped, 0.45, false);
+    // The print took 50 Wh, not 20 + 450.
+    expect(counterWh(row)).toBeCloseTo(50, 6);
   });
 });
 
@@ -162,6 +178,41 @@ describe('the energy of a print', () => {
     // bridge the minute without a report.
     expect(ended).toMatchObject({ energy_method: 'counter', energy_wh: 82 });
     expect(ended?.energy_power_wh).toBeCloseTo(79.7, 1);
+  });
+
+  it('ignores a counter of 0 from a restarting MQTT bridge in the middle of the day, logged once', () => {
+    const log = capturingLogger();
+    const db = openDatabase(':memory:');
+    migrate(db);
+    const plug = fakePlug();
+    const energy = createPrintEnergy({
+      db,
+      log: log.log,
+      plug,
+      eurPerKwh: null,
+      monotonicMs: () => Date.now(),
+      localDay: utcDay,
+    });
+    energy.start();
+    vi.setSystemTime(new Date('2026-12-18T14:00:00Z'));
+    plug.counter(0.4);
+    openRecord(db, 1, '2026-12-18T14:00:00Z');
+    energy.recordBegun(1, '2026-12-18T14:00:00Z');
+    vi.advanceTimersByTime(60_000);
+    plug.counter(0.42);
+    vi.advanceTimersByTime(60_000);
+    plug.counter(0);
+    vi.advanceTimersByTime(60_000);
+    plug.counter(0);
+    vi.advanceTimersByTime(60_000);
+    plug.counter(0.45);
+
+    expect(endRecord(db, energy)).toMatchObject({ energy_wh: 50, energy_method: 'counter' });
+    expect(
+      log.lines.filter(
+        (line) => line.msg === "The plug's energy counter fell without a new day; the reading was ignored",
+      ),
+    ).toHaveLength(1);
   });
 
   it('survives a restart of the bridge: the counter from where it was noted', () => {

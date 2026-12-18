@@ -86,7 +86,8 @@ describe('the plug routes', () => {
     expect(ErrorResponseSchema.parse(await res.json())).toEqual({
       error: {
         code: 'conflict',
-        message: 'Der Drucker wird jetzt nicht ausgeschaltet.',
+        message:
+          'Ein Job der Warteschlange wird gerade hochgeladen, gestartet oder gedruckt. Schalte aus, wenn er zu Ende ist.',
         details: [
           {
             path: 'plug.off_job_active',

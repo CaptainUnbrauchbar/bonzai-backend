@@ -39,8 +39,11 @@ export type PlugTransportEvent =
   /** Connected to the broker and subscribed: the retained messages follow. */
   | { type: 'connected' }
   | { type: 'disconnected' }
-  /** A message on one of the subscribed topics, as text. */
-  | { type: 'message'; topic: string; payload: string };
+  /**
+   * A message on one of the subscribed topics, as text. `retained`: the broker kept it from before (sent right after a
+   * subscription) – it may be old, and says nothing about now.
+   */
+  | { type: 'message'; topic: string; payload: string; retained?: boolean };
 
 export interface PlugTransport {
   /** Connects, and reconnects after a loss until stopped. */

@@ -102,9 +102,9 @@ export function createMqttPlugTransport({
       });
     });
 
-    current.on('message', (topic, payload) => {
+    current.on('message', (topic, payload, packet) => {
       if (!wanted.has(topic)) return;
-      onEvent({ type: 'message', topic, payload: payload.toString('utf8') });
+      onEvent({ type: 'message', topic, payload: payload.toString('utf8'), retained: packet.retain });
     });
 
     current.on('error', (error) => {

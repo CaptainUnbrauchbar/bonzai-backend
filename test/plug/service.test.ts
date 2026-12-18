@@ -131,6 +131,27 @@ describe('the plug as the MQTT bridge reports it', () => {
     expect(service.status()).toMatchObject({ state: 'off', power_w: null, voltage_v: null });
   });
 
+  it('shows a retained state (the broker’s copy) as stale, never as a power report, until a live one comes', () => {
+    const { service, transport } = plugService();
+    transport.connect();
+    transport.message(TOPICS.bridgeStatus, 'online');
+    transport.state('ON', 140, true);
+    expect(service.status()).toMatchObject({ state: 'on', power_w: 140, state_stale: true });
+    expect(service.power()).toBeNull();
+    transport.state('ON', 13.2);
+    expect(service.status()).toMatchObject({ power_w: 13.2, state_stale: false });
+  });
+
+  it('does not take a retained energy counter as a reading, only a live one', () => {
+    const { service, transport } = plugService();
+    transport.connect();
+    transport.message(TOPICS.energy, JSON.stringify({ today_kwh: 0.2 }), true);
+    expect(service.status()).toMatchObject({ today_kwh: 0.2, energy_stale: true });
+    expect(service.energy()).toBeNull();
+    transport.message(TOPICS.energy, JSON.stringify({ today_kwh: 0.21 }));
+    expect(service.energy()).toEqual({ today_kwh: 0.21, at: '2026-12-18T14:00:00Z' });
+  });
+
   it('loses the broker: nothing can be switched, the values stay until they are stale', () => {
     const { service, transport } = plugService();
     transport.ready();
@@ -226,9 +247,70 @@ describe('switching the plug', () => {
     const refused = await refusal(service.switchTo('off', 'person'));
 
     expect(refused).toMatchObject({ status: 409, code: 'conflict', path });
-    expect(refused.body.error.message).toBe('Der Drucker wird jetzt nicht ausgeschaltet.');
-    expect(refused.body.error.details?.[0]?.message).toMatch(/./);
+    // The reason's own text is the message (the panel shows it), and the same stands in `details`.
+    expect(refused.body.error.message).toMatch(/./);
+    expect(refused.body.error.details?.[0]?.message).toBe(refused.body.error.message);
     expect(transport.published).toEqual([]);
+  });
+
+  it('out of sight: lets an off go after a minute of low reports, refuses with fewer, and after a high one for 3 minutes', async () => {
+    const { service, transport } = plugService({
+      printer: () => reading({ reachable: false, nozzle: null, bed: null, lastReportAgoMs: null }),
+    });
+    transport.ready(13.2);
+    transport.reports(4, 13.2);
+    expect(service.status().switch.off_refused).toBe('off_unverified');
+    transport.reports(1, 13.2);
+    expect(service.status().switch.off_refused).toBeNull();
+
+    transport.reports(1, 150);
+    transport.reports(6, 45);
+    expect(service.status().switch.off_refused).toBe('off_power_high');
+    // The high report leaves the window after 3 minutes.
+    transport.reports(12, 45);
+    expect(service.status().switch.off_refused).toBe('off_power_high');
+    transport.reports(1, 45);
+    expect(service.status().switch.off_refused).toBeNull();
+  });
+
+  it('a new start of the bridge begins with an empty window: off_unverified for the first minute out of sight', () => {
+    const printer = () => reading({ reachable: false, nozzle: null, bed: null, lastReportAgoMs: null });
+    const first = plugService({ printer });
+    first.transport.ready(13.2);
+    first.transport.reports(10, 13.2);
+    expect(first.service.status().switch.off_refused).toBeNull();
+
+    const second = plugService({ printer });
+    second.transport.ready(13.2);
+    expect(second.service.status().switch.off_refused).toBe('off_unverified');
+  });
+
+  it('D2 (review): a stale off of the plug does not let an off go with the printer out of sight', async () => {
+    const { service, transport } = plugService({
+      printer: () => reading({ reachable: false, nozzle: null, bed: null, lastReportAgoMs: null }),
+    });
+    transport.ready();
+    transport.state('OFF', 0);
+    vi.advanceTimersByTime(120_000);
+    expect(service.status()).toMatchObject({ state: 'off', state_stale: true });
+    expect(service.status().switch.off_refused).toBe('off_unverified');
+    expect(await refusal(service.switchTo('off', 'person'))).toMatchObject({ path: 'plug.off_unverified' });
+    expect(transport.published).toEqual([]);
+  });
+
+  it('D4 (review): the 409 carries the reason’s text as its message, for the panel', async () => {
+    const { service, transport } = plugService({ printer: () => reading({ nozzle: 200 }) });
+    transport.ready();
+    try {
+      await service.switchTo('off', 'person');
+      throw new Error('not refused');
+    } catch (error) {
+      const body = (error as AppError).toBody(API_MESSAGES.en);
+      expect(body.error.message).toBe(
+        'The nozzle or the bed is still hot. Switch off once both have cooled down.',
+      );
+      expect(body.error.details?.[0]).toEqual({ path: 'plug.off_hot', message: body.error.message });
+    }
   });
 
   it('refuses an off of a plug whose power went stale while the printer is out of sight', async () => {

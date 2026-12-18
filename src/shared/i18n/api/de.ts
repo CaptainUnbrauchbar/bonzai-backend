@@ -448,7 +448,6 @@ export const de = {
       'Die Bridge erreicht den MQTT-Broker nicht, über den die Steckdose geschaltet wird. Versuch es gleich noch einmal.',
     unavailable:
       'Die Steckdose ist gerade nicht erreichbar: Die MQTT-Bridge, der sie gehört, ist offline oder erreicht sie nicht.',
-    offRefused: 'Der Drucker wird jetzt nicht ausgeschaltet.',
     offJobActive:
       'Ein Job der Warteschlange wird gerade hochgeladen, gestartet oder gedruckt. Schalte aus, wenn er zu Ende ist.',
     offPrinting: 'Der Drucker druckt oder pausiert. Schalte aus, wenn der Druck zu Ende ist.',

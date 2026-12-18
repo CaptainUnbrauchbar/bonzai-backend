@@ -3,13 +3,17 @@
 // switch then too. Switching on is always allowed. docs/ARCHITECTURE.md, "Smart plug".
 //
 // The printer counts as in sight while the bridge is connected to it and its last report is at most
-// `PRINTER_SIGHT_MS` old; then its own state and temperatures decide. Out of sight (switched off at its own switch,
-// booting, the network gone) the bridge has the plug only: the temperatures it last reported count for
-// `PLUG_LAST_SEEN_HOT_MS`, and a plug that draws more than `PLUG_OFF_MAX_POWER_W` feeds a printer that heats or
-// prints. A plug that reports no fresh power then leaves nothing that shows an off to be safe.
+// `PRINTER_SIGHT_MS` old; then its own state and temperatures decide, and a plug that drew more than
+// `PLUG_OFF_MAX_POWER_W` in the last `PLUG_POWER_WINDOW_MS` refuses as a second guard. Out of sight (switched off at
+// its own switch, booting, the network gone) the bridge has the plug only: the temperatures it last reported count
+// for `PLUG_LAST_SEEN_HOT_MS`, and then the plug's power decides – by the highest of its fresh reports in the window,
+// never one sample (a bed heater between two pulses draws little for a few seconds), and only with at least
+// `PLUG_POWER_MIN_REPORTS` of them; fewer leave nothing that shows an off to be safe. The plug's state counts only
+// while it is fresh, like its power.
 
 import {
   PLUG_LAST_SEEN_HOT_MS,
+  PLUG_POWER_MIN_REPORTS,
   PLUG_OFF_MAX_BED_C,
   PLUG_OFF_MAX_NOZZLE_C,
   PLUG_OFF_MAX_POWER_W,
@@ -42,9 +46,12 @@ export type OffSafetyInput = {
     lastReportAgoMs: number | null;
   };
   plug: {
+    /** The plug's state while it is fresh; `null` otherwise. */
     state: PlugState | null;
-    /** The power the plug draws, while its value is fresh; `null` otherwise. */
-    powerW: number | null;
+    /** The highest power of the plug's fresh reports in the last `PLUG_POWER_WINDOW_MS`; `null` without one. */
+    maxPowerW: number | null;
+    /** How many fresh power reports came in that window. */
+    reports: number;
   };
 };
 
@@ -55,17 +62,22 @@ const hot = (nozzleC: number | null, bedC: number | null): boolean =>
 export function offRefusal({ activeJob, printer, plug }: OffSafetyInput): PlugOffRefusal | null {
   if (activeJob !== null && ACTIVE_STATUSES.includes(activeJob)) return 'off_job_active';
   const temperaturesKnown = printer.nozzleC !== null && printer.bedC !== null;
+  const drawsMuch = plug.maxPowerW !== null && plug.maxPowerW > PLUG_OFF_MAX_POWER_W;
   if (printer.inSight) {
     if (PRINTING.has(printer.state)) return 'off_printing';
-    if (temperaturesKnown) return hot(printer.nozzleC, printer.bedC) ? 'off_hot' : null;
+    if (temperaturesKnown) {
+      if (hot(printer.nozzleC, printer.bedC)) return 'off_hot';
+      // A second guard: whatever the printer says, a plug that drew much just now feeds one that heats.
+      return drawsMuch ? 'off_power_high' : null;
+    }
   }
   // Out of sight, or in sight without its temperatures: what it last reported, while recent enough.
   const recent = printer.lastReportAgoMs !== null && printer.lastReportAgoMs <= PLUG_LAST_SEEN_HOT_MS;
   if (recent && hot(printer.nozzleC, printer.bedC)) return 'off_hot';
-  // A plug that is off already feeds nothing: switching it off again is harmless.
+  // A plug that is off already (and says so now) feeds nothing: switching it off again is harmless.
   if (plug.state === 'off') return null;
-  if (plug.powerW === null) return 'off_unverified';
-  return plug.powerW > PLUG_OFF_MAX_POWER_W ? 'off_power_high' : null;
+  if (drawsMuch) return 'off_power_high';
+  return plug.reports < PLUG_POWER_MIN_REPORTS ? 'off_unverified' : null;
 }
 
 /** The input of the safety rule from the printer's reading and the time now. */

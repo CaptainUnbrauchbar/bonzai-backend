@@ -5,7 +5,10 @@
 // right after each switch), `<prefix>/energy` (`{"today_kwh"}`, every 60 s), `<prefix>/availability` and the bridge's
 // status topic (`online`/`offline`). A message that does not read is ignored (logged once per topic for a run of
 // them); a value the plug does not send stays `null`. The state values count as stale after `PLUG_STATE_STALE_MS`,
-// the energy after `PLUG_ENERGY_STALE_MS`, on the monotonic clock: shown, never trusted for an `off`.
+// the energy after `PLUG_ENERGY_STALE_MS`, on the monotonic clock: shown, never trusted for an `off`. A retained
+// state or energy (the broker's copy, sent right after a subscription) may be old: shown, and stale until a live one
+// arrives (within 10 s or a minute). The fresh power reports of the last `PLUG_POWER_WINDOW_MS` are kept in memory for
+// the safety rule (a start of the bridge begins with none).
 //
 // A switch publishes `ON` or `OFF` and waits up to `PLUG_SWITCH_WAIT_MS` for a state report after it that shows the
 // state asked for; until one comes (at most `PENDING_MS`) the status names it as `pending`.
@@ -19,6 +22,7 @@ import { isoNow } from '../../lib/time.ts';
 import type { PlugTopics, PlugTransport, PlugTransportEvent } from '../../adapters/plug/transport.ts';
 import {
   PLUG_ENERGY_STALE_MS,
+  PLUG_POWER_WINDOW_MS,
   PLUG_STATE_STALE_MS,
   PLUG_SWITCH_WAIT_MS,
   type PlugOffRefusal,
@@ -84,7 +88,8 @@ export type PlugServiceDeps = {
   monotonicMs?: () => number;
 };
 
-type Stamped<T> = { value: T; at: string; mono: number };
+/** A value as the bridge got it; `retained`: the broker's kept copy, stale until a live one comes. */
+type Stamped<T> = { value: T; at: string; mono: number; retained: boolean };
 
 export function createPlugService({
   transport: makeTransport,
@@ -109,6 +114,8 @@ export function createPlugService({
   }> | null = null;
   let energy: Stamped<number> | null = null;
   let pending: { state: PlugState; mono: number } | null = null;
+  /** The live power reports of the last `PLUG_POWER_WINDOW_MS`, oldest first, on the monotonic clock. */
+  let powers: { mono: number; w: number }[] = [];
   /** Waiting switches: resolved by the first state report after their publish that shows their state. */
   const waiters = new Set<{ state: PlugState; after: number; finish: (followed: boolean) => void }>();
   const listeners = new Set<() => void>();
@@ -131,14 +138,24 @@ export function createPlugService({
   };
 
   const fresh = <T>(stamped: Stamped<T> | null, staleMs: number): stamped is Stamped<T> =>
-    stamped !== null && monotonicMs() - stamped.mono <= staleMs;
+    stamped !== null && !stamped.retained && monotonicMs() - stamped.mono <= staleMs;
+
+  /** The power reports still in the window, after dropping the older ones. */
+  function powerWindow(): { maxPowerW: number | null; reports: number } {
+    const from = monotonicMs() - PLUG_POWER_WINDOW_MS;
+    powers = powers.filter((entry) => entry.mono >= from);
+    return {
+      maxPowerW: powers.length === 0 ? null : Math.max(...powers.map((entry) => entry.w)),
+      reports: powers.length,
+    };
+  }
 
   function unreadableMessage(topic: string, what: string): void {
     if (!unreadable.has(topic)) log.warn('A message of the plug could not be read; ignored', { what });
     unreadable.add(topic);
   }
 
-  function onMessage(topic: string, payload: string): void {
+  function onMessage(topic: string, payload: string, retained: boolean): void {
     const at = isoNow(new Date(now()));
     const mono = monotonicMs();
     if (topic === topics.state) {
@@ -156,16 +173,21 @@ export function createPlugService({
         },
         at,
         mono,
+        retained,
       };
-      if (pending && pending.state === plugState) pending = null;
-      for (const waiter of [...waiters]) {
-        if (waiter.state === plugState && mono >= waiter.after) waiter.finish(true);
+      // The broker's kept copy says nothing about now: neither a power report nor a switch that followed.
+      if (!retained) {
+        if (state.value.power_w !== null) powers.push({ mono, w: state.value.power_w });
+        if (pending && pending.state === plugState) pending = null;
+        for (const waiter of [...waiters]) {
+          if (waiter.state === plugState && mono >= waiter.after) waiter.finish(true);
+        }
       }
     } else if (topic === topics.energy) {
       const kwh = numberOf(objectOf(payload)?.today_kwh);
       if (kwh === null) return unreadableMessage(topic, 'energy');
       unreadable.delete(topic);
-      energy = { value: kwh, at, mono };
+      energy = { value: kwh, at, mono, retained };
     } else if (topic === topics.availability || topic === topics.bridgeStatus) {
       const online = onlineOf(payload);
       if (online === null) return unreadableMessage(topic, 'availability');
@@ -180,7 +202,7 @@ export function createPlugService({
   }
 
   function onEvent(event: PlugTransportEvent): void {
-    if (event.type === 'message') return onMessage(event.topic, event.payload);
+    if (event.type === 'message') return onMessage(event.topic, event.payload, event.retained === true);
     brokerConnected = event.type === 'connected';
     lookAutoOff();
     notify();
@@ -200,8 +222,8 @@ export function createPlugService({
       activeJob: active?.status ?? null,
       printer: printerForSafety(reading(), now()),
       plug: {
-        state: state?.value.state ?? null,
-        powerW: fresh(state, PLUG_STATE_STALE_MS) ? state.value.power_w : null,
+        state: fresh(state, PLUG_STATE_STALE_MS) ? state.value.state : null,
+        ...powerWindow(),
       },
     };
   }

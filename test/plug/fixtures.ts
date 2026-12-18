@@ -1,5 +1,6 @@
 // Shared pieces of the smart plug's tests (AP-44): a transport the test drives by hand, a printer reading, a queue.
 
+import { vi } from 'vitest';
 import type { PlugTransport, PlugTransportEvent } from '../../src/adapters/plug/transport.ts';
 import { plugTopics } from '../../src/adapters/plug/transport.ts';
 import { silentLogger, type Logger } from '../../src/lib/log.ts';
@@ -50,13 +51,22 @@ export function fakeTransport() {
     },
     connect: () => emit({ type: 'connected' }),
     disconnect: () => emit({ type: 'disconnected' }),
-    message: (topic: string, payload: string) => emit({ type: 'message', topic, payload }),
-    state: (state: 'ON' | 'OFF', power = 13.22) =>
+    message: (topic: string, payload: string, retained = false) =>
+      emit({ type: 'message', topic, payload, retained }),
+    state: (state: 'ON' | 'OFF', power = 13.22, retained = false) =>
       emit({
         type: 'message',
         topic: TOPICS.state,
         payload: JSON.stringify({ state, power_w: power, voltage_v: 230, current_a: 0.185, freq_hz: 49 }),
+        retained,
       }),
+    /** The plug's state every 10 s for `count` reports, as the MQTT bridge sends it (fake timers). */
+    reports(count: number, power = 13.22, state: 'ON' | 'OFF' = 'ON') {
+      for (let i = 0; i < count; i += 1) {
+        vi.advanceTimersByTime(10_000);
+        this.state(state, power);
+      }
+    },
     energy: (kwh: number) =>
       emit({ type: 'message', topic: TOPICS.energy, payload: JSON.stringify({ today_kwh: kwh }) }),
     /** Connected, both online, the plug on at `power` and its counter at `kwh`. */

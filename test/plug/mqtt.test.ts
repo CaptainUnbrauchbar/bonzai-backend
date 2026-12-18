@@ -120,6 +120,14 @@ describe('the plug through the MQTT broker', () => {
       ].sort(),
     );
 
+    // The broker's kept copies say so: the service treats them as stale until a live one comes.
+    expect(events.filter((event) => event.type === 'message').every((event) => event.retained === true)).toBe(
+      true,
+    );
+    await broker.retain(TOPICS.state, '{"state":"ON","power_w":14}');
+    await until(events, (seen) => messages(seen).length === 5);
+    expect(events.at(-1)).toMatchObject({ type: 'message', topic: TOPICS.state, retained: false });
+
     await transport.publishSet('OFF');
     await until(events, () => broker?.published.some((entry) => entry.topic === TOPICS.set) ?? false);
     expect(broker.published.filter((entry) => entry.topic === TOPICS.set)).toEqual([

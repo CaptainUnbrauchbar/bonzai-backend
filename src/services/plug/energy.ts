@@ -3,9 +3,12 @@
 //
 // Two ways, side by side:
 // - The counter: the plug's own energy counter of today (`today_kwh`, every 60 s). The print's energy is what it rose
-//   from the start of the print to its end. The counter starts again at midnight: a counter lower than the last one
-//   seen ends a day, whose part up to its last value is carried over, and the new day counts from 0. What the plug
-//   counted between its last report of the old day and midnight (at most a minute) is lost.
+//   from the start of the print to its end. The counter starts again at the plug's local midnight: a counter lower
+//   than the last one seen, on a later local day of the server than that one (the server's time zone), ends a day,
+//   whose part up to its last value is carried over, and the new day counts from 0. What the plug counted between its
+//   last report of the old day and midnight (at most a minute) is lost. A lower counter on the same day is no new day
+//   – the MQTT bridge restarting and sending 0 once, a dip – and is ignored (logged once for a run of them), so a day
+//   is never counted twice.
 // - The power: the plug's power reports (every 10 s), summed over time between two reports at most `MAX_POWER_GAP_MS`
 //   apart (a longer gap is not bridged). A cross-check beside the counter, and the value when the counter cannot be
 //   used.
@@ -34,6 +37,8 @@ type MeterRow = {
   record_id: number;
   day_start_kwh: number | null;
   last_kwh: number | null;
+  /** When the plug reported `last_kwh`, ISO 8601: its local day decides whether a lower counter is a new day. */
+  last_at: string | null;
   carried_wh: number;
   power_wh: number;
   power_s: number;
@@ -57,6 +62,8 @@ export type PrintEnergyDeps = {
   now?: () => string;
   /** Monotonic clock in milliseconds, for the power's sum. Default `performance.now()`. */
   monotonicMs?: () => number;
+  /** The local day of a time, for the counter's midnight. Default the server's time zone. */
+  localDay?: (iso: string) => string;
 };
 
 export type PrintEnergy = {
@@ -85,14 +92,26 @@ export function counterWh(row: Pick<MeterRow, 'day_start_kwh' | 'last_kwh' | 'ca
   return row.carried_wh + Math.max(0, row.last_kwh - row.day_start_kwh) * 1000;
 }
 
-/** Takes one reading of the counter: the first, the next of the same day, or the first of a new day. */
+/** The local day of a time in the server's time zone, as the plug's counter starts again at local midnight. */
+export function serverLocalDay(iso: string): string {
+  const date = new Date(iso);
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+}
+
+/**
+ * Takes one reading of the counter: the first, the next of the same day, or – lower than the last one and on a new
+ * day (`newDay`) – the first of a new day. A lower one on the same day is no reading: the row comes back as it was.
+ */
 export function takeCounter<T extends Pick<MeterRow, 'day_start_kwh' | 'last_kwh' | 'carried_wh'>>(
   row: T,
   kwh: number,
+  newDay: boolean,
 ): T {
   if (row.day_start_kwh === null || row.last_kwh === null)
     return { ...row, day_start_kwh: kwh, last_kwh: kwh };
   if (kwh < row.last_kwh) {
+    // A dip or a 0 of a restarting MQTT bridge: not a new day, so nothing is counted twice.
+    if (!newDay) return row;
     // Midnight: the old day up to its last value is carried over; the new day counts from 0.
     const carried = row.carried_wh + Math.max(0, row.last_kwh - row.day_start_kwh) * 1000;
     return { ...row, carried_wh: carried, day_start_kwh: 0, last_kwh: kwh };
@@ -107,6 +126,7 @@ export function createPrintEnergy({
   eurPerKwh,
   now = isoNow,
   monotonicMs = () => performance.now(),
+  localDay = serverLocalDay,
 }: PrintEnergyDeps): PrintEnergy {
   /** The open record's meter, as in the database plus the power summed since the last write. */
   let meter: MeterRow | null = null;
@@ -119,6 +139,8 @@ export function createPrintEnergy({
   let unsubscribe: (() => void) | null = null;
   /** The last write failed: the next failure of a run is not logged again. */
   let failing = false;
+  /** The last reading was a lower counter on the same day, ignored: the next one of a run is not logged again. */
+  let dipping = false;
 
   function load(): MeterRow | null {
     if (!loaded) {
@@ -130,10 +152,11 @@ export function createPrintEnergy({
 
   function save(row: MeterRow): void {
     db.run(
-      `UPDATE print_energy SET day_start_kwh = ?, last_kwh = ?, carried_wh = ?, power_wh = ?, power_s = ?,
-       updated_at = ? WHERE record_id = ?`,
+      `UPDATE print_energy SET day_start_kwh = ?, last_kwh = ?, last_at = ?, carried_wh = ?, power_wh = ?,
+       power_s = ?, updated_at = ? WHERE record_id = ?`,
       row.day_start_kwh,
       row.last_kwh,
+      row.last_at,
       row.carried_wh,
       row.power_wh,
       row.power_s,
@@ -168,8 +191,19 @@ export function createPrintEnergy({
     let counterMoved = false;
     if (energy && energy.at !== energyAt) {
       energyAt = energy.at;
-      next = takeCounter(next, energy.today_kwh);
-      counterMoved = true;
+      const newDay = next.last_at !== null && localDay(energy.at) !== localDay(next.last_at);
+      const taken = takeCounter(next, energy.today_kwh, newDay);
+      if (taken === next) {
+        if (!dipping)
+          log.warn("The plug's energy counter fell without a new day; the reading was ignored", {
+            record: row.record_id,
+          });
+        dipping = true;
+      } else {
+        dipping = false;
+        next = { ...taken, last_at: energy.at };
+        counterMoved = true;
+      }
     }
     meter = next;
     if (!counterMoved) return;
@@ -209,11 +243,12 @@ export function createPrintEnergy({
     db.run('DELETE FROM print_energy WHERE record_id <> ?', recordId);
     const energy = plug.energy();
     db.run(
-      `INSERT INTO print_energy (record_id, day_start_kwh, last_kwh, started_at, updated_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (record_id) DO NOTHING`,
+      `INSERT INTO print_energy (record_id, day_start_kwh, last_kwh, last_at, started_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (record_id) DO NOTHING`,
       recordId,
       energy?.today_kwh ?? null,
       energy?.today_kwh ?? null,
+      energy?.at ?? null,
       at,
       at,
     );

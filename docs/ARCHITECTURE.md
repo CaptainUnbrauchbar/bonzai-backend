@@ -2169,7 +2169,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `<prefix>/availability` and `PLUG_BRIDGE_STATUS_TOPIC` (default `sem6000/bridge/status`; retained, `online` or
     `offline`), and `<prefix>/set`, where the bridge publishes `ON` or `OFF` **not retained** (a retained switch
     would switch the plug again whenever the MQTT bridge reconnects). QoS 0. A message that does not read is
-    ignored, logged once per topic for a run of them.
+    ignored, logged once per topic for a run of them. A retained state or energy (the broker's copy, sent right after
+    each subscription) may be old: it is shown, and stale until a live one arrives (within 10 s or a minute); it is
+    neither a power report nor a switch that followed.
   - **Adapter** (`src/adapters/plug/mqtt.ts`, MQTT.js): one client, reconnecting as the printer's does (a new client
     per attempt, 1 s doubling to 60 s, back to 1 s once subscribed), keepalive 30 s, an optional login
     (`PLUG_MQTT_USERNAME`, `PLUG_MQTT_PASSWORD`). Never logged: the address, the user name, the password, a network
@@ -2180,8 +2182,9 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Service** (`src/services/plug/service.ts`): the model of `GET /api/plug` (`PlugStatus`, `src/shared/plug.ts`):
     `configured`, `simulated`, `broker_connected`, `bridge_online` and `available` (`null` until said), `state`,
     `power_w`, `voltage_v`, `current_a`, `freq_hz`, `state_at`, `today_kwh`, `energy_at`, and `state_stale` (older
-    than 60 s) and `energy_stale` (older than 5 min) on the monotonic clock – stale values are shown as they were and
-    never trusted for an `off`. `switch` says what a switch would do now: `can_on`, `can_off`, `unavailable` (why
+    than 60 s, or retained) and `energy_stale` (older than 5 min, or retained) on the monotonic clock – stale values
+    are shown as they were and never trusted for an `off`, the plug's state no more than its power. The live power
+    reports of the last 3 minutes are kept in memory for the safety rule (a start of the bridge begins with none). `switch` says what a switch would do now: `can_on`, `can_off`, `unavailable` (why
     nothing can be switched: `not_configured`, `broker_unreachable`, `unavailable` when the MQTT bridge or the plug is
     offline), `off_refused` and `pending` (a published switch whose state has not followed, for at most 30 s).
   - **Switching** (`POST /api/plug/switch`, `{"state":"on"|"off"}`, strict): refused with 503 `unavailable` when
@@ -2189,18 +2192,23 @@ when they need it. Read the section of the area you change; keep it current in t
     up to 5 s for a state report after the publish that shows the state asked for: **200** when it came, **202** when
     not yet (the switch is `pending`; the state follows on `GET /api/plug` and the live message). The plug's own reason
     is in `details[0].path` (`plug.off_hot`, `plug.not_configured`, …), as the pre-flight's blockers are, so the
-    generic error codes stay as they are; the texts are in English and German. Every switch and refusal is logged with
+    generic error codes stay as they are; the reason's text (English and German) is the error's `message` – the
+    panel and the app show it – and stands in `details[0].message` too. Every switch and refusal is logged with
     who asked (`person`, `auto`).
   - **Safety rule** (`src/services/plug/safety.ts`, the decision "switching off is never automatic while a print is
     running or the nozzle is hot" – a person's `off` is refused then too; switching **on** is always allowed):
     `off_job_active` while a queue job is UPLOADING, STARTING, PRINTING or PAUSED; with the printer in sight
     (connected, a report at most 30 s old) `off_printing` while it prepares, prints or pauses (also a print from its
-    screen) and `off_hot` while the nozzle is above 50 °C or the bed above 45 °C. Out of sight (switched off at its own
-    switch, booting, the network gone): its last temperatures count for 20 min (a nozzle cools from printing heat below
-    50 °C within about ten minutes; trusted for twice that), then the plug decides – `off_power_high` above 60 W (the
-    P2S draws about 13 W idle and well over 100 W while it heats or prints; 60 W is far above idle, fans and lights,
-    and far below any heating), `off_unverified` when the plug reports no fresh power, so nothing shows that an off
-    is safe. A plug that is off already may be switched off again. A switch never touches the plate's state: a printer
+    screen) and `off_hot` while the nozzle is above 50 °C or the bed above 45 °C, and `off_power_high` as a second guard
+    when the plug drew more than 60 W in the last 3 minutes. Out of sight (switched off at its own switch, booting, the
+    network gone): its last temperatures count for 20 min (a nozzle cools from printing heat below 50 °C within about
+    ten minutes; trusted for twice that), then the plug decides **by the highest of its fresh power reports in the last
+    3 minutes, never one sample** (a bed heater between two pulses draws little for a few seconds) – `off_power_high`
+    above 60 W (the P2S draws about 13 W idle and well over 100 W while it heats or prints; 60 W is far above idle,
+    fans and lights, and far below any heating), `off_unverified` with fewer than 6 fresh reports in those 3 minutes
+    (a minute of them; also for the first minute after a start of the bridge, whose window begins empty), so nothing
+    shows that an off is safe. A plug that says now that it is off may be switched off again. Not guarded yet: an off
+    during a firmware update (the bridge does not read `upgrade_state`; to-do `plug-off-during-firmware-update`). A switch never touches the plate's state: a printer
     switched on with a plate whose state is unknown stays unknown.
   - **After an `on`** the printer needs about a minute to boot; the queue treats it as out of sight until its first
     report, as after any outage (nothing else to do: the runner starts nothing without a fresh report).
@@ -2213,8 +2221,10 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Energy per print** (`src/services/plug/energy.ts`, migration 0015): from a print record's beginning (the
     history's new `onRecordBegun`: a job's start command, a print from the screen, a timed-out start the printer shows
     after all) to its end (`onRecordEnded`, in the same savepoint). The counter's rise is the energy; a counter lower
-    than the last one seen ends a day, whose part up to its last value is carried over (what the plug counted between
-    its last report of the old day and midnight, at most a minute, is lost). Beside it the power reports are summed
+    than the last one seen, on a later local day of the server (its time zone; the plug's counter starts again at its
+    local midnight), ends a day, whose part up to its last value is carried over (what the plug counted between its
+    last report of the old day and midnight, at most a minute, is lost). A lower counter on the same day – the MQTT
+    bridge restarting and sending 0 once, a dip – is ignored and logged once, so no day is counted twice. Beside it the power reports are summed
     over time (trapezoids between reports at most 30 s apart) as a cross-check (`energy_power_wh`). The record gets
     the counter's value (`energy_method` `counter`) when the counter was read and is fresh at the end, else the
     power's (`power`) when its reports cover at least 80 % of the print, else none; with `PLUG_EUR_PER_KWH` the price
@@ -2235,4 +2245,11 @@ when they need it. Read the section of the area you change; keep it current in t
     `energy_wh` (`GET /api/history`) with the plug's own counter (`today_kwh` before and after, in Home Assistant or
     `GET /api/plug`): they should agree to a few Wh, and `energy_power_wh` within a few percent. (4) Stop the MQTT
     bridge for a moment: `GET /api/plug` shows `bridge_online: false` and a switch is refused with
-    `plug.unavailable`; Home Assistant keeps working.
+    `plug.unavailable`; Home Assistant keeps working. **Questions for the owner** (from the review; they size the rule):
+    (5) the lowest power the P2S draws during a print, over a few minutes (the bed between its heater pulses): the
+    window of 3 minutes must always hold a report above 60 W while it prints; (6) how long the MQTT bridge holds a
+    `set` while the plug's Bluetooth link is down – a switch it sends minutes later would surprise; (7) that
+    `sem6000/printer/set` has no retained message on the broker (`mosquitto_sub -t sem6000/printer/set -v` shows
+    nothing right after it starts) – a retained `OFF` would switch the printer off whenever the MQTT bridge
+    reconnects; (8) whether the broker allows anonymous login from 127.0.0.1 (else set `PLUG_MQTT_USERNAME` and
+    `PLUG_MQTT_PASSWORD`).

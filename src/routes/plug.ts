@@ -26,13 +26,14 @@ export type PlugRouteDeps = {
 const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
 const SAFETY =
-  'An `off` is refused (409 `conflict`, `details[0].path` `plug.<code>`) while a queue job is being uploaded, ' +
-  'started, printed or paused (`off_job_active`), while the printer prepares, prints or pauses a print ' +
-  '(`off_printing`), while the nozzle is above 50 °C or the bed above 45 °C (`off_hot`; with the printer out of ' +
-  'sight, as it last reported them less than 20 min ago), and – with the printer out of sight – while the plug ' +
-  'draws more than 60 W (`off_power_high`; the P2S draws about 13 W idle and well over 100 W while it heats or ' +
-  'prints) or reports no current power (`off_unverified`). Switching on is never refused for safety. A switch never ' +
-  "changes the plate's state.";
+  "An `off` is refused (409 `conflict`, the reason's text as `message`, `details[0].path` `plug.<code>`) while a " +
+  'queue job is being uploaded, started, printed or paused (`off_job_active`), while the printer prepares, prints ' +
+  'or pauses a print (`off_printing`), while the nozzle is above 50 °C or the bed above 45 °C (`off_hot`; with the ' +
+  'printer out of sight, as it last reported them less than 20 min ago), while the plug drew more than 60 W in the ' +
+  'last 3 min (`off_power_high`; its highest fresh report, never one sample; the P2S draws about 13 W idle and well ' +
+  'over 100 W while it heats or prints), and – with the printer out of sight – while the plug gave fewer than 6 ' +
+  'fresh power reports in those 3 min (`off_unverified`; also for the first minute after a start of the bridge). ' +
+  "Switching on is never refused for safety. A switch never changes the plate's state.";
 
 export function plugRoutes({ plug }: PlugRouteDeps) {
   const app = createRouter();
