@@ -328,12 +328,28 @@ the main repository.
     VCP `0xD6` standby; alternatives `ddc-dpms` and `ddc-zero`).
   Switching the printer off during `standby` or on during `off` transitions immediately. After
   `kiosk_idle_standby_max_seconds` (`3600`, 1 h; `0` = no limit) in `standby` the display turns off the same way
-  even while the printer is reachable (backlight, image retention); from there only a touch wakes it, a printer
-  that comes and goes keeps it off. The daemon also checks the output scale (`wlr-randr`) every 15 s and on every
+  even while the printer is reachable (backlight, image retention); from there only a touch or a wake event
+  (below) wakes it, a printer that comes and goes keeps it off. The daemon also checks the output scale (`wlr-randr`) every 15 s and on every
   wake and restores `kiosk_output_scale` when cage recreated the output after an HDMI hotplug (it logs each
   correction; a disabled output is left alone). `proxy.mjs` pushes state
   updates over SSE (`/kiosk/events`) from `/run/bruno-kiosk-idle/state.json` so `/panel` hides its DOM and pauses
   queue polling and CSS animations while sleeping. Any touch wakes immediately back to active brightness.
+  **Wake on events** (`kiosk_wake_on_events`, on by default): when something needs a person at the machine, the
+  daemon wakes the display the way a touch does, from every state (also `off`, also after the standby limit), and
+  the idle timers then run as usual. The events, each with its switch (all `true`): a print that turns `finished`
+  (`kiosk_wake_on_print_finished`) or `failed` (`kiosk_wake_on_print_failed`), so the plate gets cleared, or
+  `paused` (`kiosk_wake_on_print_paused`: filament change, plate warning, HMS pause), all from the live WebSocket's
+  snapshots; a tag placed on the NFC reader (`kiosk_wake_on_nfc_tag`, its `nfc` messages); a new job in the queue
+  (`kiosk_wake_on_new_job`: the WebSocket says nothing about the queue, so the daemon asks `GET /api/queue` through
+  the proxy every `kiosk_wake_queue_poll_seconds`, `15`, at least `10` – `/panel`'s own rate – and only while the
+  printer is reachable). Transitions only, never levels: the daemon compares with the last printer state it knew
+  and the highest job id it saw; a state that stays (still paused, still finished) does not keep the display on,
+  the first snapshot after the daemon starts is only a baseline, and a printer blip or a reconnect of the WebSocket
+  that brings back the same state wakes nothing (a print that ended during such a gap wakes once). A print event
+  proves the printer reachable; an NFC tag means someone stands at the panel, so it wakes the display even while
+  the printer is off (then dimmed and `off` again, no standby image); the queue is not asked while the printer is
+  off, and a job that came meanwhile wakes the display at the first check after the printer is back. Each wake logs
+  one line (`wake on <event> (display was <state>)`).
 - `/etc/chromium/policies/managed/bruno-kiosk.json`: no translation offer (Chromium offered to translate the
   German page), no password manager, no address autofill.
 - `/etc/pam.d/bruno-kiosk` and `bruno-kiosk.service`, enabled and started: a login session of `kiosk` on tty1
@@ -344,7 +360,9 @@ Variables (`roles/kiosk/defaults/main.yml`): `kiosk_scale` (1.5), `kiosk_output_
 `kiosk_idle_dim_seconds` (30), `kiosk_idle_off_seconds` (60), `kiosk_idle_standby_max_seconds` (3600),
 `kiosk_brightness_active` (80),
 `kiosk_brightness_dim` (24), `kiosk_brightness_standby` (10), `kiosk_off_mode` (`wlr-randr`),
-`kiosk_standby_image`, `kiosk_idle_input_match` (`Waveshare`), `kiosk_user`,
+`kiosk_standby_image`, `kiosk_idle_input_match` (`Waveshare`), `kiosk_wake_on_events`,
+`kiosk_wake_on_print_finished`, `kiosk_wake_on_print_failed`, `kiosk_wake_on_print_paused`, `kiosk_wake_on_nfc_tag`,
+`kiosk_wake_on_new_job` (all `true`), `kiosk_wake_queue_poll_seconds` (15), `kiosk_user`,
 `kiosk_chromium_policies`, `kiosk_packages` and the paths. **The scale:** the 1280x800 panel at 1.5 gives
 about 853x533 CSS pixels ("like a tablet"). Change it with `ansible-playbook site.yml --tags kiosk -e kiosk_scale=1.25`
 (or in the defaults), which restarts Chromium. It is Chromium's page zoom, which `session.sh` writes into the kiosk

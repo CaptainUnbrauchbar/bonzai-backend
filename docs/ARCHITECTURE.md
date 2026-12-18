@@ -397,6 +397,12 @@ when they need it. Read the section of the area you change; keep it current in t
   keeps its scroll position. Creating a spool from the panel is the later to-do `panel-spool-dialogs`. Tried with
   `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. Smart plug power control (AP-44)
   attaches later.
+- Kiosk display wakes on events (AP-45, to-do `kiosk-wake-on-events`): besides a touch, `bruno-kiosk-idle.service`
+  wakes the display to active from every state when a print turns `finished`, `failed` or `paused` (live
+  snapshots), a tag is placed on the NFC reader (`nfc` message `tag_placed`) or a new job arrives (the highest id in
+  `GET /api/queue`, asked through the kiosk proxy every 15 s while the printer is reachable) – transitions only, so a
+  state that stays, the first snapshot after a start and a reconnect that brings back the same state wake nothing;
+  rules, switches and defaults in `deploy/ansible/README.md` (role `kiosk`), the pure logic in `display-idle-lib.mjs`.
 - `.gcode.3mf` parser (AP-20, B7, plate types of B16): `src/services/threemf/` (`parser.ts` for ZIP I/O, pure
   `metadata.ts` for XML/JSON parsing, no Hono), with schemas in `src/shared/threemf.ts` and the canonical plate
   types in `src/shared/plate.ts` (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`,

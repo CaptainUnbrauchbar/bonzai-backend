@@ -1,6 +1,6 @@
 # Managed by Ansible (role kiosk).
 [Unit]
-Description=bruno kiosk display idle (auto-dim, standby lockscreen and screen-off with touch wake)
+Description=bruno kiosk display idle (auto-dim, standby lockscreen and screen-off; wakes on touch and events)
 After={{ kiosk_service }}.service {{ kiosk_proxy_service }}.service
 Wants={{ kiosk_service }}.service {{ kiosk_proxy_service }}.service
 
@@ -19,6 +19,13 @@ Environment=KIOSK_IDLE_INPUT_MATCH={{ kiosk_idle_input_match }}
 Environment=KIOSK_OUTPUT_SCALE={{ kiosk_output_scale }}
 Environment=KIOSK_PROXY_URL=http://{{ kiosk_proxy_host }}:{{ kiosk_proxy_port }}
 Environment=KIOSK_STATE_FILE={{ kiosk_idle_state_file }}
+Environment=KIOSK_WAKE_ON_EVENTS={{ kiosk_wake_on_events | bool | lower }}
+Environment=KIOSK_WAKE_ON_PRINT_FINISHED={{ kiosk_wake_on_print_finished | bool | lower }}
+Environment=KIOSK_WAKE_ON_PRINT_FAILED={{ kiosk_wake_on_print_failed | bool | lower }}
+Environment=KIOSK_WAKE_ON_PRINT_PAUSED={{ kiosk_wake_on_print_paused | bool | lower }}
+Environment=KIOSK_WAKE_ON_NFC_TAG={{ kiosk_wake_on_nfc_tag | bool | lower }}
+Environment=KIOSK_WAKE_ON_NEW_JOB={{ kiosk_wake_on_new_job | bool | lower }}
+Environment=KIOSK_WAKE_QUEUE_POLL_SECONDS={{ kiosk_wake_queue_poll_seconds }}
 # Preserved across restarts so proxy.mjs's fs.watch on the directory inode keeps receiving updates.
 RuntimeDirectory={{ kiosk_idle_service }}
 RuntimeDirectoryMode=0755
@@ -31,7 +38,7 @@ ProtectSystem=strict
 # and /root keeps user home directories inaccessible while exposing only the kiosk user's own 0700 runtime folder.
 InaccessiblePaths=/home /root
 PrivateTmp=yes
-# Loopback only (reaches bruno-kiosk-proxy for printer reachability; no LAN or WAN access).
+# Loopback only (reaches bruno-kiosk-proxy for printer reachability, wake events and the queue; no LAN or WAN access).
 IPAddressDeny=any
 IPAddressAllow=localhost
 

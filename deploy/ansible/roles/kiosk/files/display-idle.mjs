@@ -13,13 +13,19 @@
 //     If the printer turns off during `standby` or turns on during `off`, the display switches immediately.
 //   - After KIOSK_IDLE_STANDBY_MAX_SECONDS (default 3600 s) in `standby`, turns the display `off` the same way even
 //     though the printer is reachable (saves the backlight, avoids image retention of the static lockscreen); from
-//     there only a touch wakes it, printer reachability changes keep it off.
+//     there only a touch or a wake event wakes it, printer reachability changes keep it off.
+//   - Wake events (each switchable, all on by default): a print that turns `finished`, `failed` or `paused` (from the
+//     live WebSocket's snapshots), a tag placed on the NFC reader (its `nfc` messages, `tag_placed`) and a new job in
+//     the queue (`GET /api/queue` through the proxy every KIOSK_WAKE_QUEUE_POLL_SECONDS, only while the printer counts
+//     as reachable) wake the display to active exactly like a touch, from every state; then the idle timers run as
+//     usual. Transitions only (see `createWakeEventDetector`): a state that stays, the first snapshot after the
+//     start and a reconnect that brings back the same state wake nothing.
 //   - Keeps the Wayland output scale at KIOSK_OUTPUT_SCALE: checks `wlr-randr` every 15 s and on every wake to active and
 //     re-applies the scale when an enabled output lost it (cage recreates the output at scale 1 after an HDMI
 //     hotplug); never touches an output that is disabled.
 //   - Publishes its current state (`active` | `dimmed` | `standby` | `off`) to KIOSK_STATE_FILE (tmpfs) so the
 //     kiosk proxy can push SSE updates to /panel (standby lockscreen + low-power mode while sleeping).
-//   - Any touch input wakes the display straight back to KIOSK_BRIGHTNESS_ACTIVE.
+//   - Any touch input (or a wake event) wakes the display straight back to KIOSK_BRIGHTNESS_ACTIVE.
 //
 // Environment variables (set by bruno-kiosk-idle.service):
 //   KIOSK_IDLE_DIM_SECONDS    seconds until dim (default 30; 0 disables dim stage)
@@ -33,15 +39,22 @@
 //   KIOSK_OUTPUT_SCALE        Wayland output scale, restored on wake and after a hotplug (default 1)
 //   KIOSK_PROXY_URL           loopback proxy URL for printer reachability (default http://127.0.0.1:8788; off disables)
 //   KIOSK_STATE_FILE          tmpfs path for JSON state shared with proxy.mjs (default /run/bruno-kiosk-idle/state.json)
+//   KIOSK_WAKE_ON_EVENTS      true | false: the whole wake-on-events feature (default true)
+//   KIOSK_WAKE_ON_PRINT_FINISHED, KIOSK_WAKE_ON_PRINT_FAILED, KIOSK_WAKE_ON_PRINT_PAUSED, KIOSK_WAKE_ON_NFC_TAG,
+//   KIOSK_WAKE_ON_NEW_JOB     true | false: one kind of wake event each (default true)
+//   KIOSK_WAKE_QUEUE_POLL_SECONDS  seconds between two queue checks for a new job (default 15, at least 10)
 
 import { execFile, spawn } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import {
   createIdleController,
+  createWakeEventDetector,
+  dispatchLiveMessage,
   findScaleCorrection,
   findTouchEventDevices,
   parseDdcBus,
+  parseWakeSwitches,
 } from './display-idle-lib.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -70,11 +83,21 @@ const rawProxyUrl = (process.env.KIOSK_PROXY_URL ?? 'http://127.0.0.1:8788').tri
 const proxyUrl =
   rawProxyUrl === '' || rawProxyUrl.toLowerCase() === 'off' ? null : rawProxyUrl.replace(/\/+$/, '');
 const stateFile = (process.env.KIOSK_STATE_FILE ?? '/run/bruno-kiosk-idle/state.json').trim() || null;
+const wakeSwitches = parseWakeSwitches(process.env);
+// Not faster than /panel's own queue refresh (10 s).
+const queuePollSeconds = intEnv('KIOSK_WAKE_QUEUE_POLL_SECONDS', 15, 10, 3600);
 
 if (!['ddc-dpms', 'ddc-zero', 'wlr-randr'].includes(offMode)) {
   console.error(`kiosk-idle: unknown KIOSK_OFF_MODE "${offMode}" (expected wlr-randr, ddc-dpms or ddc-zero)`);
   process.exit(1);
 }
+for (const name of wakeSwitches.invalid) {
+  console.error(`kiosk-idle: ${name} must be true or false`);
+}
+if (wakeSwitches.invalid.length > 0) process.exit(1);
+// Without the proxy the helper sees neither the printer nor the queue: no event can wake the display.
+const wakeKinds = proxyUrl ? wakeSwitches.enabled : [];
+const wakeEvents = createWakeEventDetector({ enabled: wakeKinds });
 
 const DDC_TIMEOUT_MS = 6_000;
 const RESCAN_MS = 3_000;
@@ -348,6 +371,13 @@ const printerFeed = {
   lastLoggedReachable: null,
 };
 
+// A wake event (see createWakeEventDetector): the same wake as a touch, so waking from `off` goes the touch's way
+// (brightness first, then the output on with its scale, then the scale check).
+function wakeOnEvent(kind) {
+  console.log(`kiosk-idle: wake on ${kind} (display was ${controller.state})`);
+  controller.wake();
+}
+
 function updatePrinterReachable(reachable) {
   const next = Boolean(reachable);
   if (printerFeed.lastLoggedReachable !== next) {
@@ -437,9 +467,8 @@ async function connectPrinterFeed() {
     } catch {
       return;
     }
-    if (message?.type === 'snapshot') {
-      updatePrinterReachable(message.snapshot?.connection?.reachable === true);
-    }
+    // Wake events first, then the reachability of a snapshot (see dispatchLiveMessage).
+    dispatchLiveMessage(message, wakeEvents, { wake: wakeOnEvent, reachable: updatePrinterReachable });
   };
   socket.onerror = () => {};
   socket.onclose = () => printerFeedDown();
@@ -464,6 +493,37 @@ function stopPrinterFeed() {
     } catch {
       // Ignore close errors during shutdown.
     }
+  }
+}
+
+// --- new jobs in the queue (over the loopback kiosk proxy) ----------------------------------------------------
+// The live WebSocket says nothing about the queue, so the helper asks `GET /api/queue` every
+// KIOSK_WAKE_QUEUE_POLL_SECONDS, only while the printer counts as reachable (none while it is off); a job that
+// arrived meanwhile wakes the display at the first check after the printer is back (the detector keeps its baseline).
+
+const queueFeed = { timer: null, inFlight: false, errorLogged: false };
+
+async function checkQueue() {
+  if (queueFeed.inFlight || shuttingDown || !controller.printerReachable) return;
+  queueFeed.inFlight = true;
+  try {
+    const res = await fetch(`${proxyUrl}/api/queue`, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.json();
+    queueFeed.errorLogged = false;
+    if (shuttingDown) return;
+    for (const kind of wakeEvents.queue(body)) wakeOnEvent(kind);
+  } catch (error) {
+    // Log once until a check succeeds again (the bridge may be restarting).
+    if (!queueFeed.errorLogged) {
+      queueFeed.errorLogged = true;
+      console.error(`kiosk-idle: queue check failed (${error.code ?? error.message ?? 'error'})`);
+    }
+  } finally {
+    queueFeed.inFlight = false;
   }
 }
 
@@ -521,10 +581,12 @@ function scanInputDevices() {
 let shuttingDown = false;
 await detectBus();
 scanInputDevices();
+// Kept referenced on purpose: it holds the daemon alive until SIGTERM. With every timer unref'd, a dropped WebSocket
+// while no touch reader runs (touchscreen unplugged) left Node nothing to wait for: it exited, systemd restarted it,
+// and the restart woke the display.
 const rescanTimer = setInterval(() => {
   if (openReaders.size === 0) scanInputDevices();
 }, RESCAN_MS);
-rescanTimer.unref();
 // Only while the display is settled in a state with the output on: never races a wake or an `off` in flight.
 const scaleTimer = setInterval(() => {
   if (controller.state !== 'off' && controller.appliedState === controller.state)
@@ -532,8 +594,12 @@ const scaleTimer = setInterval(() => {
 }, SCALE_CHECK_MS);
 scaleTimer.unref();
 
+const wakeSummary =
+  wakeKinds.length === 0
+    ? 'none'
+    : `${wakeKinds.join(', ')}${wakeKinds.includes('new_job') ? `, queue every ${queuePollSeconds}s` : ''}`;
 console.log(
-  `kiosk-idle: started (dim after ${dimSeconds}s to ${brightnessDim}, standby ${brightnessStandby} / off after +${offSeconds}s via ${offMode}, standby limit ${standbyMaxSeconds || 'none'}${standbyMaxSeconds ? 's' : ''}, scale ${kioskScale}, active ${brightnessActive})`,
+  `kiosk-idle: started (dim after ${dimSeconds}s to ${brightnessDim}, standby ${brightnessStandby} / off after +${offSeconds}s via ${offMode}, standby limit ${standbyMaxSeconds || 'none'}${standbyMaxSeconds ? 's' : ''}, scale ${kioskScale}, active ${brightnessActive}; wake on touch and events: ${wakeSummary})`,
 );
 await controller.start();
 
@@ -545,6 +611,10 @@ if (proxyUrl) {
     }
   }, WS_WATCHDOG_MS);
   printerFeed.watchdogTimer.unref();
+  if (wakeKinds.includes('new_job')) {
+    queueFeed.timer = setInterval(() => void checkQueue(), queuePollSeconds * 1000);
+    queueFeed.timer.unref();
+  }
 }
 
 async function shutdown() {
@@ -552,6 +622,7 @@ async function shutdown() {
   shuttingDown = true;
   clearInterval(rescanTimer);
   clearInterval(scaleTimer);
+  if (queueFeed.timer !== null) clearInterval(queueFeed.timer);
   stopPrinterFeed();
   for (const reader of openReaders.values()) reader.kill('SIGTERM');
   openReaders.clear();

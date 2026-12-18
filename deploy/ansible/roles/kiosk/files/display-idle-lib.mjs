@@ -1,12 +1,17 @@
 // Pure logic for the kiosk display idle daemon (deploy/ansible/roles/kiosk/files/display-idle.mjs):
 //   - Two-stage printer-aware idle state machine: active -> dimmed (after dimSeconds, default 30 s) -> standby
 //     (when the printer is reachable: dim ~10 % with standby image) or off (when the printer is off/unreachable);
-//     printer reachability transitions while idle switch directly between standby and off, and any touch input
-//     wakes immediately back to active. After standbyMaxSeconds (default 3600 s; 0 = no limit) in standby the display
-//     goes `off` even while the printer is reachable (backlight and image retention); from there only a touch wakes
-//     it, a printer reachability change never brings the standby image back.
+//     printer reachability transitions while idle switch directly between standby and off, and any touch input (or
+//     a wake event, `wake()`) wakes immediately back to active. After standbyMaxSeconds (default 3600 s; 0 = no
+//     limit) in standby the display goes `off` even while the printer is reachable (backlight and image retention);
+//     from there only a touch or a wake event wakes it, a printer reachability change never brings the standby image
+//     back.
 //   - Single-flight desired-state applicator so concurrent DDC/CI calls never overlap on the I2C bus and a touch
 //     during a dim transition wins immediately.
+//   - Wake events (`createWakeEventDetector`): a print that finishes, fails or pauses, a tag placed on the NFC reader
+//     and a new job in the queue wake the display like a touch. Transitions only, never levels: the detector
+//     compares each message with the last one it knew, so a state that stays wakes nothing, and the first state it
+//     learns (helper start) is only a baseline. The switches come from the environment (`parseWakeSwitches`).
 //   - Parsers for /proc/bus/input/devices (matching the touch panel by name, never by-id), `ddcutil detect --terse`
 //     and `wlr-randr` (output enabled state and scale, so the daemon can restore the scale after a display hotplug).
 //
@@ -241,6 +246,24 @@ export function createIdleController({
     void pump();
   };
 
+  // A touch or a wake event: back to active and the idle timers from the start.
+  const wakeToActive = () => {
+    if (stopped) return;
+    standbyExpired = false;
+    const changed = desired !== 'active';
+    const retry = applied !== desired;
+    if (changed || retry) {
+      // Wake, or retry a wake (or dim) that failed: a touch on a dark screen must always reach the display.
+      desired = 'active';
+      stalled = false;
+      if (changed) onStateChange(desired);
+      scheduleNext();
+      void pump();
+    } else {
+      scheduleNext();
+    }
+  };
+
   return {
     get state() {
       return desired;
@@ -251,7 +274,7 @@ export function createIdleController({
     get printerReachable() {
       return printerReachable;
     },
-    /** True while `off` was reached through the standby time limit (only a touch wakes from it). */
+    /** True while `off` was reached through the standby time limit (only a touch or a wake event wakes from it). */
     get standbyExpired() {
       return standbyExpired;
     },
@@ -268,25 +291,21 @@ export function createIdleController({
     },
     /** Called on every touch event: wakes immediately if dimmed/standby/off and restarts the idle timer. */
     activity() {
-      if (stopped) return;
-      standbyExpired = false;
-      const changed = desired !== 'active';
-      const retry = applied !== desired;
-      if (changed || retry) {
-        // Wake, or retry a wake (or dim) that failed: a touch on a dark screen must always reach the display.
-        desired = 'active';
-        stalled = false;
-        if (changed) onStateChange(desired);
-        scheduleNext();
-        void pump();
-      } else {
-        scheduleNext();
-      }
+      wakeToActive();
+    },
+    /**
+     * Called for a wake event (a print finished, failed or paused, an NFC tag, a new job; see
+     * `createWakeEventDetector`): wakes exactly like a touch, from every state including `off` after the standby
+     * limit, and restarts the idle timers, which then run as usual (dim, standby or off). A burst of events wakes
+     * once; an event while already active only restarts the dim timer.
+     */
+    wake() {
+      wakeToActive();
     },
     /**
      * Updates whether the printer is currently reachable. When already past stage 2 (`standby` or `off`), switches
      * immediately between the dimmed standby lockscreen and display-off; after the standby time limit the display
-     * stays off until a touch.
+     * stays off until a touch or a wake event.
      */
     setPrinterReachable(reachable) {
       const next = Boolean(reachable);
@@ -315,4 +334,123 @@ export function createIdleController({
       await pump();
     },
   };
+}
+
+/** The events that wake the display besides a touch, each with its switch in the environment. */
+export const WAKE_EVENT_SWITCHES = Object.freeze({
+  print_finished: 'KIOSK_WAKE_ON_PRINT_FINISHED',
+  print_failed: 'KIOSK_WAKE_ON_PRINT_FAILED',
+  print_paused: 'KIOSK_WAKE_ON_PRINT_PAUSED',
+  nfc_tag: 'KIOSK_WAKE_ON_NFC_TAG',
+  new_job: 'KIOSK_WAKE_ON_NEW_JOB',
+});
+
+/** Every wake event kind, in a fixed order (the keys of `WAKE_EVENT_SWITCHES`). */
+export const WAKE_EVENT_KINDS = Object.freeze(Object.keys(WAKE_EVENT_SWITCHES));
+
+/** The switch of the whole feature: off, no event wakes the display and the queue is never asked. */
+export const WAKE_ON_EVENTS_SWITCH = 'KIOSK_WAKE_ON_EVENTS';
+
+/**
+ * Reads a boolean switch: `true`/`yes`/`on`/`1` or `false`/`no`/`off`/`0`, any case (Ansible renders a boolean as
+ * `True`/`False`); missing or blank gives `fallback`, anything else `null` (invalid).
+ */
+export function parseSwitch(raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const value = String(raw).trim().toLowerCase();
+  if (['true', 'yes', 'on', '1'].includes(value)) return true;
+  if (['false', 'no', 'off', '0'].includes(value)) return false;
+  return null;
+}
+
+/**
+ * The wake events switched on by the environment: every kind is on by default, `KIOSK_WAKE_ON_EVENTS=false` turns all
+ * off. Returns `{ enabled, invalid }`: the kinds that wake (in the order of `WAKE_EVENT_KINDS`) and the names of
+ * variables whose value is no boolean (the daemon refuses to start then, as it does for a bad number).
+ */
+export function parseWakeSwitches(env = {}) {
+  const invalid = [];
+  const read = (name) => {
+    const value = parseSwitch(env[name], true);
+    if (value === null) invalid.push(name);
+    return value === true;
+  };
+  const all = read(WAKE_ON_EVENTS_SWITCH);
+  const enabled = WAKE_EVENT_KINDS.filter((kind) => read(WAKE_EVENT_SWITCHES[kind]) && all);
+  return { enabled, invalid };
+}
+
+// A printer state reached by a transition that needs a person at the machine.
+const PRINT_STATE_EVENTS = new Map([
+  ['finished', 'print_finished'],
+  ['failed', 'print_failed'],
+  ['paused', 'print_paused'],
+]);
+
+/**
+ * Turns what the helper sees into wake events, transitions only:
+ *   - `liveMessage(message)` takes a parsed message of the live WebSocket (`/api/printer/live`). A `snapshot` whose
+ *     printer state changed into `finished`, `failed` or `paused` gives `print_finished`, `print_failed` or
+ *     `print_paused`. It compares with the last *known* state: a snapshot while the printer is unreachable (state
+ *     `unknown`) teaches nothing, so a blip of the printer or a reconnect of the socket that brings back the same
+ *     state wakes nothing, while a print that ended during the gap (printing before, finished after) wakes once. The
+ *     first known state after the helper starts is only a baseline. An `nfc` message with the event `tag_placed`
+ *     gives `nfc_tag` (the message right after a connection carries the event `null` and gives nothing).
+ *   - `queue(body)` takes an answer of `GET /api/queue`: a job id above the highest one of the previous answer gives
+ *     `new_job` (job ids only grow, so a deleted job, a restart or a failed request never looks like a new job; the
+ *     first answer is only a baseline).
+ * Both return the kinds among `enabled` (default all), possibly none; the baselines are kept for disabled kinds too.
+ */
+export function createWakeEventDetector({ enabled = WAKE_EVENT_KINDS } = {}) {
+  const on = new Set(enabled);
+  let printerState = null;
+  let highestJobId = null;
+  const pick = (kind) => (kind !== undefined && on.has(kind) ? [kind] : []);
+
+  return {
+    /** The last known printer state (`null` until the first snapshot of a reachable printer). */
+    get printerState() {
+      return printerState;
+    },
+    /** The highest job id of the last readable queue answer (`null` before the first). */
+    get highestJobId() {
+      return highestJobId;
+    },
+    liveMessage(message) {
+      if (message?.type === 'nfc') {
+        return message.event?.kind === 'tag_placed' ? pick('nfc_tag') : [];
+      }
+      if (message?.type !== 'snapshot') return [];
+      const snapshot = message.snapshot;
+      const state = typeof snapshot?.state === 'string' ? snapshot.state : 'unknown';
+      if (snapshot?.connection?.reachable !== true || state === 'unknown') return [];
+      const previous = printerState;
+      printerState = state;
+      if (previous === null || previous === state) return [];
+      return pick(PRINT_STATE_EVENTS.get(state));
+    },
+    queue(body) {
+      const jobs = body?.jobs;
+      if (!Array.isArray(jobs)) return [];
+      let highest = 0;
+      for (const job of jobs) {
+        const id = job?.id;
+        if (Number.isSafeInteger(id) && id > highest) highest = id;
+      }
+      const previous = highestJobId;
+      highestJobId = highest;
+      if (previous === null || highest <= previous) return [];
+      return pick('new_job');
+    },
+  };
+}
+
+/**
+ * Hands one parsed live message to the helper: first `wake(kind)` for each wake event it carries, then, for a
+ * snapshot, `reachable(boolean)`. In that order a snapshot that carries a print event and also proves the printer
+ * reachable again takes the display from `off` straight to `active`, without a detour through `standby`.
+ */
+export function dispatchLiveMessage(message, detector, { wake, reachable }) {
+  for (const kind of detector.liveMessage(message)) wake(kind);
+  if (message?.type === 'snapshot') reachable(message.snapshot?.connection?.reachable === true);
 }

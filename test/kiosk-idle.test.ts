@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createIdleController,
+  createWakeEventDetector,
+  dispatchLiveMessage,
   findScaleCorrection,
   findTouchEventDevices,
   parseDdcBus,
+  parseSwitch,
+  parseWakeSwitches,
   parseWlrRandrOutputs,
+  WAKE_EVENT_KINDS,
 } from '../deploy/ansible/roles/kiosk/files/display-idle-lib.mjs';
 
 const SAMPLE_PROC_INPUT = `
@@ -492,6 +497,596 @@ describe('kiosk display-idle two-stage controller (30 s dim, +60 s off, touch wa
 
       await controller.stop();
       expect(calls).toEqual(['active', 'dimmed', 'off', 'active']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// Messages of the live WebSocket as the helper receives them (only the fields it reads).
+const snapshot = (state: string, reachable = true) => ({
+  type: 'snapshot',
+  snapshot: { state, connection: { reachable } },
+});
+const nfc = (kind: string | null) => ({
+  type: 'nfc',
+  event: kind === null ? null : { kind, at: '2026-12-18T10:00:00Z' },
+  state: {},
+});
+const slots = { type: 'slots', event: null, slots: [] };
+const heartbeat = { type: 'heartbeat', sent_at: '2026-12-18T10:00:00Z' };
+const queueOf = (...ids: number[]) => ({
+  plate: {},
+  decision: {},
+  jobs: ids.map((id) => ({ id, status: 'QUEUED' })),
+});
+type Detector = ReturnType<typeof createWakeEventDetector>;
+const feed = (detector: Detector, messages: unknown[]) => messages.map((m) => detector.liveMessage(m));
+
+describe('kiosk wake events: the detector (transitions, never levels)', () => {
+  it('wakes on a print that turns finished, failed or paused, once per transition', () => {
+    const detector = createWakeEventDetector();
+    expect(
+      feed(detector, [
+        snapshot('idle'),
+        snapshot('preparing'),
+        snapshot('printing'),
+        snapshot('paused'),
+        snapshot('paused'),
+        snapshot('printing'),
+        snapshot('paused'),
+        snapshot('printing'),
+        snapshot('finished'),
+        snapshot('finished'),
+        snapshot('idle'),
+        snapshot('preparing'),
+        snapshot('printing'),
+        snapshot('failed'),
+        snapshot('failed'),
+      ]),
+    ).toEqual([
+      [],
+      [],
+      [],
+      ['print_paused'],
+      [], // still paused
+      [],
+      ['print_paused'], // paused again: a new transition
+      [],
+      ['print_finished'],
+      [], // still finished
+      [],
+      [],
+      [],
+      ['print_failed'],
+      [],
+    ]);
+  });
+
+  it('takes the first known state after the start as a baseline only, in every waking state', () => {
+    for (const state of ['finished', 'failed', 'paused']) {
+      const detector = createWakeEventDetector();
+      expect(detector.printerState).toBeNull();
+      expect(detector.liveMessage(snapshot(state))).toEqual([]);
+      expect(detector.printerState).toBe(state);
+      expect(detector.liveMessage(snapshot(state))).toEqual([]);
+    }
+    // Started while the printer is unreachable: the baseline is the first state of a reachable printer.
+    const detector = createWakeEventDetector();
+    expect(feed(detector, [snapshot('unknown', false), snapshot('finished')])).toEqual([[], []]);
+    expect(detector.printerState).toBe('finished');
+  });
+
+  it('learns nothing while the printer is unreachable: the same state after a blip wakes nothing, a print that ended during it wakes once', () => {
+    const detector = createWakeEventDetector();
+    expect(
+      feed(detector, [
+        snapshot('finished'),
+        snapshot('unknown', false),
+        snapshot('finished'),
+        snapshot('printing'),
+        snapshot('unknown', false),
+        snapshot('unknown', false),
+        snapshot('printing'),
+        snapshot('unknown', false),
+        snapshot('finished'),
+        snapshot('finished'),
+      ]),
+    ).toEqual([[], [], [], [], [], [], [], [], ['print_finished'], []]);
+    // A state the bridge does not recognise (`unknown` while reachable) and a known state marked unreachable teach
+    // nothing either.
+    expect(
+      feed(detector, [
+        snapshot('printing'),
+        snapshot('unknown'),
+        snapshot('printing'),
+        snapshot('paused', false),
+        snapshot('printing'),
+      ]),
+    ).toEqual([[], [], [], [], []]);
+    expect(detector.printerState).toBe('printing');
+  });
+
+  it('wakes nothing on a reconnect of the live socket that brings back the same state', () => {
+    const detector = createWakeEventDetector();
+    // What a connection opens with: the snapshot, the NFC state (event null) and the slots (event null).
+    const opening = (state: string) => [snapshot(state), nfc(null), slots];
+    expect(
+      feed(detector, [
+        ...opening('paused'),
+        heartbeat,
+        ...opening('paused'),
+        heartbeat,
+        ...opening('paused'),
+      ]).flat(),
+    ).toEqual([]);
+    // A pause that turned into a finish while the socket was down wakes once, the next reconnect nothing.
+    expect(feed(detector, opening('finished')).flat()).toEqual(['print_finished']);
+    expect(feed(detector, opening('finished')).flat()).toEqual([]);
+  });
+
+  it('wakes on a tag placed on the NFC reader, never on the other NFC messages', () => {
+    const detector = createWakeEventDetector();
+    expect(
+      feed(detector, [
+        nfc(null),
+        nfc('reader_connected'),
+        nfc('tag_placed'),
+        nfc('write_started'),
+        nfc('write_finished'),
+        nfc('tag_removed'),
+        nfc('reader_disconnected'),
+        nfc('tag_placed'),
+        nfc('tag_placed'),
+      ]),
+    ).toEqual([[], [], ['nfc_tag'], [], [], [], [], ['nfc_tag'], ['nfc_tag']]);
+    for (const message of [
+      null,
+      undefined,
+      'snapshot',
+      {},
+      { type: 'nfc' },
+      { type: 'nfc', event: 'tag_placed' },
+      { type: 'snapshot' },
+      { type: 'snapshot', snapshot: { state: 'finished' } },
+      { type: 'queue', event: { kind: 'job_added' } },
+    ]) {
+      expect(detector.liveMessage(message)).toEqual([]);
+    }
+  });
+
+  it('wakes on a new job in the queue: job ids only grow, the first answer is a baseline', () => {
+    const detector = createWakeEventDetector();
+    expect(detector.highestJobId).toBeNull();
+    expect(detector.queue(queueOf(3, 2, 1))).toEqual([]);
+    expect(detector.highestJobId).toBe(3);
+    expect(detector.queue(queueOf(3, 2, 1))).toEqual([]);
+    expect(detector.queue(queueOf(4, 3, 2, 1))).toEqual(['new_job']);
+    expect(detector.queue(queueOf(4, 3, 2, 1))).toEqual([]);
+    // A deleted job, an empty queue, a failed or unreadable answer: no new job, and no false one afterwards.
+    expect(detector.queue(queueOf(3, 2, 1))).toEqual([]);
+    expect(detector.queue(queueOf())).toEqual([]);
+    for (const body of [null, undefined, {}, { jobs: 'x' }, { error: { code: 'unavailable' } }]) {
+      expect(detector.queue(body)).toEqual([]);
+    }
+    expect(detector.highestJobId).toBe(0);
+    expect(detector.queue(queueOf(5))).toEqual(['new_job']);
+    // Two jobs between two checks wake once; ids that are no integers are ignored.
+    expect(
+      detector.queue({ jobs: [{ id: 7 }, { id: 6 }, { id: 5 }, { id: '99' }, { id: 1.5 }, null] }),
+    ).toEqual(['new_job']);
+    expect(detector.highestJobId).toBe(7);
+    // A first answer with an empty queue is a baseline too.
+    const empty = createWakeEventDetector();
+    expect(empty.queue(queueOf())).toEqual([]);
+    expect(empty.queue(queueOf(1))).toEqual(['new_job']);
+  });
+
+  it('wakes only on the kinds switched on, and keeps the baselines of the others', () => {
+    const some = createWakeEventDetector({ enabled: ['print_paused', 'new_job'] });
+    expect(
+      feed(some, [
+        snapshot('printing'),
+        snapshot('finished'),
+        snapshot('printing'),
+        snapshot('failed'),
+        snapshot('paused'),
+        nfc('tag_placed'),
+      ]),
+    ).toEqual([[], [], [], [], ['print_paused'], []]);
+    expect(some.queue(queueOf(1))).toEqual([]);
+    expect(some.queue(queueOf(2, 1))).toEqual(['new_job']);
+
+    const none = createWakeEventDetector({ enabled: [] });
+    expect(feed(none, [snapshot('printing'), snapshot('paused'), nfc('tag_placed')]).flat()).toEqual([]);
+    expect(none.queue(queueOf(1))).toEqual([]);
+    expect(none.queue(queueOf(2, 1))).toEqual([]);
+    expect(none.printerState).toBe('paused');
+    expect(none.highestJobId).toBe(2);
+  });
+
+  it('reads the switches from the environment: all on by default, one for the whole feature, one per kind', () => {
+    expect(WAKE_EVENT_KINDS).toEqual([
+      'print_finished',
+      'print_failed',
+      'print_paused',
+      'nfc_tag',
+      'new_job',
+    ]);
+    const all = { enabled: [...WAKE_EVENT_KINDS], invalid: [] };
+    expect(parseWakeSwitches({})).toEqual(all);
+    expect(parseWakeSwitches()).toEqual(all);
+    expect(parseWakeSwitches({ KIOSK_WAKE_ON_EVENTS: 'False' })).toEqual({ enabled: [], invalid: [] });
+    expect(
+      parseWakeSwitches({
+        KIOSK_WAKE_ON_EVENTS: 'true',
+        KIOSK_WAKE_ON_NEW_JOB: 'false',
+        KIOSK_WAKE_ON_PRINT_PAUSED: '0',
+      }),
+    ).toEqual({ enabled: ['print_finished', 'print_failed', 'nfc_tag'], invalid: [] });
+    // Ansible renders True/False; a blank value means the default.
+    expect(
+      parseWakeSwitches({ KIOSK_WAKE_ON_NFC_TAG: 'False', KIOSK_WAKE_ON_PRINT_FAILED: ' ' }).enabled,
+    ).toEqual(['print_finished', 'print_failed', 'print_paused', 'new_job']);
+    // A value that is no boolean is reported (the daemon then refuses to start), also while the feature is off.
+    expect(parseWakeSwitches({ KIOSK_WAKE_ON_EVENTS: 'off', KIOSK_WAKE_ON_PRINT_FINISHED: 'maybe' })).toEqual(
+      {
+        enabled: [],
+        invalid: ['KIOSK_WAKE_ON_PRINT_FINISHED'],
+      },
+    );
+    expect(parseWakeSwitches({ KIOSK_WAKE_ON_EVENTS: 'enabled' })).toEqual({
+      enabled: [],
+      invalid: ['KIOSK_WAKE_ON_EVENTS'],
+    });
+    expect([
+      parseSwitch('YES', false),
+      parseSwitch('on', false),
+      parseSwitch('1', false),
+      parseSwitch('No', true),
+      parseSwitch('OFF', true),
+      parseSwitch('0', true),
+      parseSwitch(undefined, true),
+      parseSwitch('', false),
+      parseSwitch('2', true),
+    ]).toEqual([true, true, true, false, false, false, true, false, null]);
+  });
+});
+
+describe('kiosk wake events: the controller wakes like a touch', () => {
+  it('wakes from every power state, and the idle timers then run as usual', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        standbyMaxSeconds: 3600,
+        initialPrinterReachable: true,
+        applyState: async (target: string, prev: string | null) => {
+          applied.push({ target, prev });
+        },
+      });
+      await controller.start();
+
+      // Active: an event restarts the dim timer, as a touch does, and applies nothing.
+      vi.advanceTimersByTime(20_000);
+      controller.wake();
+      vi.advanceTimersByTime(20_000);
+      await controller.flush();
+      expect(controller.state).toBe('active');
+      expect(applied).toHaveLength(1);
+      vi.advanceTimersByTime(10_000);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+
+      // Dimmed.
+      controller.wake();
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'dimmed' });
+
+      // Standby, then the usual timers again: dim after 30 s, standby after another 60 s.
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      controller.wake();
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'standby' });
+      vi.advanceTimersByTime(30_000);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+      vi.advanceTimersByTime(60_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      // Off after the standby limit: the event wakes it and clears the limit.
+      vi.advanceTimersByTime(3_600_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      expect(controller.standbyExpired).toBe(true);
+      controller.wake();
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
+      expect(controller.standbyExpired).toBe(false);
+
+      // Off while the printer is unreachable: awake, then dimmed and off again (no standby image without printer).
+      controller.setPrinterReachable(false);
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      controller.wake();
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
+      vi.advanceTimersByTime(30_000);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+      vi.advanceTimersByTime(60_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      expect(applied.at(-1)).toEqual({ target: 'off', prev: 'dimmed' });
+
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wakes once for a burst of events, also while a transition is in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseOff: (() => void) | null = null;
+      const calls: string[] = [];
+      const notified: string[] = [];
+      let concurrent = 0;
+      let maxConcurrent = 0;
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        applyState: async (target: string) => {
+          concurrent += 1;
+          maxConcurrent = Math.max(maxConcurrent, concurrent);
+          calls.push(target);
+          if (target === 'off') {
+            await new Promise<void>((resolve) => {
+              releaseOff = resolve;
+            });
+          }
+          concurrent -= 1;
+        },
+        onStateChange: (state: string) => notified.push(state),
+      });
+      await controller.start();
+      vi.advanceTimersByTime(30_000);
+      await controller.flush();
+      vi.advanceTimersByTime(60_000);
+      expect(calls).toEqual(['active', 'dimmed', 'off']);
+
+      // Five events while the display is still switching off: one wake after the off has finished.
+      for (let i = 0; i < 5; i += 1) controller.wake();
+      expect(controller.state).toBe('active');
+      releaseOff!();
+      await controller.flush();
+      expect(calls).toEqual(['active', 'dimmed', 'off', 'active']);
+      expect(maxConcurrent).toBe(1);
+      expect(notified).toEqual(['active', 'dimmed', 'off', 'active']);
+
+      // A burst while settled: one transition, and the dim timer counts from the last event.
+      vi.advanceTimersByTime(30_000);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+      controller.wake();
+      vi.advanceTimersByTime(10_000);
+      controller.wake();
+      controller.wake();
+      await controller.flush();
+      expect(calls).toEqual(['active', 'dimmed', 'off', 'active', 'dimmed', 'active']);
+      vi.advanceTimersByTime(29_000);
+      await controller.flush();
+      expect(controller.state).toBe('active');
+      vi.advanceTimersByTime(1_000);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a failed event wake on the next event, from the state that really reached the display', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: Array<{ target: string; prev: string | null }> = [];
+      let failWake = false;
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        applyState: async (target: string, prev: string | null) => {
+          calls.push({ target, prev });
+          if (target === 'active' && failWake) throw new Error('wlr-randr failed');
+        },
+      });
+      await controller.start();
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+
+      failWake = true;
+      controller.wake();
+      await controller.flush();
+      expect(controller.appliedState).toBe('off');
+      failWake = false;
+      controller.wake();
+      await controller.flush();
+      expect(calls.at(-1)).toEqual({ target: 'active', prev: 'off' });
+      expect(controller.appliedState).toBe('active');
+
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('kiosk wake events: detector and controller together', () => {
+  const wire = (controller: ReturnType<typeof createIdleController>, detector: Detector) => ({
+    deliver: (message: unknown) =>
+      dispatchLiveMessage(message, detector, {
+        wake: () => controller.wake(),
+        reachable: (reachable: boolean) => controller.setPrinterReachable(reachable),
+      }),
+    checkQueue: (body: unknown) => detector.queue(body).forEach(() => controller.wake()),
+  });
+
+  it('a long print ends after the standby limit: the display wakes once, a state that stays never keeps it on', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        standbyMaxSeconds: 3600,
+        applyState: async (target: string, prev: string | null) => {
+          applied.push({ target, prev });
+        },
+      });
+      const { deliver, checkQueue } = wire(controller, createWakeEventDetector());
+      await controller.start();
+
+      // The helper connects while a print runs: a baseline, no wake.
+      for (const message of [snapshot('printing'), nfc(null), slots]) deliver(message);
+      checkQueue(queueOf(4, 3));
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+      vi.advanceTimersByTime(3_600_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+
+      // Two hours of the same state, heartbeats, a reconnect and the same queue: nothing.
+      const count = applied.length;
+      for (let minute = 0; minute < 120; minute += 1) {
+        vi.advanceTimersByTime(60_000);
+        deliver(snapshot('printing'));
+        deliver(heartbeat);
+        checkQueue(queueOf(4, 3));
+      }
+      for (const message of [snapshot('printing'), nfc(null), slots]) deliver(message);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      expect(applied).toHaveLength(count);
+
+      // The print finishes: awake from `off`, then dimmed and back to the standby image as usual.
+      deliver(snapshot('finished'));
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      // Still finished, also across a reconnect: it stays in standby.
+      for (const message of [snapshot('finished'), snapshot('finished'), nfc(null), slots]) deliver(message);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      // A job sent from the slicer: awake once, the next check of the same queue changes nothing.
+      checkQueue(queueOf(5, 4, 3));
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'standby' });
+      vi.advanceTimersByTime(90_000);
+      checkQueue(queueOf(5, 4, 3));
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('takes the display from off straight to active when the snapshot that brings the printer back carries a pause', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        applyState: async (target: string, prev: string | null) => {
+          applied.push({ target, prev });
+        },
+      });
+      const { deliver } = wire(controller, createWakeEventDetector());
+      await controller.start();
+      deliver(snapshot('printing'));
+      deliver(snapshot('unknown', false));
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      const count = applied.length;
+
+      deliver(snapshot('paused'));
+      await controller.flush();
+      expect(applied.slice(count)).toEqual([{ target: 'active', prev: 'off' }]);
+      expect(controller.printerReachable).toBe(true);
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      // Without a print event the printer's return switches off -> standby as before.
+      deliver(snapshot('unknown', false));
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      deliver(snapshot('paused'));
+      await controller.flush();
+      expect(controller.state).toBe('standby');
+
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wakes on an NFC tag while the printer is unreachable, then follows the rule for that state (off, no standby)', async () => {
+    vi.useFakeTimers();
+    try {
+      const applied: Array<{ target: string; prev: string | null }> = [];
+      const make = () =>
+        createIdleController({
+          dimSeconds: 30,
+          offSeconds: 60,
+          applyState: async (target: string, prev: string | null) => {
+            applied.push({ target, prev });
+          },
+        });
+      const controller = make();
+      const { deliver } = wire(controller, createWakeEventDetector());
+      await controller.start();
+      deliver(snapshot('unknown', false));
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+
+      deliver(nfc('tag_placed'));
+      await controller.flush();
+      expect(applied.at(-1)).toEqual({ target: 'active', prev: 'off' });
+      vi.advanceTimersByTime(30_000);
+      await controller.flush();
+      expect(controller.state).toBe('dimmed');
+      vi.advanceTimersByTime(60_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      await controller.stop();
+
+      // With the NFC switch off a tag wakes nothing.
+      const quiet = make();
+      const muted = wire(quiet, createWakeEventDetector({ enabled: ['print_finished'] }));
+      await quiet.start();
+      vi.advanceTimersByTime(90_000);
+      await quiet.flush();
+      muted.deliver(nfc('tag_placed'));
+      await quiet.flush();
+      expect(quiet.state).toBe('off');
+      await quiet.stop();
     } finally {
       vi.useRealTimers();
     }

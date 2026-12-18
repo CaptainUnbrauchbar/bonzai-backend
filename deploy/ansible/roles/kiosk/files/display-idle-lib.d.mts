@@ -19,6 +19,7 @@ export interface IdleController {
   readonly standbyExpired: boolean;
   start(): Promise<void>;
   activity(): void;
+  wake(): void;
   setPrinterReachable(reachable: boolean): void;
   flush(): Promise<void>;
   stop(): Promise<void>;
@@ -39,3 +40,26 @@ export function findScaleCorrection(
   preferredOutput?: string | null,
 ): { name: string; current: number } | null;
 export function createIdleController(options: IdleControllerOptions): IdleController;
+
+export type WakeEventKind = 'print_finished' | 'print_failed' | 'print_paused' | 'nfc_tag' | 'new_job';
+export const WAKE_EVENT_SWITCHES: Readonly<Record<WakeEventKind, string>>;
+export const WAKE_EVENT_KINDS: readonly WakeEventKind[];
+export const WAKE_ON_EVENTS_SWITCH: string;
+export function parseSwitch(raw: string | null | undefined, fallback: boolean): boolean | null;
+export function parseWakeSwitches(env?: Record<string, string | undefined>): {
+  enabled: WakeEventKind[];
+  invalid: string[];
+};
+
+export interface WakeEventDetector {
+  readonly printerState: string | null;
+  readonly highestJobId: number | null;
+  liveMessage(message: unknown): WakeEventKind[];
+  queue(body: unknown): WakeEventKind[];
+}
+export function createWakeEventDetector(options?: { enabled?: readonly WakeEventKind[] }): WakeEventDetector;
+export function dispatchLiveMessage(
+  message: unknown,
+  detector: WakeEventDetector,
+  handlers: { wake: (kind: WakeEventKind) => void; reachable: (reachable: boolean) => void },
+): void;
