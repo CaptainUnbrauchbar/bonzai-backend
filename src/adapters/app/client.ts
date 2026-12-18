@@ -1,0 +1,305 @@
+// The bridge's client of the app's API (to-do `bridge-app-access`). The bridge always starts the connection: HTTPS
+// with an admin API token of the app as `Authorization: Bearer`. Today it reads and writes the app's inventory
+// (filament items); the outbox of usage bookings and events (AP-27, AP-34) adds its calls here, on the same
+// `request` with its timeouts and retries.
+//
+// Every attempt has a time limit. Network errors, timeouts and 5xx answers are tried again a few times with a
+// growing pause – a request that changes nothing or the same thing twice (GET, PATCH with the whole object) after
+// any of them, a POST only when the connection was never made, since the app may have created the item before the
+// answer was lost. A 4xx answer is never tried again. The token, the URL and the app's headers are never logged and
+// never part of an error message.
+
+import { z } from 'zod';
+import type { AppFailure } from '../../shared/spools.ts';
+import type { Language } from '../../shared/i18n/core.ts';
+import { VERSION } from '../../version.ts';
+
+/** A value of the app's `attributes`. */
+export type AttributeValue = string | number | boolean;
+
+/** An inventory item of the app, as far as the bridge reads it; other fields are kept but not looked at. */
+export const AppItemSchema = z.looseObject({
+  id: z.number().int().positive(),
+  item_type: z.string(),
+  name: z.string(),
+  quantity: z.number(),
+  attributes: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+  updated_at: z.string(),
+});
+export type AppItem = z.infer<typeof AppItemSchema>;
+
+/** The body of `POST /api/admin/inventory/items` as the bridge sends it (the app's `ItemCreate`). */
+export type AppItemCreate = {
+  item_type: 'filament';
+  category: string;
+  name?: string;
+  quantity?: number;
+  attributes: Record<string, AttributeValue>;
+};
+
+/** The body of `PATCH /api/admin/inventory/items/{id}`; the app replaces `attributes` as a whole. */
+export type AppItemPatch = { attributes: Record<string, AttributeValue> };
+
+/** The app's error body. */
+const AppErrorBodySchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+    details: z.array(z.object({ path: z.string(), message: z.string() })).optional(),
+  }),
+});
+export type AppErrorBody = z.infer<typeof AppErrorBodySchema>['error'];
+
+/** A request to the app that failed. `message` is English and names neither the URL nor the token. */
+export class AppRequestError extends Error {
+  readonly failure: AppFailure;
+  /** HTTP status of the app's answer; `null` without one. */
+  readonly status: number | null;
+  /** The app's own error, if it sent one in its format. */
+  readonly appError: AppErrorBody | null;
+  /** The connection was never made, so the app cannot have seen the request. */
+  readonly notSent: boolean;
+
+  constructor(
+    failure: AppFailure,
+    status: number | null = null,
+    appError: AppErrorBody | null = null,
+    notSent = false,
+  ) {
+    super(`Request to the app failed: ${failure}${status === null ? '' : ` (HTTP ${status})`}`);
+    this.name = 'AppRequestError';
+    this.failure = failure;
+    this.status = status;
+    this.appError = appError;
+    this.notSent = notSent;
+  }
+}
+
+export type CallOptions = {
+  /** Sent as `Accept-Language`, so that the app's error messages come in the language of the person. */
+  language?: Language;
+  /** Ends the request (and its retries) early, with the failure `aborted`. */
+  signal?: AbortSignal;
+};
+
+export type FilamentList = {
+  items: AppItem[];
+  /** Items of the list that are not in the form the bridge reads; left out. */
+  skipped: number;
+};
+
+/** What the bridge needs of the app's inventory. Implemented over HTTP and, for mock hardware, in memory. */
+export interface AppInventory {
+  listFilaments(options?: CallOptions): Promise<FilamentList>;
+  getItem(id: number, options?: CallOptions): Promise<AppItem>;
+  createItem(body: AppItemCreate, options?: CallOptions): Promise<AppItem>;
+  updateItem(id: number, patch: AppItemPatch, options?: CallOptions): Promise<AppItem>;
+}
+
+export type AppClientOptions = {
+  /** Origin of the app. */
+  url: string;
+  /** An admin API token of the app. Secret. */
+  token: string;
+  /** Time limit of one attempt, including reading the answer. Default 10 s. */
+  timeoutMs?: number;
+  /** Further attempts after a failure that may pass on a retry. Default 2. */
+  retries?: number;
+  /** Pause before the first retry; doubled for each further one. Default 500 ms. */
+  backoffMs?: number;
+  fetch?: typeof fetch;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+};
+
+/** At most this much of an answer is read; the list of a workshop's spools is a few hundred kilobytes. */
+const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
+const INVENTORY = '/api/admin/inventory';
+
+/** Error codes of a connection that was never made: a POST is safe to send again after them. */
+const NOT_CONNECTED_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+function errorCode(error: unknown): string | undefined {
+  for (let current = error, depth = 0; current && depth < 4; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+function failureOfStatus(status: number): AppFailure {
+  if (status === 401) return 'unauthorized';
+  if (status === 403) return 'forbidden';
+  if (status === 404) return 'not_found';
+  if (status === 409) return 'conflict';
+  if (status >= 500) return 'server_error';
+  return 'rejected';
+}
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new AppRequestError('aborted'));
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new AppRequestError('aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+type RequestSpec = {
+  method: 'GET' | 'POST' | 'PATCH';
+  path: string;
+  body?: unknown;
+  /** Whether sending the request twice does no harm (GET, PATCH with the whole object). */
+  idempotent: boolean;
+};
+
+export type AppClient = AppInventory & {
+  /** One request with time limit, retries and error mapping; answers the parsed JSON body. For later callers. */
+  request(spec: RequestSpec, options?: CallOptions): Promise<unknown>;
+};
+
+export function createAppClient(options: AppClientOptions): AppClient {
+  const {
+    url,
+    token,
+    timeoutMs = 10_000,
+    retries = 2,
+    backoffMs = 500,
+    fetch: fetchImpl = fetch,
+    sleep = defaultSleep,
+  } = options;
+  const origin = new URL(url).origin;
+
+  async function attempt(spec: RequestSpec, callOptions: CallOptions): Promise<unknown> {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = callOptions.signal ? AbortSignal.any([timeout, callOptions.signal]) : timeout;
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+      'User-Agent': `bonzai-bridge/${VERSION}`,
+    };
+    if (callOptions.language) headers['Accept-Language'] = callOptions.language;
+    if (spec.body !== undefined) headers['Content-Type'] = 'application/json';
+
+    let text: string;
+    let status: number;
+    try {
+      const res = await fetchImpl(`${origin}${spec.path}`, {
+        method: spec.method,
+        headers,
+        body: spec.body === undefined ? undefined : JSON.stringify(spec.body),
+        signal,
+        redirect: 'error',
+      });
+      status = res.status;
+      const length = Number(res.headers.get('content-length') ?? '0');
+      if (length > MAX_ANSWER_BYTES) {
+        await res.body?.cancel();
+        throw new AppRequestError('invalid_response', status);
+      }
+      text = await res.text();
+    } catch (error) {
+      if (error instanceof AppRequestError) throw error;
+      if (callOptions.signal?.aborted) throw new AppRequestError('aborted');
+      if (timeout.aborted) throw new AppRequestError('timeout');
+      const code = errorCode(error);
+      throw new AppRequestError('network', null, null, code !== undefined && NOT_CONNECTED_CODES.has(code));
+    }
+    if (text.length > MAX_ANSWER_BYTES) throw new AppRequestError('invalid_response', status);
+
+    let body: unknown = null;
+    if (text !== '') {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = undefined;
+      }
+    }
+    if (status >= 200 && status < 300) {
+      if (body === undefined) throw new AppRequestError('invalid_response', status);
+      return body;
+    }
+    const parsed = AppErrorBodySchema.safeParse(body);
+    throw new AppRequestError(failureOfStatus(status), status, parsed.success ? parsed.data.error : null);
+  }
+
+  function mayRetry(error: unknown, spec: RequestSpec): boolean {
+    if (!(error instanceof AppRequestError)) return false;
+    if (spec.idempotent) {
+      return error.failure === 'network' || error.failure === 'timeout' || error.failure === 'server_error';
+    }
+    return error.failure === 'network' && error.notSent;
+  }
+
+  async function request(spec: RequestSpec, callOptions: CallOptions = {}): Promise<unknown> {
+    for (let attemptNo = 0; ; attemptNo += 1) {
+      try {
+        return await attempt(spec, callOptions);
+      } catch (error) {
+        if (attemptNo >= retries || !mayRetry(error, spec)) throw error;
+        await sleep(backoffMs * 2 ** attemptNo, callOptions.signal);
+      }
+    }
+  }
+
+  function item(body: unknown): AppItem {
+    const parsed = AppItemSchema.safeParse(body);
+    if (!parsed.success) throw new AppRequestError('invalid_response');
+    return parsed.data;
+  }
+
+  return {
+    request,
+
+    async listFilaments(callOptions) {
+      const body = await request(
+        { method: 'GET', path: `${INVENTORY}/items?type=filament`, idempotent: true },
+        callOptions,
+      );
+      const list = z.object({ items: z.array(z.unknown()) }).safeParse(body);
+      if (!list.success) throw new AppRequestError('invalid_response');
+      const items: AppItem[] = [];
+      let skipped = 0;
+      for (const entry of list.data.items) {
+        const parsed = AppItemSchema.safeParse(entry);
+        if (parsed.success && parsed.data.item_type === 'filament') items.push(parsed.data);
+        else skipped += 1;
+      }
+      return { items, skipped };
+    },
+
+    async getItem(id, callOptions) {
+      return item(
+        await request({ method: 'GET', path: `${INVENTORY}/items/${id}`, idempotent: true }, callOptions),
+      );
+    },
+
+    async createItem(body, callOptions) {
+      return item(
+        await request({ method: 'POST', path: `${INVENTORY}/items`, body, idempotent: false }, callOptions),
+      );
+    },
+
+    async updateItem(id, patch, callOptions) {
+      return item(
+        await request(
+          { method: 'PATCH', path: `${INVENTORY}/items/${id}`, body: patch, idempotent: true },
+          callOptions,
+        ),
+      );
+    },
+  };
+}
