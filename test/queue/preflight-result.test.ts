@@ -183,6 +183,7 @@ describe('preflight_result on jobs', () => {
     expect(migrate(db).map(({ version, name }) => [version, name])).toEqual([
       [4, 'job_preflight_result'],
       [5, 'job_start'],
+      [6, 'spool_copy'],
     ]);
     openApp();
 

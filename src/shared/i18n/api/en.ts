@@ -190,6 +190,35 @@ export const en = {
       stopping: 'The bridge is stopping.',
     },
   },
+  spools: {
+    off: 'The bridge has no access to the app: APP_URL and APP_API_TOKEN are not both set.',
+    unknownNfcUid: (uid: string) => `No spool in the app has the tag ${uid}.`,
+    unknownTrayUuid: 'No spool in the app has this Bambu spool ID.',
+    notFound: (id: number) => `There is no spool #${id} in the app.`,
+    nfcUidTaken: (name: string, id: number) => `This tag already belongs to the spool “${name}” (#${id}).`,
+    nfcUidTakenElsewhere: 'This tag already belongs to another spool in the app.',
+    trayUuidTaken: (name: string, id: number) =>
+      `This Bambu spool already belongs to the spool “${name}” (#${id}) in the app.`,
+    trayUuidTakenElsewhere: 'This Bambu spool already belongs to another spool in the app.',
+    alreadyLinked: (name: string) =>
+      `The spool “${name}” already has another tag or Bambu spool ID. Confirm to replace it.`,
+    conflict: 'The app refused the change because of a conflict with its data.',
+    rejected: (reason: string) => `The app refused the values: ${reason}`,
+    /** Why a request to the app failed, by the code the status names. */
+    failures: {
+      network: 'The bridge cannot reach the app.',
+      timeout: 'The app did not answer in time.',
+      server_error: 'The app answered with an error. Try again later.',
+      unauthorized:
+        "The app does not accept the bridge's token (APP_API_TOKEN). Create a new one in the app under More > For scripts and AI agents.",
+      forbidden: "The bridge's token (APP_API_TOKEN) belongs to someone who is not an admin of the app.",
+      not_found: 'The app does not know the address the bridge asked for. Check APP_URL.',
+      conflict: 'The app refused the change because of a conflict with its data.',
+      rejected: 'The app refused the request.',
+      invalid_response: "The app's answer could not be read. Check APP_URL.",
+      aborted: 'The bridge is stopping.',
+    },
+  },
   /** Texts for the schemas' own zod messages, by key. */
   validation: {
     nfcUid: 'Must be a UID of 4, 7 or 10 bytes in hex.',
@@ -197,6 +226,11 @@ export const en = {
     openSpoolColor: 'Must be a colour as RRGGBB in hex.',
     openSpoolBrand: 'Must be 1 to 40 printable ASCII characters.',
     openSpoolTemperatures: 'The lowest temperature must not be above the highest.',
+    trayUuid: 'Must be a Bambu spool ID of 32 hex digits, not all zeros.',
+    trayInfoIdx: 'Must be a filament ID of 2 to 16 letters and digits, such as GFA00.',
+    spoolColor: 'Must be a colour as RRGGBB or #RRGGBB in hex.',
+    spoolIdentifier: 'Give the tag UID (nfc_uid) or the Bambu spool ID (bambu_tray_uuid).',
+    spoolTemperatures: 'The lowest temperature must not be above the highest.',
   },
 };
 

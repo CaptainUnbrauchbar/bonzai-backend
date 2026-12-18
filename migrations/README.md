@@ -18,3 +18,4 @@ applies the ones a database has not seen yet at every start, in order, each in o
 | `0003_job_print_mapping.sql` | The filament mapping of a job's release pre-flight (`jobs.print_mapping_json`), compared at the start (AP-24) |
 | `0004_job_preflight_result.sql` | The whole result of a job's last release pre-flight (`jobs.preflight_result_json`), served as `preflight_result` |
 | `0005_job_start.sql` | What the queue runner keeps of a start: why a job went back on hold (`jobs.hold_reason`) and its file name on the USB stick (`jobs.remote_name`) |
+| `0006_spool_copy.sql` | The bridge's read-only copy of the app's filament spools (`spool_copy`, unique by tag UID and AMS spool ID) and the state of its refreshes (`spool_sync`) |

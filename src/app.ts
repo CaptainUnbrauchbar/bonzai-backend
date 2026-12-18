@@ -19,6 +19,7 @@ import { panelRoutes } from './routes/panel.ts';
 import { plateRoutes } from './routes/plate.ts';
 import { printerRoutes } from './routes/printer.ts';
 import { slicerRoutes } from './routes/slicer.ts';
+import { spoolRoutes } from './routes/spools.ts';
 import type { MockNfcControls } from './adapters/nfc/mock.ts';
 import type { CameraRelay } from './services/camera/relay.ts';
 import type { NfcService } from './services/nfc/service.ts';
@@ -28,6 +29,7 @@ import type { PrinterService } from './services/printer/snapshot.ts';
 import type { JobFileStore } from './services/queue/files.ts';
 import type { QueueRunner } from './services/queue/runner.ts';
 import type { QueueService } from './services/queue/service.ts';
+import { offSpoolService, type SpoolService } from './services/spools/service.ts';
 import type { ErrorCode, ErrorResponse } from './shared/schemas.ts';
 import { VERSION } from './version.ts';
 
@@ -66,6 +68,8 @@ export type AppDeps = {
   nfc?: NfcService | null;
   /** The mock reader's controls, with mock hardware only: they add the routes under `/api/nfc/mock`. */
   nfcMock?: MockNfcControls | null;
+  /** The app access and the spool copy; off unless given. `src/index.ts` closes it at the stop. */
+  spools?: SpoolService;
 };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
@@ -83,6 +87,7 @@ export function createApp(
     runner = null,
     nfc = null,
     nfcMock = null,
+    spools = offSpoolService(config.appSyncMinutes, config.appMissing),
   }: AppDeps,
 ) {
   const app = createRouter();
@@ -125,6 +130,7 @@ export function createApp(
   );
   app.route('/', cameraRoutes({ camera, tickets, log }));
   app.route('/', nfcRoutes({ nfc, mock: nfcMock }));
+  app.route('/', spoolRoutes({ spools, defaultLanguage: config.defaultLanguage }));
   // The pages outside /api and without a token; their requests to /api carry one (OrcaSlicer or the kiosk proxy).
   app.route('/', deviceRoutes());
   app.route('/', panelRoutes());

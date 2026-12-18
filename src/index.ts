@@ -24,6 +24,8 @@ import { createPrinterSimulation } from './adapters/printer/simulation.ts';
 import { createGo2rtcConnector } from './adapters/camera/go2rtc.ts';
 import { createMockNfcHardware, type MockNfcControls } from './adapters/nfc/mock.ts';
 import { createPcscHardware } from './adapters/nfc/pcsc.ts';
+import { createAppClient, type AppInventory } from './adapters/app/client.ts';
+import { createFakeApp } from './adapters/app/fake.ts';
 import { createNfcService, type NfcService } from './services/nfc/service.ts';
 import { createCameraRelay } from './services/camera/relay.ts';
 import {
@@ -36,6 +38,7 @@ import { createPrinterService } from './services/printer/snapshot.ts';
 import type { PrinterStateSource } from './services/printer/source.ts';
 import { createPrinterStateStore } from './services/printer/state.ts';
 import { createJobFileStore } from './services/queue/files.ts';
+import { createSpoolService, type SpoolService } from './services/spools/service.ts';
 import { createQueueRunner, type PrinterLook } from './services/queue/runner.ts';
 import { createQueueService } from './services/queue/service.ts';
 import {
@@ -211,6 +214,36 @@ const live = createPrinterLive({ printer, log, nfc });
 const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
   : null;
+/**
+ * The app access and the spool copy (to-do `bridge-app-access`): the app at `APP_URL` with `APP_API_TOKEN`; with
+ * mock hardware and without them a fake app in memory; otherwise off, and the bridge runs as before.
+ */
+function openSpools(): SpoolService {
+  let app: AppInventory | null = null;
+  let source: 'app' | 'fake' | null = null;
+  if (config.app) {
+    app = createAppClient(config.app);
+    source = 'app';
+  } else if (config.mockHardware) {
+    app = createFakeApp().inventory;
+    source = 'fake';
+  }
+  if (config.appMissing) {
+    log.warn('App access is off: APP_URL and APP_API_TOKEN are both needed', { missing: config.appMissing });
+  }
+  const spools = createSpoolService({
+    db,
+    app,
+    source,
+    missingVariable: config.appMissing,
+    syncIntervalMinutes: config.appSyncMinutes,
+    log,
+  });
+  // Never throws: a failed refresh is recorded and logged, and the copy stays.
+  spools.start();
+  return spools;
+}
+const spools = openSpools();
 const jobFiles = createJobFileStore(config.dataDir);
 // The queue runner starts released jobs (AP-24). The replay is read-only: it starts nothing there.
 const runner = runnerPrinter
@@ -236,6 +269,7 @@ const app = createApp(config, {
   runner,
   nfc,
   nfcMock,
+  spools,
 });
 
 const websocket = { server: createWebSocketServer() };
@@ -247,6 +281,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
     mock_hardware: config.mockHardware,
     camera: camera !== null,
     nfc: nfc !== null,
+    app_access: spools.state().source,
   });
 });
 
@@ -259,6 +294,8 @@ const shutdown = createShutdown({
     ...(camera ? [{ name: 'camera connections', run: () => camera.close() }] : []),
     // Before the HTTP server: a write request that waits for a tag holds its request open.
     ...(nfc ? [{ name: 'nfc reader', run: () => nfc.close() }] : []),
+    // Before the HTTP server: a create or a link waiting for the app holds its request open.
+    { name: 'app access', run: () => spools.close() },
     { name: 'http server', run: () => closeServer(server) },
     ...(runner ? [{ name: 'queue runner', run: () => runner.close() }] : []),
     ...(queueWatcher ? [{ name: 'queue printer watcher', run: () => queueWatcher.stop() }] : []),
