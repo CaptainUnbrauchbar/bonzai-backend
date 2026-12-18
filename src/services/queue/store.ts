@@ -75,6 +75,8 @@ export type JobRecord = QueueJob &
     filamentOverrides: ManualFilamentMapping[];
     /** How the printer prepares the print (`project_file`'s bed levelling, flow calibration, timelapse). */
     printOptions: JobPrintOptions;
+    /** Power off after the print: the plug goes off once the job ended `COMPLETED` and the nozzle cooled (AP-44). */
+    powerOffAfter: boolean;
     /** The job's file name on the printer's USB stick, once the file is there; `null` before. Never leaves the bridge. */
     remoteName: string | null;
     createdAt: string;
@@ -125,6 +127,7 @@ type JobRow = {
   bed_leveling: TriState;
   flow_cali: TriState;
   timelapse: number;
+  power_off_after: number;
   created_at: string;
   updated_at: string;
   started_at: string | null;
@@ -244,6 +247,7 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
       flow_cali: row.flow_cali,
       timelapse: row.timelapse === 1,
     },
+    powerOffAfter: row.power_off_after === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     startedAt: row.started_at,
@@ -357,7 +361,7 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
      SET status = ?, queue_position = ?, on_hold = ?, preflight = ?, print_ref = ?, cancel_requested = ?,
          failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?, print_mapping_json = ?,
          preflight_result_json = ?, hold_reason = ?, remote_name = ?, request_id = ?, filament_overrides_json = ?,
-         bed_leveling = ?, flow_cali = ?, timelapse = ?
+         bed_leveling = ?, flow_cali = ?, timelapse = ?, power_off_after = ?
      WHERE id = ?`,
     job.status,
     job.queuePosition,
@@ -379,6 +383,7 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     job.printOptions.bed_leveling,
     job.printOptions.flow_cali,
     job.printOptions.timelapse ? 1 : 0,
+    job.powerOffAfter ? 1 : 0,
     job.id,
   );
   return findJob(db, job.id) as JobRecord;
