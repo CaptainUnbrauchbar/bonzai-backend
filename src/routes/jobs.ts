@@ -14,8 +14,8 @@
 
 import { createRoute, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
+import { drainingBodyLimit } from '../lib/body-limit.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { requestMessages } from '../lib/language.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent } from '../lib/openapi.ts';
@@ -48,6 +48,10 @@ const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
 /** Room in an upload's body for the multipart boundaries, part headers and the small fields beside the file. */
 const MULTIPART_ALLOWANCE_BYTES = 64 * 1024;
+/** How much of an upload beyond the limit is read and thrown away at most, so that the client hears the 413. */
+const UPLOAD_DRAIN_BYTES = 1024 * 1024 * 1024;
+/** How long the rest of an upload over the limit is read at most before the connection is closed. */
+const UPLOAD_DRAIN_MS = 60_000;
 
 function parseOptionalPositiveInt(value: string | File | null, field: string): number | undefined {
   if (value === null) return undefined;
@@ -76,10 +80,14 @@ export function jobRoutes({
   const check = releasePreflightCheck(() => printer.snapshot());
 
   // The body of an upload is read in memory before the form is parsed: refuse it at the limit, also when it comes
-  // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved.
+  // chunked without a Content-Length. The file itself is held to the exact limit again while it is saved. A body
+  // over the limit is read to its end and thrown away before the 413, so that a browser still sending hears it
+  // (within the bound of UPLOAD_DRAIN_BYTES and UPLOAD_DRAIN_MS; past it the connection is closed).
   const maxMb = Math.max(1, Math.round((files.maxUploadBytes / (1024 * 1024)) * 10) / 10);
-  const uploadLimit = bodyLimit({
+  const uploadLimit = drainingBodyLimit({
     maxSize: files.maxUploadBytes + MULTIPART_ALLOWANCE_BYTES,
+    drainBytes: UPLOAD_DRAIN_BYTES,
+    drainMs: UPLOAD_DRAIN_MS,
     onError: () => {
       throw payloadTooLarge((m) => m.queue.fileTooLarge(maxMb));
     },
@@ -159,7 +167,13 @@ export function jobRoutes({
       responses: {
         201: jsonContent(JobSchema, 'The queued job'),
         400: errorResponses[400],
-        413: { description: 'File exceeds the upload limit (`payload_too_large`)', content: errorContent },
+        413: {
+          description:
+            'File exceeds the upload limit (`payload_too_large`). The bridge reads the rest of the body first ' +
+            '(up to 1 GiB beyond the limit, for up to 60 s), so that a client still sending receives the answer; ' +
+            'past that, or when `Content-Length` announces more, it answers at once and closes the connection',
+          content: errorContent,
+        },
         415: { description: 'Not `multipart/form-data` (`validation_error`)', content: errorContent },
       },
     }),

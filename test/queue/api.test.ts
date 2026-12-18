@@ -426,7 +426,7 @@ describe('Job upload and thumbnail API (POST /api/jobs, GET /api/jobs/{id}/thumb
     };
   }
 
-  it('refuses a chunked oversized upload before reading it whole, and takes one under the limit', async () => {
+  it('refuses a chunked oversized upload after reading its rest without keeping it, and takes one under the limit', async () => {
     const tinyStore = createJobFileStore(dataDir, { maxUploadBytes: 100 });
     const tinyApp = testApp({}, silentLogger, undefined, { queue, jobFiles: tinyStore });
 
@@ -439,9 +439,9 @@ describe('Job upload and thumbnail API (POST /api/jobs, GET /api/jobs/{id}/thumb
     const body = (await res.json()) as ErrorResponse;
     expect(body.error.code).toBe('payload_too_large');
     expect(body.error.message).toBe('The uploaded file exceeds the limit of 1 MiB.');
-    // Stopped at the limit (100 bytes plus the multipart allowance), not after the whole body.
-    expect(pulled()).toBeLessThan(256 * 1024);
-    expect(pulled()).toBeLessThan(total);
+    // Read to its end (and thrown away) before the answer, so that a client still sending hears the 413
+    // (test/queue/upload-413.test.ts); nothing of it is stored.
+    expect(pulled()).toBeGreaterThanOrEqual(total);
     expect(countStoredFiles('files')).toBe(0);
 
     // A chunked upload within the limit goes through the same middleware and is queued.

@@ -88,8 +88,13 @@ when they need it. Read the section of the area you change; keep it current in t
   (`setPlateType`) never changes `plate.state` or `since`. A refusal towards a person is an `AppError` (409) with
   a text from the catalog; an event of the bridge that does not fit is a programming error and throws. The schema
   repeats the rules that must never break (one active job, one plate, valid `plate_type` values); keep it that way
-  in later migrations. `POST /api/jobs` reads the multipart body in memory, cut off by Hono's `bodyLimit` at the
-  file limit (256 MiB by default) plus 64 KiB for the form, also when it comes chunked (413 `payload_too_large`);
+  in later migrations. `POST /api/jobs` reads the multipart body in memory, cut off at the file limit (256 MiB by
+  default) plus 64 KiB for the form, also when it comes chunked (413 `payload_too_large`). The limit
+  (`src/lib/body-limit.ts`, in place of Hono's `bodyLimit`) reads the rest of a body over it and throws it away
+  before it answers: a browser reads the answer only after sending the whole body, and `@hono/node-server` closes
+  the connection half a second after an answer, so a client still sending met a reset instead of the 413 (Chrome
+  sent the upload again). Bounded: at most 1 GiB beyond the limit and 60 s; past that, or when `Content-Length`
+  announces more, the 413 goes at once with `Connection: close` (to-do `upload-413-drain-body`);
   `files.ts` and `intake.ts` write the file to `DATA_DIR/files/` (held to the file limit), parse it with AP-20,
   extract plate thumbnails to `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted;
   internal paths never leave the bridge. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
