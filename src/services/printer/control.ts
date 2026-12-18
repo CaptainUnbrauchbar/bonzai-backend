@@ -34,7 +34,7 @@
 //     a first report that is partial proves nothing about the slots.
 //   - The extended control (AP-42: temperatures, fans, airduct, moves and homing, a G-code line, loading and
 //     unloading a slot) is ./extended-control.ts with the rules of ./control-rules.ts; it shares the reachability
-//     check and the lock (`busy()`) of this service.
+//     check and the lock (`busy()`) of this service, and loading and unloading the slot-values check above.
 
 import { nodeTimers, type PrinterCommandTransport, type Timers } from '../../adapters/printer/connection.ts';
 import { AppError, conflict, gatewayTimeout, notFound, unavailable } from '../../lib/errors.ts';
@@ -499,6 +499,7 @@ export function createPrinterControlService({
     now,
     nextSequenceId,
     requireReachable,
+    requireSlotValues,
     busy,
     plate,
     queueActive,

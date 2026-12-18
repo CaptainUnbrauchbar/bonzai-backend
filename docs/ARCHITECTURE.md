@@ -616,9 +616,11 @@ when they need it. Read the section of the area you change; keep it current in t
     waits, or while a job of the queue is being started or printed (`queueActive`, wired to
     `queue.activeJob() !== null` in `src/index.ts`; without it every such command refuses); moves, homing and the
     G-code line also need the plate `clear`; loading only into an empty extruder from a ready slot with nozzle
-    temperatures, unloading only an AMS slot (the external spool is pulled out by hand). A fan is allowed whenever
-    the state is known. Fans and the airduct are read from the raw report inside the control (`cooling_fan_speed`,
-    `big_fan1_speed`, `device.airduct`), not from the snapshot (to-do `snapshot-completion`).
+    temperatures, unloading only an AMS slot (the external spool is pulled out by hand), both only once this
+    connection's reports have carried the slot values (503 before, as for the slot commands: "AMS slots and spool
+    assignment"). A fan is allowed whenever the state is known. Fans and the airduct are read from the raw report
+    inside the control (`cooling_fan_speed`, `big_fan1_speed`, `device.airduct`), not from the snapshot (to-do
+    `snapshot-completion`).
   - **Confirmation** in `src/services/printer/extended-control.ts`, part of the control service: a temperature by
     its reported target (10 s), a fan by its reported step within one of the speed (15 s), the airduct by `modeCur`
     (10 s); a load or unload counts as started when a report shows the filament change running (15 s; a plain
@@ -881,8 +883,9 @@ when they need it. Read the section of the area you change; keep it current in t
     and disconnect); `slotPartsMissing(state)` names the pieces still of before. **Until it is empty nobody acts on
     slot values:** the slot source of the store (`slotSourceFromStore`) reports the list as not fresh – as it does
     without a connection – and calls no listener, so the watcher neither releases nor assigns, `PUT` answers 503
-    and whoever else listens to the source hears nothing; and the control refuses `writeSlot`, `checkSlotFeed` and
-    `rereadSlot` with 503 (`slots.printerUnknown`; the log names the missing pieces). `GET /api/slots` and the
+    and whoever else listens to the source hears nothing; and the control refuses `writeSlot`, `checkSlotFeed`,
+    `rereadSlot` and the extended control's `loadFilament` and `unloadFilament` with 503 (`slots.printerUnknown`;
+    the log names the missing pieces). `GET /api/slots` and the
     snapshot go on showing the last values, as during an outage. In practice the wait ends with the answer to
     `pushall`, which the bridge asks for at every connect: **every one of the 5512 status reports in the 25
     recordings carries all pieces, the first one after each recorded connect included** (the test says so), so on

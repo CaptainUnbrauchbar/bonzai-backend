@@ -487,6 +487,49 @@ describe('loading and unloading a slot', () => {
     expect(h.control.busy()).toBe(false);
   });
 
+  it('waits after a reconnect until a report of this connection carried the slots (slots-fresh rule)', async () => {
+    const h = harness();
+    // Slot 0 loaded before the outage.
+    h.report({ device: { extruder: { info: [{ snow: 0 }] } } });
+    h.store.handle({ type: 'disconnected', at: '2026-12-18T12:00:03.000Z' });
+    h.store.handle({ type: 'connected', at: '2026-12-18T12:00:03.500Z' });
+    // A fresh but partial first report: temperatures only, no AMS, no feed. The merged report still shows slot 0
+    // loaded and slot 1 ready, both of before the outage.
+    h.advance(2000);
+    h.store.handle({
+      type: 'message',
+      at: '2026-12-18T12:00:04.000Z',
+      payload: { print: { command: 'push_status', nozzle_temper: 26 } },
+    });
+    for (const attempt of [
+      () => h.control.unloadFilament(),
+      () => h.control.loadFilament({ amsId: 0, trayId: 1 }),
+    ]) {
+      await expect(attempt()).rejects.toMatchObject({
+        status: 503,
+        code: 'unavailable',
+        message: expect.stringContaining('does not know what is in the slots') as unknown,
+      });
+    }
+    // The other commands decide on no slot value: the 10 s rule is enough for them.
+    const fan = h.control.setFan('part', 0);
+    await flush();
+    h.report({ device: { extruder: { info: [{ snow: 0 }] } } });
+    await fan;
+
+    // That full report carried the slots: the unload of slot 0 goes out.
+    const unload = h.control.unloadFilament();
+    await flush();
+    expect(h.published.at(-1)?.print).toMatchObject({
+      command: 'ams_change_filament',
+      ams_id: 0,
+      slot_id: 255,
+    });
+    h.report({ ams_status: 258, device: { extruder: { info: [{ snow: 0 }] } } });
+    expect(await unload).toMatchObject({ action: 'unload', tray_id: 0 });
+    expect(h.published.filter((p) => p.print?.command === 'ams_change_filament')).toHaveLength(1);
+  });
+
   it('holds the print start and the slot commands while a change runs', async () => {
     const h = harness();
     const load = h.control.loadFilament({ amsId: 0, trayId: 0 });

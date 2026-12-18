@@ -1,7 +1,8 @@
 // The extended control of the printer (AP-42) over MQTT: temperatures, fans, the airduct mode, moving the axes and
 // homing, one free G-code line for the admin, loading and unloading an AMS slot. No Hono imports. It is part of the
 // control service: `createPrinterControlService` builds it with its own reachability check (connected, a fresh
-// report) and its lock (`busy()`). The rules are ./control-rules.ts, the payloads ./commands.ts.
+// report) and its lock (`busy()`); loading and unloading also wait, like the slot commands, until this connection's
+// reports have carried the slot values (503 before). The rules are ./control-rules.ts, the payloads ./commands.ts.
 // NOTHING OF IT IS TRIED AT THE PRINTER YET: docs/PRINTER_TESTS.md lists what the owner's session has to confirm.
 //
 // What confirms a command (scope section 4 item 2: done only when a report shows the new state):
@@ -123,6 +124,11 @@ export type ExtendedControlDeps = {
   nextSequenceId: () => string;
   /** The printer if it may take a command now (connected, a fresh report); throws otherwise. */
   requireReachable: () => PrinterState;
+  /**
+   * As `requireReachable`, and the slot values are this connection's (the slots-fresh rule of the slot commands):
+   * loading and unloading decide on the slot list, which after a reconnect may still be the one of before.
+   */
+  requireSlotValues: () => PrinterState;
   /** Whether a command sequence of the control is under way, this module's own included. */
   busy: () => boolean;
   /** The plate as the queue keeps it. */
@@ -162,6 +168,7 @@ export function createExtendedControl({
   now,
   nextSequenceId,
   requireReachable,
+  requireSlotValues,
   busy,
   plate,
   queueActive,
@@ -418,13 +425,13 @@ export function createExtendedControl({
 
     async loadFilament(address) {
       validateAmsSlotAddress(address);
-      const { temperature } = requireLoadAllowed(context(requireReachable()), address);
+      const { temperature } = requireLoadAllowed(context(requireSlotValues()), address);
       const command = buildLoadFilamentCommand(nextSequenceId(), address, temperature);
       return runFilamentChange(command, { action: 'load', ams_id: address.amsId, tray_id: address.trayId });
     },
 
     async unloadFilament() {
-      const { from, temperature } = requireUnloadAllowed(context(requireReachable()));
+      const { from, temperature } = requireUnloadAllowed(context(requireSlotValues()));
       const command = buildUnloadFilamentCommand(nextSequenceId(), from, temperature);
       return runFilamentChange(command, { action: 'unload', ams_id: from.amsId, tray_id: from.trayId });
     },
