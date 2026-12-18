@@ -395,6 +395,19 @@ describe('queue and plate routes', () => {
   });
 });
 
+describe('NFC routes', () => {
+  it('are for the admin and the panel; the mock reader is for the admin only', async () => {
+    const doc = await documentOf(testApp());
+
+    expect(doc.paths['/api/nfc']?.get?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/nfc/write']?.post?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/nfc/write']?.delete?.['x-roles']).toEqual(['admin', 'panel']);
+    expect(doc.paths['/api/nfc/mock/tag']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/nfc/mock/tag']?.delete?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/nfc/mock/reader']?.put?.['x-roles']).toEqual(['admin']);
+  });
+});
+
 describe('routes outside the OpenAPI document', () => {
   it('do not exist, apart from the document itself, the device page and the touch panel', async () => {
     const app = testApp();

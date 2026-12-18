@@ -5,6 +5,7 @@
 // may appear without notice. The snapshot inside a `snapshot` message is the same contract as the REST answer, with
 // its own `schema_version`.
 import { z } from 'zod';
+import { NfcEventSchema, NfcStateSchema } from './nfc.ts';
 import { PrinterSnapshotSchema } from './printer.ts';
 
 /** The path of the WebSocket. A ticket is valid for this path only. */
@@ -54,7 +55,27 @@ export const PrinterLiveHeartbeatMessageSchema = z
       'from a dead connection',
   });
 
+export const PrinterLiveNfcMessageSchema = z
+  .object({
+    type: z.literal('nfc'),
+    event: NfcEventSchema.nullable().meta({
+      description:
+        'What happened; `null` for the state right after the connection opens or a change without a named event',
+    }),
+    state: NfcStateSchema.meta({ description: 'The NFC state after it, as `GET /api/nfc` answers' }),
+  })
+  .meta({
+    id: 'PrinterLiveNfcMessage',
+    description:
+      'The NFC reader (admin and panel only): its state right after the snapshot when the connection opens, then ' +
+      'every event at once – reader connected or disconnected, tag placed or removed, a write started or finished',
+  });
+
 export const PrinterLiveMessageSchema = z
-  .discriminatedUnion('type', [PrinterLiveSnapshotMessageSchema, PrinterLiveHeartbeatMessageSchema])
+  .discriminatedUnion('type', [
+    PrinterLiveSnapshotMessageSchema,
+    PrinterLiveHeartbeatMessageSchema,
+    PrinterLiveNfcMessageSchema,
+  ])
   .meta({ id: 'PrinterLiveMessage' });
 export type PrinterLiveMessage = z.infer<typeof PrinterLiveMessageSchema>;

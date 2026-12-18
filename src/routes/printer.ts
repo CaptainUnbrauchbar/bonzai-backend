@@ -23,7 +23,9 @@ import {
 } from '../shared/control.ts';
 import { LiveTicketSchema, PRINTER_LIVE_PATH, PrinterLiveMessageSchema } from '../shared/live.ts';
 import { PrinterSnapshotSchema } from '../shared/printer.ts';
+import type { Role } from '../shared/roles.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
+import { NFC_ROLES } from './nfc.ts';
 
 export type PrinterRouteDeps = {
   printer: PrinterService;
@@ -39,6 +41,8 @@ const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
 // The app, the touch panel, and the page in OrcaSlicer's Device tab (`/device`), which carries the slicer's key.
 const READERS = ['admin', 'panel', 'slicer'] as const;
+/** Who gets the NFC messages on the live WebSocket: the kinds `GET /api/nfc` is open to. */
+const NFC_READERS: readonly Role[] = NFC_ROLES;
 
 export function printerRoutes({
   printer,
@@ -102,7 +106,9 @@ export function printerRoutes({
         '(`Authorization: Bearer` or `X-API-Key`). The page must be one of the origins the bridge accepts, as for ' +
         'every request. Every message is a JSON text, one of `PrinterLiveMessage`: first `{"type":"snapshot","snapshot":{…}}` with the ' +
         'current snapshot (the contract of `GET /api/printer`), then the same whenever the snapshot changed, at ' +
-        'most one per second; `{"type":"heartbeat","sent_at":…}` after 30 s without another message. Ignore a ' +
+        'most one per second; `{"type":"heartbeat","sent_at":…}` after 30 s without another message; for the admin and ' +
+        'the panel `{"type":"nfc","event":…,"state":{…}}` with the NFC state right after the first snapshot and ' +
+        'then at every NFC event (`GET /api/nfc`). Ignore a ' +
         '`type` you do not know. The bridge pings every 30 s and drops a client that does not answer; it expects ' +
         'no messages and closes the connection for one over 4 KiB (1009). Close codes: 1001 the bridge stops, ' +
         '1013 too many connections. A refused handshake (401 without or with a void ticket, 403 for the origin ' +
@@ -128,6 +134,8 @@ export function printerRoutes({
     async (c) => {
       if (!isWebSocketHandshake(c)) throw upgradeRequired((m) => m.errors.upgradeRequired);
       if (!live.accepting()) throw unavailable((m) => m.errors.liveUnavailable);
+      // The NFC messages go to the kinds the NFC routes are open to, not to the slicer's page.
+      const nfc = NFC_READERS.includes(c.get('role'));
 
       let session: LiveSession | null = null;
       const upgrade = upgradeWebSocket(
@@ -136,13 +144,16 @@ export function printerRoutes({
           onOpen: (_event, ws) => {
             // `ws` of the package `ws`: @hono/node-server hands it in as `raw`.
             const socket = ws.raw as WebSocket;
-            session = live.open({
-              send: (text) => socket.send(text),
-              ping: () => socket.ping(),
-              close: (code, reason) => socket.close(code, reason),
-              terminate: () => socket.terminate(),
-              buffered: () => socket.bufferedAmount,
-            });
+            session = live.open(
+              {
+                send: (text) => socket.send(text),
+                ping: () => socket.ping(),
+                close: (code, reason) => socket.close(code, reason),
+                terminate: () => socket.terminate(),
+                buffered: () => socket.bufferedAmount,
+              },
+              { nfc },
+            );
             // Full since the check above (another handshake was faster), or stopping.
             if (!session) return socket.close(LIVE_CLOSE.tryAgainLater, 'Too many connections');
             socket.on('pong', () => session?.pong());
