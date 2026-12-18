@@ -5,12 +5,16 @@
 //   GET    /api/jobs/{id}            get one job (admin, panel)
 //   GET    /api/jobs/{id}/thumbnail  plate thumbnail PNG (admin, panel)
 //   POST   /api/jobs/{id}/preflight  run the release pre-flight of a queued job again (admin, panel)
-//   POST   /api/jobs/{id}/release    run the release pre-flight again; release the job if it passed (admin)
-//   POST   /api/jobs/{id}/hold       put a queued job on hold (admin)
-//   POST   /api/jobs/{id}/move       move a queued job in the queue (admin)
+//   POST   /api/jobs/{id}/release    run the release pre-flight again; release the job if it passed (admin, panel)
+//   POST   /api/jobs/{id}/hold       put a queued job on hold (admin, panel)
+//   POST   /api/jobs/{id}/move       move a queued job in the queue (admin, panel)
 //   POST   /api/jobs/{id}/cancel     cancel the active job (admin, panel)
-//   POST   /api/jobs/{id}/requeue    queue an ended job again as a new job on hold (admin)
-//   DELETE /api/jobs/{id}            delete a queued or ended job (admin)
+//   POST   /api/jobs/{id}/requeue    queue an ended job again as a new job on hold (admin, panel)
+//   DELETE /api/jobs/{id}            delete a queued or ended job (admin, panel)
+//
+// The touch panel runs the queue at the printer (owner, 2026-12-18): it may release, hold, move, queue again and
+// delete jobs, but never upload a file. Releasing never touches the plate: a released job starts only once the
+// plate is confirmed clear (docs/QUEUE.md).
 
 import { createRoute, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
@@ -252,7 +256,7 @@ export function jobRoutes({
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/release',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Release a queued job',
       description:
@@ -315,7 +319,7 @@ export function jobRoutes({
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/hold',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Put a queued job on hold',
       description: 'A job on hold stays in the queue and is passed over by the scheduler.',
@@ -337,7 +341,7 @@ export function jobRoutes({
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/move',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Move a queued job in the queue',
       request: { params: JobIdParams, body: jsonBody(MoveJobRequestSchema) },
@@ -387,7 +391,7 @@ export function jobRoutes({
     createRoute({
       method: 'post',
       path: '/api/jobs/{id}/requeue',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Queue an ended job again',
       description:
@@ -411,7 +415,7 @@ export function jobRoutes({
     createRoute({
       method: 'delete',
       path: '/api/jobs/{id}',
-      ...allow('admin'),
+      ...allow('admin', 'panel'),
       tags: ['Queue'],
       summary: 'Delete a queued or ended job',
       description:

@@ -795,6 +795,11 @@ svg.i {
   color: var(--accent-ink);
 }
 
+.top-next-hint.is-none {
+  font-weight: 400;
+  color: var(--muted);
+}
+
 .pill-warn {
   margin-left: auto;
   padding: 2px 7px;
@@ -919,20 +924,33 @@ svg.i {
   padding: 12px;
 }
 
-.queue-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+/* Queue | History: a segmented control in the card head, as tall as the other segmented buttons (44 px) */
+.seg.view-seg {
+  flex: none;
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  gap: 2px;
+  padding: 2px;
 }
 
-.count-pill {
-  padding: 1px 7px;
-  border-radius: var(--r-control);
-  background: var(--sunk);
-  border: 1px solid var(--line);
+.view-seg .seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 13.5px;
+}
+
+.seg-count {
   font-size: 12px;
   font-weight: 600;
-  color: var(--ink-2);
+  color: var(--muted);
+}
+
+.seg-btn[aria-pressed='true'] .seg-count {
+  color: var(--on-accent);
 }
 
 .queue-head-note {
@@ -1121,6 +1139,15 @@ svg.i {
   text-overflow: ellipsis;
 }
 
+/* Beside the card's button the facts may take a second line rather than be cut */
+.q-job-top .q-facts {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .q-bottom {
   display: flex;
   align-items: center;
@@ -1161,13 +1188,90 @@ svg.i {
   color: var(--warn);
 }
 
-.q-blocker {
+/* The card's one button: start or release a passed job on hold (a main action: 78 px at the page zoom) */
+.q-action {
+  flex: none;
+  align-self: center;
+  min-width: 104px;
+  max-width: 132px;
+  min-height: 52px;
+  padding: 4px 14px;
+  font-size: 15px;
+  line-height: 1.15;
+  white-space: normal;
+  text-align: center;
+}
+
+.q-action.is-review {
+  font-size: 13.5px;
+}
+
+.q-recheck {
+  min-height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+/* Lines under a card: a blocker, why it is back on hold or a warning, why it waits (two lines at most) */
+.q-line {
   margin: 0;
-  font-size: 11.5px;
-  color: var(--bad);
-  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.q-line.is-bad {
+  color: var(--bad);
+}
+
+.q-line.is-warn {
+  color: var(--warn);
+}
+
+/* History: one row per ended job, a tap opens its details */
+.h-row {
+  flex: none;
+  width: 100%;
+  min-height: 62px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-field);
+  background: var(--sunk);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.h-row:active {
+  background: var(--raised);
+}
+
+.h-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.h-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.h-meta .led {
+  flex: none;
 }
 
 /* Modals (Orca 12 px sheet radius + pop shadow) */
@@ -1315,6 +1419,11 @@ svg.i {
   flex: 1.5;
 }
 
+/* The job's delete confirm: the danger button on the left, away from "Delete" in the rail; "Cancel" in its place */
+.modal-actions.is-danger-left {
+  flex-direction: row-reverse;
+}
+
 /* Slot & Job detail modals */
 .slot-detail-head,
 .job-modal-head {
@@ -1335,6 +1444,84 @@ svg.i {
 .job-modal-thumb {
   width: 64px;
   height: 64px;
+}
+
+/* Job details: what the job is on the left (scrolls), the actions in a column on the right (always in sight) */
+.job-box {
+  width: min(100%, 740px);
+  gap: 12px;
+  overflow: hidden;
+}
+
+.job-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 216px;
+  gap: 16px;
+}
+
+.job-info {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.job-rail {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.job-rail-main {
+  flex: none;
+  min-height: 56px;
+  padding: 4px 14px;
+  font-size: 15px;
+  line-height: 1.15;
+  white-space: normal;
+  text-align: center;
+}
+
+.job-rail-btn {
+  flex: none;
+  min-height: 46px;
+  padding: 4px 10px;
+  line-height: 1.15;
+  white-space: normal;
+  text-align: center;
+}
+
+.job-rail-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.job-rail-close {
+  margin-top: auto;
+}
+
+.job-rail-hint {
+  font-size: 12px;
+}
+
+.job-notice-text {
+  margin: 0;
+}
+
+.job-notice-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
 }
 
 .job-modal-facts {

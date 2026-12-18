@@ -31,7 +31,8 @@ when they need it. Read the section of the area you change; keep it current in t
   other kinds with 403 and writes `x-roles` into the OpenAPI document. `test/access.test.ts` walks the document:
   a route without `x-roles`, or one that lets a kind in that it does not name, fails the test; so does a route
   that is missing from the document. Give a new route the fewest kinds it needs – the panel never gets file
-  upload, G-code or settings; the slicer may upload, read the printer and watch the camera, and nothing else (a test
+  upload, G-code or settings (it runs the queue, the plate and the slots at the printer; a test lists what it must
+  never get); the slicer may upload, read the printer and watch the camera, and nothing else (a test
   lists its routes; see "Device page" for why it reads and watches). A WebSocket handshake from a browser cannot
   carry a header token; it carries a ticket instead (`?ticket=…`, `src/lib/tickets.ts`, B5): fetched over REST with a token, 256 random bits, valid
   for 30 s, once, for the path it was issued for, and of the kind of the token that fetched it, so `allow(...)`
@@ -110,9 +111,9 @@ when they need it. Read the section of the area you change; keep it current in t
   Cool Plate SuperTack) never overwrites a manual plate selection, and `plate.state` never changes.
   REST routes live in `src/routes/plate.ts` (`GET /api/plate`, `POST /api/plate/confirm`, `PUT /api/plate/type`,
   `POST /api/plate/detect` – admin, panel) and `src/routes/jobs.ts` (`GET /api/queue`, `GET /api/jobs`, `GET /api/jobs/{id}`,
-  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight` – admin, panel;
-  `POST /api/jobs`, `release` (runs the pre-flight first),
-  `hold`, `move`, `requeue`, `DELETE` – admin only). `plate.type` flows into `GET /api/printer` and
+  `GET /api/jobs/{id}/thumbnail`, `POST /api/jobs/{id}/cancel`, `POST /api/jobs/{id}/preflight`, `release` (runs
+  the pre-flight first), `hold`, `move`, `requeue`, `DELETE` – admin, panel: the touch panel runs the queue at the
+  printer, by the same rules; `POST /api/jobs` – admin only). `plate.type` flows into `GET /api/printer` and
   `GET /api/printer/live`.
 - Errors: services throw an `AppError` (`src/lib/errors.ts`, no Hono import) with a code and a function on the
   message catalog; `app.onError` in `src/app.ts` answers `{ "error": { "code", "message", "details"? } }`. An
@@ -384,8 +385,45 @@ when they need it. Read the section of the area you change; keep it current in t
   is dedicated to the **print queue and plate clearance** (compact active-print bar with pause/resume, warning
   banner + "Ignore issue" action on ignorable build-plate warnings `0500-8051` / `0500-8062` via
   `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent two-step plate clearance gate with
-  warm-bed alert and optional outcome when needed, and the scrollable list of all queued jobs with thumbnails,
-  released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details). The
+  warm-bed alert and optional outcome when needed, which names the job the confirmation starts – the first
+  released one – or says that none is released yet, and the scrollable list of all queued jobs with thumbnails,
+  released/on-hold badges, filament→slot chips, blockers, per-job pre-flight re-check and tap-for-details).
+  **The panel runs the queue** (to-do `panel-queue-control`, owner 2026-12-18; the panel token may release, hold,
+  move, queue again and delete, never upload): a queued job on hold whose pre-flight passed without warnings carries
+  one main button on its card – **Start** when the release would start it right away (no active job, printer in
+  sight and idle or ended, plate `clear`, no released job ahead: `startOutlook` over `GET /api/queue`'s decision
+  and plate and the live snapshot; never while the printer reports no USB stick), otherwise **Release**, with the
+  line why it waits (`startWaits`: plate occupied or unknown, printer busy or offline, no USB stick, a job active,
+  another job first); with warnings the button opens
+  the details, where the release sits under them (`cardAction`). Both are `POST /api/jobs/{id}/release`: the bridge
+  runs the release pre-flight again, a release never confirms the plate, and the queue runner starts the job only
+  once the plate is `clear`. The job details (a column of actions beside the facts) offer Start/Release or **Hold**
+  for a released job, **Move up**/**Move down** (`POST …/move`, disabled at the ends: `moveOptions`), the re-check,
+  and **Delete** behind a confirm step (filled danger button on the left, away from Delete in the rail; Cancel takes
+  Delete's place). A refused release (`releaseRefusal`) shows the blockers (the job keeps the fresh result; the note
+  goes once a re-check gives another result: `preflightKey`) or, for a changed filament mapping, the bridge's
+  message above the new mapping with the button still there for a second release; any other failure the bridge's
+  message with **Try again**, also when the bridge has not answered within 15 s (`JOB_ACTION_TIMEOUT_MS`); a job
+  that started or is gone meanwhile closes its details with the message in the banner. Close, the backdrop and
+  Escape stay usable while an action runs and give it up (the request is aborted); an answer changes only the
+  details of its own job (`jobAnswerTarget`), with another job's details open it goes to the banner. **Taps after a
+  layout change are swallowed** for 0.4 s (`TAP_ABSORB_MS`, the wake shield's mechanism: it stays over the page,
+  transparent): whenever the visible top of the queue column, the open sheets, the job details' view or the
+  Queue/History view change (`layoutKey`, looked at after every render), so the second tap of a double tap never
+  reaches what moved under the finger – a card's Start behind a closed sheet, the delete confirm. A pointer the shield
+  took, or one that was down while the layout changed, stays swallowed until it has clicked, also after the window:
+  Chromium hit-tests a touch's click at the lift, where the shield may be gone (`createTapGuard`, by pointer id in
+  the capture phase; `pointerup` passes, as only the ends of holds listen to it). The queue is read again when an
+  input of the bridge's automatic re-check changes – plate type, nozzle, AMS trays (`recheckKey`; once more 1.5 s
+  later, after the re-check) –, so a card shows the result and mapping its Start releases. Why the
+  bridge put a job back on hold (`hold_reason`) is a line on the card and a sentence in the details
+  (`holdReasonText`; a reason added later reads generically). A segmented control **Queue | History** in the
+  card's head switches to the ended jobs (`selectHistoryJobs`: `COMPLETED`, `FAILED`, `CANCELLED` from the same
+  overview, the latest 20 first, each with thumbnail, name, `[state]`, end time and the failure reason); their
+  details offer **Queue again** (`POST …/requeue`: a new job on hold with a fresh pre-flight; the panel then shows
+  the queue with the new job marked and in view) and Delete. Live updates rebuild the lists in place (each view
+  keeps its scroll position) and never close an open sheet; the details close only when their job has started or
+  is gone. The
   header keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
   `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear) beside the chamber
   light toggle (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST

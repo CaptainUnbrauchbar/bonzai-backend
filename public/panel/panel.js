@@ -10,7 +10,11 @@
 //     unknown Bambu spool (`POST /api/spools/{id}/link`) and remove an assignment after a confirm step (`DELETE`).
 //   - Right column: Print queue & plate clearance gate (compact active-print bar when printing, prominent 2-step
 //     plate clearance gate when needed, full list of queued jobs with thumbnails, badges, filament chips, blockers
-//     and per-job pre-flight re-check).
+//     and per-job pre-flight re-check). The panel runs the queue: a passed job on hold starts or is released from
+//     its card (`POST /api/jobs/{id}/release`, the bridge's pre-flight decides), the job details hold, move,
+//     re-check and delete it (after a confirm step), and the history of ended jobs queues one again
+//     (`POST /api/jobs/{id}/requeue`). Releasing never confirms the plate: the bridge starts a released job only
+//     once the plate is clear.
 //
 // Display idle standby & low-power sleep:
 //   - Follows `bruno-kiosk-idle.service` via SSE (`GET /kiosk/events` on the kiosk loopback proxy):
@@ -22,8 +26,11 @@
 //     When opened directly without the kiosk proxy, falls back to the client-side timer (`?dim=&off=`).
 
 import {
+  absorbUntil,
   actualPrintDurationSeconds,
+  cardAction,
   checkVersion,
+  createTapGuard,
   cssColor,
   derivePanelMode,
   describePrintWarning,
@@ -31,6 +38,7 @@ import {
   EXTERNAL_AMS_ID,
   extruderLoaded,
   EXTERNAL_TRAY_ID,
+  failureReasonText,
   filterCandidates,
   findSlot,
   formatClock,
@@ -39,24 +47,38 @@ import {
   formatGrams,
   formatPercent,
   formatSeconds,
+  HISTORY_LIMIT,
   HOLD_CANCEL_MS,
+  holdReasonText,
   isDarkColor,
+  JOB_ACTION_TIMEOUT_MS,
+  jobActionFailure,
+  jobAnswerTarget,
   jobDisplayName,
   jobFilamentChips,
   kProfileLabel,
   kProfileOutcome,
+  layoutChanged,
+  layoutKey,
   materialChips,
+  moveOptions,
   parseLiveMessage,
   pickIdleTimeouts,
   pickLanguage,
   PLATE_TYPES,
   plateTypeName,
+  preflightKey,
+  preflightWarnings,
   printActive,
   printerDisplayName,
+  recheckKey,
   reconnectDelay,
+  releaseAction,
   releaseReasonText,
+  releaseRefusal,
   rereadOutcome,
   selectActiveJob,
+  selectHistoryJobs,
   selectLastJob,
   selectQueuedJobs,
   SILENCE_MS,
@@ -70,7 +92,9 @@ import {
   SPOOL_PAGE_LIMIT,
   spoolCandidates,
   spoolFill,
+  startOutlook,
   summarizePreflightChecks,
+  TAP_ABSORB_MS,
   TEXTS,
   unitLabel,
   WARM_BED_C,
@@ -82,6 +106,13 @@ const QUEUE_REFRESH_MS = 10_000;
 const APP_ACCESS_REFRESH_MS = 60_000;
 const BANNER_AUTO_MS = 8_000;
 const WAKE_ABSORB_MS = 320;
+/**
+ * After the inputs of the bridge's automatic re-check changed (plate type, nozzle, trays), the queue is read once more
+ * when the re-check has run (0.5 s debounce).
+ */
+const RECHECK_SETTLE_MS = 1_500;
+/** The time limit of the queue read that follows a failed job action. */
+const QUEUE_AFTER_FAILURE_MS = 5_000;
 
 const lang = pickLanguage(location.search, navigator.languages);
 const idleConfig = pickIdleTimeouts(location.search);
@@ -99,12 +130,16 @@ $('mc-out-good').textContent = t.plateConfirmOutcomeGood;
 $('mc-out-bad').textContent = t.plateConfirmOutcomeBad;
 $('mc-out-none').textContent = t.plateConfirmOutcomeNone;
 
-/** A refused or failed HTTP request; `status` 0 when the bridge could not be reached. */
+/**
+ * A refused or failed HTTP request; `status` 0 when the bridge could not be reached. `details` are the error's
+ * `details` (a refused release names its blockers there), or `null`.
+ */
 class RequestError extends Error {
-  constructor(status, message = null) {
+  constructor(status, message = null, details = null) {
     super(message || `HTTP ${status}`);
     this.status = status;
     this.apiMessage = message;
+    this.details = details;
   }
 }
 
@@ -122,20 +157,23 @@ async function apiRequest(path, init = {}) {
   }
   if (!res.ok) {
     let message = null;
+    let details = null;
     try {
       const body = await res.json();
       if (typeof body?.error?.message === 'string') message = body.error.message;
+      if (Array.isArray(body?.error?.details)) details = body.error.details;
     } catch {
       // Non-JSON error body (e.g. proxy 502).
     }
-    throw new RequestError(res.status, message);
+    throw new RequestError(res.status, message, details);
   }
   if (res.status === 204) return null;
   return res.json();
 }
 
-async function apiPost(path, body = undefined) {
-  const init = { method: 'POST' };
+/** `extra` adds request options, e.g. `{ signal }` for a job action's time limit. */
+async function apiPost(path, body = undefined, extra = {}) {
+  const init = { ...extra, method: 'POST' };
   if (body !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body);
@@ -143,8 +181,13 @@ async function apiPost(path, body = undefined) {
   return apiRequest(path, init);
 }
 
-async function apiDelete(path) {
-  return apiRequest(path, { method: 'DELETE' });
+async function apiDelete(path, extra = {}) {
+  return apiRequest(path, { ...extra, method: 'DELETE' });
+}
+
+/** A signal that aborts after `ms`, or `undefined` where the browser has no `AbortSignal.timeout`. */
+function timeLimit(ms) {
+  return typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
 }
 
 async function apiPut(path, body) {
@@ -186,6 +229,8 @@ let latestSnapshot = null;
 let latestQueue = null;
 let selectedAmsUnitId = null;
 let lastQueueKey = '';
+let lastRecheckKey = null;
+let recheckReadTimer = 0;
 
 const busy = {
   light: false,
@@ -197,6 +242,11 @@ const busy = {
   plateConfirm: false,
   recheckJobId: null,
   slot: false,
+  /**
+   * The job action under way: `{ id, action, controller, timedOut }` (`start`, `release`, `hold`, `up`, `down`,
+   * `requeue`, `delete`); `null` again once it answered, timed out or was given up by closing its details.
+   */
+  job: null,
 };
 
 let platePickerOpen = false;
@@ -226,6 +276,20 @@ let slotNote = null;
 let picker = null;
 const slotKey = (amsId, trayId) => `${amsId}/${trayId}`;
 let inspectedJobId = null;
+/** What the queue card shows: `queue` (the waiting jobs) or `history` (the ended ones). */
+let queueView = 'queue';
+/** The scroll position of each view, kept while the other one is shown. */
+const viewScroll = { queue: 0, history: 0 };
+/** What the job details show instead of the details: `{ kind: 'confirm-delete' }` or `{ kind: 'error', action, message }`. */
+let jobWork = null;
+/**
+ * A refused release shown in the job details: `{ jobId, kind: 'blocked' | 'mapping_changed', message, blockers,
+ * preflight }`; `preflight` is the job's `preflightKey` it was shown with: a re-check with another result clears it.
+ */
+let jobNotice = null;
+/** A job queued again from the history, marked in the queue for a few seconds: `{ id, until }`, or `null`. */
+let freshJob = null;
+const FRESH_JOB_MS = 6_000;
 
 // --- standby lockscreen & low-power sleep (synced with bruno-kiosk-idle via proxy SSE) -----------------------
 
@@ -314,6 +378,8 @@ function scheduleWakeShield() {
   if (totalOffSeconds <= 0) return;
   offTimer = setTimeout(() => {
     if (kioskIdleManaged) return;
+    // A window of swallowed taps that is still running must not take the standby shield away when it ends.
+    clearTimeout(wakeReleaseTimer);
     shieldActive = true;
     const shield = $('wake-shield');
     shield.classList.remove('is-waking');
@@ -327,23 +393,105 @@ function noteTouchActivity() {
   scheduleWakeShield();
 }
 
+// --- swallowing taps: after a wake and after the layout changed ----------------------------------------------
+//
+// One mechanism for both: the wake shield stays over the page, transparent (`.is-waking`), and takes every tap until
+// the window ends. After a wake for WAKE_ABSORB_MS, so that the wake tap's synthetic click hits nothing; after the
+// layout under the finger changed for TAP_ABSORB_MS (`noteLayout`), so that the second tap of a double tap never
+// reaches what moved into its place (a card's Start behind a closed sheet, the confirm of a delete).
+
+let absorbUntilMs = 0;
+
+function absorbTaps(ms) {
+  const shield = $('wake-shield');
+  // Asleep: the opaque shield takes the tap itself and wakes the page.
+  if (!shield.hidden && !shield.classList.contains('is-waking')) return;
+  const now = performance.now();
+  absorbUntilMs = absorbUntil(absorbUntilMs, now, ms);
+  shield.classList.add('is-waking');
+  shield.hidden = false;
+  clearTimeout(wakeReleaseTimer);
+  wakeReleaseTimer = setTimeout(endAbsorb, absorbUntilMs - now);
+}
+
+function endAbsorb() {
+  const shield = $('wake-shield');
+  shield.hidden = true;
+  shield.classList.remove('is-waking');
+  if (!shieldActive) return;
+  shieldActive = false;
+  if (!kioskIdleManaged) scheduleWakeShield();
+}
+
 function dismissWakeShield(event) {
   event.preventDefault();
   event.stopPropagation();
   const shield = $('wake-shield');
   if (shield.classList.contains('is-waking')) return;
-  // Reveal the UI immediately on touch while keeping pointer absorption active for WAKE_ABSORB_MS so no
-  // synthetic click can leak through to a control underneath.
-  wakeUiFromSleep();
+  // Reveal the UI immediately on touch while the shield keeps absorbing, so no synthetic click can leak through to
+  // a control underneath.
   shield.classList.add('is-waking');
-  clearTimeout(wakeReleaseTimer);
-  wakeReleaseTimer = setTimeout(() => {
-    shieldActive = false;
-    shield.hidden = true;
-    shield.classList.remove('is-waking');
-    if (!kioskIdleManaged) scheduleWakeShield();
-  }, WAKE_ABSORB_MS);
+  wakeUiFromSleep();
+  absorbTaps(WAKE_ABSORB_MS);
 }
+
+const TOP_VIEWS = ['top-loading', 'top-offline', 'top-printing', 'top-plate', 'top-idle'];
+let lastLayout = null;
+
+/** The layout under the finger as it is shown now (`layoutKey`). */
+function currentLayout() {
+  const jobOpen = !$('modal-job').hidden;
+  const slotOpen = !$('modal-slot').hidden;
+  return layoutKey({
+    top: TOP_VIEWS.find((id) => !$(id).hidden) ?? null,
+    sheets: [...document.querySelectorAll('.modal-backdrop')].filter((m) => !m.hidden).map((m) => m.id),
+    jobId: jobOpen ? inspectedJobId : null,
+    jobView: jobOpen ? (jobWork?.kind ?? 'details') : null,
+    slotView: slotOpen ? (slotWork?.kind ?? 'facts') : null,
+    view: queueView,
+  });
+}
+
+/** Swallows taps for TAP_ABSORB_MS whenever the layout changed since the last look. */
+function noteLayout() {
+  if (isSleeping()) return;
+  const layout = currentLayout();
+  if (layoutChanged(lastLayout, layout)) {
+    // A finger that is down now lifts onto what moved under it: its click goes nowhere.
+    tapGuard.layoutChanged();
+    absorbTaps(TAP_ABSORB_MS);
+  }
+  lastLayout = layout;
+}
+
+// A pointer the shield took stays swallowed until it has clicked: Chromium hit-tests a touch's click at the lift,
+// when the shield may be gone and a card's Start lies under the finger. Tracked by pointer id in the capture phase
+// (a click carries the `pointerId` of its touch); the same for a pointer that was down while the layout changed.
+const tapGuard = createTapGuard();
+window.addEventListener(
+  'pointerdown',
+  (event) => tapGuard.pointerDown(event.pointerId, event.target === $('wake-shield')),
+  true,
+);
+window.addEventListener('pointerup', (event) => tapGuard.pointerUp(event.pointerId, performance.now()), true);
+window.addEventListener('pointercancel', (event) => tapGuard.pointerCancel(event.pointerId), true);
+window.addEventListener(
+  'click',
+  (event) => {
+    if (!tapGuard.click(event.pointerId, performance.now())) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  },
+  true,
+);
+
+// Every render shows and hides parts through `hidden`: look at the layout once after each burst of changes (a
+// microtask, so before the next tap is handled), whatever path rendered – an action, a live update, a closed sheet.
+new MutationObserver(noteLayout).observe(document.body, {
+  subtree: true,
+  attributes: true,
+  attributeFilter: ['hidden'],
+});
 
 $('wake-shield').addEventListener('pointerdown', dismissWakeShield);
 $('wake-shield').addEventListener('click', (event) => {
@@ -840,14 +988,14 @@ function renderPlateGateStrip(box, snapshot, queue) {
   else if (lastName) $('plate-gate-guide').textContent = t.plateGuideFinished(lastName);
   else $('plate-gate-guide').textContent = t.plateGuideOccupied;
 
+  // Which job the confirmation starts (the first released one), or that none is released yet.
   const startsNext = willStartAfterConfirm(queue);
   const nextHint = $('plate-starts-next');
-  if (startsNext) {
-    nextHint.hidden = false;
-    nextHint.textContent = t.plateConfirmStartsNext(jobDisplayName(startsNext, t));
-  } else {
-    nextHint.hidden = true;
-  }
+  nextHint.hidden = false;
+  nextHint.classList.toggle('is-none', !startsNext);
+  nextHint.textContent = startsNext
+    ? t.plateConfirmStartsNext(jobDisplayName(startsNext, t))
+    : t.noJobReleased;
 
   const clearBtn = $('btn-plate-clear');
   const failBtn = $('btn-plate-failed');
@@ -862,6 +1010,17 @@ function renderQueueList(snapshot, queue) {
   const queued = selectQueuedJobs(queue);
   const nextAuto = willStartAfterConfirm(queue);
   $('queue-count').textContent = String(queued.length);
+  const history = queueView === 'history';
+  $('btn-view-queue').setAttribute('aria-pressed', history ? 'false' : 'true');
+  $('btn-view-history').setAttribute('aria-pressed', history ? 'true' : 'false');
+  $('queue-list').hidden = history;
+  $('queue-empty').hidden = history;
+  $('history-list').hidden = !history;
+  $('history-empty').hidden = !history;
+  if (history) {
+    renderHistoryList(queue);
+    return;
+  }
 
   const reachable = snapshot?.connection?.reachable !== false;
   const plateState = queue?.plate?.state ?? snapshot?.plate?.state ?? 'unknown';
@@ -870,9 +1029,8 @@ function renderQueueList(snapshot, queue) {
     noteEl.textContent = '';
   } else if (nextAuto) {
     noteEl.textContent = plateState === 'clear' ? t.startsNow : t.startsAfterClear;
-  } else if (queued.length > 0) {
-    noteEl.textContent = t.waitReasons.nothing_released;
   } else {
+    // Nothing released: the strip above says so, and each card says what its release would do.
     noteEl.textContent = '';
   }
 
@@ -907,31 +1065,19 @@ function renderQueueList(snapshot, queue) {
   list.replaceChildren();
 
   for (const job of queued) {
-    list.append(buildQueueJobCard(job, nextAuto?.id === job.id));
+    list.append(buildQueueJobCard(job, nextAuto?.id === job.id, snapshot, queue));
   }
 }
 
-function buildQueueJobCard(job, isNext) {
-  const blocked = job.preflight === 'blocked';
-  const card = document.createElement('article');
-  card.className = `q-job${isNext ? ' is-next' : ''}${blocked ? ' is-blocked' : ''}`;
-  card.setAttribute('role', 'button');
-  card.setAttribute('tabindex', '0');
-  const openDetail = () => {
-    inspectedJobId = job.id;
-    renderJobModal();
-  };
-  card.addEventListener('click', openDetail);
-  card.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      openDetail();
-    }
-  });
+/** One line under a job card: a blocker (`bad`), why it is back on hold or a warning (`warn`), why it waits. */
+function buildCardLine(text, tone) {
+  const line = document.createElement('p');
+  line.className = `q-line is-${tone}`;
+  line.textContent = text;
+  return line;
+}
 
-  const top = document.createElement('div');
-  top.className = 'q-job-top';
-
+function buildJobThumb(job, position) {
   const thumbCol = document.createElement('div');
   thumbCol.className = 'q-thumb-col';
   if (job.has_thumbnail) {
@@ -943,15 +1089,39 @@ function buildQueueJobCard(job, isNext) {
   } else {
     const ph = document.createElement('div');
     ph.className = 'q-thumb-placeholder mono';
-    ph.textContent = job.queue_position !== null ? `#${job.queue_position}` : '3MF';
+    ph.textContent = position !== null ? `#${position}` : '3MF';
     thumbCol.append(ph);
   }
-  if (job.has_thumbnail && job.queue_position !== null) {
+  if (job.has_thumbnail && position !== null) {
     const pos = document.createElement('span');
     pos.className = 'q-pos mono';
-    pos.textContent = `#${job.queue_position}`;
+    pos.textContent = `#${position}`;
     thumbCol.append(pos);
   }
+  return thumbCol;
+}
+
+function buildQueueJobCard(job, isNext, snapshot, queue) {
+  const blocked = job.preflight === 'blocked';
+  const outlook = startOutlook(job, queue, snapshot);
+  const action = cardAction(job, outlook);
+  const fresh = freshJob !== null && freshJob.id === job.id && Date.now() < freshJob.until;
+  const card = document.createElement('article');
+  card.className = `q-job${isNext || fresh ? ' is-next' : ''}${blocked ? ' is-blocked' : ''}`;
+  card.dataset.jobId = String(job.id);
+  card.setAttribute('role', 'button');
+  card.setAttribute('tabindex', '0');
+  const openDetail = () => openJobDetails(job.id);
+  card.addEventListener('click', openDetail);
+  card.addEventListener('keydown', (event) => {
+    if (event.target === card && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      openDetail();
+    }
+  });
+
+  const top = document.createElement('div');
+  top.className = 'q-job-top';
 
   const body = document.createElement('div');
   body.className = 'q-body';
@@ -978,13 +1148,38 @@ function buildQueueJobCard(job, isNext) {
   if (grams) facts.push(grams);
   const plateLabel = plateTypeName(job.plate_type, t, true);
   if (plateLabel) facts.push(plateLabel);
-  if (typeof job.nozzle_diameter === 'number') facts.push(t.nozzleShort(job.nozzle_diameter));
+  // The nozzle stands in the details: the card keeps room for its button.
+  if (typeof job.nozzle_diameter === 'number' && action === null)
+    facts.push(t.nozzleShort(job.nozzle_diameter));
   const factsEl = document.createElement('p');
   factsEl.className = 'q-facts mono';
-  factsEl.textContent = facts.join(' · ');
+  // A fact keeps together when the line wraps beside the button.
+  factsEl.textContent = facts.map((fact) => fact.replaceAll(' ', '\u00a0')).join(' · ');
 
   body.append(badges, title, factsEl);
-  top.append(thumbCol, body);
+  top.append(buildJobThumb(job, job.queue_position), body);
+
+  // The one button: start or release a passed job on hold; with warnings it opens the details first.
+  if (action !== null) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = action === 'review' ? 'btn btn-secondary q-action is-review' : 'btn btn-primary q-action';
+    const isBusy = busy.job?.id === job.id;
+    btn.textContent = isBusy
+      ? (own(t.jobBusy, busy.job.action) ?? t.jobBusy.release)
+      : action === 'start'
+        ? t.startJob
+        : action === 'release'
+          ? t.releaseJob
+          : t.reviewWarnings;
+    btn.disabled = stopped || busy.job !== null;
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (action === 'review') openJobDetails(job.id);
+      else void runJobAction(job.id, action);
+    });
+    top.append(btn);
+  }
   card.append(top);
 
   const chips = jobFilamentChips(job, t, lang);
@@ -1009,10 +1204,10 @@ function buildQueueJobCard(job, isNext) {
     if (showRecheck) {
       const recheckBtn = document.createElement('button');
       recheckBtn.type = 'button';
-      recheckBtn.className = 'btn btn-secondary btn-sm';
+      recheckBtn.className = 'btn btn-secondary q-recheck';
       const isBusy = busy.recheckJobId === job.id;
       recheckBtn.textContent = isBusy ? t.rechecking : t.recheck;
-      recheckBtn.disabled = stopped || busy.recheckJobId !== null;
+      recheckBtn.disabled = stopped || busy.recheckJobId !== null || busy.job !== null;
       recheckBtn.addEventListener('click', (event) => {
         event.stopPropagation();
         void recheckJob(job.id);
@@ -1023,19 +1218,81 @@ function buildQueueJobCard(job, isNext) {
   }
 
   const firstBlocker = job.preflight_result?.blockers?.[0];
-  if (blocked && firstBlocker) {
-    const blockerEl = document.createElement('p');
-    blockerEl.className = 'q-blocker';
-    blockerEl.textContent = firstBlocker.message || firstBlocker.code;
-    card.append(blockerEl);
-  } else if (job.on_hold && job.hold_reason && own(t.holdReasons, job.hold_reason)) {
-    const holdEl = document.createElement('p');
-    holdEl.className = 'q-blocker';
-    holdEl.textContent = t.holdReasons[job.hold_reason];
-    card.append(holdEl);
+  if (blocked && firstBlocker) card.append(buildCardLine(firstBlocker.message || firstBlocker.code, 'bad'));
+  const holdText = job.on_hold ? holdReasonText(job.hold_reason, t) : null;
+  if (holdText) card.append(buildCardLine(holdText, 'warn'));
+  if (action === 'review') {
+    const warning = preflightWarnings(job)[0];
+    card.append(buildCardLine(warning.message || warning.code, 'warn'));
+  }
+  // Why it waits: a released job, or one whose release would not start it right away.
+  const waits = !job.on_hold || action === 'release' || action === 'review';
+  if (waits && outlook.reason && own(t.startWaits, outlook.reason)) {
+    card.append(buildCardLine(t.startWaits[outlook.reason], 'wait'));
   }
 
   return card;
+}
+
+/** The ended jobs, latest first: a row each, a tap opens the details (queue again, delete). */
+function renderHistoryList(queue) {
+  const ended = selectHistoryJobs(queue, Number.MAX_SAFE_INTEGER);
+  const shown = ended.slice(0, HISTORY_LIMIT);
+  $('queue-head-note').textContent = ended.length > HISTORY_LIMIT ? t.historyLatest(HISTORY_LIMIT) : '';
+  const list = $('history-list');
+  const emptyBox = $('history-empty');
+  if (shown.length === 0) {
+    list.hidden = true;
+    list.replaceChildren();
+    emptyBox.hidden = false;
+    return;
+  }
+  list.hidden = false;
+  emptyBox.hidden = true;
+  list.replaceChildren(...shown.map(buildHistoryRow));
+}
+
+const ENDED_TONES = { COMPLETED: 's-ready', FAILED: 's-bad', CANCELLED: 's-done' };
+
+function buildHistoryRow(job) {
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'h-row';
+  row.dataset.jobId = String(job.id);
+  row.addEventListener('click', () => openJobDetails(job.id));
+
+  const main = document.createElement('span');
+  main.className = 'h-main';
+  const title = document.createElement('span');
+  title.className = 'q-title';
+  title.textContent = jobDisplayName(job, t);
+
+  const meta = document.createElement('span');
+  meta.className = 'h-meta';
+  meta.append(buildLed(own(t.jobStatus, job.status) ?? job.status, own(ENDED_TONES, job.status) ?? 's-done'));
+  const facts = [];
+  const ended = clock(job.finished_at ?? job.updated_at);
+  if (ended) facts.push(ended);
+  const dur = formatSeconds(actualPrintDurationSeconds(job));
+  if (dur) facts.push(dur);
+  const grams = formatGrams(job.weight_grams, lang);
+  if (grams) facts.push(grams);
+  const factsEl = document.createElement('span');
+  factsEl.className = 'q-facts mono';
+  factsEl.textContent = facts.join(' · ');
+  meta.append(factsEl);
+  main.append(title, meta);
+
+  const reason = job.status === 'FAILED' ? failureReasonText(job.failure_reason, t) : null;
+  if (reason) {
+    const reasonEl = document.createElement('span');
+    reasonEl.className = 'q-line is-bad';
+    reasonEl.textContent = reason;
+    main.append(reasonEl);
+  }
+
+  row.append(buildJobThumb(job, null), main);
+  return row;
 }
 
 function buildFilamentChip(chip) {
@@ -1131,12 +1388,11 @@ function renderConfirmModal() {
 
   const nextToStart = willStartAfterConfirm(latestQueue);
   const startsNextEl = $('mc-starts-next');
-  if (nextToStart) {
-    startsNextEl.hidden = false;
-    startsNextEl.textContent = t.plateConfirmStartsNext(jobDisplayName(nextToStart, t));
-  } else {
-    startsNextEl.hidden = true;
-  }
+  startsNextEl.hidden = false;
+  startsNextEl.className = nextToStart ? 'modal-alert next' : 'modal-alert';
+  startsNextEl.textContent = nextToStart
+    ? t.plateConfirmStartsNext(jobDisplayName(nextToStart, t))
+    : t.plateConfirmNothingStarts;
 
   const lastJob = selectLastJob(latestQueue);
   const outcomeGroup = $('mc-outcome-group');
@@ -1610,14 +1866,69 @@ function renderPickerActions() {
     !actions.enabled;
 }
 
+/** The job whose details are open, as the latest queue overview shows it, or `null`. */
+function inspectedJob() {
+  if (inspectedJobId === null || !Array.isArray(latestQueue?.jobs)) return null;
+  return latestQueue.jobs.find((j) => j.id === inspectedJobId) ?? null;
+}
+
+function openJobDetails(jobId) {
+  inspectedJobId = jobId;
+  jobWork = null;
+  jobNotice = null;
+  renderJobModal();
+}
+
+function closeJobDetails() {
+  abandonShownJobAction();
+  inspectedJobId = null;
+  jobWork = null;
+  jobNotice = null;
+  renderAll();
+}
+
+/**
+ * Gives up the action of the job whose details are open (Close, the backdrop, Escape, the way back of the work
+ * view): its request is aborted and no late answer changes the page (`jobAnswerTarget`); the queue, read again,
+ * shows what the bridge did. A card's action for another job runs on.
+ */
+function abandonShownJobAction() {
+  const run = busy.job;
+  if (run === null || run.id !== inspectedJobId) return;
+  busy.job = null;
+  run.controller.abort();
+}
+
+/** The word of a job action for buttons and the failed-action view. */
+function jobActionLabel(action) {
+  return (
+    {
+      start: t.startJob,
+      release: t.releaseJob,
+      hold: t.holdJob,
+      up: t.moveUp,
+      down: t.moveDown,
+      requeue: t.requeueJob,
+      delete: t.deleteJob,
+    }[action] ?? t.retry
+  );
+}
+
+/** A button's text: the busy word while its action runs. */
+function jobButtonText(jobId, action, label) {
+  return busy.job?.id === jobId && busy.job.action === action ? (own(t.jobBusy, action) ?? label) : label;
+}
+
 function renderJobModal() {
   const modal = $('modal-job');
-  const job =
-    inspectedJobId !== null && Array.isArray(latestQueue?.jobs)
-      ? (latestQueue.jobs.find((j) => j.id === inspectedJobId && j.status === 'QUEUED') ?? null)
-      : null;
-  if (!job) {
+  const job = inspectedJob();
+  const ended = job !== null && own(ENDED_TONES, job.status) !== undefined;
+  const queued = job?.status === 'QUEUED';
+  // A job that started, or is gone, closes its details; an ended one shows the history's details.
+  if (!queued && !ended) {
     inspectedJobId = null;
+    jobWork = null;
+    jobNotice = null;
     modal.hidden = true;
     return;
   }
@@ -1625,7 +1936,8 @@ function renderJobModal() {
   modal.hidden = false;
   const thumb = $('mj-thumb');
   if (job.has_thumbnail) {
-    thumb.setAttribute('src', `/api/jobs/${job.id}/thumbnail`);
+    const url = `/api/jobs/${job.id}/thumbnail`;
+    if (thumb.getAttribute('src') !== url) thumb.setAttribute('src', url);
     thumb.hidden = false;
   } else {
     thumb.hidden = true;
@@ -1633,20 +1945,22 @@ function renderJobModal() {
 
   const badges = $('mj-badges');
   badges.replaceChildren();
-  const holdBadge = document.createElement('span');
-  holdBadge.className = `badge ${job.on_hold ? 'badge-hold' : 'badge-released'}`;
-  holdBadge.textContent = job.on_hold ? t.holdBadge : t.releasedBadge;
-  const pfState = own(PREFLIGHT_TONES, job.preflight) ? job.preflight : 'pending';
-  const pfLed = document.createElement('span');
-  pfLed.className = `led ${PREFLIGHT_TONES[pfState]}`;
-  pfLed.textContent = t.preflightState[pfState];
-  badges.append(holdBadge, pfLed);
+  if (queued) {
+    const holdBadge = document.createElement('span');
+    holdBadge.className = `badge ${job.on_hold ? 'badge-hold' : 'badge-released'}`;
+    holdBadge.textContent = job.on_hold ? t.holdBadge : t.releasedBadge;
+    const pfState = own(PREFLIGHT_TONES, job.preflight) ? job.preflight : 'pending';
+    badges.append(holdBadge, buildLed(t.preflightState[pfState], PREFLIGHT_TONES[pfState]));
+  } else {
+    badges.append(buildLed(own(t.jobStatus, job.status) ?? job.status, ENDED_TONES[job.status]));
+  }
 
-  $('mj-title').textContent = jobDisplayName(job, t);
+  const name = jobDisplayName(job, t);
+  $('mj-title').textContent = name;
 
   const facts = [];
-  if (job.queue_position !== null) facts.push(`#${job.queue_position}`);
-  const dur = formatSeconds(job.estimated_time_s);
+  if (queued && job.queue_position !== null) facts.push(`#${job.queue_position}`);
+  const dur = formatSeconds(queued ? job.estimated_time_s : actualPrintDurationSeconds(job));
   if (dur) facts.push(dur);
   const grams = formatGrams(job.weight_grams, lang);
   if (grams) facts.push(grams);
@@ -1655,6 +1969,67 @@ function renderJobModal() {
   if (typeof job.nozzle_diameter === 'number') facts.push(t.nozzleShort(job.nozzle_diameter));
   $('mj-facts').textContent = facts.join(' · ');
 
+  $('mj-view-details').hidden = jobWork !== null;
+  $('mj-view-work').hidden = jobWork === null;
+  if (jobWork) {
+    renderJobWork(job, name);
+    return;
+  }
+
+  // A refused release: the bridge's message, and the blockers unless the checks below list them already. A re-check
+  // with another result (a spool swapped, the plate type set) makes it stale: it goes.
+  if (jobNotice?.jobId === job.id && jobNotice.preflight !== preflightKey(job)) jobNotice = null;
+  const notice = jobNotice && jobNotice.jobId === job.id ? jobNotice : null;
+  const noticeEl = $('mj-notice');
+  noticeEl.hidden = notice === null;
+  if (notice) {
+    noticeEl.className = notice.kind === 'blocked' ? 'modal-alert bad' : 'modal-alert warn';
+    $('mj-notice-text').textContent = notice.message || t.actionFailed;
+    const list = $('mj-notice-list');
+    list.replaceChildren();
+    const showBlockers = notice.kind === 'blocked' && !(queued && job.preflight === 'blocked');
+    list.hidden = !showBlockers || notice.blockers.length === 0;
+    if (showBlockers) {
+      for (const blocker of notice.blockers) {
+        const li = document.createElement('li');
+        li.textContent = blocker;
+        list.append(li);
+      }
+    }
+  }
+
+  const holdText = queued && job.on_hold ? holdReasonText(job.hold_reason, t, true) : null;
+  $('mj-hold-reason').hidden = holdText === null;
+  $('mj-hold-reason').textContent = holdText ?? '';
+
+  // Whether it starts and why it waits: a released job, or one whose release would not start it right away.
+  const outlook = queued ? startOutlook(job, latestQueue, latestSnapshot) : null;
+  const release = queued ? releaseAction(job, outlook) : null;
+  const waitEl = $('mj-wait');
+  const waits = queued && (!job.on_hold || release === 'release') && outlook.reason;
+  const startsNext = queued && !job.on_hold && outlook.startsNow;
+  waitEl.hidden = !waits && !startsNext;
+  waitEl.className = startsNext ? 'modal-alert next' : 'modal-alert';
+  waitEl.textContent = startsNext ? t.startsNow : waits ? (own(t.startWaits, outlook.reason) ?? '') : '';
+
+  // An ended job (its result is the badge above, time and grams the facts): when it ended, the outcome, why it failed.
+  const endedGrid = $('mj-ended');
+  endedGrid.replaceChildren();
+  if (ended) {
+    const endedAt = clock(job.finished_at ?? job.updated_at);
+    if (endedAt) appendFact(endedGrid, t.jobEndedLabel, endedAt, { mono: true });
+    if (job.outcome === 'good' || job.outcome === 'bad') {
+      appendFact(
+        endedGrid,
+        t.jobOutcomeLabel,
+        job.outcome === 'good' ? t.plateConfirmOutcomeGood : t.plateConfirmOutcomeBad,
+      );
+    }
+    const reason = job.status === 'FAILED' ? failureReasonText(job.failure_reason, t) : null;
+    if (reason) appendFact(endedGrid, t.jobReasonLabel, reason);
+  }
+  endedGrid.hidden = endedGrid.childElementCount === 0;
+
   const chips = jobFilamentChips(job, t, lang);
   const filWrap = $('mj-filaments-wrap');
   const filList = $('mj-filaments');
@@ -1662,38 +2037,123 @@ function renderJobModal() {
   filWrap.hidden = chips.length === 0;
   for (const chip of chips) filList.append(buildFilamentChip(chip));
 
-  const plateType = latestQueue?.plate?.type ?? latestSnapshot?.plate?.type ?? null;
-  const checks = summarizePreflightChecks(job, plateType, t);
+  $('mj-checks-wrap').hidden = !queued;
   const checkList = $('mj-checks');
   checkList.replaceChildren();
-  $('mj-pending').hidden = checks.length > 0;
-  for (const item of checks) {
-    const li = document.createElement('li');
-    li.className = `check-item is-${item.tone}`;
-    const mark = document.createElement('span');
-    mark.className = 'check-mark';
-    mark.setAttribute('aria-hidden', 'true');
-    mark.textContent = item.tone === 'pass' ? '✓' : item.tone === 'warn' ? '!' : '×';
-    const text = document.createElement('span');
-    text.className = 'check-text';
-    text.textContent = item.text;
-    li.append(mark, text);
-    if (item.colorHex) {
-      const dot = document.createElement('span');
-      dot.className = `spool spool-xs${isDarkColor(item.colorHex) ? ' is-dark' : ''}`;
-      dot.style.setProperty('--c', item.colorHex);
-      li.append(dot);
+  if (queued) {
+    const plateType = latestQueue?.plate?.type ?? latestSnapshot?.plate?.type ?? null;
+    const checks = summarizePreflightChecks(job, plateType, t);
+    $('mj-pending').hidden = checks.length > 0;
+    for (const item of checks) {
+      const li = document.createElement('li');
+      li.className = `check-item is-${item.tone}`;
+      const mark = document.createElement('span');
+      mark.className = 'check-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.textContent = item.tone === 'pass' ? '✓' : item.tone === 'warn' ? '!' : '×';
+      const text = document.createElement('span');
+      text.className = 'check-text';
+      text.textContent = item.text;
+      li.append(mark, text);
+      if (item.colorHex) {
+        const dot = document.createElement('span');
+        dot.className = `spool spool-xs${isDarkColor(item.colorHex) ? ' is-dark' : ''}`;
+        dot.style.setProperty('--c', item.colorHex);
+        li.append(dot);
+      }
+      checkList.append(li);
     }
-    checkList.append(li);
   }
 
+  // The actions: start or release (or hold a released job), move, re-check, delete; queue again for an ended job.
+  const jobBusy = busy.job !== null;
+  const locked = stopped || jobBusy;
+  const main = $('btn-job-main');
+  const hint = $('mj-main-hint');
+  hint.hidden = true;
+  if (ended) {
+    main.hidden = false;
+    main.className = 'btn btn-primary job-rail-main';
+    main.textContent = jobButtonText(job.id, 'requeue', t.requeueJob);
+    main.dataset.action = 'requeue';
+    hint.hidden = false;
+    hint.textContent = t.requeueHint;
+  } else if (release) {
+    main.hidden = false;
+    main.className = 'btn btn-primary job-rail-main';
+    main.textContent = jobButtonText(job.id, release, release === 'start' ? t.startJob : t.releaseJob);
+    main.dataset.action = release;
+  } else if (!job.on_hold) {
+    main.hidden = false;
+    main.className = 'btn btn-secondary job-rail-main';
+    main.textContent = jobButtonText(job.id, 'hold', t.holdJob);
+    main.dataset.action = 'hold';
+  } else {
+    main.hidden = true;
+    main.dataset.action = '';
+  }
+  main.disabled = locked;
+
+  const moves = moveOptions(job, latestQueue);
+  $('mj-move').hidden = !queued;
+  const up = $('btn-job-up');
+  const down = $('btn-job-down');
+  up.textContent = jobButtonText(job.id, 'up', t.moveUp);
+  down.textContent = jobButtonText(job.id, 'down', t.moveDown);
+  up.disabled = locked || !moves.up;
+  down.disabled = locked || !moves.down;
+
   const recheckBtn = $('btn-job-recheck');
-  const isBusy = busy.recheckJobId === job.id;
-  recheckBtn.textContent = isBusy ? t.rechecking : t.recheckLong;
-  recheckBtn.disabled = stopped || busy.recheckJobId !== null;
+  recheckBtn.hidden = !queued;
+  recheckBtn.textContent = busy.recheckJobId === job.id ? t.rechecking : t.recheckLong;
+  recheckBtn.disabled = locked || busy.recheckJobId !== null;
+
+  const deleteBtn = $('btn-job-delete');
+  deleteBtn.textContent = t.deleteJob;
+  deleteBtn.disabled = locked;
+  // Close stays usable while an action runs: it gives the action up (`abandonShownJobAction`).
+}
+
+/** The work view of the job details: the delete confirmation, or a failed action with "Try again". */
+function renderJobWork(job, name) {
+  const work = jobWork;
+  const led = $('mj-work-led');
+  const text = $('mj-work-text');
+  const error = $('mj-work-error');
+  const back = $('btn-job-work-back');
+  const main = $('btn-job-work-main');
+  const running = busy.job?.id === job.id;
+  // The way back stays usable while the action runs: it gives the action up, like Close.
+  main.disabled = stopped || running;
+  // The delete confirm puts its danger button on the left, away from where "Delete" stood in the rail on the right,
+  // and "Cancel" where "Delete" was: a second tap on "Delete" can never confirm.
+  $('mj-work-actions').classList.toggle('is-danger-left', work.kind === 'confirm-delete');
+
+  if (work.kind === 'confirm-delete') {
+    setLed(led, '', '');
+    $('mj-work-title').textContent = t.deleteTitle;
+    text.hidden = false;
+    text.textContent = t.deleteBody(name);
+    error.hidden = true;
+    back.textContent = t.cancelAction;
+    main.className = 'btn btn-danger modal-btn modal-btn-primary';
+    main.textContent = jobButtonText(job.id, 'delete', t.deleteConfirm);
+    return;
+  }
+
+  // error
+  setLed(led, t.resultFailed, 's-bad');
+  $('mj-work-title').textContent = jobActionLabel(work.action);
+  text.hidden = true;
+  error.hidden = false;
+  error.textContent = work.message;
+  back.textContent = t.backTo(name);
+  main.className = 'btn btn-primary modal-btn modal-btn-primary';
+  main.textContent = running ? (own(t.jobBusy, work.action) ?? t.retry) : t.retry;
 }
 
 function closeModals() {
+  abandonShownJobAction();
   platePickerOpen = false;
   confirmModalOpen = false;
   inspectedSlot = null;
@@ -1701,6 +2161,8 @@ function closeModals() {
   slotNote = null;
   picker = null;
   inspectedJobId = null;
+  jobWork = null;
+  jobNotice = null;
   $('modal-plate-type').hidden = true;
   $('modal-plate-confirm').hidden = true;
   $('modal-slot').hidden = true;
@@ -1726,10 +2188,10 @@ function renderAll() {
 
 // --- actions --------------------------------------------------------------------------------------------------
 
-async function refreshQueue() {
+async function refreshQueue(signal = undefined) {
   if (stopped) return;
   try {
-    latestQueue = await apiRequest('/api/queue');
+    latestQueue = await apiRequest('/api/queue', signal ? { signal } : {});
     renderAll();
   } catch (error) {
     refusal(error);
@@ -2024,6 +2486,143 @@ async function recheckJob(jobId) {
   }
 }
 
+/**
+ * Runs a job action through the bridge: `start` and `release` (both `POST …/release`: the bridge runs the release
+ * pre-flight again and decides; the queue runner starts the job only once the plate is clear), `hold`, `up` and
+ * `down` (`POST …/move`), `requeue` (an ended job as a new job on hold) and `delete`. A refused release shows its
+ * blockers or the changed mapping in the job details; any other failure the bridge's message with "Try again".
+ * The panel waits JOB_ACTION_TIMEOUT_MS for the answer, then shows the failure with "Try again"; closing the details
+ * gives the action up (`abandonShownJobAction`). An answer changes only the details of its own job
+ * (`jobAnswerTarget`): with another job's details open it goes to the banner, after it was given up nowhere.
+ */
+async function runJobAction(jobId, action) {
+  if (stopped || busy.job !== null || !Number.isInteger(jobId) || jobId < 1) return;
+  const request = jobActionRequest(jobId, action);
+  if (request === null) return;
+  const controller = new AbortController();
+  const run = { id: jobId, action, controller, timedOut: false };
+  const timer = setTimeout(() => {
+    run.timedOut = true;
+    controller.abort();
+  }, JOB_ACTION_TIMEOUT_MS);
+  busy.job = run;
+  if (jobNotice?.jobId === jobId) jobNotice = null;
+  renderAll();
+  let refreshed = false;
+  let showFresh = false;
+  try {
+    const created = await request(controller.signal);
+    const target = jobAnswerTarget(run, busy.job, inspectedJobId);
+    if (target !== 'ignore') clearNotice('action');
+    if (target === 'details') {
+      jobWork = null;
+      // Done with the job: a started, released or deleted job closes its details (a moved or held one keeps them).
+      const closes = action === 'start' || action === 'release' || action === 'delete';
+      if (closes) inspectedJobId = null;
+      if (action === 'requeue' && Number.isInteger(created?.id)) {
+        // The new job waits on hold in the queue: show it there.
+        inspectedJobId = null;
+        viewScroll[queueView] = (queueView === 'history' ? $('history-list') : $('queue-list')).scrollTop;
+        queueView = 'queue';
+        freshJob = { id: created.id, until: Date.now() + FRESH_JOB_MS };
+        showFresh = true;
+        setTimeout(() => {
+          if (freshJob?.id === created.id) {
+            freshJob = null;
+            renderAll();
+          }
+        }, FRESH_JOB_MS + 100);
+      }
+    }
+  } catch (error) {
+    if (jobAnswerTarget(run, busy.job, inspectedJobId) === 'ignore') {
+      // Given up: the queue, read below, shows what the bridge did.
+    } else if (refusal(error)) {
+      if (inspectedJobId === jobId) jobWork = null;
+    } else {
+      // The queue first, so that the details show the job as the bridge left it (a refused release keeps its result);
+      // the action stays under way meanwhile, so that Close still gives it up.
+      await refreshQueue(timeLimit(QUEUE_AFTER_FAILURE_MS));
+      refreshed = true;
+      const target = jobAnswerTarget(run, busy.job, inspectedJobId);
+      if (target !== 'ignore') showJobFailure(run, error, target);
+    }
+  } finally {
+    clearTimeout(timer);
+    if (busy.job === run) busy.job = null;
+  }
+  if (!refreshed) await refreshQueue();
+  renderAll();
+  if (showFresh && freshJob !== null && queueView === 'queue') {
+    $('queue-list').querySelector(`[data-job-id="${freshJob.id}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+/** The request of a job action, given the signal of its time limit; it resolves to the bridge's answer. */
+function jobActionRequest(jobId, action) {
+  if (action === 'start' || action === 'release') {
+    return (signal) => apiPost(`/api/jobs/${jobId}/release`, undefined, { signal });
+  }
+  if (action === 'hold') return (signal) => apiPost(`/api/jobs/${jobId}/hold`, undefined, { signal });
+  if (action === 'up' || action === 'down') {
+    return (signal) => apiPost(`/api/jobs/${jobId}/move`, { to: action }, { signal });
+  }
+  if (action === 'requeue') return (signal) => apiPost(`/api/jobs/${jobId}/requeue`, undefined, { signal });
+  if (action === 'delete') return (signal) => apiDelete(`/api/jobs/${jobId}`, { signal });
+  return null;
+}
+
+/**
+ * Shows a failed job action: in its details (`target` `details`: the blockers or the changed mapping of a refused
+ * release, else the message with "Try again"; a job that started or is gone closes them) or in the banner (`banner`:
+ * another job's details are open).
+ */
+function showJobFailure(run, error, target) {
+  const { id: jobId, action } = run;
+  const answer = jobActionFailure(error, run.timedOut, t);
+  const failure = new RequestError(answer.status, answer.message, answer.details);
+  if (target === 'banner') {
+    showActionError(failure);
+    return;
+  }
+  const fresh = Array.isArray(latestQueue?.jobs) ? latestQueue.jobs.find((j) => j.id === jobId) : undefined;
+  const shown =
+    fresh !== undefined && (fresh.status === 'QUEUED' || own(ENDED_TONES, fresh.status) !== undefined);
+  const outcome =
+    action === 'start' || action === 'release'
+      ? releaseRefusal({ status: answer.status, message: answer.message, details: answer.details }, fresh)
+      : null;
+  if (outcome?.kind === 'blocked' || outcome?.kind === 'mapping_changed') {
+    // The details show the blockers, or the new mapping with the button still there for a second release.
+    inspectedJobId = jobId;
+    jobWork = null;
+    jobNotice = {
+      jobId,
+      kind: outcome.kind,
+      message: outcome.message,
+      blockers: outcome.blockers,
+      preflight: preflightKey(fresh),
+    };
+  } else if (!shown || outcome?.kind === 'gone') {
+    // The job started, ended or is gone meanwhile: its details close, the bridge's message stays in the banner.
+    if (inspectedJobId === jobId) inspectedJobId = null;
+    jobWork = null;
+    showActionError(failure);
+  } else {
+    inspectedJobId = jobId;
+    jobWork = { kind: 'error', action, message: answer.message || t.actionFailed };
+  }
+}
+
+/** Shows the waiting jobs or the history; each keeps its scroll position. */
+function switchQueueView(view) {
+  if (view === queueView) return;
+  viewScroll[queueView] = (queueView === 'history' ? $('history-list') : $('queue-list')).scrollTop;
+  queueView = view;
+  renderQueueList(latestSnapshot, latestQueue);
+  (view === 'history' ? $('history-list') : $('queue-list')).scrollTop = viewScroll[view] ?? 0;
+}
+
 // --- hold-to-cancel gesture -----------------------------------------------------------------------------------
 
 const cancelBtn = $('btn-cancel');
@@ -2173,18 +2772,38 @@ $('modal-picker').addEventListener('click', (event) => {
   if (event.target === $('modal-picker')) closePicker();
 });
 
-$('btn-job-close').addEventListener('click', () => {
-  inspectedJobId = null;
-  renderJobModal();
-});
+$('btn-view-queue').addEventListener('click', () => switchQueueView('queue'));
+$('btn-view-history').addEventListener('click', () => switchQueueView('history'));
+$('btn-job-close').addEventListener('click', () => closeJobDetails());
 $('modal-job').addEventListener('click', (event) => {
-  if (event.target === $('modal-job')) {
-    inspectedJobId = null;
-    renderJobModal();
-  }
+  if (event.target === $('modal-job')) closeJobDetails();
 });
 $('btn-job-recheck').addEventListener('click', () => {
-  if (inspectedJobId !== null) void recheckJob(inspectedJobId);
+  if (inspectedJobId !== null && busy.job === null) void recheckJob(inspectedJobId);
+});
+$('btn-job-main').addEventListener('click', () => {
+  const action = $('btn-job-main').dataset.action;
+  if (inspectedJobId !== null && action) void runJobAction(inspectedJobId, action);
+});
+$('btn-job-up').addEventListener('click', () => {
+  if (inspectedJobId !== null) void runJobAction(inspectedJobId, 'up');
+});
+$('btn-job-down').addEventListener('click', () => {
+  if (inspectedJobId !== null) void runJobAction(inspectedJobId, 'down');
+});
+$('btn-job-delete').addEventListener('click', () => {
+  if (inspectedJobId === null || busy.job !== null) return;
+  jobWork = { kind: 'confirm-delete' };
+  renderJobModal();
+});
+$('btn-job-work-back').addEventListener('click', () => {
+  abandonShownJobAction();
+  jobWork = null;
+  renderAll();
+});
+$('btn-job-work-main').addEventListener('click', () => {
+  if (inspectedJobId === null || busy.job !== null || !jobWork) return;
+  void runJobAction(inspectedJobId, jobWork.kind === 'confirm-delete' ? 'delete' : jobWork.action);
 });
 
 $('btn-light').addEventListener('click', () => void toggleLight());
@@ -2192,8 +2811,10 @@ $('btn-pause-resume').addEventListener('click', () => void togglePauseResume());
 $('btn-ignore').addEventListener('click', () => void ignoreWarningPause());
 
 document.addEventListener('keydown', (event) => {
+  // A job action under way does not keep the sheet open: closing gives it up (`abandonShownJobAction`).
   if (event.key === 'Escape' && !busy.plateConfirm && !busy.plateType && !busy.plateDetect && !busy.slot) {
     closeModals();
+    renderAll();
   }
 });
 
@@ -2219,13 +2840,18 @@ function applySnapshot(snapshot) {
   feed.bridgeDown = false;
   latestSnapshot = snapshot;
 
+  // The inputs of the bridge's automatic re-check are part of it: after a spool swap or another plate type the
+  // re-check rewrites the result and mapping of the queued jobs, and a card must show what its Start releases.
+  const recheck = recheckKey(snapshot);
   const queueKey = [
     snapshot.state,
     snapshot.connection?.reachable,
     snapshot.plate?.state,
-    snapshot.plate?.type,
     snapshot.job?.name,
+    recheck,
   ].join('|');
+  const recheckChanged = lastRecheckKey !== null && recheck !== lastRecheckKey;
+  lastRecheckKey = recheck;
   if (isSleeping()) {
     lastQueueKey = queueKey;
     return;
@@ -2233,6 +2859,13 @@ function applySnapshot(snapshot) {
   if (queueKey !== lastQueueKey) {
     lastQueueKey = queueKey;
     void refreshQueue();
+  }
+  if (recheckChanged) {
+    // Once more when the re-check has run (it waits for the reports to settle).
+    clearTimeout(recheckReadTimer);
+    recheckReadTimer = setTimeout(() => {
+      if (!stopped && !isSleeping()) void refreshQueue();
+    }, RECHECK_SETTLE_MS);
   }
 
   renderAll();

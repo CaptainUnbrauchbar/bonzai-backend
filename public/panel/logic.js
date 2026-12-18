@@ -1,7 +1,9 @@
 // The pure part of the touch panel (/panel): texts (en + de), language & idle-timeout parsing, formatting, live
 // WebSocket message parsing, mode derivation, AMS & queue selectors, filament mapping chips, pre-flight check
-// summaries and the spools in the slots (AP-33: what a slot shows, which actions it offers, the spool picker). No
-// DOM and no network, so Vitest tests every rule directly (test/panel-logic.test.ts). Keep logic.d.ts in sync.
+// summaries, running the queue (what a job offers – start, release, hold, move –, why it waits, the history, a
+// refused release, the taps swallowed after a layout change, a job action's time limit) and the spools in the slots (AP-33: what a slot shows, which actions it offers, the spool
+// picker). No DOM and no network, so Vitest tests every rule directly (test/panel-logic.test.ts). Keep logic.d.ts
+// in sync.
 
 /** The major version of the printer snapshot this page reads (`schema_version` of `GET /api/printer`). */
 export const SNAPSHOT_VERSION = 1;
@@ -37,6 +39,9 @@ export const PLATE_TYPES = [
 ];
 
 const ACTIVE_JOB_STATUSES = new Set(['UPLOADING', 'STARTING', 'PRINTING', 'PAUSED']);
+const ENDED_JOB_STATUSES = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
+/** Printer states in which the queue may start the next job: idle, or its last print has ended. */
+const READY_STATES = new Set(['idle', 'finished', 'failed']);
 
 /**
  * Short texts matching docs/DESIGN.md ("Konsole" in the OrcaSlicer look) and bruno-workshop: calm, factual,
@@ -110,11 +115,28 @@ export const TEXTS = {
     holdBadge: 'On hold',
     releasedBadge: 'Released',
     holdReasons: {
-      upload_failed: 'upload failed',
-      preflight_blocked: 'pre-flight blocked',
-      mapping_changed: 'mapping changed',
-      start_refused: 'start refused',
+      upload_failed: 'Back on hold: the file did not reach the printer',
+      preflight_blocked: 'Back on hold: a pre-flight check is blocked',
+      mapping_changed: 'Back on hold: the filaments now map to other slots',
+      start_refused: 'Back on hold: the bridge refused the start',
     },
+    holdReasonUnknown: 'Back on hold: the start did not go through',
+    holdReasonsLong: {
+      upload_failed: 'Back on hold: the file did not reach the printer. Nothing was started.',
+      preflight_blocked: 'Back on hold: a pre-flight check found a problem (see below).',
+      mapping_changed:
+        'Back on hold: the filaments now map to other slots than when you released it. Check and release again.',
+      start_refused: 'Back on hold: the bridge refused the start. Nothing was started.',
+    },
+    holdReasonUnknownLong: 'Back on hold: the start did not go through. Nothing was started.',
+    failureReasons: {
+      upload_failed: 'Upload to printer failed',
+      start_timeout: 'Printer did not confirm start',
+      print_failed: 'Print failed on printer',
+      printer_lost_print: 'Printer no longer reported this print',
+      bridge_restarted: 'Interrupted by bridge restart',
+    },
+    failureReasonUnknown: 'Ended without a finished print',
     waitReasons: {
       job_active: 'A job is active.',
       printer_offline: 'Printer is offline.',
@@ -122,8 +144,49 @@ export const TEXTS = {
       plate_unknown: 'Plate state is unknown.',
       plate_occupied: 'Plate is occupied.',
       queue_empty: 'Queue is empty.',
-      nothing_released: 'Jobs wait for release in the app.',
+      nothing_released: 'No job released.',
     },
+    startWaits: {
+      job_active: 'Waiting: a job is active',
+      printer_offline: 'Waiting: printer offline',
+      printer_busy: 'Waiting: printer busy',
+      plate_unknown: 'Waiting: plate unknown',
+      plate_occupied: 'Waiting: plate occupied',
+      usb_stick_missing: 'Waiting: no USB stick in the printer',
+      other_job_next: 'Waiting: another job starts first',
+    },
+    queueTab: 'Queue',
+    historyTab: 'History',
+    startJob: 'Start',
+    releaseJob: 'Release',
+    holdJob: 'Hold',
+    reviewWarnings: 'See warnings',
+    moveUp: 'Move up',
+    moveDown: 'Move down',
+    requeueJob: 'Queue again',
+    requeueHint: 'Queues a new job on hold, with a fresh pre-flight check.',
+    deleteJob: 'Delete',
+    deleteTitle: 'Delete job',
+    deleteBody: (name) => `The bridge deletes “${name}” and its stored file.`,
+    deleteConfirm: 'Delete job',
+    jobBusy: {
+      start: 'Starting',
+      release: 'Releasing',
+      hold: 'Holding',
+      up: 'Moving',
+      down: 'Moving',
+      requeue: 'Queuing',
+      delete: 'Deleting',
+    },
+    jobTimedOut: (seconds) =>
+      `The bridge did not answer within ${seconds} s. It may still carry the action out.`,
+    noJobReleased: 'No job released yet.',
+    plateConfirmNothingStarts: 'No job released: nothing starts.',
+    historyEmpty: 'No ended jobs yet.',
+    historyLatest: (n) => `latest ${n}`,
+    jobEndedLabel: 'Ended',
+    jobOutcomeLabel: 'Outcome',
+    jobReasonLabel: 'Reason',
     loadingTitle: 'Connecting to bridge',
     loadingHint: 'Waiting for printer status.',
     offlineTitle: 'Printer unreachable',
@@ -314,7 +377,6 @@ export const TEXTS = {
     jobDetailChecks: 'Pre-flight check',
     jobDetailFilaments: 'Filaments',
     jobDetailPending: 'Pre-flight has not run yet.',
-    jobDetailReleaseHint: 'Release or reorder jobs in the app.',
     unknownValue: '–',
     noKey: 'No panel token. Open this page through the server kiosk proxy.',
     refused: (origin) => `Request refused (${origin}).`,
@@ -389,11 +451,29 @@ export const TEXTS = {
     holdBadge: 'Zurückgehalten',
     releasedBadge: 'Freigegeben',
     holdReasons: {
-      upload_failed: 'upload fehlgeschlagen',
-      preflight_blocked: 'vorabprüfung blockiert',
-      mapping_changed: 'zuordnung geändert',
-      start_refused: 'start abgelehnt',
+      upload_failed: 'Wieder zurückgehalten: Die Datei ist nicht beim Drucker angekommen',
+      preflight_blocked: 'Wieder zurückgehalten: Eine Vorabprüfung ist blockiert',
+      mapping_changed: 'Wieder zurückgehalten: Die Filamente liegen jetzt in anderen Fächern',
+      start_refused: 'Wieder zurückgehalten: Die Bridge hat den Start abgelehnt',
     },
+    holdReasonUnknown: 'Wieder zurückgehalten: Der Start hat nicht geklappt',
+    holdReasonsLong: {
+      upload_failed:
+        'Wieder zurückgehalten: Die Datei ist nicht beim Drucker angekommen. Es wurde nichts gestartet.',
+      preflight_blocked: 'Wieder zurückgehalten: Eine Vorabprüfung hat ein Problem gefunden (siehe unten).',
+      mapping_changed:
+        'Wieder zurückgehalten: Die Filamente liegen jetzt in anderen Fächern als bei der Freigabe. Prüfe und gib erneut frei.',
+      start_refused: 'Wieder zurückgehalten: Die Bridge hat den Start abgelehnt. Es wurde nichts gestartet.',
+    },
+    holdReasonUnknownLong: 'Wieder zurückgehalten: Der Start hat nicht geklappt. Es wurde nichts gestartet.',
+    failureReasons: {
+      upload_failed: 'Upload zum Drucker fehlgeschlagen',
+      start_timeout: 'Drucker hat den Start nicht bestätigt',
+      print_failed: 'Druck am Drucker fehlgeschlagen',
+      printer_lost_print: 'Drucker meldet diesen Druck nicht mehr',
+      bridge_restarted: 'Durch Neustart der Bridge unterbrochen',
+    },
+    failureReasonUnknown: 'Ohne fertigen Druck beendet',
     waitReasons: {
       job_active: 'Ein Auftrag ist aktiv.',
       printer_offline: 'Drucker offline.',
@@ -401,8 +481,49 @@ export const TEXTS = {
       plate_unknown: 'Plattenstatus unbekannt.',
       plate_occupied: 'Platte belegt.',
       queue_empty: 'Warteschlange leer.',
-      nothing_released: 'Aufträge warten in der App auf Freigabe.',
+      nothing_released: 'Kein Auftrag freigegeben.',
     },
+    startWaits: {
+      job_active: 'Wartet: ein Auftrag ist aktiv',
+      printer_offline: 'Wartet: Drucker offline',
+      printer_busy: 'Wartet: Drucker beschäftigt',
+      plate_unknown: 'Wartet: Platte unbekannt',
+      plate_occupied: 'Wartet: Platte belegt',
+      usb_stick_missing: 'Wartet: kein USB-Stick im Drucker',
+      other_job_next: 'Wartet: ein anderer Auftrag startet zuerst',
+    },
+    queueTab: 'Warteschlange',
+    historyTab: 'Verlauf',
+    startJob: 'Starten',
+    releaseJob: 'Freigeben',
+    holdJob: 'Zurückhalten',
+    reviewWarnings: 'Warnungen ansehen',
+    moveUp: 'Nach oben',
+    moveDown: 'Nach unten',
+    requeueJob: 'Erneut einreihen',
+    requeueHint: 'Reiht einen neuen Auftrag ein: zurückgehalten, mit neuer Vorabprüfung.',
+    deleteJob: 'Löschen',
+    deleteTitle: 'Auftrag löschen',
+    deleteBody: (name) => `Die Bridge löscht „${name}“ samt gespeicherter Datei.`,
+    deleteConfirm: 'Auftrag löschen',
+    jobBusy: {
+      start: 'Startet',
+      release: 'Gibt frei',
+      hold: 'Hält zurück',
+      up: 'Verschiebt',
+      down: 'Verschiebt',
+      requeue: 'Reiht ein',
+      delete: 'Löscht',
+    },
+    jobTimedOut: (seconds) =>
+      `Die Bridge hat nicht innerhalb von ${seconds} s geantwortet. Vielleicht führt sie die Aktion noch aus.`,
+    noJobReleased: 'Noch kein Auftrag freigegeben.',
+    plateConfirmNothingStarts: 'Kein Auftrag freigegeben: Es startet nichts.',
+    historyEmpty: 'Noch keine beendeten Aufträge.',
+    historyLatest: (n) => `letzte ${n}`,
+    jobEndedLabel: 'Beendet',
+    jobOutcomeLabel: 'Ergebnis',
+    jobReasonLabel: 'Grund',
     loadingTitle: 'Verbinde mit Bridge',
     loadingHint: 'Warte auf Druckerstatus.',
     offlineTitle: 'Drucker nicht erreichbar',
@@ -593,7 +714,6 @@ export const TEXTS = {
     jobDetailChecks: 'Vorabprüfung',
     jobDetailFilaments: 'Filamente',
     jobDetailPending: 'Vorabprüfung steht noch aus.',
-    jobDetailReleaseHint: 'Freigabe und Reihenfolge erfolgen in der App.',
     unknownValue: '–',
     noKey: 'Kein Panel-Token. Diese Seite läuft über den Kiosk-Proxy auf dem Server.',
     refused: (origin) => `Anfrage abgelehnt (${origin}).`,
@@ -849,6 +969,332 @@ export function selectLastJob(queue) {
   const lastId = queue?.plate?.last_job_id;
   if (typeof lastId !== 'number' || !Array.isArray(queue?.jobs)) return null;
   return queue.jobs.find((job) => job && job.id === lastId) ?? null;
+}
+
+// --- running the queue from the panel ---------------------------------------------------------------------------
+//
+// The panel releases, holds, moves, queues again and deletes jobs through the same routes as the app. These helpers
+// only decide what the panel offers and how it words it; the bridge still decides (`queue.release` runs the release
+// pre-flight again, and a released job starts only once the plate is clear – docs/QUEUE.md).
+
+/** How many ended jobs the history lists. */
+export const HISTORY_LIMIT = 20;
+
+/** The wait reasons of `GET /api/queue` that keep any job from starting right now. */
+const START_BLOCKERS = new Set([
+  'job_active',
+  'printer_offline',
+  'printer_busy',
+  'plate_unknown',
+  'plate_occupied',
+]);
+
+/** The ended jobs, latest first (`finished_at`, else `updated_at`, then the id), at most `limit`. */
+export function selectHistoryJobs(queue, limit = HISTORY_LIMIT) {
+  const jobs = queue?.jobs;
+  if (!Array.isArray(jobs)) return [];
+  const endedAt = (job) => {
+    const at = Date.parse(job.finished_at ?? job.updated_at ?? '');
+    return Number.isNaN(at) ? 0 : at;
+  };
+  return jobs
+    .filter((job) => job && ENDED_JOB_STATUSES.has(job.status))
+    .sort((a, b) => endedAt(b) - endedAt(a) || (b.id ?? 0) - (a.id ?? 0))
+    .slice(0, Math.max(0, limit));
+}
+
+/**
+ * Whether a queued job would start right now if it were released (or, for a released job, whether it is the one
+ * that starts next), from the queue's decision and plate and the live snapshot: `{ startsNow, reason }`. `reason` is
+ * a key of `t.startWaits` while it would wait: `job_active`, `printer_offline`, `printer_busy` (also a state the
+ * panel does not know), `usb_stick_missing` (the printer reports no stick: the start would be refused, and the gate
+ * does not say so), `plate_unknown`, `plate_occupied`, or `other_job_next` (a released job ahead of it, or the
+ * queue already starting another one). Releasing never starts anything by itself: the bridge's queue runner does,
+ * and only while the plate is clear.
+ */
+export function startOutlook(job, queue, snapshot) {
+  const wait = (reason) => ({ startsNow: false, reason });
+  if (!job || job.status !== 'QUEUED') return { startsNow: false, reason: null };
+  if (selectActiveJob(queue)) return wait('job_active');
+  const decision = queue?.decision;
+  if (decision?.action === 'wait' && START_BLOCKERS.has(decision.reason)) return wait(decision.reason);
+  // The live snapshot can be fresher than the last queue overview.
+  if (!snapshot?.connection?.reachable) return wait('printer_offline');
+  if (!READY_STATES.has(snapshot.state)) return wait('printer_busy');
+  // Only a reported "no stick": an unknown one (`null`) is left to the start's own pre-flight.
+  if (snapshot.usb_stick === false) return wait('usb_stick_missing');
+  const plate = queue?.plate?.state ?? snapshot.plate?.state ?? 'unknown';
+  if (plate === 'unknown') return wait('plate_unknown');
+  if (plate !== 'clear') return wait('plate_occupied');
+  const queued = selectQueuedJobs(queue);
+  const index = queued.findIndex((other) => other.id === job.id);
+  const ahead = queued.slice(0, index === -1 ? queued.length : index);
+  if (ahead.some((other) => !other.on_hold && other.preflight === 'passed')) return wait('other_job_next');
+  if (decision?.action === 'start' && decision.job_id !== job.id) return wait('other_job_next');
+  return { startsNow: true, reason: null };
+}
+
+/** The warnings of the job's last pre-flight. */
+export function preflightWarnings(job) {
+  const warnings = job?.preflight_result?.warnings;
+  return Array.isArray(warnings) ? warnings.filter((w) => w && typeof w === 'object') : [];
+}
+
+/**
+ * What releasing the job does, for a queued job on hold whose pre-flight passed: `start` when it would start right
+ * away (`startOutlook`), otherwise `release`; `null` for any other job (released, blocked, pending, not queued).
+ */
+export function releaseAction(job, outlook) {
+  if (!job || job.status !== 'QUEUED' || !job.on_hold || job.preflight !== 'passed') return null;
+  return outlook?.startsNow ? 'start' : 'release';
+}
+
+/**
+ * The one button of a queued job's card: `start` or `release` (`releaseAction`), or `review` when the pre-flight
+ * passed with warnings – the card then opens the details, so the warnings are seen before the release; `null`
+ * without a button.
+ */
+export function cardAction(job, outlook) {
+  const action = releaseAction(job, outlook);
+  if (action === null) return null;
+  return preflightWarnings(job).length > 0 ? 'review' : action;
+}
+
+/** Whether a queued job can move one place up or down (not at the ends of the queue). */
+export function moveOptions(job, queue) {
+  if (!job || job.status !== 'QUEUED') return { up: false, down: false };
+  const queued = selectQueuedJobs(queue);
+  const index = queued.findIndex((other) => other.id === job.id);
+  if (index === -1) return { up: false, down: false };
+  return { up: index > 0, down: index < queued.length - 1 };
+}
+
+/**
+ * Why the bridge put a job back on hold, for the card (short) or the details (`long`); a reason this page does not
+ * know yet reads generically. `null` without one.
+ */
+export function holdReasonText(reason, t, long = false) {
+  if (typeof reason !== 'string' || reason === '') return null;
+  const known = long ? t.holdReasonsLong : t.holdReasons;
+  if (Object.hasOwn(known, reason)) return known[reason];
+  return long ? t.holdReasonUnknownLong : t.holdReasonUnknown;
+}
+
+/** Why a job ended without a finished print; an unknown reason reads generically. `null` without one. */
+export function failureReasonText(reason, t) {
+  if (typeof reason !== 'string' || reason === '') return null;
+  return Object.hasOwn(t.failureReasons, reason) ? t.failureReasons[reason] : t.failureReasonUnknown;
+}
+
+/** Prefix of the `details` paths that carry the blockers of a refused release. */
+const PREFLIGHT_DETAIL_PREFIX = 'preflight.';
+
+/**
+ * What a refused release means, from the refusal (`{ status, message, details }`) and the job as the queue shows it
+ * after the refusal (fetched again): `{ kind, message, blockers }` with `kind`
+ * - `blocked`: the fresh pre-flight is blocked; `blockers` from the refusal's `details`, else from the job;
+ * - `mapping_changed`: it passed with another filament mapping and stays on hold; a second release releases it;
+ * - `gone`: the job is no longer waiting in the queue (it started, ended or was deleted);
+ * - `error`: anything else (the bridge's message with "Try again").
+ * `message` is the bridge's localised text, or `null` without one.
+ */
+export function releaseRefusal(error, job) {
+  const message = typeof error?.message === 'string' && error.message ? error.message : null;
+  const status = error?.status;
+  const queued = Boolean(job) && job.status === 'QUEUED';
+  if (status === 409 && queued) {
+    const details = Array.isArray(error.details) ? error.details : [];
+    const fromDetails = details
+      .filter((d) => typeof d?.path === 'string' && d.path.startsWith(PREFLIGHT_DETAIL_PREFIX))
+      .map((d) =>
+        typeof d.message === 'string' && d.message ? d.message : d.path.slice(PREFLIGHT_DETAIL_PREFIX.length),
+      );
+    if (fromDetails.length > 0) return { kind: 'blocked', message, blockers: fromDetails };
+    if (job.preflight === 'blocked') {
+      const blockers = Array.isArray(job.preflight_result?.blockers) ? job.preflight_result.blockers : [];
+      return {
+        kind: 'blocked',
+        message,
+        blockers: blockers.map((b) => b?.message || b?.code).filter(Boolean),
+      };
+    }
+    if (job.on_hold && job.preflight === 'passed') return { kind: 'mapping_changed', message, blockers: [] };
+  }
+  if ((status === 404 || status === 409) && !queued) return { kind: 'gone', message, blockers: [] };
+  return { kind: 'error', message, blockers: [] };
+}
+
+/**
+ * What a job's last pre-flight says, as a key: its state, the codes of its blockers and warnings and the filament
+ * mapping. A refused release's note in the details stays only while this key is the one it was shown with.
+ */
+export function preflightKey(job) {
+  const result = job?.preflight_result ?? null;
+  const codes = (list) => (Array.isArray(list) ? list.map((item) => item?.code ?? null) : []);
+  return JSON.stringify([
+    job?.preflight ?? null,
+    result?.status ?? null,
+    codes(result?.blockers),
+    codes(result?.warnings),
+    result?.print_mapping ?? null,
+  ]);
+}
+
+/**
+ * What the bridge's automatic re-check looks at in the snapshot, as a key: the plate type, the nozzle, and the
+ * filaments in the AMS slots and on the external holder (present, material, colour, filament id). When it changes
+ * the panel reads the queue at once and again after the re-check, so that a card shows the result and the mapping
+ * the re-check gave.
+ */
+export function recheckKey(snapshot) {
+  const filament = (f) => [
+    f?.present ?? null,
+    f?.material ?? null,
+    f?.color_hex ?? null,
+    f?.filament_id ?? null,
+  ];
+  const units = Array.isArray(snapshot?.ams)
+    ? snapshot.ams.filter((unit) => unit && typeof unit === 'object')
+    : [];
+  return JSON.stringify([
+    snapshot?.plate?.type ?? null,
+    snapshot?.nozzle_diameter ?? null,
+    [...units]
+      .sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
+      .map((unit) => [
+        unit.id ?? null,
+        (Array.isArray(unit.trays) ? unit.trays.filter((tray) => tray && typeof tray === 'object') : [])
+          .sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0))
+          .map((tray) => [tray.slot ?? null, ...filament(tray)]),
+      ]),
+    snapshot?.external_spool ? filament(snapshot.external_spool) : null,
+  ]);
+}
+
+// --- taps that land after the layout changed, and job actions that never answer ---------------------------------
+
+/**
+ * How long the page swallows taps after the layout under the finger changed: a sheet opened or closed, its view
+ * changed (the delete confirm), the queue switched to the history, the top of the queue column changed (the plate
+ * gate went away). The second tap of a double tap then never reaches what moved into its place.
+ */
+export const TAP_ABSORB_MS = 400;
+
+/**
+ * Until when taps are swallowed when the layout changes at `nowMs`: `ms` from now, never shorter than a window that
+ * is still running (`untilMs`).
+ */
+export function absorbUntil(untilMs, nowMs, ms = TAP_ABSORB_MS) {
+  const now = Number.isFinite(nowMs) ? nowMs : 0;
+  const running = Number.isFinite(untilMs) ? untilMs : 0;
+  return Math.max(running, now + Math.max(0, Number.isFinite(ms) ? ms : 0));
+}
+
+/**
+ * How long after its pointer lifted the click of a swallowed pointer is still waited for (Chromium sends it right
+ * after the `pointerup`; a pointer that never clicks, e.g. one that moved, is forgotten then).
+ */
+export const CLICK_AFTER_UP_MS = 500;
+
+/**
+ * Which pointers' clicks the page swallows, by pointer id (Chromium gives a click the `pointerId` of the touch or
+ * mouse that made it). A pointer is swallowed when it went down on the shield that takes taps, or when it was down
+ * while the layout changed under it (a finger on Start while the sheet closed). Its click is swallowed whenever it
+ * comes – also after the window of swallowed taps has ended, because Chromium hit-tests the click at the lift, where
+ * the shield may be gone and a card's Start may lie. `pointerup` itself is not swallowed: only the ends of holds
+ * listen to it, and they must run.
+ */
+export function createTapGuard() {
+  const down = new Set();
+  /** Swallowed pointers: id → when it lifted (`null` while still down). */
+  const swallowed = new Map();
+  return {
+    /** A pointer went down; `absorbed` when the shield took it. */
+    pointerDown(id, absorbed = false) {
+      down.add(id);
+      if (absorbed) swallowed.set(id, null);
+      // A mouse reuses its id: a new press that the shield did not take is a fresh tap.
+      else swallowed.delete(id);
+    },
+    /** The layout changed: every pointer that is down now is swallowed. */
+    layoutChanged() {
+      for (const id of down) swallowed.set(id, null);
+    },
+    pointerUp(id, nowMs) {
+      down.delete(id);
+      if (swallowed.has(id)) swallowed.set(id, nowMs);
+    },
+    /** A cancelled pointer (it became a scroll) makes no click. */
+    pointerCancel(id) {
+      down.delete(id);
+      swallowed.delete(id);
+    },
+    /** Whether the click of pointer `id` at `nowMs` is swallowed; a pointer clicks once. */
+    click(id, nowMs) {
+      if (!swallowed.has(id)) return false;
+      const upAt = swallowed.get(id);
+      swallowed.delete(id);
+      return upAt === null || nowMs - upAt <= CLICK_AFTER_UP_MS;
+    },
+    /** For tests: the pointers whose click would be swallowed. */
+    swallowedIds() {
+      return [...swallowed.keys()].sort((a, b) => a - b);
+    },
+  };
+}
+
+/**
+ * What decides the layout under the finger, as a key: the visible top of the queue column, the open sheets, the
+ * job whose details are open and their view (`details`, `confirm-delete`, `error`), the slot details' view, and the
+ * queue's view (`queue` or `history`). Content that changes in place (texts, chips, a busy word) is not part of it.
+ */
+export function layoutKey({
+  top = null,
+  sheets = [],
+  jobId = null,
+  jobView = null,
+  slotView = null,
+  view = 'queue',
+} = {}) {
+  return JSON.stringify([top, [...sheets].sort(), jobId, jobView, slotView, view]);
+}
+
+/** Whether the layout changed between two renders; the first render (`previous` `null`) is no change. */
+export function layoutChanged(previous, next) {
+  return previous !== null && previous !== undefined && previous !== next;
+}
+
+/** How long the panel waits for the answer to a job action before it shows the failure with "Try again". */
+export const JOB_ACTION_TIMEOUT_MS = 15_000;
+
+/**
+ * Where the answer of a job action goes. `run` is the action as it was started (`{ id, action }`), `current` the
+ * one under way now (`null` when none), `inspectedJobId` the job whose details are open (`null` when none):
+ * - `ignore`: the run is no longer the one under way – the person closed its details, which gives it up, or it
+ *   timed out and another started; only the queue, read again, shows what the bridge did;
+ * - `details`: the details show its job, or none are open (a card's action opens them for a failure);
+ * - `banner`: another job's details are open – an answer never changes the details of another job.
+ */
+export function jobAnswerTarget(run, current, inspectedJobId) {
+  if (!run || run !== current) return 'ignore';
+  if (inspectedJobId === null || inspectedJobId === undefined || inspectedJobId === run.id) return 'details';
+  return 'banner';
+}
+
+/**
+ * A failed job action as the panel shows it: `{ status, message, details }` from the bridge's refusal, or – when the
+ * panel gave up after `JOB_ACTION_TIMEOUT_MS` – status 0 and the time-out text (the bridge may still carry it out;
+ * the queue, read again, shows the outcome).
+ */
+export function jobActionFailure(error, timedOut, t) {
+  if (timedOut) {
+    return { status: 0, message: t.jobTimedOut(Math.round(JOB_ACTION_TIMEOUT_MS / 1000)), details: null };
+  }
+  return {
+    status: typeof error?.status === 'number' ? error.status : 0,
+    message: typeof error?.apiMessage === 'string' && error.apiMessage ? error.apiMessage : null,
+    details: Array.isArray(error?.details) ? error.details : null,
+  };
 }
 
 /**
