@@ -7,9 +7,9 @@
 # is replaced in one step by a copy with the same owner and mode; every other line stays as it is.
 set -euo pipefail
 
-ENV_FILE="${1:-/etc/bonzai-bridge/bridge.env}"
-SERVICE=bonzai-bridge
-GROUP=bonzai
+ENV_FILE="${1:-/etc/bruno-bridge/bridge.env}"
+SERVICE=bruno-bridge
+GROUP=bruno
 
 if [ "$(id -u)" -ne 0 ]; then
   echo 'Run it with sudo: sudo bash set-app-access.sh' >&2

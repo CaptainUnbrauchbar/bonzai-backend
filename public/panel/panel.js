@@ -10,7 +10,7 @@
 //     and per-job pre-flight re-check).
 //
 // Display idle standby & low-power sleep:
-//   - Follows `bonzai-kiosk-idle.service` via SSE (`GET /kiosk/events` on the kiosk loopback proxy):
+//   - Follows `bruno-kiosk-idle.service` via SSE (`GET /kiosk/events` on the kiosk loopback proxy):
 //       * `standby` (printer reachable, idle past dim+off): shows the full-screen standby image (`/kiosk/standby`,
 //         fallback black) while dimmed to ~10 %, pauses UI rendering and queue polling, and absorbs the wake tap.
 //       * `off` (printer unreachable, idle past dim+off, or standby past its time limit): hides the panel UI and
@@ -177,7 +177,7 @@ let confirmOutcome = 'good';
 let inspectedSlot = null;
 let inspectedJobId = null;
 
-// --- standby lockscreen & low-power sleep (synced with bonzai-kiosk-idle via proxy SSE) -----------------------
+// --- standby lockscreen & low-power sleep (synced with bruno-kiosk-idle via proxy SSE) -----------------------
 
 let offTimer = 0;
 let wakeReleaseTimer = 0;

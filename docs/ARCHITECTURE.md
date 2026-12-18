@@ -191,14 +191,14 @@ when they need it. Read the section of the area you change; keep it current in t
   node – from a checkout brought over as a git bundle, because the server has no GitHub credentials. The bridge and
   go2rtc run as plain systemd services, without containers (`../docs/DECISIONS.md`). Node.js 24 comes from
   NodeSource's package source (B10). The playbook exports the requested commit from the checkout into
-  `/opt/bonzai-bridge/releases/<commit>/`, builds it there as an account of its own (`npm ci`, build,
-  `npm prune --omit=dev`) and links it as `current` (B11). The service runs as `bonzai` on `127.0.0.1:8787`,
-  hardened (read-only except `DATA_DIR` = `/var/lib/bonzai-bridge`), and restarts after any exit. Its
-  configuration is `/etc/bonzai-bridge/bridge.env`, read by systemd: created once with random tokens, the printer's
+  `/opt/bruno-bridge/releases/<commit>/`, builds it there as an account of its own (`npm ci`, build,
+  `npm prune --omit=dev`) and links it as `current` (B11). The service runs as `bruno` on `127.0.0.1:8787`,
+  hardened (read-only except `DATA_DIR` = `/var/lib/bruno-bridge`), and restarts after any exit. Its
+  configuration is `/etc/bruno-bridge/bridge.env`, read by systemd: created once with random tokens, the printer's
   values entered by hand on the server, never in a repository. Logs go to the journal, whose size the `base` role
   limits. Tailscale Serve publishes the bridge at `https://<server>.<tailnet>.ts.net/` in the tailnet; the bridge
   knows nothing of it (`../docs/DECISIONS.md`, E3). A timer copies `bridge.sqlite` every night with SQLite's
-  online backup into `/var/backups/bonzai-bridge` and keeps 14 copies – on the server only, no copy elsewhere yet.
+  online backup into `/var/backups/bruno-bridge` and keeps 14 copies – on the server only, no copy elsewhere yet.
 - Camera (step 1.12, decided 2026-12-17): go2rtc holds the printer's one RTSPS connection (`rtspx://`, port 322) and
   passes H.264 through without transcoding. Its API and web page have no authentication, so they listen on loopback
   only and are **never published** – not through Tailscale Serve, not in the home network. **The app reaches the
@@ -332,12 +332,12 @@ when they need it. Read the section of the area you change; keep it current in t
   `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear) beside the chamber
   light toggle (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
   fallback) plus `GET /api/queue` on start, on state/plate/job transitions, after every panel action and every 10 s.
-  **Auto-dim, standby lockscreen and screen-off:** `bonzai-kiosk-idle.service`
+  **Auto-dim, standby lockscreen and screen-off:** `bruno-kiosk-idle.service`
   (`deploy/ansible/roles/kiosk/files/display-idle.mjs`, pure logic tested in `test/kiosk-idle.test.ts`) watches
   the touchscreen's `/dev/input/event*` devices (matched by name, never `by-id`) and printer reachability over the
   kiosk proxy's live WebSocket. It dims via `ddcutil` (`i2c` udev rule, unprivileged) to ~30 % (`24` of `80`) after
   30 s idle; after another 60 s, while the printer is reachable it enters `standby` (~10 % brightness `10`, showing
-  the lockscreen image served by `proxy.mjs` at `/kiosk/standby` from `/etc/bonzai-kiosk/standby.jpg`, installed
+  the lockscreen image served by `proxy.mjs` at `/kiosk/standby` from `/etc/bruno-kiosk/standby.jpg`, installed
   from the role's `files/standby.jpg`),
   and while the printer is off/unreachable it turns the screen off (`wlr-randr` by default: brightness 0, disables
   the Wayland HDMI output so the Waveshare scaler does not wake back up on active HDMI sync, and sends VCP

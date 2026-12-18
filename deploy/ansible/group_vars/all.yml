@@ -2,7 +2,7 @@
 # Values several roles share. Role-specific variables are in roles/<role>/defaults/main.yml.
 
 # System account the bridge service runs as (roles bridge, backup; the nfc role only needs the name).
-bridge_user: bonzai
+bridge_user: bruno
 
 # Where the bridge listens. Loopback only: Tailscale Serve publishes it in the tailnet (role tailscale_serve).
 bridge_host: 127.0.0.1
@@ -11,8 +11,8 @@ bridge_port: 8787
 # The bridge's data folder (SQLite database, later the uploaded files) and its environment file with the tokens
 # and the printer's values. The env file lives only on the server; the go2rtc role reads the printer's address and
 # access code from it.
-bridge_data_dir: /var/lib/bonzai-bridge
-bridge_env_file: /etc/bonzai-bridge/bridge.env
+bridge_data_dir: /var/lib/bruno-bridge
+bridge_env_file: /etc/bruno-bridge/bridge.env
 
 # Name of the bridge's systemd unit (without .service).
-bridge_service: bonzai-bridge
+bridge_service: bruno-bridge

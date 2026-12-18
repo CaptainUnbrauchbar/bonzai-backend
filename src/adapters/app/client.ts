@@ -193,7 +193,7 @@ export function createAppClient(options: AppClientOptions): AppClient {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       Accept: 'application/json',
-      'User-Agent': `bonzai-bridge/${VERSION}`,
+      'User-Agent': `bruno-bridge/${VERSION}`,
     };
     if (callOptions.language) headers['Accept-Language'] = callOptions.language;
     if (spec.body !== undefined) headers['Content-Type'] = 'application/json';

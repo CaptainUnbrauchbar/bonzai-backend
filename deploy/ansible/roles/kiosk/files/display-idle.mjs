@@ -21,7 +21,7 @@
 //     kiosk proxy can push SSE updates to /panel (standby lockscreen + low-power mode while sleeping).
 //   - Any touch input wakes the display straight back to KIOSK_BRIGHTNESS_ACTIVE.
 //
-// Environment variables (set by bonzai-kiosk-idle.service):
+// Environment variables (set by bruno-kiosk-idle.service):
 //   KIOSK_IDLE_DIM_SECONDS    seconds until dim (default 30; 0 disables dim stage)
 //   KIOSK_IDLE_OFF_SECONDS    additional seconds until standby/off (default 60; 0 disables stage 2)
 //   KIOSK_IDLE_STANDBY_MAX_SECONDS  seconds in standby before the display turns off (default 3600; 0 = no limit)
@@ -32,7 +32,7 @@
 //   KIOSK_IDLE_INPUT_MATCH    substring of the touchscreen name in /proc/bus/input/devices (default Waveshare)
 //   KIOSK_OUTPUT_SCALE        Wayland output scale, restored on wake and after a hotplug (default 1)
 //   KIOSK_PROXY_URL           loopback proxy URL for printer reachability (default http://127.0.0.1:8788; off disables)
-//   KIOSK_STATE_FILE          tmpfs path for JSON state shared with proxy.mjs (default /run/bonzai-kiosk-idle/state.json)
+//   KIOSK_STATE_FILE          tmpfs path for JSON state shared with proxy.mjs (default /run/bruno-kiosk-idle/state.json)
 
 import { execFile, spawn } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -69,7 +69,7 @@ const kioskScale = (process.env.KIOSK_OUTPUT_SCALE ?? '1').trim();
 const rawProxyUrl = (process.env.KIOSK_PROXY_URL ?? 'http://127.0.0.1:8788').trim();
 const proxyUrl =
   rawProxyUrl === '' || rawProxyUrl.toLowerCase() === 'off' ? null : rawProxyUrl.replace(/\/+$/, '');
-const stateFile = (process.env.KIOSK_STATE_FILE ?? '/run/bonzai-kiosk-idle/state.json').trim() || null;
+const stateFile = (process.env.KIOSK_STATE_FILE ?? '/run/bruno-kiosk-idle/state.json').trim() || null;
 
 if (!['ddc-dpms', 'ddc-zero', 'wlr-randr'].includes(offMode)) {
   console.error(`kiosk-idle: unknown KIOSK_OFF_MODE "${offMode}" (expected wlr-randr, ddc-dpms or ddc-zero)`);
