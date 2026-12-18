@@ -790,7 +790,9 @@ when they need it. Read the section of the area you change; keep it current in t
     with `spool: null`. It survives a restart.
     - **Assign** (`PUT`): needs a fresh report (503), a slot the report names (404), the app access (503) and the
       spool in the copy (404). A slot with an original Bambu spool is never written: it takes only the spool whose
-      `bambu_tray_uuid` is the slot's `tray_uuid` (otherwise 409), with `k_profile: null`. Any other slot is
+      `bambu_tray_uuid` is the slot's `tray_uuid` (otherwise 409), with `k_profile: null`. A spool with a Bambu
+      spool ID goes by hand only onto the external holder (409 `bambuSpoolElsewhere` for any other AMS slot: the
+      AMS recognises it itself, and the watcher would take it back to the slot that shows its ID). Any other slot is
       written first and assigned only when the write was confirmed; a spool assigned elsewhere moves (the other
       slot is released with `moved`), and another spool the slot held is released with `replaced`.
     - **Release** (`DELETE`): forgets the assignment; nothing is sent to the printer.

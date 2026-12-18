@@ -299,6 +299,20 @@ describe('assigning a slot with an original Bambu spool', () => {
     expect(text(error)).toContain('not this spool');
     expect(calls).toEqual([]);
   });
+
+  it('puts an original Bambu spool by hand only onto the external holder, never into another AMS slot', async () => {
+    const { service, calls } = await setup();
+
+    const error = await rejection(service.assign(at(0, 0), WHITE));
+    expect(error.status).toBe(409);
+    expect(text(error)).toContain('external spool holder');
+    expect(error.text(API_MESSAGES.de)).toContain('externen Spulenhalter');
+    expect(calls).toEqual([]);
+
+    const result = await service.assign(at(255, 254), WHITE);
+    expect(result.slot.assignment).toMatchObject({ spool_id: WHITE, source: 'manual' });
+    expect(calls).toHaveLength(1);
+  });
 });
 
 describe('refusals of an assignment', () => {

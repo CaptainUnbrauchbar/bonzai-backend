@@ -276,6 +276,12 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         return { slot: currentView(amsId, trayId), k_profile: null };
       }
 
+      // An original Bambu spool in an AMS slot is the AMS's to recognise: assigned by hand there, the watcher would
+      // take it back to the slot that shows its spool ID. Only the external holder, which has no reader, takes it.
+      if (spool.bambu_tray_uuid !== null && !isExternal(amsId, trayId)) {
+        throw conflict((m) => m.slots.bambuSpoolElsewhere);
+      }
+
       const setting = slotSettingOfSpool(spool);
       const written = await control.writeSlot({ amsId, trayId, setting });
       put({

@@ -710,8 +710,9 @@ describe('the spools in the slots (AP-33)', () => {
         slot({ tray_id: 3, assignment: { spool_id: 1, source: 'manual', cali_idx: -1 } }),
       ];
       const candidates = spoolCandidates(spools, slots[0], slots, 'assign', t);
-      expect(candidates.map((c) => c.spool.id)).toEqual([2, 4, 5, 6, 1, 3]);
-      expect(candidates.map((c) => c.match)).toEqual([0, 0, 1, 2, 2, 2]);
+      // The Bambu spool (6) is not offered for an AMS slot: the bridge refuses it there by hand.
+      expect(candidates.map((c) => c.spool.id)).toEqual([2, 4, 5, 1, 3]);
+      expect(candidates.map((c) => c.match)).toEqual([0, 0, 1, 2, 2]);
       expect(candidates[0]).toMatchObject({ current: true, heldBy: null });
       expect(candidates.find((c) => c.spool.id === 1)).toMatchObject({ current: false, heldBy: 'A4' });
       expect(candidates.at(-1)?.missing).toEqual(['filament_id']);
@@ -730,6 +731,8 @@ describe('the spools in the slots (AP-33)', () => {
       const linkable = spoolCandidates(spools, unknown, [], 'link', t);
       expect(linkable.map((c) => c.spool.id)).toEqual([1, 3, 2, 4, 5]);
       expect(linkable.every((c) => c.missing.length === 0)).toBe(true);
+      const external = slot({ ams_id: 255, tray_id: 254, external: true });
+      expect(spoolCandidates(spools, external, [], 'assign', t).map((c) => c.spool.id)).toContain(6);
       expect(spoolCandidates(spools, null, [], 'assign', t)).toEqual([]);
       expect(spoolCandidates(null, unknown, [], 'link', t)).toEqual([]);
     });
@@ -739,11 +742,11 @@ describe('the spools in the slots (AP-33)', () => {
       expect(materialChips(candidates, 'petg')).toEqual([
         { material: 'PETG', count: 2 },
         { material: 'PETG-CF', count: 1 },
-        { material: 'PLA', count: 2 },
         { material: 'ASA', count: 1 },
+        { material: 'PLA', count: 1 },
       ]);
-      expect(filterCandidates(candidates, 'PLA').map((c) => c.spool.id)).toEqual([6, 1]);
-      expect(filterCandidates(candidates, null)).toHaveLength(6);
+      expect(filterCandidates(candidates, 'PLA').map((c) => c.spool.id)).toEqual([1]);
+      expect(filterCandidates(candidates, null)).toHaveLength(5);
       const unnamed = spoolCandidates([spool(9, 'x', null)], slot(), [], 'assign', t);
       expect(materialChips(unnamed, null)).toEqual([{ material: '', count: 1 }]);
     });

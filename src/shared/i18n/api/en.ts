@@ -116,6 +116,8 @@ export const en = {
       "This slot holds an original Bambu spool. The bridge never changes its values: the printer reads them from the spool's tag.",
     bambuMismatch:
       'This slot holds an original Bambu spool that is not this spool. Choose the spool with its Bambu spool ID, or link that ID to the spool first.',
+    bambuSpoolElsewhere:
+      'This is an original Bambu spool: the AMS reads it by itself, so it goes into a slot only by being pushed in. By hand it can go only onto the external spool holder.',
     slotInUse: 'The printer is feeding filament from this slot right now. Unload it first.',
     slotEmpty: 'There is no spool in this slot.',
     slotNotReady: 'The AMS is still reading this slot. Wait a moment and try again.',

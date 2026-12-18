@@ -1146,6 +1146,9 @@ export function spoolCandidates(spools, slot, slots, mode, t) {
       if (spool.bambu_tray_uuid) continue;
     } else if (bambu && (uuid === null || spool.bambu_tray_uuid !== uuid)) {
       continue;
+    } else if (!bambu && spool.bambu_tray_uuid && !slot.external) {
+      // The bridge refuses an original Bambu spool in an AMS slot by hand: the AMS recognises it itself.
+      continue;
     }
     const material = normalMaterial(spool.material);
     const match =
