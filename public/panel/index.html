@@ -25,6 +25,8 @@
           </svg>
           <span class="printer-name" id="printer-name">bruno</span>
           <span class="led" id="printer-state"></span>
+          <!-- The printer's smart plug (AP-44): the power it draws; a tap opens the plug sheet -->
+          <button class="plug-btn mono" id="btn-plug" type="button" hidden></button>
           <span class="led" id="printer-alert"></span>
           <span class="led" id="meta-state"></span>
         </div>
@@ -85,6 +87,31 @@
             <div class="top-inline" id="top-loading">
               <span class="led s-wait" id="loading-led"></span>
               <span class="top-msg" data-t="loadingTitle">Connecting to bridge</span>
+            </div>
+
+            <!-- The printer is off at its plug (AP-44): no alarm; one tap switches it on (switching on is harmless) -->
+            <div class="top-stack" id="top-power-off" hidden>
+              <div class="top-row">
+                <strong class="top-heading" data-t-power="offTitle">Printer is off</strong>
+                <span class="mono muted top-since" id="power-off-facts"></span>
+              </div>
+              <p class="top-sub" id="power-off-hint"></p>
+              <p class="top-warn" id="power-off-reason" hidden></p>
+              <div class="top-actions">
+                <button class="btn btn-primary top-btn power-on-btn" id="btn-power-on" type="button">
+                  Switch the printer on
+                </button>
+              </div>
+            </div>
+
+            <!-- The plug went on: the printer boots (about a minute) until its first report -->
+            <div class="top-stack" id="top-power-starting" hidden>
+              <div class="top-row">
+                <span class="led s-wait live" id="power-starting-led"></span>
+                <strong class="top-heading" data-t-power="startingTitle">Printer is starting</strong>
+                <span class="mono muted top-since" id="power-starting-since"></span>
+              </div>
+              <p class="top-sub" data-t-power="startingHint">Takes about a minute.</p>
             </div>
 
             <!-- Offline -->
@@ -232,6 +259,43 @@
             data-t="close"
           >
             Close
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: the printer's smart plug (AP-44): its readings and switching the printer off on a hold of 2 s (the
+         panel stands at the printer: no second step), never offered while it prints, disabled with the reason when
+         the bridge would refuse it -->
+    <div
+      class="modal-backdrop"
+      id="modal-plug"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mpl-title"
+      hidden
+    >
+      <div class="card modal-box">
+        <div class="modal-head">
+          <div class="plug-head">
+            <h2 class="h modal-title" id="mpl-title" data-t-plug="title">Printer plug</h2>
+            <span class="led" id="mpl-state"></span>
+            <span class="mono muted plug-stale" id="mpl-stale"></span>
+          </div>
+        </div>
+        <dl class="detail-grid" id="mpl-facts"></dl>
+        <p class="modal-alert" id="mpl-note" hidden></p>
+        <div class="modal-actions">
+          <button class="btn btn-secondary modal-btn" id="btn-plug-close" type="button" data-t="close">
+            Close
+          </button>
+          <button
+            class="btn btn-danger-line modal-btn plate-hold power-off-hold"
+            id="btn-power-off"
+            type="button"
+          >
+            <span class="plate-hold-label" id="power-off-label">Switch the printer off</span>
+            <span class="hold-hint" id="power-off-hold-hint">hold 2 s</span>
           </button>
         </div>
       </div>

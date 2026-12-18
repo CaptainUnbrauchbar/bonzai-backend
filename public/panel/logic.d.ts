@@ -19,6 +19,7 @@ export type LiveMessage =
   | { type: 'snapshot'; snapshot: Record<string, unknown> }
   | { type: 'heartbeat' }
   | { type: 'slots'; slots: unknown[]; event: Record<string, unknown> | null }
+  | { type: 'plug'; plug: Record<string, unknown> }
   | { type: 'ignored' }
   | { type: 'invalid' };
 export function parseLiveMessage(text: string): LiveMessage;
@@ -136,6 +137,8 @@ export function layoutKey(parts?: {
   jobView?: string | null;
   slotView?: string | null;
   view?: string;
+  bar?: string | null;
+  plugView?: string | null;
 }): string;
 export function layoutChanged(previous: string | null | undefined, next: string): boolean;
 export const JOB_ACTION_TIMEOUT_MS: number;
@@ -150,8 +153,10 @@ export function jobActionFailure(
   timedOut: boolean,
   t: Record<string, unknown>,
 ): { status: number; message: string | null; details: unknown[] | null };
-export type PanelMode = 'loading' | 'offline' | 'printing' | 'plate_clearance' | 'idle';
-export function derivePanelMode(snapshot: unknown, queue: unknown): PanelMode;
+export type PanelMode =
+  'loading' | 'power_off' | 'power_starting' | 'offline' | 'printing' | 'plate_clearance' | 'idle';
+export type PrinterPower = 'pending' | 'none' | 'off' | 'starting' | 'on';
+export function derivePanelMode(snapshot: unknown, queue: unknown, power?: PrinterPower): PanelMode;
 export function holdProgress(startMs: number, nowMs: number, holdMs?: number): number;
 export type PlateHoldBlock = 'stopped' | 'busy' | 'waking' | 'gate_closed';
 export function plateHoldBlock(
@@ -168,6 +173,55 @@ export function plateConfirmOutcome(
   lastJob: { status?: string } | null | undefined,
   button: 'clear' | 'failed',
 ): 'good' | 'bad' | null;
+export const PRINTER_BOOT_MS: number;
+export const POWER_OFF_HOLD_MS: number;
+export function plugUnavailable(plug: unknown): string | null;
+export function printerPower(
+  plug: unknown,
+  snapshot: unknown,
+  options?: { loaded?: boolean; onSinceMs?: number | null; nowMs?: number },
+): PrinterPower;
+export function plugWentOn(previous: unknown, next: unknown): boolean;
+export function powerReasonText(
+  reason: string | null | undefined,
+  power: PrinterPower | string,
+  t: Record<string, unknown>,
+  kind?: 'wait' | 'slot',
+): string | null;
+export function formatWatts(watts: unknown, lang: string): string | null;
+export function formatKwh(kwh: unknown, lang: string): string | null;
+export function plugReading(
+  plug: unknown,
+  t: Record<string, unknown>,
+  lang: string,
+): { text: string; tone: 'quiet' | 'muted'; tappable: boolean } | null;
+export type PlugOffBlock = 'stopped' | 'busy' | 'waking' | 'off' | 'printing' | 'refused';
+export function plugOffBlock(
+  ctx:
+    | { plug: unknown; mode: PanelMode | string; stopped: boolean; busy: boolean; powerState: string | null }
+    | null
+    | undefined,
+  phase?: 'start' | 'keep',
+): PlugOffBlock | null;
+export function plugSheet(
+  plug: unknown,
+  ctx: { mode: PanelMode | string; stopped: boolean; busy: boolean; failure: string | null; now?: Date },
+  t: Record<string, unknown>,
+  lang: string,
+): {
+  state: { text: string; tone: string; live: boolean };
+  stale: string | null;
+  facts: { label: string; value: string; mono: boolean }[];
+  note: { text: string; tone: 'bad' | 'warn' | 'muted' } | null;
+  offShown: boolean;
+  offEnabled: boolean;
+};
+export function powerOffView(
+  plug: unknown,
+  queue: unknown,
+  t: Record<string, unknown>,
+  lang: string,
+): { facts: string | null; hint: { text: string; next: boolean }; canOn: boolean; reason: string | null };
 export function activeFilamentInfo(
   snapshot: unknown,
   t: Record<string, unknown>,
@@ -316,6 +370,7 @@ export function slotReasonText(
   actions: SlotActions | null | undefined,
   feeder: SlotFeederActions | null | undefined,
   t: Record<string, unknown>,
+  power?: PrinterPower | string,
 ): string | null;
 export function formatElapsed(startMs: number, nowMs: number): string;
 export function rereadOutcome(

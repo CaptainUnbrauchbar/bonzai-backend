@@ -351,6 +351,32 @@ svg.i {
   white-space: nowrap;
 }
 
+/* The printer's smart plug (AP-44): its power beside the printer's state, quiet; a tap opens the plug sheet. A
+   hairline marks it as a control without raising it; "plug offline" is muted and takes no tap. */
+.plug-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 12.5px/1 var(--f-mono);
+  font-variant-ligatures: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.plug-btn.is-muted {
+  color: var(--muted);
+}
+
+.plug-btn:disabled {
+  border-color: transparent;
+  cursor: default;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
@@ -924,6 +950,31 @@ svg.i {
 .plate-hold .hold-hint {
   font-weight: 500;
   line-height: 1.1;
+}
+
+/* Switching the printer off on a hold of 2 s (the plug sheet): the gate's hold pattern in the danger colour */
+.plate-hold.btn-danger-line::before {
+  background: color-mix(in oklab, var(--bad) 30%, transparent);
+}
+
+.plug-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.plug-head .led {
+  font-size: 13px;
+}
+
+.plug-stale {
+  font-size: 12px;
+}
+
+.power-on-btn {
+  min-height: 56px;
+  font-size: 15px;
 }
 
 /* The warm bed, in the gate itself now that no confirmation sheet shows it */
