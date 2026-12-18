@@ -72,13 +72,14 @@ describe('the plug routes', () => {
     expect(transport.published).toEqual(['OFF', 'ON']);
   });
 
-  it('refuse an off under a print with 409 and the reason, in the language asked for', async () => {
+  it('ask for the emergency stop under a print (409, the first hint in the language asked for), and take it', async () => {
     const { service, transport } = plugService({
       queue: queueWith({ active: 'PRINTING' }),
       printer: () => reading({ state: 'printing', nozzle: 220 }),
     });
     transport.ready(150);
-    const res = await testApp({}, undefined, undefined, { plug: service }).request(
+    const app = testApp({}, undefined, undefined, { plug: service });
+    const res = await app.request(
       '/api/plug/switch',
       switchTo({ state: 'off' }, { 'Accept-Language': 'de' }),
     );
@@ -86,21 +87,51 @@ describe('the plug routes', () => {
     expect(ErrorResponseSchema.parse(await res.json())).toEqual({
       error: {
         code: 'conflict',
-        message:
-          'Ein Job der Warteschlange wird gerade hochgeladen, gestartet oder gedruckt. Schalte aus, wenn er zu Ende ist.',
+        message: 'Der Drucker druckt – Ausschalten bricht den Druck ab.',
         details: [
+          {
+            path: 'plug.off_needs_emergency',
+            message:
+              'Der Drucker druckt vielleicht: Ausschalten ist ein Not-Aus – halte den Knopf 10 Sekunden lang.',
+          },
+          { path: 'plug.off_printing', message: 'Der Drucker druckt – Ausschalten bricht den Druck ab.' },
           {
             path: 'plug.off_job_active',
             message:
-              'Ein Job der Warteschlange wird gerade hochgeladen, gestartet oder gedruckt. Schalte aus, wenn er zu Ende ist.',
+              'Ein Job der Warteschlange wird gerade gesendet, gestartet oder gedruckt – Ausschalten bricht ihn ab.',
+          },
+          { path: 'plug.off_hot', message: 'Düse oder Bett ist noch heiß.' },
+          {
+            path: 'plug.off_power_high',
+            message: 'Der Drucker zieht viel Strom – er heizt oder druckt vielleicht.',
           },
         ],
       },
     });
     expect(transport.published).toEqual([]);
+
+    const emergency = app.request('/api/plug/switch', switchTo({ state: 'off', emergency: true }));
+    await vi.advanceTimersByTimeAsync(10);
+    transport.state('OFF', 0);
+    expect((await emergency).status).toBe(200);
+    expect(transport.published).toEqual(['OFF']);
   });
 
-  it.each([{}, { state: 'maybe' }, { state: 'on', force: true }, 'on'])(
+  it('switch a hot printer off with a normal off, its hints in the status', async () => {
+    const { service, transport } = plugService({ printer: () => reading({ nozzle: 200 }) });
+    transport.ready();
+    const app = testApp({}, undefined, undefined, { plug: service });
+    const status = PlugStatusSchema.parse(
+      await (await app.request('/api/plug', { headers: as('panel') })).json(),
+    );
+    expect(status.switch).toMatchObject({ can_off: true, off_hold: 'normal', off_warnings: ['off_hot'] });
+    const off = app.request('/api/plug/switch', switchTo({ state: 'off' }));
+    await vi.advanceTimersByTimeAsync(10);
+    transport.state('OFF', 0);
+    expect((await off).status).toBe(200);
+  });
+
+  it.each([{}, { state: 'maybe' }, { state: 'on', force: true }, { state: 'off', emergency: 'yes' }, 'on'])(
     'refuse the body %j (400)',
     async (body) => {
       const { service, transport } = plugService();

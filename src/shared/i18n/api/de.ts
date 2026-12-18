@@ -448,14 +448,15 @@ export const de = {
       'Die Bridge erreicht den MQTT-Broker nicht, über den die Steckdose geschaltet wird. Versuch es gleich noch einmal.',
     unavailable:
       'Die Steckdose ist gerade nicht erreichbar: Die MQTT-Bridge, der sie gehört, ist offline oder erreicht sie nicht.',
+    offPrinting: 'Der Drucker druckt – Ausschalten bricht den Druck ab.',
     offJobActive:
-      'Ein Job der Warteschlange wird gerade hochgeladen, gestartet oder gedruckt. Schalte aus, wenn er zu Ende ist.',
-    offPrinting: 'Der Drucker druckt oder pausiert. Schalte aus, wenn der Druck zu Ende ist.',
-    offHot: 'Die Düse oder das Bett ist noch heiß. Schalte aus, wenn beide abgekühlt sind.',
-    offPowerHigh:
-      'Der Drucker ist nicht in Sicht und die Steckdose zieht viel Strom: Er heizt oder druckt vielleicht. Schalte am Drucker aus, wenn er ruht.',
+      'Ein Job der Warteschlange wird gerade gesendet, gestartet oder gedruckt – Ausschalten bricht ihn ab.',
+    offHot: 'Düse oder Bett ist noch heiß.',
+    offPowerHigh: 'Der Drucker zieht viel Strom – er heizt oder druckt vielleicht.',
     offUnverified:
-      'Der Drucker ist nicht in Sicht und die Steckdose meldet keine aktuelle Leistung, also zeigt nichts, dass Ausschalten sicher ist.',
+      'Der Drucker ist nicht in Sicht und die Steckdose meldet keine aktuelle Leistung: Was er gerade tut, ist unbekannt.',
+    offNeedsEmergency:
+      'Der Drucker druckt vielleicht: Ausschalten ist ein Not-Aus – halte den Knopf 10 Sekunden lang.',
   },
   history: {
     off: 'Der Druckverlauf ist auf dieser Bridge nicht verfügbar.',

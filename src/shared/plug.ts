@@ -40,24 +40,36 @@ export const PLUG_STATES = ['on', 'off'] as const;
 export type PlugState = (typeof PLUG_STATES)[number];
 
 /**
- * Why the plug is not switched off now (`plug.<code>` in the 409's `details`):
- * - `off_job_active`: a queue job is being uploaded, started, printed or paused.
- * - `off_printing`: the printer prepares, prints or pauses a print (also one from its screen).
+ * What a person should know before switching the plug off (the owner's rule of 2026-12-19: hints, never a lock), most
+ * important first; `plug.<code>` in the `details` of a 409 `off_needs_emergency`:
+ * - `off_printing`: the printer prepares, prints or pauses a print (also one from its screen): an off ends it.
+ * - `off_job_active`: a queue job is being uploaded, started, printed or paused: an off ends it.
  * - `off_hot`: the nozzle is above 50 °C or the bed above 45 °C – as the printer reports it, or as it last reported
- *   it less than 20 min ago while it is out of sight.
- * - `off_power_high`: the plug drew more than 60 W in the last 3 min (it heats or prints) – with the printer out of
- *   sight, and with it in sight as a second guard.
+ *   it less than 20 min ago while it is out of sight. No harm to the printer, a hint only.
+ * - `off_power_high`: the plug drew more than 60 W in the last 3 min: the printer heats or prints.
  * - `off_unverified`: the printer is out of sight and the plug gave fewer than 6 fresh power reports in the last
- *   3 min (after a start of the bridge, a stale or missing value), so nothing shows that it is safe.
+ *   3 min (after a start of the bridge, a stale or missing value): what the printer does is not known.
  */
-export const PLUG_OFF_REFUSALS = [
-  'off_job_active',
+export const PLUG_OFF_WARNINGS = [
   'off_printing',
+  'off_job_active',
   'off_hot',
   'off_power_high',
   'off_unverified',
 ] as const;
-export type PlugOffRefusal = (typeof PLUG_OFF_REFUSALS)[number];
+export type PlugOffWarning = (typeof PLUG_OFF_WARNINGS)[number];
+
+/**
+ * How a person's off is held (the panel's and the app's hold button): `normal` (2 s), or `emergency` (10 s, and
+ * `"emergency": true` in the body) while the printer may be printing – it reports preparing, printing or paused, a
+ * queue job is uploading, starting, printing or paused, or, out of sight, the plug drew more than 60 W in the last
+ * 3 min. Then the off is an emergency stop: it ends the print.
+ */
+export const PLUG_OFF_HOLDS = ['normal', 'emergency'] as const;
+export type PlugOffHold = (typeof PLUG_OFF_HOLDS)[number];
+
+/** The `details` path of a 409 for an off that needs `"emergency": true`: `plug.off_needs_emergency`. */
+export const PLUG_OFF_NEEDS_EMERGENCY = 'off_needs_emergency';
 
 /**
  * Why the plug cannot be switched at all (`plug.<code>` in the 503's `details`):
@@ -80,19 +92,25 @@ export const PlugSwitchInfoSchema = z
     }),
     can_off: z.boolean().meta({
       description:
-        'Whether `POST /api/plug/switch` with `off` would be taken now: as `can_on`, and no refusal',
+        'Whether an off can be switched now: as `can_on`, and the plug is not off already. A person may always switch ' +
+        "off (the owner's rule of 2026-12-19); `off_hold` says how, `off_warnings` what to know",
     }),
     unavailable: z.enum(PLUG_UNAVAILABLE_REASONS).nullable().meta({
       description: 'Why the plug cannot be switched at all now; `null` when it can',
     }),
-    off_refused: z
-      .enum(PLUG_OFF_REFUSALS)
-      .nullable()
-      .meta({
-        description:
-          'Why an `off` would be refused now (the first reason that holds, in the order of the list); `null` when ' +
-          'it would be taken. Judged also while the plug cannot be switched',
-      }),
+    off_hold: z.enum(PLUG_OFF_HOLDS).meta({
+      description:
+        '`emergency` while the printer may be printing (it reports preparing, printing or paused; a queue job is ' +
+        'uploading, starting, printing or paused; or, out of sight, the plug drew more than 60 W in the last 3 min): ' +
+        'hold the button 10 s and send `"emergency": true` – the off ends the print. `normal` otherwise (2 s), also ' +
+        'when the printer is hot or not seen',
+    }),
+    off_warnings: z.array(z.enum(PLUG_OFF_WARNINGS)).meta({
+      description:
+        'Every hint that applies to an off now, most important first (`off_printing`, `off_job_active`, `off_hot`, ' +
+        '`off_power_high`, `off_unverified`); shown under the button, never a lock. Empty when there is none. Judged ' +
+        'also while the plug cannot be switched',
+    }),
     pending: z
       .enum(PLUG_STATES)
       .nullable()
@@ -194,6 +212,14 @@ export type PlugStatus = z.infer<typeof PlugStatusSchema>;
 export const PlugSwitchBodySchema = z
   .strictObject({
     state: z.enum(PLUG_STATES).meta({ description: 'Switch the plug on or off' }),
+    emergency: z
+      .boolean()
+      .optional()
+      .meta({
+        description:
+          'Required (`true`) for an off while `switch.off_hold` is `emergency`: the person held the button for the ' +
+          'emergency stop. Accepted and ignored on an `on` and on a normal off',
+      }),
   })
   .meta({ id: 'PlugSwitchBody' });
 export type PlugSwitchBody = z.infer<typeof PlugSwitchBodySchema>;
@@ -233,7 +259,8 @@ export function offPlugStatus(): PlugStatus {
       can_on: false,
       can_off: false,
       unavailable: 'not_configured',
-      off_refused: null,
+      off_hold: 'normal',
+      off_warnings: [],
       pending: null,
     },
     auto_off: { enabled: false, minutes: null, due_at: null },

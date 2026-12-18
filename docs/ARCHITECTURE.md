@@ -2212,37 +2212,44 @@ when they need it. Read the section of the area you change; keep it current in t
     are shown as they were and never trusted for an `off`, the plug's state no more than its power. The live power
     reports of the last 3 minutes are kept in memory for the safety rule (a start of the bridge begins with none). `switch` says what a switch would do now: `can_on`, `can_off`, `unavailable` (why
     nothing can be switched: `not_configured`, `broker_unreachable`, `unavailable` when the MQTT bridge or the plug is
-    offline), `off_refused` and `pending` (a published switch whose state has not followed, for at most 30 s).
-  - **Switching** (`POST /api/plug/switch`, `{"state":"on"|"off"}`, strict): refused with 503 `unavailable` when
-    nothing can be switched, an `off` with 409 `conflict` by the safety rule; otherwise published, and the route waits
-    up to 5 s for a state report after the publish that shows the state asked for: **200** when it came, **202** when
-    not yet (the switch is `pending`; the state follows on `GET /api/plug` and the live message). The plug's own reason
-    is in `details[0].path` (`plug.off_hot`, `plug.not_configured`, …), as the pre-flight's blockers are, so the
-    generic error codes stay as they are; the reason's text (English and German) is the error's `message` – the
-    panel and the app show it – and stands in `details[0].message` too. Every switch and refusal is logged with
-    who asked (`person`, `auto`).
-  - **Safety rule** (`src/services/plug/safety.ts`, the decision "switching off is never automatic while a print is
-    running or the nozzle is hot" – a person's `off` is refused then too; switching **on** is always allowed):
-    `off_job_active` while a queue job is UPLOADING, STARTING, PRINTING or PAUSED; with the printer in sight
-    (connected, a report at most 30 s old) `off_printing` while it prepares, prints or pauses (also a print from its
-    screen) and `off_hot` while the nozzle is above 50 °C or the bed above 45 °C, and `off_power_high` as a second guard
-    when the plug drew more than 60 W in the last 3 minutes. Out of sight (switched off at its own switch, booting, the
-    network gone): its last temperatures count for 20 min (a nozzle cools from printing heat below 50 °C within about
-    ten minutes; trusted for twice that), then the plug decides **by the highest of its fresh power reports in the last
-    3 minutes, never one sample** (a bed heater between two pulses draws little for a few seconds) – `off_power_high`
-    above 60 W (the P2S draws about 13 W idle and well over 100 W while it heats or prints; 60 W is far above idle,
-    fans and lights, and far below any heating), `off_unverified` with fewer than 6 fresh reports in those 3 minutes
-    (a minute of them; also for the first minute after a start of the bridge, whose window begins empty), so nothing
-    shows that an off is safe. A plug that says now that it is off may be switched off again. Not guarded yet: an off
-    during a firmware update (the bridge does not read `upgrade_state`; to-do `plug-off-during-firmware-update`). A switch never touches the plate's state: a printer
-    switched on with a plate whose state is unknown stays unknown.
+    offline), `off_hold` and `off_warnings` (below) and `pending` (a published switch whose state has not followed,
+    for at most 30 s).
+  - **Switching** (`POST /api/plug/switch`, `{"state":"on"|"off","emergency"?:true}`, strict): refused with 503
+    `unavailable` when nothing can be switched; otherwise published, and the route waits up to 5 s for a state report
+    after the publish that shows the state asked for: **200** when it came, **202** when not yet (the switch is
+    `pending`; the state follows on `GET /api/plug` and the live message). The plug's own reason is in `details` paths
+    (`plug.not_configured`, `plug.off_needs_emergency`, …), as the pre-flight's blockers are, so the generic error
+    codes stay as they are; the reason's text (English and German) is the error's `message` – the panel and the app
+    show it. Every switch is logged with who asked (`person`, `auto`).
+  - **A person's off** (`src/services/plug/safety.ts`; **the owner's rule of 2026-12-19**, which replaced the locks of
+    the first version: "I want to be able to switch the printer off with a hot nozzle and bed – that does no harm.
+    Other locks such as high power make no sense either. Only while the printer prints should the button react with
+    a delay (10 s hold), so that it still works as an emergency stop."): a person may always switch off. What the
+    bridge knows is shown as hints under the button, `switch.off_warnings`, every one that applies, most important
+    first: `off_printing` (the printer in sight prepares, prints or pauses, also a print from its screen),
+    `off_job_active` (a queue job is UPLOADING, STARTING, PRINTING or PAUSED), `off_hot` (nozzle above 50 °C or bed
+    above 45 °C; out of sight as it last reported them less than 20 min ago), `off_power_high` (the plug drew more
+    than 60 W in the last 3 minutes, **its highest fresh report, never one sample** – a bed heater between two pulses
+    draws little for a few seconds; the P2S draws about 13 W idle and well over 100 W while it heats or prints) and
+    `off_unverified` (the printer out of sight, or in sight without its temperatures, and fewer than 6 fresh power
+    reports in those 3 minutes – also the first minute after a start of the bridge, whose window begins empty; not
+    when the plug says now that it is off). `switch.off_hold` says how the off is held: **`emergency`** while the
+    printer may be printing – it reports preparing, printing or paused, a queue job is active, or, out of sight, the
+    plug drew more than 60 W in the last 3 minutes –, a 10 s hold that sends `"emergency": true`: the off ends the
+    print; without that flag the route answers 409 `conflict` (`plug.off_needs_emergency`, then one `details` entry
+    per hint, the message the first hint's text), and an emergency off is logged at warn with its hints.
+    **`normal`** otherwise, a 2 s hold, also when the printer is hot or not seen. `can_off` is true whenever the plug
+    can be switched and is not off. Switching **on** is always allowed. A print a power cut ended ends by the queue's
+    own rule (`printer_lost_print`); a switch never touches the plate's state: a printer switched on with a plate
+    whose state is unknown stays unknown. Not looked at yet: a firmware update (the bridge does not read
+    `upgrade_state`; to-do `plug-off-during-firmware-update`).
   - **After an `on`** the printer needs about a minute to boot; the queue treats it as out of sight until its first
     report, as after any outage (nothing else to do: the runner starts nothing without a fresh report).
   - **Automatic off** (`PLUG_AUTO_OFF_MINUTES`, 5–1440, off unless set): looked at every 15 s and at every message;
     when for that many minutes without a break the plug was on with a fresh state, the broker and the plug reachable,
     no queue job active and none released and waiting, the printer in sight and at rest (`idle`, `finished`,
-    `failed`) with both temperatures known and cold, and the safety rule lets an `off` go, the plug goes off through
-    the same switch, logged with its reason ("The plug is switched off automatically"). A person's `on` starts the
+    `failed`) with both temperatures known and cold, and **nothing to warn about** (it stays as strict as the first
+    version's locks; only a person's off changed), the plug goes off through the same switch, logged with its reason ("The plug is switched off automatically"). A person's `on` starts the
     time again. Out of sight the bridge never switches off by itself. `auto_off.due_at` says when it would.
   - **Energy per print** (`src/services/plug/energy.ts`, migration 0015): from a print record's beginning (the
     history's new `onRecordBegun`: a job's start command, a print from the screen, a timed-out start the printer shows
@@ -2263,11 +2270,12 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Routes and live:** `GET /api/plug` and `POST /api/plug/switch` for admin and panel, never the slicer; the live
     WebSocket sends admin and panel a `plug` message with the status right after the queue's revision and again
     whenever it changed, read at most once a second for all clients (so a value going stale or a printer cooling down,
-    which changes `off_refused`, arrives too).
+    which changes `off_warnings` and `off_hold`, arrives too).
   - **Practical checks for the owner** (on the server, after the deploy): (1) on the panel switch the plug on with the
     printer off: the printer boots and connects within about a minute (`GET /api/printer` reachable), the plate stays
-    as it was. (2) During a print, switch off: refused with "The printer is printing or paused" (409
-    `plug.off_job_active` or `plug.off_printing`), the printer prints on. (3) After a print, compare its
+    as it was. (2) During a print the off button needs the 10 s hold (emergency stop) and shows "The printer is
+    printing – switching off ends the print"; a short hold switches nothing; after the 10 s the printer goes off and
+    the job ends `printer_lost_print`. With a hot idle printer the normal 2 s hold switches off, with the hint. (3) After a print, compare its
     `energy_wh` (`GET /api/history`) with the plug's own counter (`today_kwh` before and after, in Home Assistant or
     `GET /api/plug`): they should agree to a few Wh, and `energy_power_wh` within a few percent. (4) Stop the MQTT
     bridge for a moment: `GET /api/plug` shows `bridge_online: false` and a switch is refused with
