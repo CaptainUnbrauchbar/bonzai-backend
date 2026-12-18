@@ -48,7 +48,21 @@ export const PrintAmsMappingSchema = z
   .meta({ id: 'PrintAmsMapping' });
 export type PrintAmsMapping = z.infer<typeof PrintAmsMappingSchema>;
 
-export const FILAMENT_MATCH_KINDS = ['manual', 'auto_exact', 'auto_material', 'unmapped'] as const;
+/**
+ * How a filament found its slot: `manual` (chosen by a person), `auto_exact` (the one slot of the material with an
+ * equal RGB), `auto_color` (the slot of the material whose colour a person calls the same: the only one near the
+ * colour, or clearly the nearest), `auto_similar` (the only slot of the material in a similar colour – a darker
+ * green for a green – while every other slot of it is a different colour), `auto_material` (the only loaded slot of
+ * the material, whatever its colour), `unmapped`.
+ */
+export const FILAMENT_MATCH_KINDS = [
+  'manual',
+  'auto_exact',
+  'auto_color',
+  'auto_similar',
+  'auto_material',
+  'unmapped',
+] as const;
 export type FilamentMatchKind = (typeof FILAMENT_MATCH_KINDS)[number];
 
 export const FILAMENT_MAPPING_STATUSES = ['mapped', 'unmapped', 'ambiguous', 'mismatch'] as const;
@@ -65,9 +79,28 @@ export const FilamentMappingEntrySchema = z
     target: FilamentTargetSchema.nullable(),
     /** Loaded candidates matching this filament's material (shown so a person can resolve ambiguity). */
     candidates: z.array(FilamentTargetSchema),
+    // What the pre-flight read in the mapped slot (only with a `target`): drawn beside the file's colour, and part of
+    // the job's `preflight_fingerprint`, so that another spool in a mapped slot is a change a person sees first.
+    target_material: z.string().nullable().optional().meta({
+      description: 'The material the mapped slot reported, as the printer names it. Only with a `target`.',
+    }),
+    target_color_hex: z.string().nullable().optional().meta({
+      description:
+        'The colour the mapped slot reported, `#RRGGBB` or `#RRGGBBAA` as given. Only with a `target`.',
+    }),
   })
   .meta({ id: 'FilamentMappingEntry' });
-export type FilamentMappingEntry = z.infer<typeof FilamentMappingEntrySchema>;
+
+/**
+ * A mapping entry as the bridge keeps it inside: also the spool's tag id in the mapped slot (`target_tray_uuid`,
+ * `null` without a tag), part of the job's `preflight_fingerprint`. Never in an answer – the slicer's key reads a
+ * job answer at its upload, and the id is for admin and panel only (the slots routes) – so the API's
+ * `FilamentMappingEntry` has no such field and the answer leaves it out (`serializePreflightResult`).
+ */
+export const CheckedFilamentEntrySchema = FilamentMappingEntrySchema.extend({
+  target_tray_uuid: z.string().nullable().optional(),
+});
+export type FilamentMappingEntry = z.infer<typeof CheckedFilamentEntrySchema>;
 
 export const PREFLIGHT_BLOCKER_CODES = [
   'printer_unreachable',
@@ -92,6 +125,7 @@ export const PREFLIGHT_BLOCKER_CODES = [
   'filament_material_mismatch',
   'filament_target_empty',
   'external_spool_multi_filament',
+  'ams_reading',
 ] as const;
 export type PreflightBlockerCode = (typeof PREFLIGHT_BLOCKER_CODES)[number];
 
@@ -131,6 +165,8 @@ export const PREFLIGHT_BLOCKER_SCOPES = {
   filament_material_mismatch: 'job',
   filament_target_empty: 'job',
   external_spool_multi_filament: 'job',
+  // The filament mapping waits for the read: the release needs the mapping, so this blocks it like the mapping does.
+  ams_reading: 'job',
 } as const satisfies Record<PreflightBlockerCode, PreflightScope>;
 
 const PreflightScopeSchema = z.enum(PREFLIGHT_SCOPES).meta({
@@ -186,6 +222,28 @@ export const PreflightWarningSchema = z
   .meta({ id: 'PreflightWarning' });
 export type PreflightWarning = z.infer<typeof PreflightWarningSchema>;
 
+/**
+ * A warning of the start itself, not of the pre-flight's rules: the start went out, and the job keeps the note
+ * beside the warnings of its pre-flight (AP-33 step 3). `k_profile_not_selected`: the K profile the bridge chose for
+ * a slot the print uses could not be checked or selected again before the start; the printer may print that slot
+ * with its default.
+ */
+export const START_WARNING_CODES = ['k_profile_not_selected'] as const;
+export type StartWarningCode = (typeof START_WARNING_CODES)[number];
+
+export const StartWarningSchema = z
+  .object({
+    code: z.enum(START_WARNING_CODES),
+    scope: z.literal('moment'),
+    target: FilamentTargetSchema,
+  })
+  .meta({ id: 'StartWarning' });
+export type StartWarning = z.infer<typeof StartWarningSchema>;
+
+/** Whether a warning a job keeps is one of its start (`StartWarning`) rather than one of its pre-flight. */
+export const isStartWarning = (warning: PreflightWarning | StartWarning): warning is StartWarning =>
+  (START_WARNING_CODES as readonly string[]).includes(warning.code);
+
 export const PreflightResultSchema = z
   .object({
     phase: z.enum(PREFLIGHT_PHASES).meta({
@@ -194,24 +252,26 @@ export const PreflightResultSchema = z
     status: z.enum(['passed', 'blocked']),
     blockers: z.array(PreflightBlockerSchema),
     warnings: z.array(PreflightWarningSchema),
-    filaments: z.array(FilamentMappingEntrySchema),
+    filaments: z.array(CheckedFilamentEntrySchema),
     print_mapping: PrintAmsMappingSchema.nullable(),
   })
   .meta({ id: 'PreflightResult' });
 export type PreflightResult = z.infer<typeof PreflightResultSchema>;
 
 /**
- * A job's last release pre-flight as the bridge stores it (`jobs.preflight_result_json`): the result without the
- * per-filament entries, with the time it ran. The parameters of each blocker and warning stay, so that the text
- * can be built in the language of every later request.
+ * A job's last release pre-flight as the bridge stores it (`jobs.preflight_result_json`): the result with the time
+ * it ran. The parameters of each blocker and warning stay, so that the text can be built in the language of every
+ * later request. The per-filament entries (`filaments`, with what each mapped slot held) are kept since to-do
+ * `release-seen-mapping`; a result stored before has none. Its warnings may end with those of the job's start.
  */
 export const StoredPreflightResultSchema = z.object({
   phase: z.enum(PREFLIGHT_PHASES),
   status: z.enum(['passed', 'blocked']),
   checked_at: z.string(),
   blockers: z.array(PreflightBlockerSchema),
-  warnings: z.array(PreflightWarningSchema),
+  warnings: z.array(z.union([PreflightWarningSchema, StartWarningSchema])),
   print_mapping: PrintAmsMappingSchema.nullable(),
+  filaments: z.array(CheckedFilamentEntrySchema).optional(),
 });
 export type StoredPreflightResult = z.infer<typeof StoredPreflightResultSchema>;
 
@@ -231,6 +291,11 @@ export const JobPreflightWarningSchema = PreflightWarningSchema.extend({ message
 });
 export type JobPreflightWarning = z.infer<typeof JobPreflightWarningSchema>;
 
+export const JobStartWarningSchema = StartWarningSchema.extend({ message: messageField() }).meta({
+  id: 'JobStartWarning',
+});
+export type JobStartWarning = z.infer<typeof JobStartWarningSchema>;
+
 export const JobPreflightResultSchema = z
   .object({
     phase: z.enum(PREFLIGHT_PHASES).meta({
@@ -241,10 +306,22 @@ export const JobPreflightResultSchema = z
       .string()
       .meta({ description: 'When the check ran, ISO 8601 in UTC', example: '2026-12-17T14:03:00Z' }),
     blockers: z.array(JobPreflightBlockerSchema),
-    warnings: z.array(JobPreflightWarningSchema),
+    warnings: z.array(z.union([JobPreflightWarningSchema, JobStartWarningSchema])).meta({
+      description:
+        "The pre-flight's warnings, then those of the job's start once it went out (`k_profile_not_selected`)",
+    }),
     print_mapping: PrintAmsMappingSchema.nullable().meta({
       description: 'The filament mapping the check produced, as `project_file` sends it; `null` when none',
     }),
+    filaments: z
+      .array(FilamentMappingEntrySchema)
+      .optional()
+      .meta({
+        description:
+          'Each used filament of the file: its colour, where it was mapped and what that slot held when the check ' +
+          'read it (`target_material`, `target_color_hex`), for "file colour → slot colour". ' +
+          'Absent for a result stored before the bridge kept it',
+      }),
   })
   .meta({ id: 'JobPreflightResult' });
 export type JobPreflightResult = z.infer<typeof JobPreflightResultSchema>;

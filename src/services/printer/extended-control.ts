@@ -177,6 +177,8 @@ export type ExtendedControlDeps = {
   requireSlotValues: () => PrinterState;
   /** Whether a command sequence of the control is under way, this module's own included. */
   busy: () => boolean;
+  /** Called whenever this module's own lock may have come free (a command settled, a change over). */
+  onSettled?: () => void;
   /** The plate as the queue keeps it. */
   plate: () => PlateView;
   /** Whether the queue has an active job (uploading, starting, printing). */
@@ -275,6 +277,7 @@ export function createExtendedControl({
   plate,
   queueActive,
   heatHolds,
+  onSettled = () => undefined,
   timeouts = {},
 }: ExtendedControlDeps): { control: ExtendedPrinterControl; busy: () => boolean } {
   const limits: ExtendedTimeouts = { ...DEFAULT_EXTENDED_TIMEOUTS, ...timeouts };
@@ -361,6 +364,7 @@ export function createExtendedControl({
         unsubscribe();
         if (outcome.ok) resolve(outcome.value);
         else reject(outcome.error);
+        onSettled();
       };
 
       const unsubscribe = store.subscribe((update) => {
@@ -654,10 +658,12 @@ export function createExtendedControl({
       });
     } catch (error) {
       changing = false;
+      onSettled();
       throw error;
     }
     followChangeEnd(command.command, () => {
       changing = false;
+      onSettled();
     });
     log.info('A filament change began', what);
     return { status: 'started', ...what, started_at: startedAt };

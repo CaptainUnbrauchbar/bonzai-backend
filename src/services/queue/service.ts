@@ -14,8 +14,17 @@ import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import type { PlateType } from '../../shared/plate.ts';
-import type { PreflightResult, PrintAmsMapping, StoredPreflightResult } from '../../shared/preflight.ts';
+import {
+  isStartWarning,
+  type PreflightResult,
+  type PrintAmsMapping,
+  type StartWarning,
+  type StoredPreflightResult,
+} from '../../shared/preflight.ts';
+import type { Job } from '../../shared/queue.ts';
+import type { ErrorResponse } from '../../shared/schemas.ts';
 import { formatPreflightBlocker } from '../preflight/check.ts';
+import { compareSeen, type SeenComparison } from '../preflight/fingerprint.ts';
 import { samePrintMapping } from '../preflight/mapping.ts';
 import {
   canDelete,
@@ -62,6 +71,7 @@ import {
   type PlateRecord,
   type PrintOutcome,
 } from './store.ts';
+import { serializeJob } from './serialize.ts';
 
 export const MOVES = ['top', 'up', 'down', 'bottom'] as const;
 export type Move = (typeof MOVES)[number];
@@ -102,9 +112,15 @@ export type QueueService = {
   /**
    * Releases a queued job whose pre-flight passed. With `check` the pre-flight runs again first and its result is
    * kept whatever comes of the release: a job that is now blocked, or whose filament mapping changed, is refused
-   * (409) and keeps the new result.
+   * (409) and keeps the new result. With `seen` (the job's `preflight_fingerprint` as a person was shown it) the
+   * fresh result must still stand for it (`compareSeen`), else the release is refused (409, `ReleaseChangedError`);
+   * without it only a mapping that changed with this very check is refused. `seen` comes only with `check`: what a
+   * person saw is compared with a fresh result, never with none (the second form; an error at run time as well).
    */
-  release(id: number, check?: PreflightCheck): JobRecord;
+  release: {
+    (id: number, check?: PreflightCheck): JobRecord;
+    (id: number, check: PreflightCheck, seen: string | undefined): JobRecord;
+  };
   /**
    * Runs the release pre-flight of a queued job again and keeps its result: status, mapping (by the rules of
    * `setPreflight`) and the whole result. Refused (409) for a job that is not queued.
@@ -151,9 +167,15 @@ export type QueueService = {
   ): JobRecord;
   /**
    * The file is on the printer as `remoteName` and the start command is about to go out. From now on the plate is
-   * occupied.
+   * occupied. `warnings`: what the start has to note on the job (a K profile not selected again), kept after the
+   * warnings of its pre-flight result in place of those of an earlier start.
    */
-  startSent(id: number, printRef: string | null, remoteName?: string | null): JobRecord;
+  startSent(
+    id: number,
+    printRef: string | null,
+    remoteName?: string | null,
+    warnings?: readonly StartWarning[],
+  ): JobRecord;
   startTimedOut(id: number): JobRecord;
 };
 
@@ -185,7 +207,31 @@ function storedResult(result: PreflightResult, checkedAt: string): StoredPreflig
     blockers: result.blockers,
     warnings: result.warnings,
     print_mapping: result.print_mapping,
+    filaments: result.filaments,
   };
+}
+
+/**
+ * The job's pre-flight result with the warnings of its start after those of the pre-flight (replacing those of an
+ * earlier start); a job without a result gets one of the start's phase that only carries them.
+ */
+function withStartWarnings(
+  job: JobRecord,
+  warnings: readonly StartWarning[],
+  at: string,
+): StoredPreflightResult | null {
+  const kept = job.preflightResult;
+  const ownWarnings = kept ? kept.warnings.filter((warning) => !isStartWarning(warning)) : [];
+  if (warnings.length === 0 && ownWarnings.length === (kept?.warnings.length ?? 0)) return kept;
+  const base: StoredPreflightResult = kept ?? {
+    phase: 'start',
+    status: 'passed',
+    checked_at: at,
+    blockers: [],
+    warnings: [],
+    print_mapping: job.printMapping,
+  };
+  return { ...base, warnings: [...ownWarnings, ...warnings] };
 }
 
 /** 409 for a release whose fresh pre-flight is blocked: each blocker in `details` as `preflight.<code>`. */
@@ -199,6 +245,37 @@ function preflightNotPassed(result: StoredPreflightResult | null): AppError {
       message: (m: ApiMessages) => formatPreflightBlocker(blocker, m),
     })),
   );
+}
+
+/** Why a release no longer stands for what the person saw: `compareSeen`, or a job they saw without any result. */
+export type ReleaseChangedReason = Exclude<SeenComparison, 'current'> | 'not_checked';
+
+const RELEASE_CHANGED_TEXTS: Record<ReleaseChangedReason, (m: ApiMessages) => string> = {
+  mapping_changed: (m) => m.queue.mappingChanged,
+  spool_changed: (m) => m.queue.spoolChanged,
+  result_changed: (m) => m.queue.resultChanged,
+  new_warning: (m) => m.queue.newWarning,
+  not_checked: (m) => m.queue.notChecked,
+};
+
+/**
+ * 409 for a release whose fresh pre-flight passed but no longer stands for what the person saw: another filament
+ * mapping, another spool in a mapped slot, a new warning, or a job that had no result when they saw it. The job with
+ * the fresh result rides along as `job`, so that a client shows it at once.
+ */
+export class ReleaseChangedError extends AppError {
+  readonly job: JobRecord;
+
+  constructor(reason: ReleaseChangedReason, job: JobRecord) {
+    super('conflict', 409, RELEASE_CHANGED_TEXTS[reason]);
+    this.name = 'ReleaseChangedError';
+    this.job = job;
+  }
+
+  override toBody(m: ApiMessages): ErrorResponse & { job: Job } {
+    // A job that is being released is queued, and the retention never removes the file of a queued job.
+    return { ...super.toBody(m), job: serializeJob(this.job, m, true) };
+  }
 }
 
 const refusalText =
@@ -446,25 +523,40 @@ export function createQueueService({
         ),
       ),
 
-    release: (id, check) => {
-      // The fresh result is kept also when the release is refused: the refusal is thrown after the commit.
+    release: (id: number, check?: PreflightCheck, seen?: string) => {
+      if (seen !== undefined && check === undefined) {
+        throw new Error('A release with what the person saw needs a fresh pre-flight to compare it with');
+      }
+      // The fresh result is kept also when the release is refused: the refusal is thrown after the commit. Check,
+      // comparison and release are one synchronous transaction: no re-check can come between them.
       const outcome = db.transaction(
-        (): { released: JobRecord } | { blocked: JobRecord } | { mappingChanged: JobRecord } => {
+        ():
+          | { released: JobRecord }
+          | { blocked: JobRecord }
+          | { changed: ReleaseChangedReason; job: JobRecord } => {
           const job = mustFind(id);
           if (!check) return { released: store(job, allowed(releaseRule(core(job)))) };
           const checked = recheck(job, check);
           if (checked.preflight !== 'passed') return { blocked: checked };
-          // The person releases the mapping they saw: one that changed with this check is shown first.
-          const changed =
+          // The person releases what they saw. Named (`seen`), the fresh result must still stand for it – and a job
+          // without a result had nothing to see –; unnamed, a mapping that changed with this check is shown first.
+          let changed: ReleaseChangedReason | 'current' = 'current';
+          if (seen !== undefined) {
+            changed =
+              job.preflightResult === null ? 'not_checked' : compareSeen(seen, checked.preflightResult);
+          } else if (
             job.printMapping !== null &&
             checked.printMapping !== null &&
-            !samePrintMapping(job.printMapping, checked.printMapping);
-          if (changed) return { mappingChanged: checked };
+            !samePrintMapping(job.printMapping, checked.printMapping)
+          ) {
+            changed = 'mapping_changed';
+          }
+          if (changed !== 'current') return { changed, job: checked };
           return { released: store(checked, allowed(releaseRule(core(checked)))) };
         },
       );
       if ('blocked' in outcome) throw preflightNotPassed(outcome.blocked.preflightResult);
-      if ('mappingChanged' in outcome) throw conflict((m) => m.queue.mappingChanged);
+      if ('changed' in outcome) throw new ReleaseChangedError(outcome.changed, outcome.job);
       return outcome.released;
     },
 
@@ -620,11 +712,15 @@ export function createQueueService({
         return apply(withDetails, { type: 'start_aborted', reason });
       }),
 
-    startSent: (id, printRef, remoteName = null) =>
+    startSent: (id, printRef, remoteName = null, warnings = []) =>
       db.transaction(() => {
         const before = mustFind(id);
         const job = apply(
-          { ...before, remoteName: remoteName ?? before.remoteName },
+          {
+            ...before,
+            remoteName: remoteName ?? before.remoteName,
+            preflightResult: withStartWarnings(before, warnings, now()),
+          },
           { type: 'start_sent', printRef },
         );
         setPlate(PLATE_AFTER_START_SENT, job.id);

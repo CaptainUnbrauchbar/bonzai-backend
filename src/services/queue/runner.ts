@@ -395,9 +395,9 @@ export function createQueueRunner({
     const id = taskId();
     let sent = false;
     try {
-      await control.startPrint(startInputForJob(job, remoteName, id), () => {
+      await control.startPrint(startInputForJob(job, remoteName, id), (notes) => {
         // Throws when the job was cancelled during the upload: then nothing is sent.
-        queue.startSent(job.id, id, remoteName);
+        queue.startSent(job.id, id, remoteName, notes.warnings);
         sent = true;
         armDeadline(nowMs() + startTimeoutMs, job.id);
       });

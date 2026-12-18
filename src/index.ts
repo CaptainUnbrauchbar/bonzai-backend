@@ -176,6 +176,9 @@ function openPrinter(): {
       queueActive: () => queue.activeJob() !== null,
       // A heater the bridge switched on stays limited to 30 minutes across a restart.
       heatHolds: createHeatHoldFile(join(config.dataDir, HEAT_HOLDS_FILE), log),
+      // The slot assignment is made after the control (it uses it); a start calls this long after both exist.
+      assignedSlots: () => slots.assignedProfiles(),
+      keepKProfile: (address, caliIdx) => slots.keepKProfile(address, caliIdx),
       log,
     });
     // Says so and asks again when the reports of a connection do not carry the slot values.
@@ -187,7 +190,8 @@ function openPrinter(): {
       store,
       connection,
       control,
-      watcher: null,
+      // Its watch for a printer that has gone quiet (`wirePrinterStoreToQueue`) ends with the shutdown.
+      watcher: onEvent,
       runnerPrinter: { uploader, look },
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: false,
@@ -208,7 +212,7 @@ function openPrinter(): {
       store,
       connection,
       control: createReadOnlyPrinterControl(log),
-      watcher: null,
+      watcher: onEvent,
       runnerPrinter: null,
       slotSource: slotSourceFromStore(store),
       slotsReadOnly: true,
@@ -336,6 +340,8 @@ const printer = createPrinterService({
   defaultLanguage: config.defaultLanguage,
   // The OrcaSlicer preset of the spool in each slot (AP-37), for the plug-in.
   slicerPresets: () => slots.slicerPresets(),
+  // The spools' tag ids for the release pre-flight: from the slot details, never in the snapshot.
+  slots: () => slotSource.current()?.slots,
 });
 // Running prints and prints from the printer's screen for the print records. The replay's prints are no printer's now.
 const stopHistory = history.watch({

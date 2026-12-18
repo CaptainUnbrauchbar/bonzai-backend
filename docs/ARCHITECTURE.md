@@ -80,7 +80,11 @@ when they need it. Read the section of the area you change; keep it current in t
   in `0002_queue_metadata.sql`, the release mapping in `0003_job_print_mapping.sql` and the whole release
   pre-flight result in `0004_job_preflight_result.sql`, read tolerantly like the stored lists) – one transaction per
   change. `checkPreflight`, `recheckQueued` and a release run the release pre-flight inside that transaction, over
-  the live snapshot (`docs/QUEUE.md`, "When the release pre-flight runs"); `preflight-recheck.ts` (stopped on
+  the live snapshot (`docs/QUEUE.md`, "When the release pre-flight runs"); a release given the job's
+  `preflight_fingerprint` compares it with that fresh result in the same transaction and is refused with 409
+  (`ReleaseChangedError`, the job in the answer as `job`) when the mapping differs, a mapped slot holds another
+  spool, a warning is new or the job had no result when it was shown (`docs/QUEUE.md`,
+  "A release applies to what the person saw"); `preflight-recheck.ts` (stopped on
   shutdown) watches the queue and printer state store and debounces (`RECHECK_DEBOUNCE_MS`, 500 ms) an automatic
   re-check of all `QUEUED` jobs on the first fresh report after start, when the printer returns to sight (reconnect
   or silent gap > `REPORT_STALE_MS`), or when `preflightInputFingerprint` changes (plate type, AMS and
@@ -112,7 +116,11 @@ when they need it. Read the section of the area you change; keep it current in t
   of ended jobs". `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
   `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
-  not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. `wiring.ts`
+  not fatal; a printer without a status report for `REPORT_STALE_MS`, 10 s, is out of sight for the queue as after
+  a lost connection – it hears `connected: false`, and again of the printer only from a full report – so a
+  half-open connection neither starts a job nor lets the plate be confirmed, and its gap counts for the plate as
+  an outage; this watch is stopped on shutdown) and, in simulation mode, a 1 s watcher (stopped on shutdown) to
+  `queue.printerObserved`. `wiring.ts`
   also syncs `plate.type` automatically from fresh P2S build-plate camera detections (`detected_plate_type` mapped
   from `device.plate.cur_id`: `P0101` → `textured_plate`, `P0501` → `eng_plate`) only when `cur_id` differs from
   the one of the fresh report before (kept across reconnects; the first one after a bridge start is the baseline).
@@ -294,7 +302,14 @@ when they need it. Read the section of the area you change; keep it current in t
   token to requests to `/api/*`, forwards WebSocket upgrades without a key (the page gets a ticket first), rewrites
   `Origin` and `Host` to the bridge's loopback address and talks to the bridge on `127.0.0.1:8787`. **The page never
   holds the token**: it stays in a root-only file that systemd hands to the proxy as a credential, and the bridge's
-  own rules (`allow(...)`, no upload, G-code or settings for the panel) still apply behind it.
+  own rules (`allow(...)`, no upload, G-code or settings for the panel) still apply behind it. A page load (a GET
+  outside `/api/` that Chromium marks as a document, or that accepts HTML) that the bridge cannot answer – down,
+  still starting, or a 502/503/504 – gets the proxy's own small page instead of an error: dark, in German and
+  English, "the bridge is starting", 503 with `Retry-After` and a meta refresh every 3 s, no script, no external
+  asset, no token. Chromium never retries a failed navigation and its plain error page has no script, so without it
+  a kiosk that loaded `/panel` while the bridge was down (a reload at the wrong moment, or a boot: the kiosk waits
+  for the proxy, not for the bridge) stayed dead until restarted; now it comes back by itself. Calls of the page's
+  script keep the plain 502 (`test/kiosk-proxy.test.ts`).
 - Deployment (steps 1.11 and 1.12; details and commands in `deploy/ansible/README.md`): the server is provisioned
   with the Ansible playbook in `deploy/ansible/`, run on the server itself – Windows cannot be an Ansible control
   node – from a checkout brought over as a git bundle, because the server has no GitHub credentials. The bridge and
@@ -421,7 +436,8 @@ when they need it. Read the section of the area you change; keep it current in t
   OrcaSlicer 2.5.4 loads on the owner's desktop. Its printer agent `bruno-bridge`, chosen in the bridge's printer
   preset, turns `GET /api/printer` into printer-shaped status messages, so OrcaSlicer's own AMS sync sets the
   filament slots and colours; its script part then moves each slot to the preset the snapshot names
-  (`slicer_preset` per tray and for the external spool, see the printer snapshot above) or to the user's preset with the slot's
+  (`slicer_preset` per tray and for the external spool, see the printer snapshot above; only a preset for the slot's
+  material) or to the user's preset with the slot's
   `filament_id`. It reads with the preset's print host and API key (the slicer token, in `X-API-Key`), follows no
   redirect (the key goes to the print host only, so the bridge must answer `/api/printer` at that address itself)
   and stops with a notice on a `schema_version` other than 1, so a change that raises it needs a new plug-in too. Install
@@ -527,7 +543,25 @@ when they need it. Read the section of the area you change; keep it current in t
   the page stays behind the standby shield and the first touch only reveals it, never acting on what lies under the
   finger. A touch on the standby image counts as awake at once, so a helper that stopped in `standby` or `off`
   never keeps the plate gate from confirming. The tap guard forgets, at each press, the lifted pointers whose click
-  can no longer come. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  can no longer come.
+  **Reload after a deploy** (to-do `panel-reload-after-deploy`): the bridge names the build of the panel it serves –
+  the first 16 hex digits of a SHA-256 over `index.html` and every file of the route's allowlist, read once per process
+  (`panelBuild` in `src/routes/panel.ts`), so it changes exactly when a release changes what the page loads, not at a
+  restart and not with a release that leaves the panel alone; nothing of the environment goes into it. The route
+  writes it into the page's `<meta name="panel-build">`, and `GET /api/health` names it as `panel_build` (additive,
+  readable with the panel token). The page asks at every (re)connect of its live feed and every 30 s while it polls,
+  and again every 30 s after a check that failed. A different build is noted and the page works on; it reloads once
+  when nobody can be about to touch the display (`reloadDecision`): at the kiosk only while the helper reports
+  `standby` or `off`, or behind the standby shield after its stream was lost – never while `active` or `dimmed`,
+  because the fresh page's view and scroll have reset and its shield lasts only about half a second, so a finger
+  reaching then would act on another view (owner's decision, 2026-12-18); in a browser without the helper when no
+  sheet is open and the last touch (its start or its end) was 30 s ago. Always: the bridge answered and its snapshot
+  is back, no action, confirmation or hold is under way, no finger is on the display, no text is being entered;
+  looked at again every 5 s. It reloads only into a page that carries the new build (it reads `/panel` first) and
+  records the attempt in `sessionStorage`; a reload that still brings the old page (a cache or proxy) is not tried
+  again for that build, and without `sessionStorage` it is not tried at all – the console says which, once. The
+  reloaded page starts hidden and takes the state it was reloaded in (`standby`, `off` or the shield) before its
+  first frame, until the helper names the state again; without its script it shows after 3 s. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
   and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
   grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
   `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends
@@ -634,29 +668,83 @@ when they need it. Read the section of the area you change; keep it current in t
   1. **Match by material type and colour, never by filament ID (`tray_info_idx` / `filament_id`).** OrcaSlicer
      2.5.4 writes its own minted `OF…` filament IDs into `slice_info.config` while the AMS reports Bambu `GF…`
      IDs, so comparing IDs would fail on valid spools. Materials are compared case-insensitively as exact types
-     (`PLA` ≠ `PLA-CF`, `PLA` ≠ `PETG`); colours are compared by 6-digit RGB hex ignoring alpha (`#FFFFFF` =
-     `#FFFFFFFF`).
+     (`PLA` ≠ `PLA-CF`, `PLA` ≠ `PETG`). The colour is chosen in the slicer for the look only and changes nothing
+     about the print, so it is compared as a person names it (`src/services/preflight/color.ts`, to-do
+     `preflight-colour-hue-matching`, reworked after the review of bridge PR 77). `compareColors` gives one of four
+     judgements: `same` (one colour to a person: the slicer's `#000000` and the AMS's `#161616`, Bambu's red and
+     Polymaker's; only `same` lets the mapping pick a slot by itself among several), `similar` (related, but told
+     apart: a light and a dark green, cream and white, sunflower yellow and orange, black and dark grey; no warning,
+     never picked among several), `different` (a strong deviation: blue against white, red against pink, grey against
+     olive; warned about) or `unknown` (no colour on one side). It works in OKLab with the toe lightness of Okhsl
+     (close to CIE L* near black) and names each colour – a neutral (chroma below 0.035) by its lightness as black,
+     grey, light grey or white, a colour by its hue, split where people use another word (a pale or dusty red is
+     pink, a dark or dull orange is brown, a pale dull yellow is cream, a dark lime is green). An equal RGB or a
+     distance below 0.05 is `same`; one name is `same` up to 0.15 when neither chroma is more than 2.5 times the
+     other (all blacks are one group), `similar` beyond; two neutrals are `similar` up to 0.38 of lightness;
+     neighbouring names (cream–white, orange–yellow, lime–green, teal–blue, …) are `similar` up to 0.22; a muted
+     colour against a neutral with a cast of its hue is `similar`; everything else is `different`. **Clear**:
+     `00000000` is Bambu's colour code for clear filament (every alpha up to `0x20` counts as clear); two clear
+     colours are `same`, clear against white or light grey `similar`, against anything else `different`. The alpha
+     counts only when both colours give one, because OrcaSlicer drops it when it syncs a slot's colour (it writes
+     `#000000` for a clear slot); a translucent colour is judged by its RGB. A slot without a colour has none
+     (`null`): an empty tray reports no colour field at all. The table of pairs in `test/preflight/color.test.ts`
+     (real colours of Bambu Lab, Prusament, Polymaker, eSun, Elegoo and Sunlu, cited there) is the specification.
   2. **Used filaments only:** a filament with `used_grams === 0` (and `used_meters === 0` or `null`) is padded as
      unused (`-1` / `{ ams_id: 255, slot_id: 255 }`) in `ams_mapping`/`ams_mapping2`; a filament without usage
      numbers is conservatively treated as used.
   3. **Automatic candidate pool:** loaded AMS trays (`present === true` with a material) plus, for single-filament
      prints only, the external spool **only when proven loaded (`present === true`)** – never from stale
      `vir_slot` settings while unloaded. A tray chosen by a manual override is taken out of the pool.
+     **A slot being read** (`reading: true` on the snapshot's tray: its bit of `tray_reading_bits` or a read
+     state, as the automatic re-check waits for) could hold any material in any colour: while one is read, a
+     filament that needs an automatic choice – by colour (also the clear slot that only `#000000` matches), as "the
+     only slot of the material", or with no slot of the material yet – waits, and so does a manual choice of that
+     very slot (`ams_reading`, scope `job`, "the AMS is still reading a spool; try again in a moment"). A filament
+     settled without any choice – one equal RGB, or chosen by hand on another slot – is not held up by a read
+     elsewhere, so a job mapped entirely by exact matches starts during a read (the runner does not wait for a read
+     the AMS starts itself after an insert, and one insert would otherwise put every released job on hold, also
+     those that do not use the slot). A release meeting a read that holds a filament up is refused with that
+     reason; a released job whose start pre-flight meets one goes back on hold with `preflight_blocked` and is
+     released again after it (the automatic re-check does not run during a read, so only the start can meet one).
   4. **Resolution & ambiguity:**
      - Zero matching-material candidates → blocked (`filament_no_matching_material`).
-     - Exactly one exact RGB colour match → mapped automatically (`auto_exact`, no warning).
-     - Multiple exact RGB colour matches → **ambiguous** (`filament_ambiguous`, listing all candidates): not
+     - Exactly one equal RGB colour match → mapped automatically (`auto_exact`, no warning). A clear slot equal only
+       by its RGB (OrcaSlicer's `#000000` for `00000000` – read from its source, `src/slic3r/GUI/Plater.cpp` on its
+       main branch on 2026-12-18, not yet seen in a sliced file, to-do `threemf-real-fixtures`) wins only while no
+       other slot of the material is `same` (otherwise it could as well be a black: **ambiguous**), and with a
+       `color_mismatch` warning (`#000000` against `#00000000`) until a sliced file proves the premise: black on
+       clear is a strong deviation should it be wrong.
+     - Multiple equal RGB colour matches → **ambiguous** (`filament_ambiguous`, listing all candidates): not
        started, waits in the queue until a person chooses a slot by hand.
-     - No exact colour match and exactly one loaded slot with the material, not taken by an override → mapped
-       automatically (`auto_material`) with a non-blocking `color_mismatch` warning.
-     - No exact colour match and several loaded slots with the material (counting those taken by overrides) →
-       **ambiguous** (`filament_ambiguous`): a slot left over after an override is a guess, not a match.
+     - No equal colour, and exactly one slot of the pool whose colour is `same` or `similar` while every other
+       loaded slot of the material (also one an override took) is `different` → that slot is mapped automatically,
+       without a warning (`auto_color` when it is `same`, `auto_similar` when it is `similar`): "matching a green on
+       a green is fine" (owner). The review measured it on real colours: it picks 79 % of the pairs within one colour
+       family (greens 68 %, blues 93 %), 3 % go to a `similar` neighbour (black → dark grey, mandarin → yellow; the
+       material is right and the colour near), and the costly cases stay ambiguous, because a pale tint is
+       `different`. A slot without a colour (`unknown`) is not `different`, so beside it nothing is picked this way.
+     - No equal colour, several slots of the pool whose colour is `same` or `similar`, among them `same` ones → the
+       nearest `same` slot is mapped automatically (`auto_color`, no warning) when it is clearly nearer than every
+       other slot of the material whose colour is `same` or `similar`: that one is at least twice as far and at least 0.02 (one just
+       noticeable difference) farther (`CLEARLY_NEARER_RATIO`, `CLEARLY_NEARER_GAP`). Otherwise → **ambiguous**,
+       listing the `same` and `similar` slots (the spools' remaining weight is to decide there later, to-do
+       `preflight-spool-remaining`). A `similar` slot is never picked among several (they are listed as the choice),
+       and a slot without a colour is never `same`, so it never wins over one that fits.
+     - Exactly one loaded slot with the material, not taken by an override, in a `different` colour or none →
+       mapped automatically (`auto_material`), with a non-blocking `color_mismatch` warning when its colour is
+       `different` (`color_unknown` when it reports none).
+     - No slot of the pool in the `same` colour and several loaded slots with the material (counting those taken
+       by overrides) → **ambiguous** (`filament_ambiguous`): the nearest is never guessed, since none fits, and a
+       slot left over after an override is a guess, not a match.
      - An auto-mapped filament sharing a physical tray with any other filament → **ambiguous**
        (`filament_ambiguous`); only deliberate manual overrides may map two filaments to the same AMS tray.
   5. **Manual overrides:** a person can override any used filament's target to an AMS tray or (for single-filament
      prints only) the external spool. Wrong material (`filament_material_mismatch`), empty target
-     (`filament_target_empty`) and external spool on multi-filament prints (`external_spool_multi_filament`)
-     always block; colour difference (`color_mismatch`), a matched slot without a colour (`color_unknown`),
+     (`filament_target_empty`), a target being read (`ams_reading`) and external spool on multi-filament prints
+     (`external_spool_multi_filament`)
+     always block; a strongly different colour (`color_mismatch`, only for the judgement `different`, never for
+     `same` or `similar`; colours that are not opaque are shown with their alpha, `#00000000` for clear), a matched
+     slot without a colour (`color_unknown`),
      unverified external spool presence (`external_spool_unverified`), insufficient remaining grams
      (`low_filament`, from inventory grams when present or Bambu `remain_percent` × 1000 g estimate), an override
      for a filament the plate does not use (`override_filament_not_used`, ignored) and a spool loaded from the
@@ -671,6 +759,22 @@ when they need it. Read the section of the area you change; keep it current in t
      `queue.setPreflight`; a released job whose release pre-flight passes with another mapping goes back on hold
      with `hold_reason` `mapping_changed`, one whose release pre-flight is blocked with `preflight_blocked`),
      and blocks when they differ (a spool changed after the release).
+  8. **What a release applies to (to-do `release-seen-mapping`):** every job answer carries
+     `preflight_fingerprint` (`src/services/preflight/fingerprint.ts`): a digest of the stored result's
+     `print_mapping` (`printMappingKey`, the notion of `samePrintMapping`), a digest of what each mapped slot held
+     (`slotsKey`: per mapped filament its slot, `target_material`, `target_color_hex` as reported – an opaque
+     `#RRGGBB` taken as `#RRGGBBFF`, a real alpha kept – and `target_tray_uuid`, which `mapFilaments` adds to every
+     mapped entry and the stored result keeps in `filaments`) and one digest per distinct pre-flight warning (code,
+     filament, slot, `expected`, `actual`; not the grams; a warning a start writes onto the result does not count),
+     joined by `.`. The tag id comes from the slot details of the reports (`SlotDetail.tray_uuid`, through the slot
+     source: `PrinterService.spoolIds()` → `spoolIdsOfSlots` → `PreflightPrinterInfo.spool_ids`; the start's
+     pre-flight reads them the same way) and is an input of the automatic re-check; it is in neither the snapshot
+     (readable by the slicer's key) nor a job answer (`CheckedFilamentEntrySchema` inside, `FilamentMappingEntry`
+     in the API), only in the slots routes for admin and panel, and in no log line. `compareSeen` answers whether a
+     fresh result still stands for a value a person was shown: the same mapping, the same spools and no warning
+     outside the value (`current`), else `mapping_changed`, `spool_changed`, `result_changed` (the same mapping, the
+     value made from a result stored before the slots were kept – answered with a neutral text) or `new_warning`;
+     an unreadable value is not current.
 - Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
   (`project_file`, `pause`, `resume`, `ignore`, `stop`, `print_speed`, `ledctrl`, plus the fixed idle build-plate
   scan macro `DETECT_PLATE_GCODE` = `G28 A` → `G1 Z50 F1800` → `M400 P400` → `M972 S19 P1 T50000`, compact JSON
@@ -687,9 +791,10 @@ when they need it. Read the section of the area you change; keep it current in t
   `createPrinterControlService` (`src/services/printer/control.ts`, no Hono):
   - **Reachable for commands** means connected *and* a status report since that connection, at most 10 s old
     (`REPORT_STALE_MS`; the P2S reports about once a second). A half-open connection, which MQTT's keepalive
-    finds only after about 90 s, takes no commands (`unavailable`, 503). The slot commands (`writeSlot`,
-    `checkSlotFeed`, `rereadSlot`) need more: slot values of this connection (see "AMS slots and spool
-    assignment", fresh slot values).
+    finds only after about 90 s, takes no commands (`unavailable`, 503); after the same 10 s the queue counts the
+    printer as out of sight too (`wiring.ts`, `docs/QUEUE.md`). The slot commands (`writeSlot`, `checkSlotFeed`,
+    `rereadSlot`) need more: slot values of this connection (see "AMS slots and spool assignment", fresh slot
+    values).
   - **Invariant #8:** every command subscribes before publishing, fails fast on a `result: "FAIL"` reply to its own
     command and `sequence_id` (`ERROR STATE` → 409, anything else → 503) or on a disconnect (503), and resolves
     only when a later status report shows the new state: `paused`; `printing`/`preparing` after a resume;
@@ -700,9 +805,14 @@ when they need it. Read the section of the area you change; keep it current in t
     nozzle, plate type and filaments: `src/services/preflight/`), sends only from a `passed` result, only that
     result's `print_mapping`, and only when it equals `input.releasedMapping` (the job's `printMapping`). It
     also refuses during a filament change purge (spike B: the printer answers `ERROR STATE` then) and while
-    another command waits for its confirmation (two starts at once). `beforeSend` runs once all checks passed,
-    right before the publish: the queue's `startSent(id, taskId)` goes there, so the plate is occupied from the
-    sent command on; if it throws, nothing is sent. The start counts as confirmed only by a report of
+    another command waits for its confirmation (two starts at once). Once that gate passed it checks the K
+    profiles of the used slots and chooses again where a slot shows another one (AP-33 step 3, see "AMS slots and
+    spool assignment"); then it waits until no other command is in flight (a light command, or a fan or heater-off
+    command of the extended control, sent meanwhile; refused as busy after the command limit), and after any such
+    wait it runs the gate once more, from a fresh look.
+    `beforeSend(notes)` runs once all checks passed, right before the publish: the queue's `startSent(id, taskId,
+    remoteName, notes.warnings)` goes there, so the plate is occupied from the sent command on and the job keeps the
+    start's warnings; if it throws, nothing is sent. The start counts as confirmed only by a report of
     `preparing`/`printing` that names its `task_id` (20 s). After a 503 or 504 the command may have reached the
     printer: the queue keeps the plate occupied and the job follows the reports (`docs/QUEUE.md`). Its only
     caller is the queue runner (`src/services/queue/runner.ts`: release → FTPS upload → start; `docs/QUEUE.md`,
@@ -1248,6 +1358,44 @@ when they need it. Read the section of the area you change; keep it current in t
     sending it with success (00:07:02), as it shows the external form of `ams_filament_setting`. The hardware test
     has to confirm `extrusion_cali_sel` for an AMS slot and with a profile other than -1, and that the report then
     shows the slot's new `cali_idx`.
+  - **The K profile again before a print** (AP-33 step 3, to-do `kprofile-reselect-before-print`; built 2026-12-18,
+    **not yet tried at the printer**; scope section 4 item 5: the printer can lose a slot's profile, e.g. after a
+    restart). In `startPrint`, after its pre-flight passed and before `project_file`: for every slot the print's
+    mapping uses (`slotsOfMapping`: the AMS slots of `ams_mapping2`, or the external holder) that holds a spool the
+    bridge wrote (`assignedProfiles` of the slot service: every row but `bambu`, with its `cali_idx` and the spool's
+    filament ID the bridge writes for the spool now), `planKProfileReselection` (`kprofile.ts`, pure) decides: the
+    slot shows the profile the bridge chose last → nothing (the common case); another one, or no choice kept →
+    **choose again**, never send the old choice: the printer's list for the nozzle it has now
+    (`extrusion_cali_get`, once for all slots), the one rule `kProfileTarget` (also the K step's after a write):
+    exactly one profile with the filament ID and the nozzle → that one, also over another the slot shows; none or
+    several → the printer default, unless the slot shows a profile that fits – one of several a person selected at
+    the printer stays (never back to "no profile" while one fits). `extrusion_cali_sel` only when the choice differs
+    from what the slot shows, and the slot assignment keeps the choice (`keepKProfile`, its `cali_idx`), so the next
+    start sends nothing – also when the choice is the printer default. Never touched: a slot that may hold an
+    original Bambu spool by `writeSlot`'s condition (`bambu` true, or an AMS slot whose tag fields are not reported:
+    `bambuSpoolStatus`). Nothing sent and a warning: no such slot in the report, a slot being read, no `cali_idx`,
+    the spool unknown, or **a slot that no longer shows the filament ID the bridge writes for its spool** (set to
+    another filament at the printer, or the spool changed in the app since; the assignment keeps no copy of what was
+    written, so the spool's filament ID now stands for it). Each selection is confirmed by a report showing the
+    slot's `cali_idx` (10 s), all of it within 30 s
+    (`DEFAULT_K_PROFILE_RESELECT_BUDGET_MS`; a slot not reached in time gets a warning), and the control is busy
+    meanwhile. Only slot values of this connection count (`slotPartsMissing`): right after a reconnect, before a
+    report carried the AMS again, the merged report may show the profiles of before a restart of the printer, so
+    every such slot gets a warning and nothing is sent. **A selection that fails does not stop the start:** it is
+    logged, and the job keeps a warning `k_profile_not_selected` (scope `moment`, `target` the slot) after the
+    warnings of its pre-flight result (`preflight_result.warnings`, in place of those of an earlier start; a job
+    without a kept result gets one of phase `start` carrying only them); the panel's job details and the app's job
+    card show it as they show the pre-flight's warnings ("The K profile of slot A1 could not be checked or selected
+    again before the start: the printer may print this filament with its default K value."). The printer then prints
+    with whatever profile it has. A printer gone away meanwhile ends the start as before (503 at the second gate).
+    When every profile is as chosen – the common case – nothing is sent but `project_file`, and the hook runs in the
+    same tick as before (a replay of the recorded start `print-ams` says so). The recordings show `cali_idx` in
+    every status report for every filled tray and the external holder (`vir_slot`), always -1 (no slot had a profile
+    of its own); an empty tray reports none. Whether the printer really loses a selected profile, and when, whether a
+    selection on an idle printer comes back in the slot's `cali_idx`, whether an index survives adding or deleting
+    profiles, and whether a slot keeps its index after a nozzle change (then the bridge would see no difference and
+    send nothing), only the printer can show. The control mock keeps the profiles it selected, so it selects
+    nothing again; its K step after a write uses the same rule.
   - **Spool → slot values** (`setting.ts`): the material trimmed and in upper case as `tray_type`, the copy's
     `filament_id` as `tray_info_idx`, the colour `#RRGGBB` as `RRGGBBFF`; a spool without one of them is refused
     (409, naming the spool and what to set in the app). The nozzle temperatures are the spool's when it has both,
@@ -1320,7 +1468,6 @@ when they need it. Read the section of the area you change; keep it current in t
     watcher, and a change of an assignment, a write, a feed check or a re-read answers 503. Spools go out of the
     simulated AMS and into it through two admin-only routes, registered only with the simulation (see "Load window
     after a scan", mock hardware).
-  - **Next:** the K profile selected again before a print (the printer can lose it).
 - Load window after a scan (AP-33, step 2; built 2026-12-18, **tried with mock hardware only, not yet at the printer
   and the reader**): a spool scanned at the NFC reader goes into the slot it is pushed into. `src/services/spool-load/`
   (no Hono): `rules.ts` – what a scan opens, which slot took the spool, when the AMS has read it and what happens

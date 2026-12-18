@@ -47,7 +47,8 @@ import {
   type PlateView,
   type PrinterControlService,
 } from '../../services/printer/control.ts';
-import { chooseKProfile, DEFAULT_CALI_IDX, type KProfile } from '../../services/printer/kprofile.ts';
+import { spoolIdsOfSlots } from '../../services/preflight/check.ts';
+import { DEFAULT_CALI_IDX, kProfileTarget, type KProfile } from '../../services/printer/kprofile.ts';
 import {
   EXTERNAL_AMS_ID,
   EXTERNAL_TRAY_ID,
@@ -613,8 +614,10 @@ export function createSimulatedPrinterControl({
         reading,
         plate: plate(),
         filamentChanging: extended.filamentChanging(),
+        spoolIds: spoolIdsOfSlots(slotsOfReading(reading)),
       });
-      beforeSend();
+      // The simulated printer keeps the K profiles the mock selected: none to select again, nothing to warn of.
+      beforeSend({ warnings: [] });
       const subtask = command.payload.print?.subtask_name;
       print = {
         name: typeof subtask === 'string' ? subtask : input.fileName,
@@ -644,12 +647,18 @@ export function createSimulatedPrinterControl({
         tray_type: setting.tray_type.trim(),
         tray_color: setting.tray_color.toUpperCase(),
       };
-      const choice = chooseKProfile(MOCK_K_PROFILES, written.tray_info_idx, reading.nozzle_diameter ?? null);
+      // The one rule of the real control (`kProfileTarget`).
+      const choice = kProfileTarget(
+        MOCK_K_PROFILES,
+        written.tray_info_idx,
+        reading.nozzle_diameter ?? null,
+        slot.cali_idx,
+      );
       const matched = choice.reason === 'matched';
       const unchanged = slot.cali_idx === choice.cali_idx;
       slotOverrides.set(slotKey(amsId, trayId), { setting: written, caliIdx: choice.cali_idx });
       const kProfile: KProfileResult = {
-        status: matched ? (unchanged ? 'unchanged' : 'set') : 'default',
+        status: choice.kept ? 'unchanged' : matched ? (unchanged ? 'unchanged' : 'set') : 'default',
         cali_idx: choice.cali_idx,
         name: choice.name,
         reason: choice.reason,

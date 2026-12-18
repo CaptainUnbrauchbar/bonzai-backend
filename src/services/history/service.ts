@@ -91,6 +91,8 @@ export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: Print
 
   /** The kinds of write (`job`, `watch`) whose last attempt failed: the next failure of a run is not logged again. */
   const failing = new Set<string>();
+  /** Kinds of writes whose savepoint was left open and rolled back, logged once for a run of them. */
+  const leftOpen = new Set<string>();
 
   /**
    * Runs `work` in a savepoint: a failure undoes its writes only, never reaches the caller, and is logged once for a
@@ -102,6 +104,9 @@ export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: Print
         log.error('A print record could not be written', { what, ...fields, err: error });
       failing.add(what);
     };
+    // Outside any transaction (the printer watch, after the queue's change) the savepoint opens one itself: then this
+    // is the code that must end it, whatever fails.
+    const outermost = !db.inTransaction();
     try {
       db.exec('SAVEPOINT print_record');
     } catch (error) {
@@ -112,12 +117,29 @@ export function createPrintHistory({ db, log, now = isoNow, spoolInSlot }: Print
       work();
       db.exec('RELEASE print_record');
       failing.delete(what);
+      leftOpen.delete(what);
     } catch (error) {
       try {
         db.exec('ROLLBACK TO print_record');
         db.exec('RELEASE print_record');
       } catch {
         // The transaction around it is gone already; nothing more to undo here.
+      }
+      if (outermost && db.inTransaction()) {
+        // Neither the release nor the undo went through, and no transaction of the queue owns this one: left open,
+        // it would refuse every later transaction of the bridge. Undo it here, where it was opened.
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Only an error of the disk makes a ROLLBACK fail, and then SQLite has undone the transaction itself.
+        }
+        if (!leftOpen.has(what))
+          log.error('A print record left its transaction open; it was rolled back', {
+            what,
+            ...fields,
+            err: error,
+          });
+        leftOpen.add(what);
       }
       failed(error);
     }
