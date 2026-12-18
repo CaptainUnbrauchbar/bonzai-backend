@@ -14,6 +14,7 @@ import {
   printMappingKey,
 } from '../../src/services/preflight/fingerprint.ts';
 import { samePrintMapping } from '../../src/services/preflight/mapping.ts';
+import { prepareStart, StartRefusedError, startInputForJob } from '../../src/services/printer/control.ts';
 import type { PrinterStateSource } from '../../src/services/printer/source.ts';
 import { createPrinterService, type PrinterService } from '../../src/services/printer/snapshot.ts';
 import { createJobFileStore, type JobFileStore } from '../../src/services/queue/files.ts';
@@ -37,7 +38,7 @@ let clock: string;
 /** The one PLA spool in the AMS: its slot, colour, what is left of it and its tag's spool id (none without). */
 let spool: { slot: number; color: string; remain: number; uuid?: string };
 
-/** The printer with the spool as `spool` says. */
+/** The printer with the spool as `spool` says; its tag id only in the slot details, as the printer reports it. */
 function spoolSource(): PrinterStateSource {
   const base = readyP2sSource(() => spool.slot);
   return {
@@ -50,7 +51,6 @@ function spoolSource(): PrinterStateSource {
         ...tray!,
         color_hex: spool.color,
         remain_percent: spool.remain,
-        ...(spool.uuid === undefined ? {} : { tray_uuid: spool.uuid }),
       };
       return snapshot;
     },
@@ -72,6 +72,10 @@ beforeEach(() => {
       return { state, since, type };
     },
     now: () => '2026-12-17T10:05:00Z',
+    slots: () =>
+      spool.uuid === undefined
+        ? []
+        : [{ ams_id: 0, tray_id: spool.slot, present: true, tray_uuid: spool.uuid }],
   });
   app = testApp({}, undefined, printer, { queue, jobFiles });
   queue.setPlateType('textured_plate');
@@ -121,7 +125,7 @@ const release = (id: number, seen?: string, language = 'en') =>
   });
 
 /** What the automatic re-check does after a change of the AMS. */
-const recheck = () => queue.recheckQueued(releasePreflightCheck(() => printer.snapshot()));
+const recheck = () => queue.recheckQueued(releasePreflightCheck(printer));
 
 const SLOT_0 = { use_ams: true, ams_mapping: [0], ams_mapping2: [{ ams_id: 0, slot_id: 0 }] };
 const SLOT_2 = { use_ams: true, ams_mapping: [2], ams_mapping2: [{ ams_id: 0, slot_id: 2 }] };
@@ -131,7 +135,7 @@ describe('preflight_fingerprint on every job', () => {
     const uploaded = await slicerUpload();
     expect(uploaded.preflight_result?.print_mapping).toEqual(SLOT_0);
     // The mapping, then what the mapped slots hold, then the print options; no warning.
-    expect(uploaded.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}\.[0-9a-f]{10}$/);
+    expect(uploaded.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}\.o[0-9a-f]{10}$/);
     expect((await getJob(uploaded.id)).preflight_fingerprint).toBe(uploaded.preflight_fingerprint);
     expect(uploaded.preflight_result?.filaments).toEqual([
       expect.objectContaining({
@@ -139,16 +143,17 @@ describe('preflight_fingerprint on every job', () => {
         target: { kind: 'ams', unit: 0, slot: 0 },
         target_material: 'PLA',
         target_color_hex: '#FFFFFFFF',
-        target_tray_uuid: null,
       }),
     ]);
+    // The spool's tag id stays inside the bridge.
+    expect(uploaded.preflight_result?.filaments?.[0]).not.toHaveProperty('target_tray_uuid');
 
     spool.color = '#0000FFFF';
     recheck();
     const warned = await getJob(uploaded.id);
     expect(warned.preflight_result?.warnings.map((w) => w.code)).toEqual(['color_mismatch']);
     expect(warned.preflight_result?.filaments?.[0]?.target_color_hex).toBe('#0000FFFF');
-    expect(warned.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}\.[0-9a-f]{10}\.[0-9a-f]{10}$/);
+    expect(warned.preflight_fingerprint).toMatch(/^[0-9a-f]{10}\.[0-9a-f]{10}\.o[0-9a-f]{10}\.[0-9a-f]{10}$/);
     const [mapping, slots] = uploaded.preflight_fingerprint.split('.');
     expect(warned.preflight_fingerprint.split('.')[0]).toBe(mapping);
     expect(warned.preflight_fingerprint.split('.')[1]).not.toBe(slots);
@@ -259,9 +264,11 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
       'Another spool now sits in a slot this job prints from than the pre-flight check showed. Check the job and release it again.',
     );
     expect(body.job?.preflight_result?.print_mapping).toEqual(SLOT_0);
-    expect(body.job?.preflight_result?.filaments?.[0]?.target_tray_uuid).toBe(
+    // The tag id is kept with the job's result, and never in an answer.
+    expect(queue.job(uploaded.id).preflightResult?.filaments?.[0]?.target_tray_uuid).toBe(
       '0F1E2D3C4B5A69788796A5B4C3D2E1F0',
     );
+    expect(JSON.stringify(body)).not.toContain('0F1E2D3C4B5A69788796A5B4C3D2E1F0');
 
     // With what the job shows now, it is released.
     expect((await release(uploaded.id, body.job!.preflight_fingerprint)).status).toBe(200);
@@ -299,6 +306,75 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
       expect(res.status, language).toBe(409);
       expect(((await res.json()) as ErrorResponse).error.message).toBe(text);
     }
+  });
+
+  it('answers a value made from a result stored before the slots were kept with the neutral text', async () => {
+    spool.uuid = 'A1B2C3D4E5F60718293A4B5C6D7E8F90';
+    const uploaded = await slicerUpload();
+    // The job as a bridge before this change stored it: the result without the per-filament entries.
+    const { filaments: _filaments, ...old } = queue.job(uploaded.id).preflightResult!;
+    db.run('UPDATE jobs SET preflight_result_json = ? WHERE id = ?', JSON.stringify(old), uploaded.id);
+    const seen = (await getJob(uploaded.id)).preflight_fingerprint;
+    expect(seen).not.toBe(uploaded.preflight_fingerprint);
+
+    // The automatic re-check after the deploy keeps the entries; the old value no longer stands, but no spool moved.
+    recheck();
+    for (const [language, text] of [
+      [
+        'en',
+        "The pre-flight check's result changed since it was shown. Look at the job again and release it.",
+      ],
+      [
+        'de',
+        'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Job erneut an und gib ihn frei.',
+      ],
+    ] as const) {
+      const res = await release(uploaded.id, seen, language);
+      expect(res.status, language).toBe(409);
+      const body = ReleaseConflictSchema.parse(await res.json());
+      expect(body.error.message).toBe(text);
+      expect(body.job?.preflight_fingerprint).toBe(uploaded.preflight_fingerprint);
+    }
+    expect((await release(uploaded.id, uploaded.preflight_fingerprint)).status).toBe(200);
+  });
+
+  it('takes a tag id that arrives a report after the contents through the re-check, without a refusal', async () => {
+    const uploaded = await slicerUpload();
+    // The tag is read: the contents stay, the id arrives with the next report.
+    spool.uuid = 'A1B2C3D4E5F60718293A4B5C6D7E8F90';
+    recheck();
+    const now = await getJob(uploaded.id);
+    expect(now.preflight_fingerprint).not.toBe(uploaded.preflight_fingerprint);
+    expect((await release(uploaded.id, now.preflight_fingerprint)).status).toBe(200);
+  });
+
+  it('keeps the tag id out of the snapshot that the slicer reads, and the start reads it as the release did', async () => {
+    spool.uuid = 'A1B2C3D4E5F60718293A4B5C6D7E8F90';
+    const res = await app.request('/api/printer', { headers: { 'X-API-Key': TEST_TOKENS.slicer } });
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain(spool.uuid);
+
+    // The start's pre-flight reads the ids of the slot details too: a start that keeps its result (a refused one)
+    // leaves the job with the value a re-check would give it.
+    const uploaded = await slicerUpload();
+    const job = queue.job(uploaded.id);
+    let refused: unknown;
+    try {
+      prepareStart(
+        { ...startInputForJob(job, 'bonzai-1-clip.gcode.3mf', '1'), releasedMapping: SLOT_2 },
+        '1',
+        {
+          reading: printer.snapshot(),
+          plate: { state: 'clear', type: 'textured_plate' },
+          filamentChanging: false,
+          spoolIds: printer.spoolIds(),
+        },
+      );
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(StartRefusedError);
+    expect((refused as StartRefusedError).preflight.filaments[0]?.target_tray_uuid).toBe(spool.uuid);
   });
 
   it('releases with a current value, and keeps the value through the release', async () => {
@@ -564,5 +640,22 @@ describe('what the mapped slots held, in the value', () => {
       'spool_changed',
     );
     expect(compareSeen(seen, { ...result([entry()]), print_mapping: SLOT_2 })).toBe('mapping_changed');
+  });
+
+  it('takes an opaque colour with or without its alpha as one colour, and keeps a real alpha', () => {
+    const seen = preflightFingerprint(result([entry({ target_color_hex: '#00ae42' })]));
+    expect(compareSeen(seen, result([entry({ target_color_hex: '#00AE42FF' })]))).toBe('current');
+    expect(compareSeen(seen, result([entry({ target_color_hex: '#00AE4280' })]))).toBe('spool_changed');
+  });
+
+  it('counts only the warnings of the pre-flight, not one a start wrote onto the result', () => {
+    const seen = preflightFingerprint(result([entry()]));
+    const startWarning = {
+      code: 'k_profile_not_selected',
+      scope: 'moment',
+      target: { kind: 'ams', unit: 0, slot: 1 },
+    };
+    expect(compareSeen(seen, { ...result([entry()]), warnings: [startWarning] })).toBe('current');
+    expect(preflightFingerprint({ ...result([entry()]), warnings: [startWarning] })).toBe(seen);
   });
 });

@@ -76,15 +76,20 @@ filament mapping, what each mapped slot held, the job's print options and the wa
 (`src/services/preflight/fingerprint.ts`), and a release names it (`{ "preflight_fingerprint": "…" }`). The bridge
 releases only while the fresh result of the release's own pre-flight still stands for it: the same mapping (the
 notion of `samePrintMapping`: `use_ams`, `ams_mapping` and `ams_mapping2` in order), the same spool in every mapped
-slot – the material and colour the pre-flight read there and, for a spool with a Bambu tag, its `tray_uuid`; with
+slot – the material and colour the pre-flight read there (an opaque `#RRGGBB` and `#RRGGBBFF` are one colour) and,
+for a spool with a Bambu tag, its `tray_uuid`, which the bridge reads from the slot details of the reports and never
+shows (not in the snapshot, which the slicer's key reads, nor in a job answer); with
 colours matched by family a light green swapped for a dark green keeps the mapping and brings no warning, yet it is
 not what the person saw – the same print options (another person may have changed them on hold meanwhile) –
 and no warning the person did not see – a warning that went away does not count, and a
-warning counts by its code, filament, slot and colours, not by its grams. The AMS reports the same values for one
+warning counts by its code, filament, slot and colours, not by its grams; only the pre-flight's warnings count, not
+one a start wrote onto the result after the release. The AMS reports the same values for one
 spool, so a re-check or a re-read of the same spool's tag keeps the value; a spool without a tag counts by material
-and colour. A job that had no result when the person saw it is refused with a text of its own ("not checked yet").
-The result keeps these per filament (`preflight_result.filaments`: `target_material`, `target_color_hex`,
-`target_tray_uuid` beside the `target`), also for drawing "file colour → slot colour". Otherwise the release is refused with 409,
+and colour. A job that had no result when the person saw it is refused with a text of its own ("not checked yet"); a
+value made from a result stored before the bridge kept the slots (a job on hold at the deploy) with a neutral one
+("the check's result changed"), as what was in the slots then is not known. The result keeps these per filament
+(`preflight_result.filaments`: `target_material`, `target_color_hex` beside the `target`; the tag id only inside),
+also for drawing "file colour → slot colour". Otherwise the release is refused with 409,
 the job stays on hold with the new result, and the answer carries the job (`job`, with the new value) so that the
 client shows it at once; releasing with the new value releases it. The value is a fingerprint of the content, not a
 time: a re-check that changes nothing keeps it. The pre-flight, the comparison and the release are one synchronous
@@ -123,7 +128,9 @@ rule of "on hold".
 and re-checks every `QUEUED` job (debounced, 500 ms) once after the first fresh report after a start of the bridge,
 whenever the printer comes back in sight (after a disconnect or a silent gap longer than `REPORT_STALE_MS`), and
 whenever a fingerprint of the release inputs changes: plate type on the bed, AMS and external-spool trays
-(`present`, `material`, `color_hex`, `filament_id`), nozzle diameter, and printer model. It never runs while the
+(`present`, `material`, `color_hex`, `filament_id`) with the spools' tag ids from the slot details (a tag read a
+report after the contents brings a re-check, so the stored value has it before a release), nozzle diameter, and
+printer model. It never runs while the
 printer is out of sight (disconnected or no fresh report), so a printer that is switched off never takes back
 existing releases. It also waits until the printer's model is known (the answer to `get_version`): without it every
 job would be blocked and every released job put on hold. And it waits while the inputs are in flux (`inFlux`): an

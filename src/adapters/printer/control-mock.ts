@@ -35,6 +35,7 @@ import {
   type PlateView,
   type PrinterControlService,
 } from '../../services/printer/control.ts';
+import { spoolIdsOfSlots } from '../../services/preflight/check.ts';
 import { chooseKProfile, DEFAULT_CALI_IDX, type KProfile } from '../../services/printer/kprofile.ts';
 import {
   EXTERNAL_AMS_ID,
@@ -441,7 +442,12 @@ export function createSimulatedPrinterControl({
       const reading = requireReachable();
       requireIdle();
       // The same gate as the real printer; the command it builds is what the real one would send.
-      const command = prepareStart(input, 'mock', { reading, plate: plate(), filamentChanging: false });
+      const command = prepareStart(input, 'mock', {
+        reading,
+        plate: plate(),
+        filamentChanging: false,
+        spoolIds: spoolIdsOfSlots(slotsOfReading(reading)),
+      });
       beforeSend();
       const subtask = command.payload.print?.subtask_name;
       print = {

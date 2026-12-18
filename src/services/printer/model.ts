@@ -17,8 +17,7 @@
 //                     p.chamber_temper, which the P2S does not send
 //   AMS               p.ams.ams[]: id, humidity_raw (percent; `humidity` is a level from 1 to 5), temp; the trays below
 //   tray present      bit (unit × 4 + slot) of p.ams.tray_exist_bits, else the tray's `state` (10 = empty)
-//   tray contents     tray_type, tray_sub_brands, tray_color (RRGGBBAA), tray_info_idx (filament id), remain;
-//                     tray_uuid (the spool's id, upper case) only when it is a tag (not all zeros)
+//   tray contents     tray_type, tray_sub_brands, tray_color (RRGGBBAA), tray_info_idx (filament id), remain
 //   Bambu spool       a non-zero tag_uid or tray_uuid. NOT tray_is_bbl_bits: it mirrors tray_read_done_bits and is
 //                     set for third-party spools too. A third-party spool has both all zeros and `remain` -1
 //   remain_percent    `remain` of a Bambu spool from 0 to 100; -1 (still estimating, about 18 s after the read) and
@@ -416,7 +415,6 @@ function contents(tray: JsonObject, present: boolean | null, inUse: boolean): Ex
     bambu_spool: bambu,
     in_use: inUse,
     filament_id: str(tray.tray_info_idx),
-    ...(isTag(tray.tray_uuid) ? { tray_uuid: tagOf(tray.tray_uuid) as string } : {}),
   };
 }
 

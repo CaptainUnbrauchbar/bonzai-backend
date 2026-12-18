@@ -40,7 +40,10 @@ export function serializePreflightResult(result: StoredPreflightResult, m: ApiMe
     blockers: result.blockers.map((blocker) => ({ ...blocker, message: formatPreflightBlocker(blocker, m) })),
     warnings: result.warnings.map((warning) => ({ ...warning, message: formatPreflightWarning(warning, m) })),
     print_mapping: result.print_mapping,
-    ...(result.filaments ? { filaments: result.filaments } : {}),
+    // The spool's tag id stays inside the bridge (`CheckedFilamentEntrySchema`).
+    ...(result.filaments
+      ? { filaments: result.filaments.map(({ target_tray_uuid: _id, ...entry }) => entry) }
+      : {}),
   };
 }
 

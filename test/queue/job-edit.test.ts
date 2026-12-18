@@ -128,6 +128,7 @@ function startCommand(id: number) {
     reading: snapshot,
     plate: { state: 'clear', type: 'textured_plate' },
     filamentChanging: false,
+    spoolIds: printer.spoolIds(),
   });
   return (command.payload as { print: Record<string, unknown> }).print;
 }
@@ -188,12 +189,12 @@ describe('slots chosen by hand', () => {
     // A restart: a new service over the same database.
     queue = newQueue();
     expect(queue.job(uploaded.id).filamentOverrides).toEqual(bySlot2.filament_overrides);
-    const [rechecked] = queue.recheckQueued(releasePreflightCheck(() => printer.snapshot()));
+    const [rechecked] = queue.recheckQueued(releasePreflightCheck(printer));
     expect(rechecked).toMatchObject({ preflight: 'passed', printMapping: { ams_mapping: [2] } });
 
     // Another spool in the chosen slot: the choice stays, the pre-flight judges the new spool.
     trays[2] = tray(2, 'PETG', '#FFFFFFFF');
-    const [swapped] = queue.recheckQueued(releasePreflightCheck(() => printer.snapshot()));
+    const [swapped] = queue.recheckQueued(releasePreflightCheck(printer));
     expect(swapped?.preflightResult?.blockers.map((b) => b.code)).toEqual(['filament_material_mismatch']);
     expect(swapped?.filamentOverrides).toEqual(bySlot2.filament_overrides);
     trays[2] = tray(2, 'PLA', '#FFFFFFFF');
@@ -272,6 +273,21 @@ describe('print options', () => {
       'The print options of this job were changed since it was shown. Check the job and release it again.',
     );
     expect((await release(uploaded.id, changed.preflight_fingerprint)).status).toBe(200);
+  });
+
+  it('answer a value from before the options were part of it with the neutral text, not "options changed"', async () => {
+    const uploaded = await upload();
+    const current = JSON.parse(await (await patch(uploaded.id, bySlot2)).text()) as Job;
+    // The value as the bridge gave it before print options: the mapping, the slots, the warnings.
+    const [mapping, slots, , ...warnings] = current.preflight_fingerprint.split('.');
+    const old = [mapping, slots, ...warnings].join('.');
+
+    const refused = await release(uploaded.id, old);
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as ErrorResponse).error.message).toBe(
+      "The pre-flight check's result changed since it was shown. Look at the job again and release it.",
+    );
+    expect((await release(uploaded.id, current.preflight_fingerprint)).status).toBe(200);
   });
 
   it('refuse an unknown key or value', async () => {

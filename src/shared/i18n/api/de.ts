@@ -51,6 +51,8 @@ export const de = {
       'Ändern lässt sich nur ein Job, der angehalten wartet. Halte ihn zuerst an; ein Job, der druckt oder beendet ist, lässt sich nicht ändern.',
     overrideNotInFile: (filamentId: number) =>
       `Filament ${filamentId} wird in dieser Datei nicht verwendet, oder ihm wurde zweimal ein Fach zugewiesen.`,
+    resultChanged:
+      'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Job erneut an und gib ihn frei.',
     fileGone:
       'Die Datei dieses Jobs ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
     refusals: {

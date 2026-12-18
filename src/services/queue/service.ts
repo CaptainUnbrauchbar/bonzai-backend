@@ -241,6 +241,7 @@ const RELEASE_CHANGED_TEXTS: Record<ReleaseChangedReason, (m: ApiMessages) => st
   mapping_changed: (m) => m.queue.mappingChanged,
   spool_changed: (m) => m.queue.spoolChanged,
   options_changed: (m) => m.queue.optionsChanged,
+  result_changed: (m) => m.queue.resultChanged,
   new_warning: (m) => m.queue.newWarning,
   not_checked: (m) => m.queue.notChecked,
 };

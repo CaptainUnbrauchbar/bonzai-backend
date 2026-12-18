@@ -667,16 +667,21 @@ when they need it. Read the section of the area you change; keep it current in t
   8. **What a release applies to (to-do `release-seen-mapping`):** every job answer carries
      `preflight_fingerprint` (`src/services/preflight/fingerprint.ts`): a digest of the stored result's
      `print_mapping` (`printMappingKey`, the notion of `samePrintMapping`), a digest of what each mapped slot held
-     (`slotsKey`: per mapped filament its slot, `target_material`, `target_color_hex` as reported and
-     `target_tray_uuid`, which `mapFilaments` adds to every mapped entry from the snapshot – `tray_uuid` is an
-     optional snapshot field, present for a spool with a Bambu tag – and the stored result keeps in `filaments`)
-     a digest of the job's print options (`optionsKey`: bed levelling, flow calibration, timelapse; the stored
-     result does not hold them, `jobFingerprintSource` adds them) and one digest per distinct warning (code,
-     filament, slot, `expected`, `actual`; not the grams), joined by `.`.
-     `compareSeen` answers whether a fresh result still stands for a value a person was shown: the same mapping, the
-     same spools, the same options and no warning outside the value (`current`), else `mapping_changed`,
-     `spool_changed`, `options_changed` or `new_warning`; an unreadable value is not current. A result stored before the slots were kept has them as
-     `null`, so its value changes once with the next re-check.
+     (`slotsKey`: per mapped filament its slot, `target_material`, `target_color_hex` as reported – an opaque
+     `#RRGGBB` taken as `#RRGGBBFF`, a real alpha kept – and `target_tray_uuid`, which `mapFilaments` adds to every
+     mapped entry and the stored result keeps in `filaments`), a digest of the job's print options marked `o`
+     (`optionsKey`: bed levelling, flow calibration, timelapse; the stored result does not hold them,
+     `jobFingerprintSource` adds them) and one digest per distinct pre-flight warning (code, filament, slot,
+     `expected`, `actual`; not the grams; a warning a start writes onto the result does not count), joined by `.`.
+     The tag id comes from the slot details of the reports (`SlotDetail.tray_uuid`, through the slot
+     source: `PrinterService.spoolIds()` → `spoolIdsOfSlots` → `PreflightPrinterInfo.spool_ids`; the start's
+     pre-flight reads them the same way) and is an input of the automatic re-check; it is in neither the snapshot
+     (readable by the slicer's key) nor a job answer (`CheckedFilamentEntrySchema` inside, `FilamentMappingEntry`
+     in the API), only in the slots routes for admin and panel, and in no log line. `compareSeen` answers whether a
+     fresh result still stands for a value a person was shown: the same mapping, the same spools, the same options
+     and no warning outside the value (`current`), else `mapping_changed`, `spool_changed`, `options_changed`,
+     `result_changed` (the same mapping, the value made before the bridge kept the slots or the options – answered
+     with a neutral text) or `new_warning`; an unreadable value is not current.
 - Print start and basic control (AP-24): pure MQTT payload builders in `src/services/printer/commands.ts`
   (`project_file`, `pause`, `resume`, `ignore`, `stop`, `print_speed`, `ledctrl`, plus the fixed idle build-plate
   scan macro `DETECT_PLATE_GCODE` = `G28 A` → `G1 Z50 F1800` → `M400 P400` → `M972 S19 P1 T50000`, compact JSON

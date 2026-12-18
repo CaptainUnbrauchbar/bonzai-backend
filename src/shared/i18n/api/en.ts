@@ -46,6 +46,8 @@ export const en = {
       'Only a job that waits on hold can be changed. Put it on hold first; a job that prints or has ended cannot be changed.',
     overrideNotInFile: (filamentId: number) =>
       `Filament ${filamentId} is not used by this file, or it was given a slot twice.`,
+    resultChanged:
+      "The pre-flight check's result changed since it was shown. Look at the job again and release it.",
     fileGone:
       'The file of this job is no longer stored on the bridge, so it cannot be queued again. Upload the file again to print it.',
     /** Why something a person wanted to do with a job is refused. */
