@@ -23,10 +23,31 @@ export const PRINT_ERROR_CODES = {
   PLATE_MARKER_MISSING: 83_918_946,
 } as const;
 
+const hex8 = (value: number) => (value >>> 0).toString(16).toUpperCase().padStart(8, '0');
+
 /** Formats a numeric Bambu `print_error` code as `XXXX-XXXX` (e.g. `83918929` → `"0500-8051"`). */
 export function formatPrintErrorCode(code: number): string {
-  const hex = (code >>> 0).toString(16).toUpperCase().padStart(8, '0');
+  const hex = hex8(code);
   return `${hex.slice(0, 4)}-${hex.slice(4)}`;
+}
+
+/**
+ * Formats an HMS entry of the printer (`print.hms[]`: `attr` and `code`, two 32-bit numbers) as the printer's screen
+ * and Bambu's HMS lists show it, `XXXX-XXXX-XXXX-XXXX` (e.g. `attr` 50370048, `code` 196609 →
+ * `"0300-9600-0003-0001"`).
+ */
+export function formatHmsCode(attr: number, code: number): string {
+  const hex = hex8(attr) + hex8(code);
+  return [0, 4, 8, 12].map((at) => hex.slice(at, at + 4)).join('-');
+}
+
+/** How serious an HMS entry is: the upper 16 bits of its `code` (1–4, as ha-bambulab reads them). */
+export const HMS_SEVERITIES = ['fatal', 'serious', 'common', 'info'] as const;
+export type HmsSeverity = (typeof HMS_SEVERITIES)[number];
+
+/** The severity of an HMS entry from its `code`; `null` for a value outside 1–4. */
+export function hmsSeverity(code: number): HmsSeverity | null {
+  return HMS_SEVERITIES[(code >>> 16) - 1] ?? null;
 }
 
 export const PRINTER_STATES = [
@@ -225,6 +246,43 @@ export const FirmwareModuleSchema = z
   .meta({ id: 'FirmwareModule' });
 export type FirmwareModule = z.infer<typeof FirmwareModuleSchema>;
 
+/** One active HMS entry as a source of printer state reads it: its code, without a text. */
+export const HmsCodeSchema = z.object({
+  code: z
+    .string()
+    .regex(/^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/)
+    .meta({
+      description:
+        "The HMS code as the printer screen and Bambu Lab list it, `XXXX-XXXX-XXXX-XXXX` (the entry's `attr` and " +
+        '`code` in hex)',
+      example: '0300-9600-0003-0001',
+    }),
+  severity: z
+    .enum(HMS_SEVERITIES)
+    .nullable()
+    .meta({
+      description:
+        "From the upper 16 bits of the entry's `code`: 1 `fatal`, 2 `serious`, 3 `common`, 4 `info`; `null` for " +
+        'any other value',
+    }),
+});
+export type HmsCode = z.infer<typeof HmsCodeSchema>;
+
+/** One active HMS entry in the snapshot: its code and its text in the language of the reader. */
+export const HmsMessageSchema = HmsCodeSchema.extend({
+  message: z
+    .string()
+    .nullable()
+    .meta({
+      description:
+        'What the code means, in the language of the request (`Accept-Language`; on the live WebSocket the ' +
+        'language of the ticket request), English when the catalogue has no German text. `null` when the bridge ' +
+        'has no text for the code: show the code alone then, never nothing.',
+      example: 'The door of the printer is open.',
+    }),
+}).meta({ id: 'HmsMessage' });
+export type HmsMessage = z.infer<typeof HmsMessageSchema>;
+
 /**
  * What a source of printer state knows: everything in the snapshot except what the bridge itself owns (the
  * plate) and the envelope (version, time, source).
@@ -328,6 +386,14 @@ export const PrinterReadingSchema = z.object({
         'or absent. Added after schema_version 1.',
       example: 83918929,
     }),
+  hms: z
+    .array(HmsCodeSchema)
+    .optional()
+    .meta({
+      description:
+        'The active HMS entries (`print.hms`), empty when there are none or no report came yet. Added after ' +
+        'schema_version 1.',
+    }),
   detected_plate_id: z
     .string()
     .nullable()
@@ -381,5 +447,24 @@ export const PrinterSnapshotSchema = PrinterReadingSchema.extend({
       '(`MOCK_HARDWARE=true`). `replay`: recordings of the real printer played back',
   }),
   plate: PlateInfoSchema,
+  hms: z
+    .array(HmsMessageSchema)
+    .optional()
+    .meta({
+      description:
+        'The active HMS entries of the printer (`print.hms`), each with its text; empty when there are none or no ' +
+        'report came yet. Added after schema_version 1 (AP-43).',
+    }),
+  print_error_message: z
+    .string()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        'What `print_error` means, in the language of the request (on the live WebSocket the language of the ' +
+        'ticket request), English when the catalogue has no German text. `null` without a `print_error` or when ' +
+        'the bridge has no text for it: show the code alone then (`XXXX-XXXX`). Added after schema_version 1 (AP-43).',
+      example: 'The build plate on the bed is not the one the file was sliced for.',
+    }),
 }).meta({ id: 'PrinterSnapshot' });
 export type PrinterSnapshot = z.infer<typeof PrinterSnapshotSchema>;

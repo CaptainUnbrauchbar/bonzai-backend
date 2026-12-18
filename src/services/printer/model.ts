@@ -49,6 +49,15 @@
 //   nozzle            p.nozzle_diameter, falling back to p.device.nozzle.info[0].diameter (mm, e.g. 0.4)
 //   detected plate    p.device.plate.cur_id (`P0101` Textured PEI, `P0501` Engineering Plate, `00000` unread;
 //                     confirmed on P2S in plate-detection-spike, 2026-12-17/18)
+//   HMS               p.hms[]: `attr` and `code` (two 32-bit numbers) as `XXXX-XXXX-XXXX-XXXX`, the severity from the
+//                     upper 16 bits of `code`; an entry with either of them 0 is malformed and left out. The printer
+//                     sends the whole list, `[]` when it is clear. Seen in the recordings: `0300-9600-0003-0001`
+//                     (common) for a minute while printing, with the door open (`pause-resume-stop`),
+//                     `07FF-2000-0002-0002` and `07FF-7000-0002-0003` (both serious) while loading the external
+//                     spool, each with a `print_error` of its own (`print-external`). The texts come from the
+//                     catalogue (AP-43, src/services/hms/), not from here
+//   print_error       p.print_error: 50348044 after a stop, 83918929 plate mismatch, 83918946 marker unread; 0 when
+//                     none (spike B, plate-detection-spike)
 //   slot details      every AMS tray and the external holder as the printer reports them, for the slot assignment
 //                     (AP-33): the raw tray `state` (10 empty, 1/17 inserted, 5/21 reading, 27 read or rotating,
 //                     11 ready; spike B), tray_type, tray_info_idx, tray_color (RRGGBBAA, as reported),
@@ -59,19 +68,25 @@
 //                     loaded, and for about 1.3 s during a feed check, `ams_select_slot`). Bit unit × 4 + slot, as
 //                     tray_exist_bits; `null` for an AMS HT and when the field is missing. Internal: never in the
 //                     snapshot
+//   slot parts        the pieces of a report all of that is decoded from (`SLOT_PARTS`): the tracker (state.ts) notes
+//                     which of them a report of the current connection has carried, because the merge keeps the
+//                     values of before an outage and a partial report would pass them off as the printer's now
 //   unverified        p.device.ctc.info.temp (rises from 35 to 41 °C during a print; probably the chamber). Kept in
 //                     the model, not in the snapshot, until confirmed
 
 import { plateTypeFromDetectedId, type PlateType } from '../../shared/plate.ts';
-import type {
-  AmsTray,
-  AmsUnit,
-  ExternalSpool,
-  PrinterJob,
-  PrinterReading,
-  PrinterStateName,
-  SpeedLevel,
-  Temperature,
+import {
+  formatHmsCode,
+  hmsSeverity,
+  type AmsTray,
+  type AmsUnit,
+  type ExternalSpool,
+  type HmsCode,
+  type PrinterJob,
+  type PrinterReading,
+  type PrinterStateName,
+  type SpeedLevel,
+  type Temperature,
 } from '../../shared/printer.ts';
 import { isObject, type Json, type JsonObject } from './report.ts';
 
@@ -87,6 +102,8 @@ export type PrinterStatus = {
   stage: number | null;
   /** p.print_error: 50348044 after a stop, 83918929 plate mismatch, 83918946 marker unread; 0 when none. */
   print_error: number | null;
+  /** The active HMS entries (p.hms), without texts; `[]` when there are none or the report has no list. */
+  hms: HmsCode[];
   /** Last build plate marker ID reported by the printer camera (`device.plate.cur_id`). */
   detected_plate_id: string | null;
   /** Canonical build plate type decoded from `detected_plate_id` (`null` for `"00000"` or unknown). */
@@ -485,9 +502,102 @@ function usbStickSpace(p: JsonObject, stick: boolean | null): PrinterStatus['usb
   return null;
 }
 
+/** A 32-bit field of an HMS entry: an integer from 0 to 0xFFFFFFFF, else `null`. */
+function uint32(value: Json | undefined): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff
+    ? value
+    : null;
+}
+
+/**
+ * The HMS entries of a report, each code once, in the printer's order. Malformed entries are left out: no object,
+ * `attr` or `code` not a 32-bit integer, or either of them 0 (no module, no error).
+ */
+function decodeHms(value: Json | undefined): HmsCode[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const entries: HmsCode[] = [];
+  for (const entry of value) {
+    if (!isObject(entry)) continue;
+    const attr = uint32(entry.attr);
+    const code = uint32(entry.code);
+    if (!attr || !code) continue;
+    const formatted = formatHmsCode(attr, code);
+    if (seen.has(formatted)) continue;
+    seen.add(formatted);
+    entries.push({ code: formatted, severity: hmsSeverity(code) });
+  }
+  return entries;
+}
+
 function positiveNum(value: Json | undefined): number | null {
   const n = num(value);
   return n !== null && n > 0 ? n : null;
+}
+
+/**
+ * The pieces of a report's `print` object the slot details are decoded from – everything `decodeUnits`,
+ * `externalHolder` and `decodeFeed` read:
+ *
+ *   units               p.ams.ams (an array): the AMS units with their trays
+ *   tray_exist_bits     p.ams.tray_exist_bits: `present`
+ *   tray_reading_bits   p.ams.tray_reading_bits: `reading`, and whether a slot named as the feed is only being read
+ *   tray_hall_out_bits  p.ams.tray_hall_out_bits: `hall_out`
+ *   snow                p.device.extruder.info (an array; `snow` of its first entry): `in_use`
+ *   tray_now            p.ams.tray_now: `in_use` without `snow`
+ *   gcode_state         p.gcode_state: a print is active, so a slot named as the feed is not merely being read
+ *   vir_slot, vt_tray   the external holder
+ *
+ * A piece is one value of the merge (./report.ts): an array or a plain value, which a report replaces whole, or –
+ * `vt_tray`, and `vir_slot` where it is no array – an object, which a report may also change key by key.
+ */
+export const SLOT_PARTS = [
+  'units',
+  'tray_exist_bits',
+  'tray_reading_bits',
+  'tray_hall_out_bits',
+  'snow',
+  'tray_now',
+  'gcode_state',
+  'vir_slot',
+  'vt_tray',
+] as const;
+export type SlotPart = (typeof SLOT_PARTS)[number];
+
+const arrayOnly = (value: Json | undefined): Json | undefined => (Array.isArray(value) ? value : undefined);
+
+/** Where each piece sits in a `print` object; `undefined` when the object does not hold it. */
+const SLOT_PART_VALUE: Record<SlotPart, (p: JsonObject) => Json | undefined> = {
+  // Anything but an array decodes to no units and no feed at all: such a value is no piece.
+  units: (p) => arrayOnly(at(p, 'ams', 'ams')),
+  tray_exist_bits: (p) => at(p, 'ams', 'tray_exist_bits'),
+  tray_reading_bits: (p) => at(p, 'ams', 'tray_reading_bits'),
+  tray_hall_out_bits: (p) => at(p, 'ams', 'tray_hall_out_bits'),
+  snow: (p) => arrayOnly(at(p, 'device', 'extruder', 'info')),
+  tray_now: (p) => at(p, 'ams', 'tray_now'),
+  gcode_state: (p) => p.gcode_state,
+  vir_slot: (p) => p.vir_slot,
+  vt_tray: (p) => p.vt_tray,
+};
+
+/** The slot parts a `print` object holds: a merged report, or one report alone. */
+export function slotPartsHeld(p: JsonObject): SlotPart[] {
+  return SLOT_PARTS.filter((part) => SLOT_PART_VALUE[part](p) !== undefined);
+}
+
+/**
+ * The slot parts one status report carries whole, so that nothing of them in `merged` – the state after the report –
+ * is older than the report. An array or a plain value replaces what was there. An object merges key by key: it
+ * carries the part whole only if it leaves out none of the keys the merged one has.
+ */
+export function slotPartsCarried(report: JsonObject, merged: JsonObject): SlotPart[] {
+  return SLOT_PARTS.filter((part) => {
+    const carried = SLOT_PART_VALUE[part](report);
+    if (carried === undefined) return false;
+    const after = SLOT_PART_VALUE[part](merged);
+    if (!isObject(carried) || !isObject(after)) return true;
+    return Object.keys(after).every((key) => Object.hasOwn(carried, key));
+  });
 }
 
 /** What a merged status report (the `print` object) means. Missing fields are `null`, never a guess. */
@@ -510,6 +620,7 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
     gcode_state: gcodeState,
     stage: int(p.stg_cur),
     print_error: int(p.print_error),
+    hms: decodeHms(p.hms),
     detected_plate_id: detectedPlateId,
     detected_plate_type: plateTypeFromDetectedId(detectedPlateId),
     toolhead_z_mm: rawPosZ === null ? null : Math.round(rawPosZ * 10_000) / 10,

@@ -263,6 +263,8 @@ export const de = {
       `Die Spule „${name}“ hat schon einen anderen Tag oder eine andere Bambu-Spulen-ID. Bestätige, um sie zu ersetzen.`,
     conflict: 'Die App hat die Änderung wegen eines Widerspruchs zu ihren Daten abgelehnt.',
     rejected: (reason: string) => `Die App hat die Werte abgelehnt: ${reason}`,
+    appOutdated:
+      'Die App ist zu alt, um Spulen zu verknüpfen: Sie braucht Version 1.8.1 oder neuer. Aktualisiere die App; es wurde nichts geändert.',
     failures: {
       network: 'Die Bridge erreicht die App nicht.',
       timeout: 'Die App hat nicht rechtzeitig geantwortet.',
@@ -277,11 +279,24 @@ export const de = {
       aborted: 'Die Bridge wird gerade beendet.',
     },
   },
+  hms: {
+    printErrors: {
+      '0300400C': 'Der Druck wurde beendet, bevor er fertig war.',
+      '05008051': 'Die Druckplatte auf dem Bett ist nicht die, für die die Datei gesliced wurde.',
+      '05008062': 'Der Drucker konnte die Markierung der Druckplatte nicht lesen.',
+    },
+  },
   history: {
     off: 'Der Druckverlauf ist auf dieser Bridge nicht verfügbar.',
   },
   outbox: {
     off: 'Der Ausgang zur App ist auf dieser Bridge nicht verfügbar.',
+    unknownEntry: (id) => `Im Ausgang gibt es keinen Eintrag ${id}.`,
+    notParked: {
+      pending: 'Dieser Eintrag wartet schon auf seine Zustellung.',
+      delivered: 'Die App hat diesen Eintrag schon angenommen.',
+      expired: 'Die Lebensdauer dieses Eintrags ist abgelaufen; er wird nicht mehr gesendet.',
+    },
     gate: {
       no_endpoints:
         'Die App bietet den Kanal für die Bridge nicht an (eine App von vor Vertrag 1, oder APP_URL zeigt woandershin). Ereignisse und Buchungen warten; solange welche warten, fragt die Bridge jede Stunde erneut.',

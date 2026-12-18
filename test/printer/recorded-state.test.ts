@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { unpackTemperature } from '../../src/services/printer/model.ts';
 import { isObject } from '../../src/services/printer/report.ts';
-import { PrinterReadingSchema } from '../../src/shared/printer.ts';
+import { formatPrintErrorCode, PrinterReadingSchema } from '../../src/shared/printer.ts';
 import { readRecording, recordingFiles, replay, stateSequence, stepAt } from './recordings.ts';
 
 // The state model against the recordings of spike B (test/fixtures/printer, README there; the timeline of each one is
@@ -91,6 +91,16 @@ describe('the state model on the recordings', () => {
       expect(steps.at(-1)?.reading.job?.started_at).toBe(started);
       expect(steps.at(-1)?.state.status?.print_error).toBe(50348044);
     });
+
+    it('carries an HMS entry for about a minute while printing, then clears it', () => {
+      expect(stepAt(steps, '23:19:31').reading.hms).toEqual([]);
+      expect(stepAt(steps, '23:19:40').reading.hms).toEqual([
+        { code: '0300-9600-0003-0001', severity: 'common' },
+      ]);
+      expect(stepAt(steps, '23:19:40').reading.state).toBe('printing');
+      expect(stepAt(steps, '23:20:30').reading.hms).toEqual([]);
+      expect(formatPrintErrorCode(steps.at(-1)?.reading.print_error ?? 0)).toBe('0300-400C');
+    });
   });
 
   describe('a print from the external spool (print-external)', () => {
@@ -111,6 +121,18 @@ describe('the state model on the recordings', () => {
         remain_percent: null,
       });
       expect(step.reading.external_spool?.filament_id).toMatch(/^G[A-Z0-9]+$/);
+    });
+
+    it('reports an HMS entry and a print error of its own at each step of loading the external spool', () => {
+      const missing = stepAt(steps, '00:07:30').reading;
+      const extrude = stepAt(steps, '00:09:12').reading;
+
+      expect(missing.hms).toEqual([{ code: '07FF-2000-0002-0002', severity: 'serious' }]);
+      expect(formatPrintErrorCode(missing.print_error ?? 0)).toBe('07FF-C006');
+      expect(stepAt(steps, '00:09:00').reading).toMatchObject({ hms: [], print_error: null });
+      expect(extrude.hms).toEqual([{ code: '07FF-7000-0002-0003', severity: 'serious' }]);
+      expect(formatPrintErrorCode(extrude.print_error ?? 0)).toBe('07FF-8007');
+      expect(stepAt(steps, '00:09:30').reading).toMatchObject({ hms: [], print_error: null });
     });
 
     it('does not claim a spool on the holder before it is loaded', () => {

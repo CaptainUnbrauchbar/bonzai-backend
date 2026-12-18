@@ -9,8 +9,9 @@ export const OUTBOX_STATES = ['pending', 'delivered', 'parked', 'expired'] as co
 /**
  * - `pending`: waits for its delivery.
  * - `delivered`: the app took it.
- * - `parked`: the app refused it for good (a 4xx other than 401, 403, 408 and 429); kept, never sent again by itself.
- * - `expired`: its time to live ran out before it went out.
+ * - `parked`: the app refused it for good (a 4xx other than 401, 403, 404, 408 and 429); kept, never sent again by
+ *   itself – an admin can send it again (`POST /api/outbox/{id}/retry`).
+ * - `expired`: its time to live ran out before it went out (a parked one's too: it cannot be sent again).
  */
 export type OutboxState = (typeof OUTBOX_STATES)[number];
 
@@ -104,7 +105,15 @@ export const OutboxSummarySchema = z
         'next try), `delivering`, `paused` (the gate is closed, see `gate`), `stopped`',
     }),
     pending: z.number().int().min(0).meta({ description: 'Entries waiting for their delivery' }),
-    parked: z.number().int().min(0).meta({ description: 'Entries the app refused for good' }),
+    parked: z
+      .number()
+      .int()
+      .min(0)
+      .meta({
+        description:
+          'Entries the app refused for good that an admin can send again (`POST /api/outbox/{id}/retry`): the ' +
+          'count for a hint',
+      }),
     expired: z.number().int().min(0).meta({ description: 'Entries dropped when their time to live ran out' }),
     oldest_pending_at: timestamp().nullable().meta({ description: 'When the oldest waiting entry was made' }),
     next_attempt_at: timestamp().nullable().meta({ description: 'When the next one is tried' }),
@@ -132,8 +141,32 @@ export const OutboxEntrySchema = z
     last_attempt_at: timestamp().nullable(),
     delivered_at: timestamp().nullable(),
     last_error: appError().omit({ at: true }).nullable(),
+    app_error: z
+      .object({
+        code: z.string().meta({ example: 'validation_error' }),
+        message: z
+          .string()
+          .meta({ description: 'As the app sent it, in its language; at most 500 characters' }),
+      })
+      .nullable()
+      .meta({
+        description:
+          "The app's own error of the last failed try (its error body's `code` and `message`), such as why it " +
+          'refused a parked entry; `null` without one',
+      }),
   })
   .meta({ id: 'OutboxEntry' });
+
+/** An entry's id: a UUID in lower case, as the bridge makes it. */
+export const OutboxIdParamSchema = z.object({
+  id: z
+    .string()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    .meta({
+      description: "The entry's id (`GET /api/outbox`)",
+      example: '0f8fad5b-d9cb-469f-a165-70867728950e',
+    }),
+});
 export type OutboxEntry = z.infer<typeof OutboxEntrySchema>;
 
 export const OutboxQuerySchema = z.object({

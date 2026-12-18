@@ -55,6 +55,7 @@ curl -H "X-API-Key: <SLICER_TOKEN>" http://127.0.0.1:8787/api/printer
 | Command | |
 | --- | --- |
 | `npm run env:init` | Create `.env` from `.env.example` with random tokens (never overwrites one) |
+| `npm run hms:fetch` | Fetch the texts of the printer's HMS and error codes into `data/hms-catalogue.json` (`--out` elsewhere); without them the bridge shows the codes alone |
 | `npm run dev` | Run from source with reload on change |
 | `npm run typecheck` | TypeScript for source and tests |
 | `npm run test` | Unit tests (Vitest) |
@@ -65,8 +66,8 @@ curl -H "X-API-Key: <SLICER_TOKEN>" http://127.0.0.1:8787/api/printer
 All settings come from `.env`; `.env.example` explains each one. The bridge checks them at the start and names
 what is missing or malformed. It listens on loopback only by default.
 
-There are three kinds of token: `admin` (the app, everything), `panel` (the touch panel: no file upload, no G-code,
-no settings) and `slicer` (OrcaSlicer: the upload, and reading the printer and watching the camera for the status
+There are three kinds of token: `admin` (the app, everything), `panel` (the touch panel: runs the queue, the plate and
+the slots at the printer; no file upload, no G-code, no settings) and `slicer` (OrcaSlicer: the upload, and reading the printer and watching the camera for the status
 page in its Device tab). A token goes in `Authorization: Bearer <token>` or in `X-API-Key: <token>`. A browser is
 only served when the page comes from one of the origins in `APP_ORIGINS`.
 

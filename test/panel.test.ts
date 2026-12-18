@@ -105,11 +105,13 @@ describe('the touch-panel page (/panel, AP-45)', () => {
     for (const path of paths) {
       expect(path).not.toContain('/camera');
       expect(path).not.toContain('/speed');
-      expect(path).not.toContain('/release');
-      expect(path).not.toContain('/hold');
-      expect(path).not.toContain('/move');
-      expect(path).not.toContain('/requeue');
       expect(path).not.toContain('/files/');
+      expect(path).not.toContain('/gcode');
+    }
+    // It never uploads a job (`POST /api/jobs`), and it runs the queue through the job routes.
+    expect(paths).not.toContain('/api/jobs');
+    for (const action of ['release', 'hold', 'move', 'requeue']) {
+      expect(paths).toContain(`/api/jobs/\${jobId}/${action}`);
     }
   });
 
