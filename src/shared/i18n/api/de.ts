@@ -113,6 +113,7 @@ export const de = {
   },
   slots: {
     off: 'Die Zuordnung der Spulen zu den Fächern gibt es auf dieser Bridge nicht.',
+    readOnly: 'Die Fächer einer abgespielten Aufzeichnung lassen sich nicht ändern.',
     unknownSlot: (amsId: number, trayId: number) => `Der Drucker meldet kein Fach ${trayId} am AMS ${amsId}.`,
     printerUnknown:
       'Die Bridge hat keinen aktuellen Bericht vom Drucker und weiß deshalb gerade nicht, was in den Fächern steckt.',

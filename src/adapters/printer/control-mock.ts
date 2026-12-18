@@ -382,6 +382,9 @@ export function createSimulatedPrinterControl({
       const address = { amsId, trayId };
       validateSlotAddress(address);
       const reading = requireReachable();
+      // The real service also refuses while another command waits and during a filament change. Neither exists
+      // here: the mock confirms every command at once, so none is ever waiting, and the simulation has no filament
+      // change (as for the start, `filamentChanging: false`). Every other refusal is the real one's.
       const slot = requireWritableSlot(slotsOfReading(reading, slotOverrides), address);
       // The same checks of the values as for the real printer.
       buildAmsFilamentSettingCommand('mock', address, setting);

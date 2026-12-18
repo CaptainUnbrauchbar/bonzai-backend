@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../../src/lib/errors.ts';
-import { bambuSpoolIdOf, releaseReason } from '../../src/services/slots/rules.ts';
+import { bambuSpoolIdOf, releaseReason, verificationOf } from '../../src/services/slots/rules.ts';
 import { defaultNozzleTemperatures, slotSettingOfSpool } from '../../src/services/slots/setting.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { slot, spool } from './fixtures.ts';
@@ -108,5 +108,13 @@ describe('the rules of the watcher', () => {
     expect(bambuSpoolIdOf(slot(0, 1, { bambu: true, tray_uuid: UUID, present: false }))).toBeNull();
     expect(bambuSpoolIdOf(slot(0, 1, { bambu: false }))).toBeNull();
     expect(bambuSpoolIdOf(slot(255, 254, { bambu: true, tray_uuid: UUID }))).toBeNull();
+  });
+
+  it('tells an emptied slot and a read from the tray state, never for the external holder', () => {
+    expect(verificationOf(slot(0, 1, { present: false, state: 10 }))).toBe('emptied');
+    for (const state of [1, 5, 17, 21]) expect(verificationOf(slot(0, 1, { state }))).toBe('read');
+    for (const state of [3, 11, 27]) expect(verificationOf(slot(0, 1, { state }))).toBeNull();
+    expect(verificationOf(slot(0, 1, { state: null, present: null }))).toBeNull();
+    expect(verificationOf(slot(255, 254, { present: false }))).toBeNull();
   });
 });

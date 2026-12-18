@@ -29,6 +29,19 @@ function sentRequest(file: string): Record<string, unknown> {
   return line.payload;
 }
 
+/** The printer's answer (echo) to a command in a recording. */
+function recordedReply(label: string, command: string): Record<string, unknown> {
+  const line = readRecording(recordingFile(label)).find(
+    (entry) =>
+      entry.topic.endsWith('/report') &&
+      isObject(entry.payload) &&
+      isObject(entry.payload.print) &&
+      entry.payload.print.command === command,
+  );
+  if (!line || !isObject(line.payload) || !isObject(line.payload.print)) throw new Error(`no ${command}`);
+  return line.payload.print;
+}
+
 const PLA_ORANGE: SlotSetting = {
   tray_type: 'PLA',
   tray_info_idx: 'GFL99',
@@ -172,10 +185,33 @@ describe('ams_filament_setting', () => {
     expect(command).toMatchObject({ namespace: 'print', command: 'ams_filament_setting', sequenceId });
   });
 
-  it('addresses the external holder as 255/254 and an AMS HT by its id', () => {
+  it('writes the external holder as Bambu Studio did in print-external (the echo at 00:07:02)', () => {
+    const echo = recordedReply('print-external', 'ams_filament_setting');
+    const { result: _result, ...sent } = echo;
+    const print = buildAmsFilamentSettingCommand(
+      String(echo.sequence_id),
+      { amsId: 255, trayId: 254 },
+      {
+        tray_type: String(echo.tray_type),
+        tray_info_idx: String(echo.tray_info_idx),
+        tray_color: String(echo.tray_color),
+        nozzle_temp_min: Number(echo.nozzle_temp_min),
+        nozzle_temp_max: Number(echo.nozzle_temp_max),
+      },
+    ).payload.print;
+
+    expect(echo).toMatchObject({ ams_id: 255, tray_id: 0, slot_id: 0, result: 'success' });
+    // The same fields and values; the printer echoes the colour in lower case.
+    expect({ ...print, tray_color: String(print?.tray_color).toLowerCase() }).toEqual(sent);
+  });
+
+  it('keeps an AMS slot to the seven fields, without slot_id', () => {
     expect(
-      buildAmsFilamentSettingCommand('1', { amsId: 255, trayId: 254 }, PLA_ORANGE).payload.print,
-    ).toMatchObject({ ams_id: 255, tray_id: 254 });
+      buildAmsFilamentSettingCommand('1', { amsId: 1, trayId: 2 }, PLA_ORANGE).payload.print,
+    ).not.toHaveProperty('slot_id');
+  });
+
+  it('addresses an AMS HT by its id', () => {
     expect(
       buildAmsFilamentSettingCommand('1', { amsId: 128, trayId: 0 }, PLA_ORANGE).payload.print,
     ).toMatchObject({ ams_id: 128, tray_id: 0 });
@@ -306,6 +342,20 @@ describe('extrusion_cali_sel', () => {
     }).payload.print;
 
     expect(print).toMatchObject({ tray_id: 254, ams_id: 255, slot_id: 0, cali_idx: -1 });
+    // As Bambu Studio sent it in print-external (the echo at 00:07:02).
+    const {
+      result: _result,
+      reason: _reason,
+      ...sent
+    } = recordedReply('print-external', 'extrusion_cali_sel');
+    const studio = buildExtrusionCaliSelCommand(String(sent.sequence_id), {
+      amsId: 255,
+      trayId: 254,
+      caliIdx: Number(sent.cali_idx),
+      filamentId: String(sent.filament_id),
+      nozzleDiameter: Number(sent.nozzle_diameter),
+    }).payload.print;
+    expect(studio).toEqual(sent);
     expect(globalTrayId({ amsId: 128, trayId: 0 })).toBe(128);
     expect(globalTrayId({ amsId: 0, trayId: 2 })).toBe(2);
   });

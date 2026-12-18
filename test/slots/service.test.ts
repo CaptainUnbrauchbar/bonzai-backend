@@ -88,6 +88,7 @@ afterEach(() => {
 async function setup(
   options: {
     db?: Database;
+    readOnly?: boolean;
     slots?: SlotDetail[] | null;
     answer?: (input: WriteSlotInput) => Promise<SlotWriteResult>;
     appOff?: boolean;
@@ -115,6 +116,7 @@ async function setup(
     spools,
     log: options.log ?? silentLogger,
     now: () => new Date('2026-12-18T12:00:02Z'),
+    readOnly: options.readOnly,
   });
   const events: SlotEvent[] = [];
   service.subscribe((event) => events.push(event));
@@ -166,6 +168,7 @@ describe('the list', () => {
       },
       assignment: null,
       spool: null,
+      unverified: false,
       unknown_bambu_spool: false,
     });
     // Slot 2 holds an original Bambu spool the copy does not know.
@@ -241,8 +244,32 @@ describe('assigning a third-party slot', () => {
       ['released', 0, 0, 'moved'],
       ['assigned', 0, 3, null],
       ['released', 0, 3, 'moved'],
+      ['released', 255, 254, 'replaced'],
       ['assigned', 255, 254, null],
     ]);
+  });
+
+  it('logs the spool a slot held before as replaced', async () => {
+    const { log, lines } = capturingLogger();
+    const { service, events } = await setup({ log });
+    await service.assign(at(0, 0), GREY);
+    events.length = 0;
+    lines.length = 0;
+
+    await service.assign(at(0, 0), PETG);
+
+    expect(events.map((e) => [e.kind, e.spool_id, e.reason])).toEqual([
+      ['released', GREY, 'replaced'],
+      ['assigned', PETG, null],
+    ]);
+    expect(lines.map((line) => [line.msg, line.spool_id, line.reason ?? line.source])).toEqual([
+      ['Released the spool of a slot', GREY, 'replaced'],
+      ['Assigned a spool to a slot', PETG, 'manual'],
+    ]);
+    // The same spool again: nothing is released.
+    events.length = 0;
+    await service.assign(at(0, 0), PETG);
+    expect(events.map((e) => e.kind)).toEqual(['assigned']);
   });
 
   it('refuses a spool that lacks a value, before anything is sent', async () => {
@@ -397,6 +424,45 @@ describe('the watcher', () => {
     ]);
   });
 
+  it('trusts no stale Bambu values in a slot filled again without a read (print-external 00:15:04–00:15:14)', async () => {
+    const { service, feed, events } = await setup({ slots: [slot(0, 1), slot(255, 254)] });
+    service.start();
+    const stale = { bambu: true, tray_uuid: WHITE_UUID, tag_uid: '1122334455667788' };
+    const report = (state: number, change: Partial<SlotDetail> = {}) =>
+      feed.report([slot(0, 1, { state, ...change }), slot(255, 254)]);
+    const slot1 = () => service.list().slots[0];
+
+    // Emptied, then filled again during a print: 10 → 3 → 27 → 11, the old spool's values and no read state.
+    report(10, { present: false, tray_type: null, bambu: null });
+    report(3, { tray_type: null, bambu: null });
+    report(27, { ...stale });
+    report(11, { ...stale });
+    expect(events).toEqual([]);
+    expect(slot1()).toMatchObject({ unverified: true, unknown_bambu_spool: false, assignment: null });
+
+    // The same with a spool ID the copy does not know: no offer to create it either.
+    report(11, { bambu: true, tray_uuid: OTHER_UUID });
+    expect(slot1()).toMatchObject({ unverified: true, unknown_bambu_spool: false });
+
+    // A read (5 reading, then ready): now the values are the spool's.
+    report(5, { tray_type: null, bambu: null });
+    expect(slot1()?.unverified).toBe(false);
+    report(11, { ...stale });
+    expect(events.map((e) => [e.kind, e.spool_id, e.source])).toEqual([['assigned', WHITE, 'bambu']]);
+    expect(slot1()).toMatchObject({ unverified: false, assignment: { spool_id: WHITE } });
+  });
+
+  it('counts a slot never seen empty as read, and never marks the external holder', async () => {
+    const { service, feed } = await setup({ slots: [slot(0, 1, { bambu: true, tray_uuid: OTHER_UUID })] });
+    service.start();
+    feed.report([slot(0, 1, { bambu: true, tray_uuid: OTHER_UUID }), slot(255, 254, { present: false })]);
+
+    expect(service.list().slots.map((s) => [s.tray_id, s.unverified, s.unknown_bambu_spool])).toEqual([
+      [1, false, true],
+      [254, false, false],
+    ]);
+  });
+
   it('logs assignments and releases', async () => {
     const { log, lines } = capturingLogger();
     const { service } = await setup({ log });
@@ -407,6 +473,24 @@ describe('the watcher', () => {
       ['Assigned a spool to a slot', PETG, 'manual'],
       ['Released the spool of a slot', PETG, 'released'],
     ]);
+  });
+});
+
+describe('read-only (the replay)', () => {
+  it('refuses assigning and releasing with 503 and does not watch', async () => {
+    const { service, feed, calls, events } = await setup({ readOnly: true });
+    service.start();
+
+    for (const attempt of [() => service.assign(at(0, 0), PETG), () => service.release(at(0, 0))]) {
+      const error = await rejection(attempt);
+      expect(error.status).toBe(503);
+      expect(text(error)).toContain('replayed recording');
+    }
+    expect(feed.listeners.size).toBe(0);
+    expect(calls).toEqual([]);
+    expect(events).toEqual([]);
+    // The list is still there; the known Bambu spool of slot 1 was not assigned.
+    expect(service.list().slots[1]?.assignment).toBeNull();
   });
 });
 

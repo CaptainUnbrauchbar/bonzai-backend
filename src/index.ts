@@ -135,8 +135,8 @@ function openPrinter(): {
   runnerPrinter: RunnerPrinter;
   /** What the slot assignment reads of the slots. */
   slotSource: SlotSource;
-  /** Whether the slot assignment follows the reports; not for the replay, whose old slots are no printer's now. */
-  watchSlots: boolean;
+  /** The replay: its slots are no printer's now, so the slot assignment neither follows them nor changes. */
+  slotsReadOnly: boolean;
 } {
   const startedAt = isoNow();
   if (config.printer) {
@@ -160,7 +160,7 @@ function openPrinter(): {
       watcher: null,
       runnerPrinter: { uploader, look },
       slotSource: slotSourceFromStore(store),
-      watchSlots: true,
+      slotsReadOnly: false,
     };
   }
   if (config.mockPrinter?.kind === 'replay') {
@@ -178,7 +178,7 @@ function openPrinter(): {
       watcher: null,
       runnerPrinter: null,
       slotSource: slotSourceFromStore(store),
-      watchSlots: false,
+      slotsReadOnly: true,
     };
   }
   const simulated = createSimulatedPrinterControl({
@@ -198,7 +198,7 @@ function openPrinter(): {
     watcher,
     runnerPrinter: { uploader: createMockFtpsUploader(), look },
     slotSource: pollingSlotSource(simulated.slots),
-    watchSlots: true,
+    slotsReadOnly: false,
   };
 }
 const {
@@ -208,7 +208,7 @@ const {
   watcher: queueWatcher,
   runnerPrinter,
   slotSource,
-  watchSlots,
+  slotsReadOnly,
 } = openPrinter();
 const printer = createPrinterService({
   source: printerSource,
@@ -262,10 +262,17 @@ function openSpools(): SpoolService {
   return spools;
 }
 const spools = openSpools();
-// The spools in the slots (AP-33): kept in the database, watching the printer's reports from the start (not in the
-// replay: it would release assignments for slots of a recording).
-const slots = createSlotService({ db, source: slotSource, control: printerControl, spools, log });
-if (watchSlots) slots.start();
+// The spools in the slots (AP-33): kept in the database, watching the printer's reports from the start. Read-only in
+// the replay: the watcher would release assignments for slots of a recording, and nothing may change them there.
+const slots = createSlotService({
+  db,
+  source: slotSource,
+  control: printerControl,
+  spools,
+  log,
+  readOnly: slotsReadOnly,
+});
+slots.start();
 // Changes of the snapshot, the NFC events and the changes of the slot assignment over a WebSocket (step 1.10).
 const live = createPrinterLive({ printer, log, nfc, slots });
 const jobFiles = createJobFileStore(config.dataDir);

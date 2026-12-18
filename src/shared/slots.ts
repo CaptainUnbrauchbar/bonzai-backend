@@ -14,7 +14,14 @@ export const SLOT_ASSIGNMENT_SOURCES = ['manual', 'bambu'] as const;
 export type SlotAssignmentSource = (typeof SLOT_ASSIGNMENT_SOURCES)[number];
 
 /** Why an assignment ended. */
-export const SLOT_RELEASE_REASONS = ['released', 'removed', 'bambu_spool', 'tray_changed', 'moved'] as const;
+export const SLOT_RELEASE_REASONS = [
+  'released',
+  'removed',
+  'bambu_spool',
+  'tray_changed',
+  'moved',
+  'replaced',
+] as const;
 export type SlotReleaseReason = (typeof SLOT_RELEASE_REASONS)[number];
 
 export const K_PROFILE_STATUSES = ['set', 'unchanged', 'default', 'failed'] as const;
@@ -129,6 +136,12 @@ export const SlotSchema = z
     spool: SpoolSchema.nullable().meta({
       description: 'The assigned spool from the copy; `null` without an assignment or when the copy lacks it',
     }),
+    unverified: z.boolean().meta({
+      description:
+        'The AMS has not read the spool since it was pushed in (the slot was seen empty and has shown no read state ' +
+        'since): during a print or with another slot loaded the AMS reads no tag, so the values may be those of ' +
+        'the spool before. A slot not seen empty since the bridge started counts as read',
+    }),
     unknown_bambu_spool: z.boolean().meta({
       description:
         'An original Bambu spool whose spool ID no spool of the copy has: offer to create or link it ' +
@@ -171,7 +184,8 @@ export const SlotEventSchema = z
         description:
           'With `released`: `released` through the API, `removed` (the AMS reports the slot empty), ' +
           '`bambu_spool` (an original Bambu spool is in a slot assigned another spool), `tray_changed` (another ' +
-          'Bambu spool ID), `moved` (the spool was assigned another slot)',
+          'Bambu spool ID), `moved` (the spool was assigned another slot), `replaced` (another spool was ' +
+          'assigned this slot)',
       }),
   })
   .meta({ id: 'SlotEvent' });

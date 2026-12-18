@@ -724,15 +724,20 @@ when they need it. Read the section of the area you change; keep it current in t
     slot is written), during a filament change, for the slot that feeds the extruder, for an AMS slot that is not
     present or not ready (`state` 11 with its tag fields reported – until then it may still turn out to be a Bambu
     spool), and **always for an original Bambu spool** (own text); 404 for a slot the report does not name; the
-    external holder has no sensor and no state, so neither check applies to it. Sends `ams_filament_setting` with
-    exactly the seven fields of spike B (`ams_id`, `tray_id`, `tray_info_idx`, `tray_color`, `nozzle_temp_min`,
-    `nozzle_temp_max`, `tray_type`; value types as recorded) and counts it as done only when a later report shows
-    material, filament ID, colour (by RGB, any case) and both temperatures in the slot (10 s, then 504). A `FAIL`
-    answer or a lost connection fails fast, as for every command.
+    external holder has no sensor and no state, so neither check applies to it. Sends `ams_filament_setting` – for
+    an AMS slot with exactly the seven fields of spike B (`ams_id`, `tray_id`, `tray_info_idx`, `tray_color`,
+    `nozzle_temp_min`, `nozzle_temp_max`, `tray_type`; value types as recorded), for the external holder (the
+    bridge's 255/254) as `ams_id` 255, `tray_id` 0, `slot_id` 0, the way Bambu Studio wrote it in the recording
+    `print-external` (the printer's echo at 00:07:02, success, `vir_slot` changed) – and counts it as done only
+    when a later report shows material, filament ID, colour (by RGB, any case) and both temperatures in the slot
+    (10 s, then 504). A `FAIL` answer or a lost connection fails fast, as for every command.
   - **K profile** (decided by the owner on 2026-12-18; no K-profile field in the app): `extrusion_cali_get`
     (`filament_id: ""`, the nozzle as `"0.4"`) and its answer, which `parseCommandReply` hands out whole
     (`CommandReply.body`; `parseKProfiles` reads `filaments`: `cali_idx`, `filament_id`, `name`, `k_value`,
-    `nozzle_diameter`, `extruder_id`), within 5 s. `chooseKProfile`: exactly one profile with the spool's filament ID
+    `nozzle_diameter`, `extruder_id`), within 5 s. Finding no profile the printer answers `result: "fail"`,
+    `reason: "Not find"` with `filaments: []` (recordings `session`, `filament-setting`, `print-external`): an
+    empty list, not a failure – the command's own answer is looked at before the general `FAIL` rule.
+    `chooseKProfile`: exactly one profile with the spool's filament ID
     (any case) and the nozzle's diameter gives its `cali_idx`; none or several give `-1`, the printer default. Only
     when that differs from the slot's reported `cali_idx`, `extrusion_cali_sel` (`tray_id` global – unit × 4 +
     slot, 254 for the external holder –, `ams_id`, `slot_id` – 0 for the external holder –, `cali_idx`,
@@ -740,9 +745,11 @@ when they need it. Read the section of the area you change; keep it current in t
     result names it: `k_profile.status` `set`, `unchanged` (selected already), `default` (`-1`) or `failed`, with
     `cali_idx`, `name` and `reason` (`matched`, `none`, `ambiguous`). **A K step that fails** – no nozzle known, no
     or a `FAIL` answer, no confirming report – **does not undo the filament values**; it is logged and the result
-    says `failed`. **`extrusion_cali_sel` is untested at the P2S:** it is built as Bambu Studio sends it, and the
-    hardware test has to confirm its fields, that the report shows the new `cali_idx`, and whether `-1` sets a slot
-    back to the default; the addressing of the external holder (`ams_filament_setting` with 255/254) is untested too.
+    says `failed`. **Not sent by the bridge yet:** `extrusion_cali_sel` is built as Bambu Studio sends it; for the
+    external holder (`tray_id` 254, `slot_id` 0, `cali_idx` -1) the recording `print-external` shows Bambu Studio
+    sending it with success (00:07:02), as it shows the external form of `ams_filament_setting`. The hardware test
+    has to confirm `extrusion_cali_sel` for an AMS slot and with a profile other than -1, and that the report then
+    shows the slot's new `cali_idx`.
   - **Spool → slot values** (`setting.ts`): the material trimmed and in upper case as `tray_type`, the copy's
     `filament_id` as `tray_info_idx`, the colour `#RRGGBB` as `RRGGBBFF`; a spool without one of them is refused
     (409, naming the spool and what to set in the app). The nozzle temperatures are the spool's when it has both,
@@ -757,8 +764,10 @@ when they need it. Read the section of the area you change; keep it current in t
       spool in the copy (404). A slot with an original Bambu spool is never written: it takes only the spool whose
       `bambu_tray_uuid` is the slot's `tray_uuid` (otherwise 409), with `k_profile: null`. Any other slot is
       written first and assigned only when the write was confirmed; a spool assigned elsewhere moves (the other
-      slot is released with `moved`).
+      slot is released with `moved`), and another spool the slot held is released with `replaced`.
     - **Release** (`DELETE`): forgets the assignment; nothing is sent to the printer.
+    - **Read-only** for the replay (`MOCK_PRINTER=replay`, the service's `readOnly`): the slots of a recording are
+      no printer's now, so the watcher does not start and `PUT` and `DELETE` answer 503.
     - **Watcher** (fresh reports only: every status report of a reachable printer; the simulation is polled every
       second): an AMS slot reported empty (`present === false`) is released (`removed`), never on an unknown
       presence and never the external holder, which has no sensor; once the AMS has read the slot (`state` 11;
@@ -766,24 +775,33 @@ when they need it. Read the section of the area you change; keep it current in t
       spool ID or no Bambu spool any more is released (`tray_changed`), and a slot of any other spool that now shows an
       original Bambu spool is released (`bambu_spool`); an original Bambu spool in a slot without an assignment
       whose spool ID a spool of the copy has is assigned to it (`source: 'bambu'`), unless that spool's own slot
-      still shows it. Every assignment and release is logged with the address, the spool's ID and the source or
-      reason. Not started for the replay (`MOCK_PRINTER=replay`): the slots of a recording are no printer's now.
-      Writing a slot while a print runs is allowed for any slot but the one feeding: the data does not change what
+      still shows it or the slot is unverified. **Unverified:** during a print or with another slot loaded the AMS
+      reads no tag (spike B), and a slot filled again then comes back with the values of the spool before, without a
+      read state (`print-external` 00:15:04–00:15:14: 10 → 3 → 27 → 11). So a slot seen empty counts as unverified
+      – in memory, per slot – until a report shows a read state (1, 5, 17, 21) for it; a slot not seen empty since
+      the bridge started counts as read, and the external holder, which has no reader, never as unverified. An
+      unverified slot is neither assigned by itself nor offered as an unknown Bambu spool, and the API marks it.
+      Every assignment and release is logged with the address, the spool's ID and the source or reason. Writing a
+      slot while a print runs is allowed for any slot but the one feeding: the data does not change what
       the print feeds, and the AMS reads no spool during a print anyway.
   - **API** (`allow('admin', 'panel')`, not the slicer): `GET /api/slots` – `{ slots }`, every reported slot (by
     `ams_id`, `tray_id`) and the external holder last, each with `external`, `present`, `state`, `in_use`,
     `reported` (what the printer reports: `tray_type`, `tray_info_idx`, `color_hex`, temperatures, `cali_idx`,
-    `bambu`, `tray_uuid`), `assignment`, `spool` (from the copy) and `unknown_bambu_spool` (a Bambu spool no spool
-    of the copy knows: the panel offers to create or link it); a slot the report does not name is listed while it
-    has an assignment. `PUT /api/slots/{ams_id}/{tray_id}` with `{ spool_id }` – `{ slot, k_profile }`.
+    `bambu`, `tray_uuid`), `assignment`, `spool` (from the copy), `unverified` (the AMS has not read the spool since
+    it was pushed in: the values may be the spool's before) and `unknown_bambu_spool` (a Bambu spool no spool of the
+    copy knows, in a slot that is not unverified: the panel offers to create or link it); a slot the report does not
+    name is listed while it has an assignment. `PUT /api/slots/{ams_id}/{tray_id}` with `{ spool_id }` –
+    `{ slot, k_profile }`.
     `DELETE /api/slots/{ams_id}/{tray_id}` – the slot afterwards. The live WebSocket sends `slots` messages to the
     admin and the panel (`{ type, event, slots }`: the list right after the first snapshot, then at every change
-    with the event `assigned` or `released` and its reason). Texts in `en` and `de` (`slots`, and `control` for the
+    with the event `assigned` or `released` and its reason: `released`, `removed`, `bambu_spool`, `tray_changed`,
+    `moved`, `replaced`). Texts in `en` and `de` (`slots`, and `control` for the
     builders' checks).
   - **Mock hardware:** the control mock derives the slot details from the simulation (slot 0 holds the fake app's
     PLA Basic White by its spool ID, slot 2 a Bambu spool the fake app does not know), keeps what it writes and
     chooses the K profile from a fixed list (`GFG00` "Bambu PETG Basic" `cali_idx` 0, as recorded; `GFG99` "Generic
-    PETG" `cali_idx` 1), so the whole path runs with `MOCK_HARDWARE=true`. The replay is read-only (503 for a
-    write), but its reports drive the watcher like the printer's.
+    PETG" `cali_idx` 1), so the whole path runs with `MOCK_HARDWARE=true`. It has no command that waits and no
+    filament change, so of the real refusals it lacks only those two. The replay is read-only: no watcher, and a
+    change of an assignment or a write answers 503.
   - **Next (step 2 of AP-33):** the 60 s window after an NFC scan with the automatic slot detection, and teaching
     tag UIDs; later the K profile selected again before a print.

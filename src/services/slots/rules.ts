@@ -11,7 +11,10 @@
 //   - Both only once the AMS has read the slot (`state` 11): while it reads, the tag fields may be zeros for a
 //     moment, and an assignment would end and come back.
 //   - An original Bambu spool in a slot without an assignment, whose spool ID a spool of the copy has, is assigned
-//     to that spool (`source: 'bambu'`).
+//     to that spool (`source: 'bambu'`) – not while the slot is unverified.
+//   - Unverified: a slot seen empty stays so until a report shows a read state (1, 5, 17, 21) for it. During a print
+//     or with another slot loaded the AMS reads no tag (spike B): a slot filled again then comes back with the
+//     values of the spool before, without a read state (`print-external` 00:15:04–00:15:14: 10 → 3 → 27 → 11).
 
 import { EXTERNAL_AMS_ID, TRAY_READY, type SlotDetail } from '../printer/model.ts';
 import type { SlotReleaseReason } from '../../shared/slots.ts';
@@ -21,7 +24,7 @@ import type { AssignmentRow } from './store.ts';
 export function releaseReason(
   assignment: Pick<AssignmentRow, 'ams_id' | 'source' | 'tray_uuid'>,
   slot: SlotDetail | undefined,
-): Exclude<SlotReleaseReason, 'released' | 'moved'> | null {
+): Exclude<SlotReleaseReason, 'released' | 'moved' | 'replaced'> | null {
   if (assignment.ams_id === EXTERNAL_AMS_ID || !slot) return null;
   if (slot.present === false) return 'removed';
   if (slot.state !== TRAY_READY) return null;
@@ -31,6 +34,20 @@ export function releaseReason(
     return null;
   }
   return slot.bambu === true ? 'bambu_spool' : null;
+}
+
+/** Tray states in which the AMS reads a spool that was pushed in (spike B: 1 and 17 inserted, 5 and 21 reading). */
+export const TRAY_READ_STATES: ReadonlySet<number> = new Set([1, 5, 17, 21]);
+
+/**
+ * What a report says about whether the AMS read a slot's spool: `emptied` (seen empty: unverified from now on),
+ * `read` (a read state: verified), `null` (nothing new). Never anything for the external holder, which has no
+ * sensor and no reader.
+ */
+export function verificationOf(slot: SlotDetail): 'emptied' | 'read' | null {
+  if (slot.ams_id === EXTERNAL_AMS_ID) return null;
+  if (slot.present === false) return 'emptied';
+  return slot.state !== null && TRAY_READ_STATES.has(slot.state) ? 'read' : null;
 }
 
 /** The Bambu spool ID of a slot the bridge may assign by itself; `null` for any other slot. */

@@ -31,10 +31,18 @@ export function createSlotAssignmentStore(db: Database) {
 
     /**
      * Puts a spool into a slot, in one transaction: whatever the slot held is replaced, and the spool leaves another
-     * slot it sat in. Returns that other slot's row, if there was one.
+     * slot it sat in. Returns the rows that ended: the spool's in that other slot (`moved`) and the slot's own of
+     * another spool (`replaced`).
      */
-    put(row: AssignmentRow): AssignmentRow | null {
+    put(row: AssignmentRow): { moved: AssignmentRow | null; replaced: AssignmentRow | null } {
       return db.transaction(() => {
+        const previous =
+          db.get<AssignmentRow>(
+            `${SELECT} WHERE ams_id = ? AND tray_id = ? AND spool_id <> ?`,
+            row.ams_id,
+            row.tray_id,
+            row.spool_id,
+          ) ?? null;
         const elsewhere =
           db.get<AssignmentRow>(
             `${SELECT} WHERE spool_id = ? AND NOT (ams_id = ? AND tray_id = ?)`,
@@ -54,7 +62,7 @@ export function createSlotAssignmentStore(db: Database) {
           row.assigned_at,
           row.cali_idx,
         );
-        return elsewhere;
+        return { moved: elsewhere, replaced: previous };
       });
     },
 

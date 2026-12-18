@@ -108,6 +108,7 @@ export const en = {
   },
   slots: {
     off: 'The slot assignment is not available on this bridge.',
+    readOnly: 'The slots of a replayed recording cannot be changed.',
     unknownSlot: (amsId: number, trayId: number) => `The printer reports no slot ${trayId} on AMS ${amsId}.`,
     printerUnknown:
       'The bridge has no recent report of the printer, so it does not know what is in the slots right now.',

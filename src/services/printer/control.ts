@@ -116,6 +116,10 @@ export function requireWritableSlot(slots: readonly SlotDetail[], address: SlotA
   return slot;
 }
 
+/** An answer to `extrusion_cali_get` that lists no profile (`filaments: []`). */
+const isEmptyProfileList = (body: JsonObject): boolean =>
+  Array.isArray(body.filaments) && body.filaments.length === 0;
+
 const sameText = (a: string | null, b: string) => a !== null && a.toUpperCase() === b.toUpperCase();
 
 /** Whether a reported slot shows the values `ams_filament_setting` wrote; colours by RGB, any case. */
@@ -420,6 +424,22 @@ export function createPrinterControlService({
         }
 
         const reply = update.reply;
+        // A command whose answer carries data sees its answer first: a FAIL may still be an answer.
+        if (
+          matchReply &&
+          reply &&
+          reply.namespace === command.namespace &&
+          reply.command === command.command &&
+          reply.sequence_id === command.sequenceId
+        ) {
+          const answered = matchReply(reply);
+          if (answered !== null) {
+            log.info('Printer answered command', { command: command.command });
+            finish({ ok: true, value: answered });
+            return;
+          }
+        }
+
         if (
           reply &&
           reply.namespace === command.namespace &&
@@ -440,21 +460,6 @@ export function createPrinterControlService({
               : unavailable((m) => m.control.printerRefused),
           });
           return;
-        }
-
-        if (
-          matchReply &&
-          reply &&
-          reply.namespace === command.namespace &&
-          reply.command === command.command &&
-          reply.sequence_id === command.sequenceId
-        ) {
-          const answered = matchReply(reply);
-          if (answered !== null) {
-            log.info('Printer answered command', { command: command.command });
-            finish({ ok: true, value: answered });
-            return;
-          }
         }
 
         // Reports are socket events: every one handled from here on arrived after the publish below.
@@ -531,7 +536,9 @@ export function createPrinterControlService({
         () => gatewayTimeout((m) => m.slots.timeoutKProfile),
         null,
         undefined,
-        (reply) => (reply.ok ? reply.body : null),
+        // Finding no profile the printer answers `fail`, `reason: "Not find"`, `filaments: []` (recordings
+        // `session`, `filament-setting`, `print-external`): an empty list, not a failure.
+        (reply) => (reply.ok || isEmptyProfileList(reply.body) ? reply.body : null),
       );
     } catch {
       return failed('profiles_unread');

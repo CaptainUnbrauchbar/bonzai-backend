@@ -354,6 +354,33 @@ describe('writeSlot: the K profile', () => {
     expect(h.commands()).toEqual(['ams_filament_setting', 'extrusion_cali_get']);
   });
 
+  it('takes the answer "Not find" with an empty list as no profile, not as a failure', async () => {
+    const h = harness();
+    h.setTray(0, { cali_idx: 3 });
+    h.report();
+    const pending = control(h);
+    await flush();
+    showWritten(h);
+    await flush();
+    // As the printer answered a query that found nothing (recording print-external, 00:06:53).
+    h.reply({
+      command: 'extrusion_cali_get',
+      extruder_id: 0,
+      filament_id: '',
+      filaments: [],
+      nozzle_diameter: '0.4',
+      reason: 'Not find',
+      result: 'fail',
+      sequence_id: h.last().sequence_id,
+    });
+    await flush();
+    expect(h.last()).toMatchObject({ command: 'extrusion_cali_sel', cali_idx: -1 });
+    h.setTray(0, { cali_idx: -1 });
+    h.report();
+
+    expect(await pending).toMatchObject({ k_profile: { status: 'default', cali_idx: -1, reason: 'none' } });
+  });
+
   it('sets the printer default back when several profiles fit and the slot has another one', async () => {
     const h = harness();
     h.setTray(0, { cali_idx: 7 });
@@ -498,7 +525,8 @@ describe('writeSlot: refusals', () => {
     const h = harness();
     const pending = h.control.writeSlot({ amsId: 255, trayId: 254, setting: PETG });
     await flush();
-    expect(h.last()).toMatchObject({ command: 'ams_filament_setting', ams_id: 255, tray_id: 254 });
+    // Written as Bambu Studio writes the external holder (recording print-external).
+    expect(h.last()).toMatchObject({ command: 'ams_filament_setting', ams_id: 255, tray_id: 0, slot_id: 0 });
     h.setExtra({
       vir_slot: [
         {

@@ -18,13 +18,16 @@
 //   - `ams_filament_setting` (AP-33): exactly seven fields besides `sequence_id` and `command` – `ams_id`,
 //     `tray_id` (numbers), `tray_info_idx`, `tray_color` (`RRGGBBAA`), `nozzle_temp_min`, `nozzle_temp_max`
 //     (numbers), `tray_type` – no `slot_id`, no `setting_id`; answered with success and shown by the next report
-//     (spike B, `send-ams-filament-setting`). The external holder is addressed as `ams_id` 255, `tray_id` 254
-//     (scope section 4 item 5; not tried at the P2S).
+//     (spike B, `send-ams-filament-setting`). The external holder (the bridge's address 255/254) is written as
+//     `ams_id` 255, `tray_id` 0, `slot_id` 0: Bambu Studio did so in the recording `print-external` (00:07:02, the
+//     printer's echo), answered with success, and `vir_slot` changed. Not sent by the bridge yet.
 //   - `extrusion_cali_get`: `filament_id: ""` (every profile) and `nozzle_diameter` as a string (`"0.4"`); the
 //     answer lists the K profiles in `filaments` (spike B, `send-cali-get`).
 //   - `extrusion_cali_sel`: as Bambu Studio sends it (`tray_id` global, `ams_id`, `slot_id`, `cali_idx`,
-//     `filament_id`, `nozzle_diameter` as a string). NOT TRIED AT THE P2S: to confirm in a hardware test, together
-//     with whether `cali_idx` -1 sets the slot back to the printer default.
+//     `filament_id`, `nozzle_diameter` as a string). For the external holder (`tray_id` 254, `ams_id` 255,
+//     `slot_id` 0, `cali_idx` -1) seen from Bambu Studio in the recording `print-external` (00:07:02, the echo,
+//     success). NOT SENT BY THE BRIDGE YET: an AMS slot and a profile other than -1 are to confirm in a hardware
+//     test, together with whether the report then shows the slot's new `cali_idx`.
 
 import { randomInt } from 'node:crypto';
 import { validationError } from '../../lib/errors.ts';
@@ -325,7 +328,11 @@ function validateSetting(setting: SlotSetting): SlotSetting {
   return { ...setting, tray_type: trayType, tray_color: setting.tray_color.toUpperCase() };
 }
 
-/** `ams_filament_setting`: writes material, filament ID, colour and nozzle temperatures into one slot. */
+/**
+ * `ams_filament_setting`: writes material, filament ID, colour and nozzle temperatures into one slot. An AMS slot
+ * gets the seven fields of spike B; the external holder is written as `ams_id` 255, `tray_id` 0, `slot_id` 0, as
+ * Bambu Studio writes it (recording `print-external`).
+ */
 export function buildAmsFilamentSettingCommand(
   sequenceId: string,
   address: SlotAddress,
@@ -333,6 +340,9 @@ export function buildAmsFilamentSettingCommand(
 ): PrinterCommand {
   validateSlotAddress(address);
   const valid = validateSetting(setting);
+  const where = isExternal(address)
+    ? { ams_id: EXTERNAL_AMS, tray_id: 0, slot_id: 0 }
+    : { ams_id: address.amsId, tray_id: address.trayId };
   return {
     namespace: 'print',
     command: 'ams_filament_setting',
@@ -341,8 +351,7 @@ export function buildAmsFilamentSettingCommand(
       print: {
         sequence_id: sequenceId,
         command: 'ams_filament_setting',
-        ams_id: address.amsId,
-        tray_id: address.trayId,
+        ...where,
         tray_info_idx: valid.tray_info_idx,
         tray_color: valid.tray_color,
         nozzle_temp_min: valid.nozzle_temp_min,
@@ -379,8 +388,8 @@ export type CaliSelectParams = SlotAddress & {
 };
 
 /**
- * `extrusion_cali_sel`: selects a K profile for one slot. Built as Bambu Studio sends it; NOT TRIED AT THE P2S yet
- * (to confirm in a hardware test). For the external holder `slot_id` is 0, as in `ams_mapping2`.
+ * `extrusion_cali_sel`: selects a K profile for one slot, as Bambu Studio sends it. For the external holder
+ * (`tray_id` 254, `slot_id` 0) seen from Bambu Studio in the recording `print-external`; not sent by the bridge yet.
  */
 export function buildExtrusionCaliSelCommand(sequenceId: string, params: CaliSelectParams): PrinterCommand {
   validateSlotAddress(params);

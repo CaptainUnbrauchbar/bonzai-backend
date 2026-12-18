@@ -80,7 +80,7 @@ export function slotRoutes({ slots }: SlotRouteDeps) {
         503: {
           description:
             'No recent report of the printer, the connection dropped, the printer refused the command, or the ' +
-            'app access is off (`unavailable`)',
+            'app access is off, or the bridge replays a recording (`unavailable`)',
           content: errorContent,
         },
         504: errorResponses[504],
@@ -108,7 +108,10 @@ export function slotRoutes({ slots }: SlotRouteDeps) {
         200: jsonContent(SlotSchema, 'The slot afterwards'),
         400: errorResponses[400],
         404: { description: 'The printer reports no such slot (`not_found`)', content: errorContent },
-        503: errorResponses[503],
+        503: {
+          description: 'The bridge replays a recording, whose slots cannot be changed (`unavailable`)',
+          content: errorContent,
+        },
       },
     }),
     (c) => c.json(service().release(c.req.valid('param')), 200),

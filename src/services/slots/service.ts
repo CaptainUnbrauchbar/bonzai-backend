@@ -9,7 +9,9 @@
 //   - Any other slot is written first (`writeSlot`: confirmed by a report) and assigned only once that succeeded;
 //     a K profile that could not be selected does not undo it.
 //   - Forgetting an assignment sends nothing to the printer.
-//   - The watcher acts on fresh reports only (`rules.ts`).
+//   - The watcher acts on fresh reports only (`rules.ts`), and keeps in memory which slots the AMS has not read
+//     since they were seen empty (`unverified`).
+//   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
 
 import { conflict, notFound, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -27,7 +29,7 @@ import { validateSlotAddress } from '../printer/commands.ts';
 import { findSlot, type PrinterControlService } from '../printer/control.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
 import type { SpoolService } from '../spools/service.ts';
-import { bambuSpoolIdOf, releaseReason } from './rules.ts';
+import { bambuSpoolIdOf, releaseReason, verificationOf } from './rules.ts';
 import { slotSettingOfSpool } from './setting.ts';
 import type { SlotObservation, SlotSource } from './source.ts';
 import { createSlotAssignmentStore, type AssignmentRow } from './store.ts';
@@ -55,6 +57,8 @@ export type SlotServiceOptions = {
   spools: SpoolService;
   log: Logger;
   now?: () => Date;
+  /** The replay of a recording: its slots are no printer's now. No watcher; `assign` and `release` answer 503. */
+  readOnly?: boolean;
 };
 
 const isExternal = (amsId: number, trayId: number) =>
@@ -69,6 +73,12 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   let unsubscribe: (() => void) | null = null;
   /** The last watcher run failed: the next failure is not logged again. */
   let failing = false;
+  /** Slots seen empty that have not shown a read state since: their values may be the spool's before. */
+  const unverified = new Set<string>();
+
+  function requireWritable(): void {
+    if (options.readOnly) throw unavailable((m) => m.slots.readOnly);
+  }
 
   function viewOf(
     amsId: number,
@@ -77,6 +87,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     row: AssignmentRow | null,
   ): Slot {
     const uuid = slot?.bambu === true ? slot.tray_uuid : null;
+    const notRead = unverified.has(key(amsId, trayId));
     return {
       ams_id: amsId,
       tray_id: trayId,
@@ -106,8 +117,13 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
           }
         : null,
       spool: row ? spools.find(row.spool_id) : null,
+      unverified: notRead,
       unknown_bambu_spool:
-        uuid !== null && slot?.present !== false && row === null && spools.findByTrayUuid(uuid) === null,
+        uuid !== null &&
+        !notRead &&
+        slot?.present !== false &&
+        row === null &&
+        spools.findByTrayUuid(uuid) === null,
     };
   }
 
@@ -161,8 +177,9 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   }
 
   function put(row: AssignmentRow): void {
-    const moved = store.put(row);
+    const { moved, replaced } = store.put(row);
     if (moved) noteReleased(moved, 'moved');
+    if (replaced) noteReleased(replaced, 'replaced');
     log.info('Assigned a spool to a slot', {
       ams_id: row.ams_id,
       tray_id: row.tray_id,
@@ -188,6 +205,11 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   function observe(observation: SlotObservation): void {
     if (!observation.fresh) return;
     try {
+      for (const slot of observation.slots) {
+        const verification = verificationOf(slot);
+        if (verification === 'emptied') unverified.add(key(slot.ams_id, slot.tray_id));
+        if (verification === 'read') unverified.delete(key(slot.ams_id, slot.tray_id));
+      }
       for (const row of store.all()) {
         const reason = releaseReason(
           row,
@@ -197,7 +219,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       }
       for (const slot of observation.slots) {
         const uuid = bambuSpoolIdOf(slot);
-        if (uuid === null || store.get(slot.ams_id, slot.tray_id)) continue;
+        if (uuid === null || unverified.has(key(slot.ams_id, slot.tray_id))) continue;
+        if (store.get(slot.ams_id, slot.tray_id)) continue;
         const spool = spools.findByTrayUuid(uuid);
         if (!spool) continue;
         // Still shown in the slot it sits in (a report between pulling and pushing): it stays there for now.
@@ -226,6 +249,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     list,
 
     async assign({ ams_id: amsId, tray_id: trayId }, spoolId) {
+      requireWritable();
       validateSlotAddress({ amsId, trayId });
       const observation = source.current();
       if (!observation?.fresh) throw unavailable((m) => m.slots.printerUnknown);
@@ -267,6 +291,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     },
 
     release({ ams_id: amsId, tray_id: trayId }) {
+      requireWritable();
       validateSlotAddress({ amsId, trayId });
       const row = store.remove(amsId, trayId);
       if (row) noteReleased(row, 'released');
@@ -279,7 +304,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     },
 
     start() {
-      if (unsubscribe) return;
+      if (unsubscribe || options.readOnly) return;
       unsubscribe = source.subscribe(observe);
       const first = source.current();
       if (first) observe(first);
