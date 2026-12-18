@@ -2647,6 +2647,8 @@ function attachPlateHold(button, kind) {
   let frame = 0;
   /** The hold completed: the fill stays full while the confirmation runs. */
   let sent = false;
+  /** The finger of a completed hold, still down: when it lifts, taps are swallowed as after a layout change. */
+  let lingerId = null;
 
   const show = (ratio) => button.style.setProperty('--hold', `${Math.round(ratio * 100)}%`);
 
@@ -2670,6 +2672,7 @@ function attachPlateHold(button, kind) {
     show(ratio);
     if (ratio >= 1) {
       sent = true;
+      lingerId = pointerId;
       release();
       void submitPlateConfirm(kind).finally(() => {
         sent = false;
@@ -2708,6 +2711,20 @@ function attachPlateHold(button, kind) {
     button.addEventListener(type, (event) => {
       if (event.pointerId === pointerId) release();
     });
+  }
+  // The confirmation closes the gate and moves the queue up under the finger: the gate going away swallows taps
+  // (`noteLayout`), and so does the lift of the finger that completed the hold, wherever it lifts – a quick second
+  // tap never reaches a card's Start.
+  for (const type of ['pointerup', 'pointercancel']) {
+    window.addEventListener(
+      type,
+      (event) => {
+        if (lingerId === null || event.pointerId !== lingerId) return;
+        lingerId = null;
+        absorbTaps(TAP_ABSORB_MS);
+      },
+      true,
+    );
   }
   button.addEventListener('contextmenu', (event) => event.preventDefault());
 }
