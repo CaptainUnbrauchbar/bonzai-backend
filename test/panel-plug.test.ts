@@ -125,22 +125,34 @@ describe('the panel and the smart plug', () => {
       expect(derivePanelMode(unreachable, null)).toBe('offline');
       // A plug that never reported its state: as without one.
       expect(printerPower(plug({ state: null }), unreachable)).toBe('none');
+      expect(printerPower(offPlugStatus(), reachable)).toBe('none');
     });
 
-    it('shows the printer off when the plug is off – no alarm, also before the snapshot catches up', () => {
+    it('shows the printer off only while it is out of sight and the plug freshly says off – no alarm then', () => {
       const off = plug({ state: 'off', power_w: 0 });
       expect(printerPower(off, unreachable)).toBe('off');
       expect(derivePanelMode(unreachable, null, 'off')).toBe('power_off');
-      // Switched off a moment ago: the printer's last report still says reachable.
-      expect(printerPower(off, reachable)).toBe('off');
-      expect(derivePanelMode(reachable, { plate: { state: 'clear' }, jobs: [] }, 'off')).toBe('power_off');
-      // A stale "off" beside a printer that reports: someone switched it on at the plug itself.
-      expect(printerPower(plug({ state: 'off', state_stale: true }), reachable)).toBe('on');
-      expect(printerPower(plug({ state: 'off', state_stale: true }), unreachable)).toBe('off');
-      // The plug offline, its last word "off": still off (the switch-on says why it cannot be tapped).
+      // A stale "off" explains nothing: as without a plug, an unreachable printer is an alarm.
+      expect(printerPower(plug({ state: 'off', state_stale: true }), unreachable)).toBe('none');
       expect(printerPower(plug({ state: 'off', state_stale: true, available: false }), unreachable)).toBe(
-        'off',
+        'none',
       );
+      expect(derivePanelMode(unreachable, null, 'none')).toBe('offline');
+    });
+
+    it('counts a printer that reports as on, whatever the plug says: pause and stop of a print stay', () => {
+      // The printer on another socket, or a wrong plug report: it prints at 220 °C while the plug says off.
+      const printing = { ...reachable, state: 'printing', nozzle: { temperature: 220 } };
+      const occupied = { plate: { state: 'occupied' }, jobs: [] };
+      const off = plug({ state: 'off', power_w: 0 });
+      expect(printerPower(off, printing)).toBe('on');
+      expect(derivePanelMode(printing, occupied, printerPower(off, printing))).toBe('printing');
+      expect(printerPower(off, reachable)).toBe('on');
+      expect(printerPower(plug({ state: 'off', state_stale: true }), reachable)).toBe('on');
+      expect(printerPower(plug({ state: null }), reachable)).toBe('on');
+      // Even a mode asked with "off" stays the printer's own while it reports.
+      expect(derivePanelMode(printing, occupied, 'off')).toBe('printing');
+      expect(derivePanelMode(reachable, { plate: { state: 'clear' }, jobs: [] }, 'off')).toBe('idle');
     });
 
     it('shows "starting" while a switch on is under way or for PRINTER_BOOT_MS after the plug went on', () => {

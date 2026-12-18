@@ -1521,9 +1521,11 @@ export function jobActionFailure(error, timedOut, t) {
 }
 
 /**
- * Derives which top mode the queue column shows, with `power` of `printerPower` (the plug; `none` without one):
+ * Derives which top mode the queue column shows, with `power` of `printerPower` (the plug; `none` without one). A
+ * printer that reports is on, whatever the plug says (it may hang on another socket, or the plug's report be wrong):
+ * the plug only explains a printer that is out of sight.
  * - `loading`: no snapshot received yet, or the printer is out of sight while the plug is not known yet
- * - `power_off`: the plug is off (the printer cannot run): the printer is off, which is no alarm
+ * - `power_off`: the printer is out of sight and the plug freshly says off: the printer is off, which is no alarm
  * - `power_starting`: the plug went on a moment ago and the printer has not reported yet
  * - `offline`: printer unreachable or state `unknown` otherwise
  * - `printing`: printer is preparing/printing/paused, or a queue job is active (`UPLOADING`/`STARTING`/`PRINTING`/`PAUSED`)
@@ -1532,8 +1534,8 @@ export function jobActionFailure(error, timedOut, t) {
  */
 export function derivePanelMode(snapshot, queue, power = 'none') {
   if (!snapshot) return 'loading';
-  if (power === 'off') return 'power_off';
   if (!snapshot.connection?.reachable || snapshot.state === 'unknown') {
+    if (power === 'off') return 'power_off';
     if (power === 'starting') return 'power_starting';
     if (power === 'pending') return 'loading';
     return 'offline';
@@ -1651,23 +1653,24 @@ export function plugUnavailable(plug) {
 }
 
 /**
- * What the plug says of the printer's power, for the panel's mode (`derivePanelMode`):
+ * What the plug says of the printer's power, for the panel's mode (`derivePanelMode`). A printer that reports (reachable,
+ * its state known) is `on`, whatever the plug says: it may hang on another socket, or the plug's report be wrong, and
+ * hiding pause and stop of a print that runs would be worse than missing an "off". Otherwise:
  * - `pending`: the plug's status has not been read yet (`loaded` false);
- * - `none`: no plug, or its state was never reported: the panel behaves as without one;
- * - `off`: the plug is off – as it reports now, or as it last reported while the printer is out of sight (a stale
- *   `off` beside a printer that reports means someone switched it on at the plug itself);
- * - `starting`: a switch on is under way, or the plug is on, the printer has not reported yet and the panel saw the
- *   plug go on less than PRINTER_BOOT_MS ago (`onSinceMs`, on the clock of `nowMs`);
+ * - `none`: no plug, its state never reported, or an `off` that is stale: the panel behaves as without one;
+ * - `off`: the plug freshly reports off;
+ * - `starting`: a switch on is under way, or the plug is on and the panel saw it go on less than PRINTER_BOOT_MS ago
+ *   (`onSinceMs`, on the clock of `nowMs`);
  * - `on`: otherwise – a printer out of sight on a plug that is on is a real "unreachable".
  */
 export function printerPower(plug, snapshot, { loaded = true, onSinceMs = null, nowMs = 0 } = {}) {
   if (!loaded) return 'pending';
   if (!plug || typeof plug !== 'object' || plug.configured !== true) return 'none';
   const reachable = snapshot?.connection?.reachable === true && snapshot.state !== 'unknown';
-  if (plug.switch?.pending === 'on') return reachable ? 'on' : 'starting';
-  if (plug.state === 'off') return plug.state_stale === true && reachable ? 'on' : 'off';
-  if (plug.state !== 'on') return 'none';
   if (reachable) return 'on';
+  if (plug.switch?.pending === 'on') return 'starting';
+  if (plug.state === 'off') return plug.state_stale === true ? 'none' : 'off';
+  if (plug.state !== 'on') return 'none';
   const since = typeof onSinceMs === 'number' ? nowMs - onSinceMs : Number.NaN;
   return since >= 0 && since < PRINTER_BOOT_MS ? 'starting' : 'on';
 }
