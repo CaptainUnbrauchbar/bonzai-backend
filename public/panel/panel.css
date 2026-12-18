@@ -1704,6 +1704,12 @@ svg.i {
   transform: translateX(20px);
 }
 
+/* Under the toggle row: why it will not act (another job released to follow) */
+.switch-hint {
+  margin: -2px 0 0;
+  font-size: 12px;
+}
+
 /* In the running job's view: one line, the same height as the buttons below */
 #active-power-off {
   min-height: 44px;

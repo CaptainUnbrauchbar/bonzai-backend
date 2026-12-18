@@ -585,7 +585,14 @@ const SLOT_PARTS = [
   'ms-feeder',
   'btn-slot-release',
 ];
-const JOB_PARTS = ['mj-notice', 'btn-job-main', 'mj-main-hint', 'mj-power-off', 'mj-move'];
+const JOB_PARTS = [
+  'mj-notice',
+  'btn-job-main',
+  'mj-main-hint',
+  'mj-power-off',
+  'mj-power-off-hint',
+  'mj-move',
+];
 /** A toggle row's part of the layout: hidden, or its state (a change from elsewhere flips it under the finger). */
 const switchPart = (id) => ($(id).hidden ? '-' : $(id).getAttribute('aria-checked'));
 const shownParts = (ids) => ids.filter((id) => !$(id).hidden).join(',');
@@ -593,7 +600,9 @@ const shownParts = (ids) => ids.filter((id) => !$(id).hidden).join(',');
 /** The top area's view, and in the running job's view its switch "Power off after the print". */
 function topLayout() {
   const top = TOP_VIEWS.find((id) => !$(id).hidden) ?? null;
-  return top === 'top-printing' ? `${top}|${switchPart('active-power-off')}` : top;
+  return top === 'top-printing'
+    ? `${top}|${switchPart('active-power-off')}|${$('active-power-off-hint').hidden ? '' : 'hint'}`
+    : top;
 }
 
 /** The layout under the finger as it is shown now (`layoutKey`). */
@@ -2335,8 +2344,10 @@ function renderJobModal() {
  * job it stands for in `data-job-id`; waits while a change of it or (`locked`) a job action runs.
  */
 function renderPowerOffSwitch(row, job, locked) {
-  const view = powerOffAfterView(job, latestPlug, powerOffWork);
+  const view = powerOffAfterView(job, latestPlug, powerOffWork, latestQueue);
   row.hidden = view === null;
+  // While it is on and another job is released to follow, the bridge leaves the plug on: said under the row.
+  $(`${row.id}-hint`).hidden = !view?.skipped;
   if (view === null) {
     delete row.dataset.jobId;
     return;

@@ -178,6 +178,7 @@ export const TEXTS = {
     startJob: 'Start',
     releaseJob: 'Release',
     powerOffAfter: 'Power off after the print',
+    powerOffAfterSkipped: 'Skipped while another job is released to follow.',
     holdJob: 'Hold',
     reviewWarnings: 'See warnings',
     moveUp: 'Move up',
@@ -557,6 +558,7 @@ export const TEXTS = {
     startJob: 'Starten',
     releaseJob: 'Freigeben',
     powerOffAfter: 'Nach dem Druck ausschalten',
+    powerOffAfterSkipped: 'Wird übersprungen, solange danach ein Auftrag freigegeben ist.',
     holdJob: 'Zurückhalten',
     reviewWarnings: 'Warnungen ansehen',
     moveUp: 'Nach oben',
@@ -1276,15 +1278,24 @@ export function releaseBody(job, powerOffAfter = undefined) {
 
 /**
  * The switch "Power off after the print" of a job (owner, 2026-12-19): `null` when it is not shown – no plug set up
- * (`plug.configured`), no job, or the job ended –, else `{ on, busy }`: on as the job says (`power_off_after`), or
- * as the change under way for it sets it (`pending`: `{ jobId, value }`, `busy` then). The bridge switches the plug
- * off after the job completed, once the nozzle has cooled down; it changes until the job ends, also while it prints.
+ * (`plug.configured`), no job, or the job ended –, else `{ on, busy, skipped }`: on as the job says
+ * (`power_off_after`), or as the change under way for it sets it (`pending`: `{ jobId, value }`, `busy` then);
+ * `skipped` while it is on and another job of `queue` is released to follow (`QUEUED`, not on hold): the bridge
+ * leaves the plug on then, so the queue goes on. The bridge switches the plug off after the job completed, once the
+ * nozzle has cooled down; it changes until the job ends, also while it prints.
  */
-export function powerOffAfterView(job, plug, pending = null) {
+export function powerOffAfterView(job, plug, pending = null, queue = null) {
   if (plug?.configured !== true || !job || !Number.isInteger(job.id)) return null;
   if (job.status !== 'QUEUED' && !ACTIVE_JOB_STATUSES.has(job.status)) return null;
   const mine = pending !== null && pending?.jobId === job.id;
-  return { on: mine ? pending.value === true : job.power_off_after === true, busy: mine };
+  const on = mine ? pending.value === true : job.power_off_after === true;
+  const jobs = Array.isArray(queue?.jobs) ? queue.jobs : [];
+  const skipped =
+    on &&
+    jobs.some(
+      (other) => other && other.id !== job.id && other.status === 'QUEUED' && other.on_hold === false,
+    );
+  return { on, busy: mine, skipped };
 }
 
 /**

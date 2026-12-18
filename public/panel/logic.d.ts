@@ -163,7 +163,8 @@ export function powerOffAfterView(
   job: unknown,
   plug: unknown,
   pending?: { jobId: number; value: boolean } | null,
-): { on: boolean; busy: boolean } | null;
+  queue?: unknown,
+): { on: boolean; busy: boolean; skipped: boolean } | null;
 export function canRequeue(job: unknown): boolean;
 export const RELEASE_REFUSED_INERT_MS: number;
 export function releaseInert(untilMs: number | null | undefined, nowMs: number): boolean;

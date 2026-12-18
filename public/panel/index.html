@@ -159,6 +159,14 @@
                 <span class="switch-label" data-t="powerOffAfter">Power off after the print</span>
                 <span class="switch-track" aria-hidden="true"></span>
               </button>
+              <p
+                class="muted modal-hint switch-hint"
+                id="active-power-off-hint"
+                hidden
+                data-t="powerOffAfterSkipped"
+              >
+                Skipped while another job is released to follow.
+              </p>
               <div class="top-actions">
                 <button class="btn btn-secondary top-btn" id="btn-pause-resume" type="button">Pause</button>
                 <button class="btn btn-tonal top-btn" id="btn-ignore" type="button" hidden>Ignore</button>
@@ -481,6 +489,14 @@
               <span class="switch-label" data-t="powerOffAfter">Power off after the print</span>
               <span class="switch-track" aria-hidden="true"></span>
             </button>
+            <p
+              class="muted modal-hint switch-hint"
+              id="mj-power-off-hint"
+              hidden
+              data-t="powerOffAfterSkipped"
+            >
+              Skipped while another job is released to follow.
+            </p>
             <div class="job-rail-pair" id="mj-move" hidden>
               <button class="btn btn-secondary job-rail-btn" id="btn-job-up" type="button" data-t="moveUp">
                 Move up

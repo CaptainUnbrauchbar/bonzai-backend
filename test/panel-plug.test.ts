@@ -441,13 +441,16 @@ describe('the panel and the smart plug', () => {
     const queued = { id: 7, status: 'QUEUED', on_hold: true, power_off_after: false };
 
     it('shows only with a plug set up and for a job that has not ended, off by default', () => {
-      expect(powerOffAfterView(queued, plug())).toEqual({ on: false, busy: false });
-      expect(powerOffAfterView({ ...queued, power_off_after: true }, plug())).toEqual({
+      expect(powerOffAfterView(queued, plug())).toMatchObject({ on: false, busy: false });
+      expect(powerOffAfterView({ ...queued, power_off_after: true }, plug())).toMatchObject({
         on: true,
         busy: false,
       });
       // A job of an older bridge without the field: off.
-      expect(powerOffAfterView({ id: 7, status: 'QUEUED' }, plug())).toEqual({ on: false, busy: false });
+      expect(powerOffAfterView({ id: 7, status: 'QUEUED' }, plug())).toMatchObject({
+        on: false,
+        busy: false,
+      });
       for (const status of ['UPLOADING', 'STARTING', 'PRINTING', 'PAUSED']) {
         expect(powerOffAfterView({ ...queued, status }, plug()), status).not.toBeNull();
       }
@@ -462,11 +465,38 @@ describe('the panel and the smart plug', () => {
     });
 
     it('shows a change under way at once, for its own job only', () => {
-      expect(powerOffAfterView(queued, plug(), { jobId: 7, value: true })).toEqual({ on: true, busy: true });
-      expect(powerOffAfterView(queued, plug(), { jobId: 8, value: true })).toEqual({
+      expect(powerOffAfterView(queued, plug(), { jobId: 7, value: true })).toMatchObject({
+        on: true,
+        busy: true,
+      });
+      expect(powerOffAfterView(queued, plug(), { jobId: 8, value: true })).toMatchObject({
         on: false,
         busy: false,
       });
+    });
+
+    it('says it is skipped while it is on and another job is released to follow, and only then', () => {
+      const printing = { id: 7, status: 'PRINTING', on_hold: false, power_off_after: true };
+      const released = { id: 8, status: 'QUEUED', on_hold: false };
+      const held = { id: 9, status: 'QUEUED', on_hold: true };
+      const view = (job: object, jobs: object[], pending: { jobId: number; value: boolean } | null = null) =>
+        powerOffAfterView(job, plug(), pending, { jobs: [job, ...jobs] });
+      expect(view(printing, [released, held])?.skipped).toBe(true);
+      // Nothing else released: no hint (a held job, an ended one or the job itself does not count).
+      expect(view(printing, [held, { id: 10, status: 'COMPLETED', on_hold: false }])?.skipped).toBe(false);
+      expect(view({ ...printing, status: 'QUEUED' }, [])?.skipped).toBe(false);
+      // Off: nothing to skip; turned on just now: the hint at once.
+      expect(view({ ...printing, power_off_after: false }, [released])?.skipped).toBe(false);
+      expect(
+        view({ ...printing, power_off_after: false }, [released], { jobId: 7, value: true })?.skipped,
+      ).toBe(true);
+      // A held job's details while another job is released to follow.
+      expect(view({ ...held, power_off_after: true }, [released])?.skipped).toBe(true);
+      expect(powerOffAfterView(printing, plug(), null, null)?.skipped).toBe(false);
+      expect(TEXTS.de.powerOffAfterSkipped).toBe(
+        'Wird übersprungen, solange danach ein Auftrag freigegeben ist.',
+      );
+      expect(TEXTS.en.powerOffAfterSkipped).toBe('Skipped while another job is released to follow.');
     });
 
     it('is named in both languages', () => {
