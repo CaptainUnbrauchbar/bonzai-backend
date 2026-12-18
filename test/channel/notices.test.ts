@@ -16,11 +16,18 @@ import {
   detectHms,
   detectNotices,
   EMPTY_MEMORY,
+  FAIL_CODE_WAIT_MS,
+  failureCause,
   HMS_CLEAR_MS,
+  isFilamentPrompt,
   isRunoutError,
   isRunoutHms,
+  JOB_END_WAIT_MS,
   noticeHintsFrom,
+  PAUSE_CODE_WAIT_MS,
   pauseCause,
+  STOP_CODE,
+  waitEnds,
   type NoticeDraft,
   type NoticeLook,
   type NoticeMemory,
@@ -29,7 +36,9 @@ import {
 import { createHmsCatalogue } from '../../src/services/hms/catalogue.ts';
 import { createOutbox, type OutboxEntryInput } from '../../src/services/outbox/service.ts';
 import { emptyReading } from '../../src/services/printer/source.ts';
+import { parseCommandReply } from '../../src/services/printer/report.ts';
 import { createPrinterStateStore } from '../../src/services/printer/state.ts';
+import type { JobStatus } from '../../src/services/queue/machine.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { wirePrinterStoreToQueue } from '../../src/services/queue/wiring.ts';
 import {
@@ -57,6 +66,7 @@ const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
 function look(values: Partial<NoticeLook> = {}): NoticeLook {
   return {
     at: iso(T0),
+    mono: 0,
     state: 'printing',
     printRef: 'r1',
     name: 'part',
@@ -64,30 +74,40 @@ function look(values: Partial<NoticeLook> = {}): NoticeLook {
     hms: [],
     filamentChanging: false,
     pauseAskedAt: null,
-    jobCompletedAt: null,
+    stopAskedAt: null,
+    job: null,
     ...values,
   };
 }
 
-/** The looks in order, one second apart unless they name their time; every draft and the memory after. */
-function run(looks: Partial<NoticeLook>[], memory: NoticeMemory = EMPTY_MEMORY) {
+type Step = Partial<NoticeLook> & { t?: number };
+
+/**
+ * The looks in order, one second apart unless they name their time `t` (milliseconds after T0, on both clocks); every
+ * draft and the memory after.
+ */
+function run(looks: Step[], memory: NoticeMemory = EMPTY_MEMORY) {
   let current = memory;
   const drafts: NoticeDraft[] = [];
-  looks.forEach((values, i) => {
-    const found = detectNotices(current, look({ at: iso(T0 + i * 1000), ...values }));
+  looks.forEach(({ t = 0, ...values }, i) => {
+    const ms = values.at === undefined ? t || i * 1000 : Date.parse(values.at) - T0;
+    const found = detectNotices(current, look({ at: iso(T0 + ms), mono: ms, ...values }));
     current = found.memory;
     drafts.push(...found.drafts);
   });
   return { memory: current, drafts, types: drafts.map((draft) => draft.type) };
 }
 
-const state = (s: PrinterStateName, values: Partial<NoticeLook> = {}) => ({ state: s, ...values });
+const state = (s: PrinterStateName, values: Step = {}): Step => ({ state: s, ...values });
 const serious = (code: string): HmsCode => ({ code, severity: 'serious' });
+const RUNOUT = 0x0700_8011;
+const RUNOUT_HMS = serious('0700-2000-0002-0001');
+const job = (status: JobStatus, finishedAt: string | null = null) => ({ status, finishedAt });
 
 describe('the print detector', () => {
   it('a finished print once, at the moment it is seen, and not again at further looks', () => {
     const { drafts } = run([state('preparing'), state('printing'), state('finished'), state('finished')]);
-    expect(drafts).toEqual([{ type: 'print_finished', at: iso(T0 + 2000) }]);
+    expect(drafts).toEqual([{ type: 'print_finished', at: iso(T0 + 2000), printRef: 'r1', name: 'part' }]);
   });
 
   it('no finish of a print the bridge never saw running: the first look after a start, another print after an outage', () => {
@@ -96,18 +116,44 @@ describe('the print detector', () => {
   });
 
   it('a finish not seen running whose job the queue completed just now is told: every job_completed has its notice', () => {
-    expect(run([state('finished', { jobCompletedAt: iso(T0) })]).types).toEqual(['print_finished']);
+    expect(run([state('finished', { job: job('COMPLETED', iso(T0)) })]).types).toEqual(['print_finished']);
     // A job completed long ago (a start of the bridge after it), or a finish told already: nothing.
-    expect(run([state('finished', { jobCompletedAt: iso(T0 - 10 * 60_000) })]).types).toEqual([]);
+    expect(run([state('finished', { job: job('COMPLETED', iso(T0 - 10 * 60_000)) })]).types).toEqual([]);
     expect(
-      run([state('printing'), state('finished'), state('finished', { jobCompletedAt: iso(T0 + 1000) })])
-        .types,
+      run([
+        state('printing'),
+        state('finished'),
+        state('finished', { job: job('COMPLETED', iso(T0 + 1000)) }),
+      ]).types,
+    ).toEqual(['print_finished']);
+  });
+
+  it('the finish of a job’s print waits until the queue has ended the job – the job events go first – or a minute', () => {
+    const waiting = run([state('printing'), state('finished', { job: job('PRINTING') })]);
+    expect(waiting.types).toEqual([]);
+    expect(waiting.memory.print).toMatchObject({ phase: 'finishing', since: iso(T0 + 1000) });
+    const ended = run(
+      [state('finished', { t: 3000, job: job('COMPLETED', iso(T0 + 3000)) })],
+      waiting.memory,
+    );
+    // At the moment the finish was seen.
+    expect(ended.drafts).toEqual([
+      { type: 'print_finished', at: iso(T0 + 1000), printRef: 'r1', name: 'part' },
+    ]);
+    expect(
+      run(
+        [
+          state('finished', { t: 1000 + JOB_END_WAIT_MS - 1000, job: job('PRINTING') }),
+          state('finished', { t: 1000 + JOB_END_WAIT_MS, job: job('PRINTING') }),
+        ],
+        waiting.memory,
+      ).types,
     ).toEqual(['print_finished']);
   });
 
   it('a print from the screen (no task_id) by its name; the same file printed again is a new print', () => {
     const screen = { printRef: null, name: 'benchy' };
-    const { types } = run([
+    const { drafts } = run([
       state('printing', screen),
       state('finished', screen),
       state('finished', screen),
@@ -115,43 +161,171 @@ describe('the print detector', () => {
       state('printing', screen),
       state('finished', screen),
     ]);
-    expect(types).toEqual(['print_finished', 'print_finished']);
+    expect(drafts.map((draft) => [draft.type, draft.printRef, 'name' in draft ? draft.name : null])).toEqual([
+      ['print_finished', null, 'benchy'],
+      ['print_finished', null, 'benchy'],
+    ]);
   });
 
-  it('a pause once per pause: two pauses with a resume between give two, a finish after them one', () => {
-    const { types } = run([
+  it('a pause with its code at once; two pauses with a resume between give two, a finish after them one', () => {
+    const { types, drafts } = run([
       state('printing'),
-      state('paused'),
-      state('paused'),
+      state('paused', { printError: RUNOUT }),
+      state('paused', { printError: RUNOUT }),
       state('printing'),
-      state('paused'),
+      state('paused', { printError: 0x0500_8051 }),
       state('printing'),
       state('finished'),
     ]);
     expect(types).toEqual(['print_paused', 'print_paused', 'print_finished']);
+    expect(drafts[0]).toMatchObject({ at: iso(T0 + 1000), cause: 'filament_runout', printError: RUNOUT });
+  });
+
+  it('a pause waits for its code: state, then the HMS entry, then print_error – one notice with the right cause', () => {
+    const { drafts, memory } = run([
+      state('printing'),
+      state('paused', { t: 1000 }),
+      state('paused', { t: 3000, hms: [RUNOUT_HMS] }),
+      state('paused', { t: 5000, hms: [RUNOUT_HMS], printError: RUNOUT }),
+      state('paused', { t: 7000, hms: [RUNOUT_HMS], printError: RUNOUT }),
+    ]);
+    // The moment the pause began; the HMS entry that explains it sends nothing.
+    expect(drafts).toEqual([
+      {
+        type: 'print_paused',
+        at: iso(T0 + 1000),
+        cause: 'filament_runout',
+        printError: RUNOUT,
+        explained: [RUNOUT_HMS.code],
+        printRef: 'r1',
+        name: 'part',
+      },
+    ]);
+    expect(memory.print).toMatchObject({ phase: 'paused', explained: [RUNOUT_HMS.code] });
+  });
+
+  it('a pause without a code goes when its wait ends, with what is known then; one that ends before sends nothing', () => {
+    const quiet = run([
+      state('printing'),
+      state('paused', { t: 1000 }),
+      state('paused', { t: PAUSE_CODE_WAIT_MS }),
+      state('paused', { t: 1000 + PAUSE_CODE_WAIT_MS }),
+    ]);
+    expect(quiet.drafts).toEqual([
+      expect.objectContaining({ type: 'print_paused', at: iso(T0 + 1000), cause: 'unknown' }),
+    ]);
+    expect(waitEnds(run([state('printing'), state('paused', { t: 1000 })]).memory, 1000)).toBe(
+      1000 + PAUSE_CODE_WAIT_MS,
+    );
+    expect(
+      run([
+        state('printing'),
+        state('paused', { t: 1000 }),
+        state('printing', { t: 8000 }),
+        state('printing', { t: 60_000 }),
+      ]).types,
+    ).toEqual([]);
+  });
+
+  it('a pause a person made – the printer confirmed a pause command just before – is never told', () => {
+    const { types, memory } = run([
+      state('printing'),
+      state('paused', { pauseAskedAt: iso(T0 + 500) }),
+      state('paused', { t: 60_000, pauseAskedAt: iso(T0 + 500) }),
+    ]);
+    expect(types).toEqual([]);
+    expect(memory.print?.phase).toBe('paused');
   });
 
   it('a pause the bridge first sees (after a start or a reconnect, never told) is told; the finish of a paused print too', () => {
-    expect(run([state('paused')]).types).toEqual(['print_paused']);
-    expect(run([state('paused'), state('finished')]).types).toEqual(['print_paused', 'print_finished']);
+    expect(run([state('paused', { printError: RUNOUT })]).types).toEqual(['print_paused']);
+    expect(run([state('paused', { printError: RUNOUT }), state('finished')]).types).toEqual([
+      'print_paused',
+      'print_finished',
+    ]);
   });
 
   it('a restart in the middle of a pause, a print or after its finish: the memory as stored tells nothing again', () => {
     const stored = (memory: NoticeMemory): NoticeMemory => JSON.parse(JSON.stringify(memory));
-    const paused = run([state('printing'), state('paused')]);
+    const paused = run([state('printing'), state('paused', { printError: RUNOUT })]);
     expect(run([state('paused'), state('paused')], stored(paused.memory)).types).toEqual([]);
     const printing = run([state('printing')]);
     expect(run([state('finished')], stored(printing.memory)).types).toEqual(['print_finished']);
     const finished = run([state('printing'), state('finished')]);
     expect(run([state('finished')], stored(finished.memory)).types).toEqual([]);
+    // In the wait for a pause's code: the wait goes on, and the pause is told once.
+    const pausing = run([state('printing'), state('paused')]);
+    expect(
+      run(
+        [state('paused', { t: 3000, printError: RUNOUT }), state('paused', { t: 4000 })],
+        stored(pausing.memory),
+      ).types,
+    ).toEqual(['print_paused']);
   });
 
-  it('a failed or stopped print and an idle printer send nothing; an unknown state changes nothing', () => {
+  it('a failed print once its wait for the signs of a stop ended; a code other than the stop’s at once', () => {
+    const failed = run([
+      state('printing'),
+      state('failed', { t: 1000 }),
+      state('failed', { t: 1000 + FAIL_CODE_WAIT_MS }),
+    ]);
+    expect(failed.drafts).toEqual([
+      {
+        type: 'print_failed',
+        at: iso(T0 + 1000),
+        reason: 'unknown',
+        printError: null,
+        explained: [],
+        printRef: 'r1',
+        name: 'part',
+      },
+    ]);
+    expect(run([state('printing'), state('failed', { printError: 0x0300_8003 })]).drafts).toEqual([
+      expect.objectContaining({ type: 'print_failed', reason: 'error', printError: 0x0300_8003 }),
+    ]);
+    expect(run([state('printing'), state('failed', { printError: RUNOUT })]).drafts).toEqual([
+      expect.objectContaining({ reason: 'filament_runout' }),
+    ]);
+  });
+
+  it('a stop sends nothing: its code 16 s later, a stop the printer confirmed, or the queue’s cancel of the job', () => {
     expect(
-      run([state('printing'), state('failed'), state('idle', { printRef: null, name: null })]).types,
+      run([
+        state('printing'),
+        state('failed', { t: 1000 }),
+        state('failed', { t: 17_000, printError: STOP_CODE }),
+        state('failed', { t: 90_000 }),
+      ]).types,
     ).toEqual([]);
-    const before = run([state('paused')]).memory;
-    expect(detectNotices(before, look({ state: 'unknown' }))).toEqual({ memory: before, drafts: [] });
+    expect(
+      run([
+        state('printing'),
+        state('failed', { stopAskedAt: iso(T0 - 2000) }),
+        state('failed', { t: 90_000 }),
+      ]).types,
+    ).toEqual([]);
+    expect(run([state('printing'), state('failed', { job: job('CANCELLED') })]).types).toEqual([]);
+  });
+
+  it('a failure of a job’s print waits for the queue to end the job too', () => {
+    const waiting = run([
+      state('printing'),
+      state('failed', { printError: 0x0300_8003, job: job('PRINTING') }),
+    ]);
+    expect(waiting.types).toEqual([]);
+    expect(
+      run([state('failed', { t: 3000, printError: 0x0300_8003, job: job('FAILED') })], waiting.memory).types,
+    ).toEqual(['print_failed']);
+  });
+
+  it('a failure the bridge never saw running, and an idle printer, send nothing; an unknown state changes nothing', () => {
+    expect(run([state('failed'), state('failed', { t: 90_000 })]).types).toEqual([]);
+    expect(run([state('printing'), state('idle', { printRef: null, name: null })]).types).toEqual([]);
+    const before = run([state('paused', { printError: RUNOUT })]).memory;
+    expect(detectNotices(before, look({ state: 'unknown', mono: 5000 }))).toEqual({
+      memory: before,
+      drafts: [],
+    });
   });
 
   it('the queue’s filament changes during a print are no pause: the printer stays RUNNING', () => {
@@ -173,13 +347,15 @@ describe('the cause of a pause', () => {
     ['a runout of the external spool', { printError: 0x07ff_8011 }, 'filament_runout', 0x07ff_8011],
     ['a runout by the printer’s own code', { printError: 0x0300_8004 }, 'filament_runout', 0x0300_8004],
     [
-      'another AMS code: a filament change that waits',
-      { printError: 0x07ff_8007 },
+      'a prompt of the external spool to feed: a filament change',
+      { printError: 0x07ff_c006 },
       'filament_change',
-      0x07ff_8007,
+      0x07ff_c006,
     ],
+    ['a fault of the AMS – a jam, a clog – is an error', { printError: 0x07ff_8007 }, 'error', 0x07ff_8007],
     ['the plate warning', { printError: 83_918_929 }, 'error', 83_918_929],
     ['a runout HMS entry without a code', { hms: [serious('0700-2000-0002-0001')] }, 'filament_runout', null],
+    ['an HMS error without a code', { hms: [serious('0300-4000-0001-0002')] }, 'error', null],
     ['a pause the printer confirmed a second before', { pauseAskedAt: iso(T0 - 1000) }, 'user', null],
     [
       'a confirmation in the same second, a bit later',
@@ -197,13 +373,32 @@ describe('the cause of a pause', () => {
     expect(pauseCause(look({ state: 'paused', ...values }))).toEqual({ cause, printError });
   });
 
-  it('the runout codes', () => {
+  it('the cause of a failure: a runout, an error by its code or an HMS error, else unknown', () => {
+    expect(failureCause(look({ state: 'failed', printError: 0x07ff_8011 }))).toEqual({
+      reason: 'filament_runout',
+      printError: 0x07ff_8011,
+    });
+    expect(failureCause(look({ state: 'failed', printError: 0x0300_8003 }))).toEqual({
+      reason: 'error',
+      printError: 0x0300_8003,
+    });
+    expect(failureCause(look({ state: 'failed', hms: [serious('0300-4000-0001-0002')] }))).toEqual({
+      reason: 'error',
+      printError: null,
+    });
+    expect(failureCause(look({ state: 'failed' }))).toEqual({ reason: 'unknown', printError: null });
+  });
+
+  it('the runout codes and the prompts', () => {
     for (const code of [
       0x0700_8011, 0x0703_801a, 0x07ff_801a, 0x1200_8011, 0x1801_8011, 0x2a00_801a, 0x0300_8015,
     ])
       expect(isRunoutError(code)).toBe(true);
     for (const code of [0x0700_8012, 0x07ff_c006, 0x0300_400c, 0x0500_8051, 0x0c00_8011])
       expect(isRunoutError(code)).toBe(false);
+    expect(isFilamentPrompt(0x07ff_c006)).toBe(true);
+    expect(isFilamentPrompt(0x07ff_8007)).toBe(false);
+    expect(isFilamentPrompt(0x0300_c006)).toBe(false);
     expect(isRunoutHms('0700-2000-0002-0001')).toBe(true);
     expect(isRunoutHms('07FF-2000-0002-0001')).toBe(true);
     expect(isRunoutHms('0700-2300-0002-0001')).toBe(true);
@@ -214,11 +409,17 @@ describe('the cause of a pause', () => {
 });
 
 describe('the HMS detector', () => {
-  const hmsRun = (steps: { at: number; hms: HmsCode[] }[], memory: NoticeMemory['hms'] = {}) => {
+  const hmsRun = (
+    steps: { at: number; hms: HmsCode[]; state?: PrinterStateName }[],
+    memory: NoticeMemory['hms'] = {},
+  ) => {
     let current = memory;
     const codes: string[] = [];
     for (const step of steps) {
-      const found = detectHms(current, look({ at: iso(T0 + step.at), hms: step.hms }));
+      const found = detectHms(
+        current,
+        look({ at: iso(T0 + step.at), mono: step.at, hms: step.hms, state: step.state ?? 'printing' }),
+      );
       current = found.hms;
       codes.push(...found.drafts.map((draft) => (draft.type === 'hms_error' ? draft.code : draft.type)));
     }
@@ -242,6 +443,18 @@ describe('the HMS detector', () => {
     const info = { code: '0300-9600-0004-0001', severity: 'info' } as const;
     const unknown = { code: '0300-9600-0009-0001', severity: null } as const;
     expect(hmsRun([{ at: 0, hms: [door, info, unknown] }]).codes).toEqual([]);
+  });
+
+  it('none while the printer works on no print – loading a spool by hand – and none when a print starts with it', () => {
+    for (const idle of ['idle', 'finished', 'failed'] as const)
+      expect(hmsRun([{ at: 0, hms: [A, B], state: idle }]).codes).toEqual([]);
+    expect(
+      hmsRun([
+        { at: 0, hms: [A], state: 'failed' },
+        { at: 5000, hms: [A], state: 'preparing' },
+        { at: 6000, hms: [A, B], state: 'printing' },
+      ]).codes,
+    ).toEqual([B.code]);
   });
 
   it('a code that flickers – gone for less than a minute – is the same error', () => {
@@ -273,18 +486,74 @@ describe('the HMS detector', () => {
     ).toEqual([A.code, A.code]);
   });
 
+  it('counts the minute on the monotonic clock, not on the wall clock', () => {
+    // The wall clock jumps an hour ahead between two looks a second apart: the same flicker.
+    const step = (mono: number, wall: number, hms: HmsCode[]) =>
+      ({ at: iso(T0 + wall), mono, hms, state: 'printing' }) as const;
+    let memory: NoticeMemory['hms'] = {};
+    const codes: string[] = [];
+    for (const values of [step(0, 0, [A]), step(1000, 1000, []), step(2000, 3_600_000, [A])]) {
+      const found = detectHms(memory, look(values));
+      memory = found.hms;
+      codes.push(...found.drafts.map((draft) => draft.type));
+    }
+    expect(codes).toEqual(['hms_error']);
+  });
+
   it('remembers an error until it is gone for a minute, then forgets it', () => {
     const { memory } = hmsRun([
       { at: 0, hms: [A] },
       { at: 1000, hms: [] },
     ]);
-    expect(memory).toEqual({ [A.code]: { gone_since: iso(T0 + 1000) } });
+    expect(memory).toEqual({ [A.code]: { gone_since: iso(T0 + 1000), gone_mono: 1000 } });
     expect(hmsRun([{ at: 1000 + HMS_CLEAR_MS, hms: [] }], memory).memory).toEqual({});
   });
 
   it('a restart while an error is active tells nothing again', () => {
     const { memory } = hmsRun([{ at: 0, hms: [A] }]);
     expect(hmsRun([{ at: 10 * 60_000, hms: [A] }], JSON.parse(JSON.stringify(memory))).codes).toEqual([]);
+  });
+});
+
+describe('the pause and the HMS errors that explain it', () => {
+  it('one runout is one notice: the pause with its code, not the HMS entry of the same runout – while the pause lasts', () => {
+    const { drafts } = run([
+      state('printing'),
+      state('paused', { t: 1000, printError: RUNOUT, hms: [RUNOUT_HMS] }),
+      state('paused', { t: 2000, hms: [] }),
+      state('paused', { t: 2000 + HMS_CLEAR_MS, hms: [RUNOUT_HMS] }),
+      state('printing', { t: 3000 + HMS_CLEAR_MS, hms: [] }),
+      state('printing', { t: 4000 + 2 * HMS_CLEAR_MS, hms: [RUNOUT_HMS] }),
+    ]);
+    expect(drafts.map((draft) => draft.type)).toEqual(['print_paused', 'hms_error']);
+    expect(drafts[1]?.at).toBe(iso(T0 + 4000 + 2 * HMS_CLEAR_MS));
+  });
+
+  it('the entries of the module its print_error names explain a pause; another module’s error is told after it', () => {
+    const own = serious('0300-4000-0001-0002');
+    const other = serious('0C00-0300-0002-0001');
+    const { drafts } = run([
+      state('printing'),
+      state('paused', { printError: 0x0300_8003, hms: [own, other] }),
+    ]);
+    expect(drafts.map((draft) => (draft.type === 'hms_error' ? draft.code : draft.type))).toEqual([
+      'print_paused',
+      other.code,
+    ]);
+  });
+
+  it('an HMS error that comes while the pause waits for its code is held until the pause is told', () => {
+    const other = serious('0C00-0300-0002-0001');
+    const { drafts } = run([
+      state('printing'),
+      state('paused', { t: 1000 }),
+      state('paused', { t: 2000, hms: [other] }),
+      state('paused', { t: 1000 + PAUSE_CODE_WAIT_MS, hms: [other] }),
+    ]);
+    // Without a code the error that came with the pause is its cause, and it explains it.
+    expect(drafts).toEqual([
+      expect.objectContaining({ type: 'print_paused', cause: 'error', explained: [other.code] }),
+    ]);
   });
 });
 
@@ -327,7 +596,7 @@ function capture() {
  * A recording through the store, the wiring and the queue, as the bridge runs it, with the notice watch on it: its
  * reports up to the time of day `until` (all without), and the means to go on by hand.
  */
-function openReplay(label: string, options: { hints?: boolean; until?: string } = {}) {
+function openReplay(label: string, options: { hints?: boolean; until?: string; restartEvery?: number } = {}) {
   // Each recording on its own: nothing remembered from another.
   db.run('DELETE FROM notice_memory');
   const sink = capture();
@@ -340,23 +609,46 @@ function openReplay(label: string, options: { hints?: boolean; until?: string } 
     mono = Date.parse(event.at);
     wired(event);
   };
-  const hints = options.hints === false ? null : noticeHintsFrom(store);
-  const watch = createNoticeWatch({
-    db,
-    log: silentLogger,
-    outbox: sink.outbox,
-    queue,
-    reading: () => store.current(),
-    hms: catalogue,
-    hints: hints ?? undefined,
-  });
-  watch.start();
+  /** The watch and the store's hints, as a start of the bridge makes them: from what the database remembers. */
+  const begin = () => {
+    const hints = options.hints === false ? null : noticeHintsFrom(store);
+    const watch = createNoticeWatch({
+      db,
+      log: silentLogger,
+      outbox: sink.outbox,
+      queue,
+      reading: () => store.current(),
+      hms: catalogue,
+      hints: hints ?? undefined,
+      monotonicMs: () => mono,
+    });
+    watch.start();
+    return () => {
+      watch.stop();
+      hints?.stop();
+    };
+  };
+  let end = begin();
   const lines = readRecording(recordingFile(label));
   const first = lines[0]?.t ?? '2026-12-18T13:00:00Z';
   handle({ type: 'connected', at: first });
+  let reports = 0;
+  let restartDue = false;
+  /** When the printer last confirmed a pause or a stop: a restart then loses it, as the bridge would. */
+  let askedAt = -Infinity;
   for (const line of lines) {
     if (!line.topic.endsWith('/report')) continue;
     if (options.until && line.t.slice(11, 19) > options.until) break;
+    reports += 1;
+    if (options.restartEvery && reports % options.restartEvery === 0) restartDue = true;
+    // Not in the seconds between a confirmed pause or stop and the report that shows it (see the test).
+    if (restartDue && Date.parse(line.t) - askedAt > 5000) {
+      restartDue = false;
+      end();
+      end = begin();
+    }
+    const reply = parseCommandReply(line.payload);
+    if (reply?.ok && (reply.command === 'pause' || reply.command === 'stop')) askedAt = Date.parse(line.t);
     handle({ type: 'message', at: line.t, payload: line.payload });
   }
   return {
@@ -364,14 +656,11 @@ function openReplay(label: string, options: { hints?: boolean; until?: string } 
     queue,
     handle,
     notices: sink.notices,
-    close() {
-      watch.stop();
-      hints?.stop();
-    },
+    close: () => end(),
   };
 }
 
-function replay(label: string, options: { hints?: boolean } = {}) {
+function replay(label: string, options: { hints?: boolean; restartEvery?: number } = {}) {
   const run = openReplay(label, options);
   run.close();
   return run.notices();
@@ -390,15 +679,17 @@ describe('the recordings of the P2S', () => {
     ]);
   });
 
-  it('pause-resume-stop: the pause the bridge confirmed is a person’s; the open door (common) and the stop send nothing', () => {
-    expect(replay('pause-resume-stop').map(brief)).toEqual([
-      { type: 'print_paused', at: '2026-12-16T23:21:27Z', data: { cause: 'user', print_error: null } },
-    ]);
+  it('pause-resume-stop: the pause the bridge confirmed is a person’s, the stop it confirmed too, the open door (common) is no error – nothing', () => {
+    expect(replay('pause-resume-stop').map(brief)).toEqual([]);
   });
 
-  it('pause-resume-stop without the store’s hints (the simulation): the cause is unknown', () => {
-    expect(replay('pause-resume-stop', { hints: false }).map((notice) => notice.data)).toEqual([
-      { cause: 'unknown', print_error: null },
+  it('pause-resume-stop without the store’s hints (the simulation): the pause of unknown cause after its wait; the stop by its code 16 s after FAILED – nothing', () => {
+    expect(replay('pause-resume-stop', { hints: false }).map(brief)).toEqual([
+      {
+        type: 'print_paused',
+        at: '2026-12-16T23:21:27Z',
+        data: { cause: 'unknown', print_error: null, message: null },
+      },
     ]);
   });
 
@@ -407,23 +698,15 @@ describe('the recordings of the P2S', () => {
     expect(replay('plate-check')).toEqual([]);
   });
 
-  it('print-external: the two HMS errors of the external spool once each, then the print to its end', () => {
+  it('print-external: the two serious HMS errors while the external spool is fed by hand (FAILED) send nothing; the print to its end', () => {
     expect(replay('print-external').map(brief)).toEqual([
-      {
-        type: 'hms_error',
-        at: '2026-12-17T00:07:06Z',
-        data: {
-          code: '07FF-2000-0002-0002',
-          message: { en: TEST_TEXTS.externalEmpty.en, de: TEST_TEXTS.externalEmpty.en },
-        },
-      },
-      { type: 'hms_error', at: '2026-12-17T00:09:08Z', data: { code: '07FF-7000-0002-0003', message: null } },
       { type: 'print_finished', at: '2026-12-17T00:29:07Z', data: { name: 'FILE-3' } },
     ]);
   });
 
   it('a reconnect in the middle of the recorded pause: neither its partial first report nor the full one tells it again', () => {
-    const run = openReplay('pause-resume-stop', { until: '23:21:40' });
+    // Without the hints: the pause is no person's, and goes after its wait.
+    const run = openReplay('pause-resume-stop', { hints: false, until: '23:21:49' });
     expect(run.notices().map((notice) => notice.type)).toEqual(['print_paused']);
     run.handle({ type: 'disconnected', at: '2026-12-16T23:21:41Z' });
     run.handle({ type: 'connected', at: '2026-12-16T23:23:00Z' });
@@ -450,6 +733,11 @@ describe('the recordings of the P2S', () => {
       at: '2026-12-16T23:25:00Z',
       payload: { print: { ...report, gcode_state: 'PAUSE' } },
     });
+    run.handle({
+      type: 'message',
+      at: '2026-12-16T23:25:21Z',
+      payload: { print: { ...report, gcode_state: 'PAUSE' } },
+    });
     expect(run.notices().map((notice) => [notice.type, notice.occurred_at])).toEqual([
       ['print_paused', '2026-12-16T23:21:27Z'],
       ['print_paused', '2026-12-16T23:25:00Z'],
@@ -457,8 +745,25 @@ describe('the recordings of the P2S', () => {
     run.close();
   });
 
+  // A restart in the second between the printer's confirmation of a pause or a stop and the report that shows it
+  // loses the confirmation (the store's hints live in the process): that pause or stop then counts as no person's.
+  // The test moves such a restart to the first report five seconds after the confirmation.
+  it('a restart of the bridge before every 23rd report changes no notice of any recording', () => {
+    const labels = ['print-ams', 'pause-resume-stop', 'print-external', 'filament-change', 'plate-check'];
+    for (const hints of [true, false])
+      for (const label of labels) {
+        const without = replay(label, { hints }).map(brief);
+        expect(replay(label, { hints, restartEvery: 23 }).map(brief), `${label}, hints ${hints}`).toEqual(
+          without,
+        );
+      }
+  });
+
   it('every notice of the recordings fits the contract', () => {
-    const all = ['print-ams', 'pause-resume-stop', 'print-external'].flatMap((label) => replay(label));
+    const all = [
+      ...['print-ams', 'pause-resume-stop', 'print-external'].flatMap((label) => replay(label)),
+      ...replay('pause-resume-stop', { hints: false }),
+    ];
     expect(all.length).toBeGreaterThan(0);
     for (const notice of all) expect(NoticeSchema.safeParse(notice).success).toBe(true);
   });
@@ -505,7 +810,15 @@ describe('the notice watch', () => {
     const outbox = options.outbox ?? sink.outbox;
     const events = createJobEvents({ db, log, outbox, recordOf: () => null });
     queue = createQueueService({ db, log, onJobSaved: events.jobSaved, onJobDeleted: events.jobDeleted });
-    watch = createNoticeWatch({ db, log, outbox, queue, reading: () => reading, hms: catalogue });
+    watch = createNoticeWatch({
+      db,
+      log,
+      outbox,
+      queue,
+      reading: () => reading,
+      hms: catalogue,
+      monotonicMs: () => Date.now(),
+    });
     watch.start();
   }
 
@@ -604,10 +917,14 @@ describe('the notice watch', () => {
     ]);
   });
 
-  it('a pause of a job’s print names the job and lives an hour; an HMS error during it too, one while idle none', () => {
+  it('a pause of a job’s print names the job and lives an hour; the runout’s own HMS entry sends nothing, another error during it does, one while idle none', () => {
     const id = startJob(7);
     report('RUNNING');
     report('PAUSE', 'ref', { print_error: 0x0700_8011, hms: [serious('0700-2000-0002-0001')] });
+    report('PAUSE', 'ref', {
+      print_error: 0x0700_8011,
+      hms: [serious('0700-2000-0002-0001'), serious('0C00-0300-0002-0001')],
+    });
     const [, paused, hms] = sink.notices();
     expect(paused).toMatchObject({
       type: 'print_paused',
@@ -619,17 +936,84 @@ describe('the notice watch', () => {
     expect(hms).toMatchObject({
       type: 'hms_error',
       job: { id },
-      data: { code: '0700-2000-0002-0001', message: null },
+      data: { code: '0C00-0300-0002-0001', message: null },
     });
+    expect(kinds()).toEqual(['job_started', 'print_paused', 'hms_error']);
     expect(sink.entries.slice(1).map((entry) => entry.ttlMs)).toEqual([HOUR, HOUR]);
-    report('FAILED', 'ref', { print_error: null, hms: [] });
-    report('IDLE', null, { hms: [serious('07FF-2000-0002-0002')] });
-    expect(sink.notices().at(-1)).toMatchObject({ type: 'hms_error', job: null });
+    // The printer idle: the queue fails the job it lost (job_failed); the error then sends nothing.
+    report('IDLE', null, { print_error: null, hms: [serious('07FF-2000-0002-0002')] });
+    expect(kinds()).toEqual(['job_started', 'print_paused', 'hms_error', 'job_failed']);
+  });
+
+  it('a pause without a code goes when its wait ends, also without a report, with the text of the HMS error that caused it', () => {
+    report('RUNNING');
+    report('PAUSE', 'ref', { hms: [serious('07FF-2000-0002-0002')] });
+    expect(kinds()).toEqual([]);
+    vi.advanceTimersByTime(PAUSE_CODE_WAIT_MS + 10);
+    expect(sink.notices()).toEqual([
+      expect.objectContaining({
+        type: 'print_paused',
+        occurred_at: '2026-12-18T14:00:20Z',
+        data: {
+          cause: 'error',
+          print_error: null,
+          message: { en: TEST_TEXTS.externalEmpty.en, de: TEST_TEXTS.externalEmpty.en },
+        },
+      }),
+    ]);
+  });
+
+  it('a failed job’s print: job_failed first, then print_failed naming the job with the code’s text; a stop nothing', () => {
+    const id = startJob(null);
+    report('RUNNING');
+    report('FAILED', 'ref', { print_error: 0x0300_8003 });
+    expect(sink.notices().map((notice) => notice.type)).toEqual(['print_failed']);
+    expect(sink.notices()[0]).toMatchObject({
+      occurred_at: '2026-12-18T14:00:30Z',
+      expires_at: '2026-12-18T20:00:30Z',
+      job: { id, request_id: null },
+      data: { reason: 'error', print_error: 0x0300_8003, name: null },
+    });
+    expect(sink.entries.at(-1)?.ttlMs).toBe(6 * HOUR);
+
+    startJob(null, 'ref2');
+    report('RUNNING', 'ref2', { print_error: null });
+    report('FAILED', 'ref2');
+    report('FAILED', 'ref2', { print_error: STOP_CODE });
+    report('FAILED', 'ref2');
+    report('FAILED', 'ref2');
+    expect(sink.notices().map((notice) => notice.type)).toEqual(['print_failed']);
+  });
+
+  it('a finish the queue’s look failed at: print_finished waits for the queue’s job_completed', () => {
+    startJob(7);
+    report('RUNNING');
+    // The queue's look at the first FINISH fails (its write of the job): it tells its listeners all the same.
+    const realRun = db.run.bind(db);
+    let failNext = true;
+    const spy = vi.spyOn(db, 'run').mockImplementation((sql, ...params) => {
+      if (failNext && sql.trimStart().startsWith('UPDATE jobs')) {
+        failNext = false;
+        throw new Error('disk full');
+      }
+      return realRun(sql, ...params);
+    });
+    try {
+      report('FINISH');
+    } catch {
+      // The queue's look throws to its caller, the wiring.
+    }
+    spy.mockRestore();
+    expect(kinds()).toEqual(['job_started']);
+    report('FINISH');
+    expect(kinds()).toEqual(['job_started', 'job_completed', 'print_finished']);
+    // At the moment the finish was first seen.
+    expect(sink.notices().at(-1)?.occurred_at).toBe('2026-12-18T14:00:30Z');
   });
 
   it('nothing while the printer is out of sight; the reconnect that shows the same pause tells nothing, a new one does', () => {
     report('RUNNING');
-    report('PAUSE');
+    report('PAUSE', 'ref', { print_error: 0x0500_8051 });
     lose();
     // Out of sight: whatever the reading says, no look.
     reading = { ...reading, state: 'paused', hms: [serious('07FF-2000-0002-0002')] };
@@ -637,14 +1021,14 @@ describe('the notice watch', () => {
     expect(kinds()).toEqual(['print_paused']);
     report('PAUSE');
     expect(kinds()).toEqual(['print_paused', 'hms_error']);
-    report('RUNNING', 'ref', { hms: [] });
-    report('PAUSE');
+    report('RUNNING', 'ref', { hms: [], print_error: null });
+    report('PAUSE', 'ref', { print_error: 0x0500_8051 });
     expect(kinds()).toEqual(['print_paused', 'hms_error', 'print_paused']);
   });
 
   it('a restart in the middle of a pause and an error: the new watch on the same database tells nothing again', () => {
     report('RUNNING');
-    report('PAUSE', 'ref', { hms: [serious('07FF-2000-0002-0002')] });
+    report('PAUSE', 'ref', { print_error: 0x0500_8051, hms: [serious('07FF-2000-0002-0002')] });
     expect(kinds()).toEqual(['print_paused', 'hms_error']);
     watch.stop();
     expect(db.all('SELECT detector FROM notice_memory ORDER BY detector')).toEqual([
@@ -675,12 +1059,12 @@ describe('the notice watch', () => {
       },
     });
     report('RUNNING');
-    report('PAUSE');
+    report('PAUSE', 'ref', { print_error: 0x0500_8051 });
     report('PAUSE');
     expect(kinds()).toEqual([]);
     expect(
       db.get<{ memory_json: string }>("SELECT memory_json FROM notice_memory WHERE detector = 'print'"),
-    ).toEqual({ memory_json: JSON.stringify({ key: 'ref:ref', phase: 'active' }) });
+    ).toEqual({ memory_json: JSON.stringify({ key: 'ref:ref', name: 'bracket', phase: 'active' }) });
     report('PAUSE');
     expect(kinds()).toEqual(['print_paused']);
     report('PAUSE');
@@ -732,8 +1116,8 @@ describe('the notices through the outbox', () => {
       queue.printerObserved({ at: clock, connected: true, gcodeState, printRef: null });
     };
     report('RUNNING', 'printing');
-    report('PAUSE', 'paused', { hms: [serious('07FF-2000-0002-0002')] });
-    report('RUNNING', 'printing', { hms: [] });
+    report('PAUSE', 'paused', { print_error: 0x0500_8051, hms: [serious('07FF-2000-0002-0002')] });
+    report('RUNNING', 'printing', { print_error: null, hms: [] });
     report('FINISH', 'finished');
     await vi.advanceTimersByTimeAsync(0);
     const received = fake.controls.received().filter((receipt) => receipt.path === EVENTS_PATH);
@@ -747,7 +1131,7 @@ describe('the notices through the outbox', () => {
     // The app has no channel: the pause waits behind the closed gate and is dropped when its hour is over.
     fake.controls.setHello('no_endpoints');
     report('RUNNING', 'printing');
-    report('PAUSE', 'paused');
+    report('PAUSE', 'paused', { print_error: 0x0500_8051 });
     await vi.advanceTimersByTimeAsync(0);
     expect(outbox.status()).toMatchObject({ pending: 1, expired: 0 });
     await vi.advanceTimersByTimeAsync(HOUR + 1000);
@@ -761,9 +1145,12 @@ describe('the contract’s notices', () => {
   const fixture = (name: string): unknown =>
     JSON.parse(readFileSync(join(import.meta.dirname, '..', 'fixtures', 'channel', `${name}.json`), 'utf8'));
 
-  it.each(['print_finished', 'print_finished_screen', 'print_paused', 'hms_error'])('%s fits', (name) => {
-    expect(EventsBodySchema.safeParse(fixture(name)).success).toBe(true);
-  });
+  it.each(['print_finished', 'print_finished_screen', 'print_paused', 'hms_error', 'print_failed'])(
+    '%s fits',
+    (name) => {
+      expect(EventsBodySchema.safeParse(fixture(name)).success).toBe(true);
+    },
+  );
 
   it('refuses a notice without expires_at, a cause it does not know, a code of another shape', () => {
     const paused = fixture('print_paused') as { events: Record<string, unknown>[] };

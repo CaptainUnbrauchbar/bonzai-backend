@@ -118,16 +118,21 @@ export const JobEventSchema = z.discriminatedUnion('type', [
 ]);
 export type JobEvent = z.infer<typeof JobEventSchema>;
 
-export const NOTICE_TYPES = ['print_finished', 'print_paused', 'hms_error'] as const;
+export const NOTICE_TYPES = ['print_finished', 'print_failed', 'print_paused', 'hms_error'] as const;
 export type NoticeType = (typeof NOTICE_TYPES)[number];
 
 /** Why the printer paused, as far as the bridge can tell (section 4.3). */
 export const PAUSE_CAUSES = ['filament_runout', 'filament_change', 'error', 'user', 'unknown'] as const;
 export type PauseCause = (typeof PAUSE_CAUSES)[number];
 
+/** Why a print failed, as far as the printer named it (the bridge's addition to section 4.3). */
+export const FAILURE_CAUSES = ['filament_runout', 'error', 'unknown'] as const;
+export type FailureCause = (typeof FAILURE_CAUSES)[number];
+
 /** How long a notice is worth anything after it happened (`expires_at` = `occurred_at` + this; section 4.3). */
 export const NOTICE_TTL_MS: Record<NoticeType, number> = {
   print_finished: 6 * 60 * 60 * 1000,
+  print_failed: 6 * 60 * 60 * 1000,
   print_paused: 60 * 60 * 1000,
   hms_error: 60 * 60 * 1000,
 };
@@ -149,6 +154,10 @@ const notice = {
   job: NoticeJobSchema.nullable(),
 };
 
+/** The catalogue's text of a code in both languages; `null` when it has none. */
+const noticeMessage = () =>
+  z.strictObject({ en: z.string().min(1).max(500), de: z.string().min(1).max(500) }).nullable();
+
 export const NoticeSchema = z.discriminatedUnion('type', [
   z.strictObject({
     ...notice,
@@ -158,11 +167,30 @@ export const NoticeSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     ...notice,
+    type: z.literal('print_failed'),
+    data: z.strictObject({
+      reason: z.enum(FAILURE_CAUSES),
+      /** The printer's `print_error` at the failure; `null` when it reports none. */
+      print_error: positive().nullable(),
+      /** The text of `print_error`, else of the HMS error that stopped the print. */
+      message: noticeMessage(),
+      /** What was printed when there is no job; `null` with a job. */
+      name: z.string().min(1).max(255).nullable(),
+    }),
+  }),
+  z.strictObject({
+    ...notice,
     type: z.literal('print_paused'),
     data: z.strictObject({
+      /** Never `user`: the bridge sends no pause a person made. */
       cause: z.enum(PAUSE_CAUSES),
       /** The printer's `print_error` at the pause; `null` when it reports none. */
       print_error: positive().nullable(),
+      /**
+       * The text of `print_error`, else of the HMS error that explains the pause: the bridge's addition, which it
+       * always sends; optional, so that the contract's example without it fits.
+       */
+      message: noticeMessage().optional(),
     }),
   }),
   z.strictObject({
@@ -174,7 +202,7 @@ export const NoticeSchema = z.discriminatedUnion('type', [
         .regex(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/)
         .max(40),
       /** The text of the bridge's HMS catalogue in both languages; `null` when it has none. */
-      message: z.strictObject({ en: z.string().min(1).max(500), de: z.string().min(1).max(500) }).nullable(),
+      message: noticeMessage(),
     }),
   }),
 ]);
