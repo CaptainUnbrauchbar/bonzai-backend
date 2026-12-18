@@ -66,6 +66,21 @@ export function createSlotAssignmentStore(db: Database) {
       });
     },
 
+    /**
+     * Keeps a new K-profile choice for a slot with a spool the bridge wrote (never a `bambu` row). Returns whether a
+     * row took it.
+     */
+    setCaliIdx(amsId: number, trayId: number, caliIdx: number): boolean {
+      return (
+        db.run(
+          "UPDATE slot_assignment SET cali_idx = ? WHERE ams_id = ? AND tray_id = ? AND source <> 'bambu'",
+          caliIdx,
+          amsId,
+          trayId,
+        ).changes > 0
+      );
+    },
+
     /** Forgets the assignment of a slot; returns it, or `null` when the slot had none. */
     remove(amsId: number, trayId: number): AssignmentRow | null {
       return db.transaction(() => {

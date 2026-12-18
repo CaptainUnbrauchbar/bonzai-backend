@@ -160,6 +160,7 @@ function openPrinter(): {
       plate: () => queue.plate(),
       // The slot assignment is made after the control (it uses it); a start calls this long after both exist.
       assignedSlots: () => slots.assignedProfiles(),
+      keepKProfile: (address, caliIdx) => slots.keepKProfile(address, caliIdx),
       log,
     });
     const uploader = createFtpsUploader({ printer: config.printer, log });

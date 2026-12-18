@@ -32,13 +32,17 @@
 //     merged report keeps those of before an outage. So they are refused (`unavailable`, 503) until the status
 //     reports of the current connection have carried the slot values themselves (`slotPartsMissing`, ./state.ts):
 //     a first report that is partial proves nothing about the slots.
-//   - Before `project_file` (AP-33 step 3), `startPrint` selects the K profile again for every slot the print uses
-//     that holds a spool the bridge wrote, where the printer no longer shows the profile the bridge chose
-//     (`planKProfileReselection` in ./kprofile.ts; the slot assignment names the spools: option `assignedSlots`).
-//     Never for an original Bambu spool, only from slot values of this connection, each selection confirmed by a
-//     report, all of it within `DEFAULT_K_PROFILE_RESELECT_BUDGET_MS`, and busy meanwhile. A selection that fails
-//     does not stop the start: the hook `beforeSend` gets a warning per such slot for the job, and the start goes out
-//     from a fresh pre-flight if anything was sent. When nothing differs, nothing is sent but `project_file`.
+//   - Before `project_file` (AP-33 step 3), `startPrint` checks the K profile of every slot the print uses that holds
+//     a spool the bridge wrote (`planKProfileReselection` in ./kprofile.ts; the slot assignment names the spools:
+//     option `assignedSlots`). Where the slot shows another profile than the bridge chose last, it chooses again by
+//     the one rule from the printer's list for the nozzle it has now (`kProfileTarget`), selects only if that differs
+//     from what the slot shows, and the slot assignment keeps the new choice (option `keepKProfile`). Never for a slot
+//     that may hold an original Bambu spool or no longer shows the filament ID of its spool, only from slot values of
+//     this connection, each selection confirmed by a report, all of it within
+//     `DEFAULT_K_PROFILE_RESELECT_BUDGET_MS`, and busy meanwhile. A selection that fails does not stop the start: the
+//     hook `beforeSend` gets a warning per such slot for the job, and the start goes out from a fresh pre-flight if
+//     anything was sent – and only once no other command is in flight, as without selections. When the slots show
+//     the bridge's choices, nothing is sent but `project_file`.
 
 import { nodeTimers, type PrinterCommandTransport, type Timers } from '../../adapters/printer/connection.ts';
 import { AppError, conflict, gatewayTimeout, notFound, unavailable } from '../../lib/errors.ts';
@@ -89,7 +93,8 @@ import {
   type SlotSetting,
 } from './commands.ts';
 import {
-  chooseKProfile,
+  bambuSpoolStatus,
+  kProfileTarget,
   kProfileWarning,
   parseKProfiles,
   planKProfileReselection,
@@ -167,12 +172,13 @@ export function requireWritableSlot(slots: readonly SlotDetail[], address: SlotA
   validateSlotAddress(address);
   const slot = findSlot(slots, address);
   if (!slot) throw notFound((m) => m.slots.unknownSlot(address.amsId, address.trayId));
-  if (slot.bambu === true) throw conflict((m) => m.slots.bambuSpool);
+  const bambu = bambuSpoolStatus(slot);
+  if (bambu === 'bambu') throw conflict((m) => m.slots.bambuSpool);
   if (slot.in_use) throw conflict((m) => m.slots.slotInUse);
   if (slot.ams_id !== EXTERNAL_AMS_ID) {
     if (slot.present !== true) throw conflict((m) => m.slots.slotEmpty);
     // A slot whose tag fields are not reported yet may still turn out to hold a Bambu spool.
-    if (slot.state !== TRAY_READY || slot.bambu === null) throw conflict((m) => m.slots.slotNotReady);
+    if (slot.state !== TRAY_READY || bambu === 'unknown') throw conflict((m) => m.slots.slotNotReady);
   }
   return slot;
 }
@@ -374,15 +380,17 @@ export type PrinterControlOptions = {
   slotReadStartTimeoutMs?: number;
   slotReadTimeoutMs?: number;
   /**
-   * The slots holding a spool the bridge wrote, with the K profile it chose (the slot assignment's
-   * `assignedProfiles`): the start selects those profiles again. Without it the start selects none.
+   * The slots holding a spool the bridge wrote, with the K profile it chose last (the slot assignment's
+   * `assignedProfiles`): the start checks those slots. Without it the start checks none.
    */
   assignedSlots?: () => readonly AssignedSlotProfile[];
+  /** Keeps a slot's new K-profile choice made before a start (the slot assignment's `keepKProfile`). */
+  keepKProfile?: (address: SlotAddress, caliIdx: number) => void;
   kProfileReselectBudgetMs?: number;
 };
 
-/** A used slot whose K profile the start selects again, or chooses again first. */
-type ReselectionTodo = { address: SlotAddress; step: Extract<KProfileStep, { kind: 'select' | 'choose' }> };
+/** A used slot whose K profile the start chooses again. */
+type ReselectionTodo = { address: SlotAddress; step: Extract<KProfileStep, { kind: 'choose' }> };
 
 const ACTIVE_STATES: ReadonlySet<PrinterStateName> = new Set(['preparing', 'printing', 'paused']);
 
@@ -502,6 +510,7 @@ export function createPrinterControlService({
   slotReadStartTimeoutMs = DEFAULT_SLOT_READ_START_TIMEOUT_MS,
   slotReadTimeoutMs = DEFAULT_SLOT_READ_TIMEOUT_MS,
   assignedSlots = () => [],
+  keepKProfile = () => undefined,
   kProfileReselectBudgetMs = DEFAULT_K_PROFILE_RESELECT_BUDGET_MS,
 }: PrinterControlOptions): PrinterControlService {
   let sequence = 20_000;
@@ -511,6 +520,30 @@ export function createPrinterControlService({
   };
   /** Commands published and not yet confirmed, refused or timed out. */
   let inFlight = 0;
+  /** Waiting until no command is in flight (`waitForNothingInFlight`). */
+  const idleWaiters = new Set<() => void>();
+  /** One command less in flight; at none, the waiters go on. */
+  const settledOne = () => {
+    inFlight -= 1;
+    if (inFlight === 0) for (const wake of [...idleWaiters]) wake();
+  };
+  /**
+   * Resolves `true` once no command is in flight (at once when none is), `false` after `ms`. Every command has its
+   * own time limit, so the wait ends unless new commands keep coming.
+   */
+  function waitForNothingInFlight(ms: number): Promise<boolean> {
+    if (inFlight === 0) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = (idle: boolean) => {
+        idleWaiters.delete(wake);
+        timers.clearTimeout(timer);
+        resolve(idle);
+      };
+      const wake = () => done(true);
+      idleWaiters.add(wake);
+      const timer = timers.setTimeout(() => done(inFlight === 0), ms);
+    });
+  }
   /** True while an idle plate detection scan (light + macro) is under way. */
   let detectingPlate = false;
   /** True while a slot is written and its K profile selected (up to three commands). */
@@ -587,7 +620,7 @@ export function createPrinterControlService({
       const finish = (outcome: { ok: true; value: T } | { ok: false; error: AppError }) => {
         if (settled) return;
         settled = true;
-        inFlight -= 1;
+        settledOne();
         if (timer !== null) timers.clearTimeout(timer);
         clearSettleTimer();
         unsubscribe();
@@ -712,7 +745,7 @@ export function createPrinterControlService({
       const finish = (outcome: { ok: true; value: T } | { ok: false; error: AppError }) => {
         if (settled) return;
         settled = true;
-        inFlight -= 1;
+        settledOne();
         if (timer !== null) timers.clearTimeout(timer);
         unsubscribe();
         if (outcome.ok) resolve(outcome.value);
@@ -774,7 +807,7 @@ export function createPrinterControlService({
   }
 
   /**
-   * The K profile of a slot just written: the printer's profiles for the nozzle, the one for the filament ID, and
+   * The K profile of a slot just written: the printer's profiles for the nozzle, the one rule (`kProfileTarget`), and
    * `extrusion_cali_sel` when the slot has another one. Never throws: a failure is the result `failed`.
    */
   async function selectKProfile(address: SlotAddress, filamentId: string): Promise<KProfileResult> {
@@ -796,7 +829,8 @@ export function createPrinterControlService({
       return failed('profiles_unread');
     }
 
-    const choice = chooseKProfile(profiles, filamentId, nozzle);
+    const currentIdx = findSlot(store.state().status?.slots ?? [], address)?.cali_idx ?? null;
+    const choice = kProfileTarget(profiles, filamentId, nozzle, currentIdx);
     const matched = choice.reason === 'matched';
     const result: KProfileResult = {
       status: matched ? 'set' : 'default',
@@ -804,7 +838,8 @@ export function createPrinterControlService({
       name: choice.name,
       reason: choice.reason,
     };
-    const currentIdx = findSlot(store.state().status?.slots ?? [], address)?.cali_idx ?? null;
+    // A profile a person selected at the printer, one of several that fit, stays: it is no default.
+    if (choice.kept) return { ...result, status: 'unchanged' };
     if (currentIdx === choice.cali_idx) return { ...result, status: matched ? 'unchanged' : 'default' };
 
     try {
@@ -862,9 +897,10 @@ export function createPrinterControlService({
   }
 
   /**
-   * Before a start, the half that sends: the printer's profiles once if a slot needs a new choice, then
-   * `extrusion_cali_sel` for every slot whose profile differs, each confirmed by a report, all within the budget.
-   * Never throws: a slot it cannot select adds a warning. Answers how many commands it sent.
+   * Before a start, the half that sends: the printer's profiles for the nozzle once, then per slot the one rule
+   * (`kProfileTarget`) against what the slot shows now, `extrusion_cali_sel` only where that differs – confirmed by a
+   * report – and the new choice kept by the slot assignment, all within the budget. Never throws: a slot it cannot
+   * choose or select for adds a warning. Answers how many commands it sent.
    */
   async function runReselection(
     todo: readonly ReselectionTodo[],
@@ -873,7 +909,7 @@ export function createPrinterControlService({
   ): Promise<number> {
     const deadline = nowMs() + kProfileReselectBudgetMs;
     let sent = 0;
-    /** The printer's profiles, read once for every slot that needs a new choice; `null` when they could not be. */
+    /** The printer's profiles, read once for all slots; `null` when they could not be. */
     let profiles: KProfile[] | null | undefined;
     for (const { address, step } of todo) {
       // A printer gone quiet or away takes nothing more; the start then ends at its own check.
@@ -885,22 +921,32 @@ export function createPrinterControlService({
         warnKProfile(warnings, address, 'time_spent');
         continue;
       }
-      let caliIdx: number;
-      if (step.kind === 'choose') {
-        if (profiles === undefined) {
-          sent += 1;
-          profiles = await readKProfiles(nozzle, Math.min(kProfileReplyTimeoutMs, deadline - nowMs())).catch(
-            () => null,
-          );
-        }
-        if (profiles === null) {
-          warnKProfile(warnings, address, 'profiles_unread');
-          continue;
-        }
-        caliIdx = chooseKProfile(profiles, step.filamentId, nozzle).cali_idx;
-        if (findSlot(store.state().status?.slots ?? [], address)?.cali_idx === caliIdx) continue;
-      } else {
-        caliIdx = step.caliIdx;
+      if (profiles === undefined) {
+        sent += 1;
+        profiles = await readKProfiles(nozzle, Math.min(kProfileReplyTimeoutMs, deadline - nowMs())).catch(
+          () => null,
+        );
+      }
+      if (profiles === null) {
+        warnKProfile(warnings, address, 'profiles_unread');
+        continue;
+      }
+      const reported = findSlot(store.state().status?.slots ?? [], address)?.cali_idx ?? null;
+      const choice = kProfileTarget(profiles, step.filamentId, nozzle, reported);
+      const keep = () => {
+        keepKProfile(address, choice.cali_idx);
+        log.info('Chose the K profile of a slot again before the start', {
+          ams_id: address.amsId,
+          tray_id: address.trayId,
+          cali_idx: choice.cali_idx,
+          reported_cali_idx: reported,
+          reason: choice.reason,
+          kept_the_slots_own: choice.kept,
+        });
+      };
+      if (reported === choice.cali_idx) {
+        keep();
+        continue;
       }
       const left = deadline - nowMs();
       if (left <= 0) {
@@ -911,16 +957,12 @@ export function createPrinterControlService({
         sent += 1;
         await sendKProfileSelection(
           address,
-          caliIdx,
+          choice.cali_idx,
           step.filamentId,
           nozzle,
           Math.min(kProfileSelectTimeoutMs, left),
         );
-        log.info('Selected the K profile of a slot again before the start', {
-          ams_id: address.amsId,
-          tray_id: address.trayId,
-          cali_idx: caliIdx,
-        });
+        keep();
       } catch {
         warnKProfile(warnings, address, 'selection_unconfirmed');
       }
@@ -1101,6 +1143,11 @@ export function createPrinterControlService({
         preparingStart = true;
         try {
           const sent = await runReselection(todo, nozzle, warnings);
+          // As without selections, nothing may be in flight when `project_file` goes: a light command sent
+          // meanwhile is waited for (each command has its own time limit), then the start is refused as busy.
+          if (!(await waitForNothingInFlight(commandTimeoutMs))) {
+            throw conflict((m) => m.control.commandInProgress);
+          }
           // The selections took a while: the start goes out from a fresh look, by the same rules. A printer gone
           // offline meanwhile ends the start here, as it would have ended it before.
           if (sent > 0) cmd = gate(requireReachable()).command;

@@ -121,6 +121,7 @@ async function harness(
     nowMs,
     startTimeoutMs: START_TIMEOUT_MS,
     assignedSlots: options.assignedSlots,
+    kProfileReplyTimeoutMs: 300,
     kProfileSelectTimeoutMs: 300,
   });
   const ftpsUploader = createFtpsUploader({
@@ -352,7 +353,7 @@ describe('the queue runner: the happy path', () => {
     await waitFor(() => expect(h.queue.job(job.id).status).toBe('PRINTING'));
   });
 
-  it('selects a lost K profile first, and notes on the job the one the printer did not take (AP-33 step 3)', async () => {
+  it('chooses a lost K profile again first, and notes on the job the one it could not (AP-33 step 3)', async () => {
     // Slot 0 holds a spool the bridge wrote with K profile 3; the printer reports the default (-1): lost.
     const h = await harness({
       assignedSlots: () => [{ amsId: 0, trayId: 0, caliIdx: 3, filamentId: 'GFL99' }],
@@ -361,7 +362,21 @@ describe('the queue runner: the happy path', () => {
       readyReport({
         ams: {
           ...WHITE_PLA_IN_SLOT_0,
-          ams: [{ id: '0', tray: [{ ...WHITE_PLA_IN_SLOT_0.ams[0]?.tray[0], cali_idx: -1 }] }],
+          // A third-party spool the bridge wrote: its filament ID, the tag fields of no Bambu spool.
+          ams: [
+            {
+              id: '0',
+              tray: [
+                {
+                  ...WHITE_PLA_IN_SLOT_0.ams[0]?.tray[0],
+                  tray_info_idx: 'GFL99',
+                  tag_uid: '0000000000000000',
+                  tray_uuid: '00000000000000000000000000000000',
+                  cali_idx: -1,
+                },
+              ],
+            },
+          ],
         },
       }),
     );
@@ -369,11 +384,12 @@ describe('the queue runner: the happy path', () => {
     const job = h.releasedJob();
     h.confirmPlate();
 
-    // The fake printer answers no `extrusion_cali_sel` with a report: after its limit the start goes out anyway.
+    // The bridge asks for the printer's profiles to choose again; the fake printer does not answer
+    // `extrusion_cali_get`: after its limit the start goes out anyway, with the warning.
     await sentTaskId(h);
     const commands = h.fake.requests.map((r) => (r as { print?: { command?: string } }).print?.command);
-    expect(commands.filter((c) => c === 'extrusion_cali_sel' || c === 'project_file')).toEqual([
-      'extrusion_cali_sel',
+    expect(commands.filter((c) => c?.startsWith('extrusion_cali') || c === 'project_file')).toEqual([
+      'extrusion_cali_get',
       'project_file',
     ]);
     expect(h.queue.job(job.id).status).toBe('STARTING');

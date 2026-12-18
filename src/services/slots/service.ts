@@ -61,10 +61,15 @@ export interface SlotService {
   reread(slot: SlotParam): Promise<SlotRereadResult>;
   /**
    * The slots holding a spool the bridge wrote – never an original Bambu spool, whose profile the printer manages –
-   * with the K profile it chose and the spool's filament ID: the start selects those profiles again. Empty for the
-   * replay.
+   * with the K profile it chose last and the filament ID it writes for the spool: the start checks those slots.
+   * Empty for the replay.
    */
   assignedProfiles(): AssignedSlotProfile[];
+  /**
+   * Keeps the K profile the start chose again for a slot with a spool the bridge wrote, so that the next start finds
+   * it (and sends nothing). Nothing for another slot or the replay.
+   */
+  keepKProfile(address: { amsId: number; trayId: number }, caliIdx: number): void;
   /** Starts the watcher on the printer's reports. */
   start(): void;
   stop(): void;
@@ -376,6 +381,17 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
           caliIdx: row.cali_idx,
           filamentId: filamentIdOf(spools.find(row.spool_id)),
         }));
+    },
+
+    keepKProfile({ amsId, trayId }, caliIdx) {
+      if (options.readOnly) return;
+      if (store.setCaliIdx(amsId, trayId, caliIdx)) {
+        log.info('Kept the K profile chosen again for a slot', {
+          ams_id: amsId,
+          tray_id: trayId,
+          cali_idx: caliIdx,
+        });
+      }
     },
 
     start() {
