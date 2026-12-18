@@ -222,6 +222,28 @@ export const PreflightWarningSchema = z
   .meta({ id: 'PreflightWarning' });
 export type PreflightWarning = z.infer<typeof PreflightWarningSchema>;
 
+/**
+ * A warning of the start itself, not of the pre-flight's rules: the start went out, and the job keeps the note
+ * beside the warnings of its pre-flight (AP-33 step 3). `k_profile_not_selected`: the K profile the bridge chose for
+ * a slot the print uses could not be checked or selected again before the start; the printer may print that slot
+ * with its default.
+ */
+export const START_WARNING_CODES = ['k_profile_not_selected'] as const;
+export type StartWarningCode = (typeof START_WARNING_CODES)[number];
+
+export const StartWarningSchema = z
+  .object({
+    code: z.enum(START_WARNING_CODES),
+    scope: z.literal('moment'),
+    target: FilamentTargetSchema,
+  })
+  .meta({ id: 'StartWarning' });
+export type StartWarning = z.infer<typeof StartWarningSchema>;
+
+/** Whether a warning a job keeps is one of its start (`StartWarning`) rather than one of its pre-flight. */
+export const isStartWarning = (warning: PreflightWarning | StartWarning): warning is StartWarning =>
+  (START_WARNING_CODES as readonly string[]).includes(warning.code);
+
 export const PreflightResultSchema = z
   .object({
     phase: z.enum(PREFLIGHT_PHASES).meta({
@@ -240,14 +262,14 @@ export type PreflightResult = z.infer<typeof PreflightResultSchema>;
  * A job's last release pre-flight as the bridge stores it (`jobs.preflight_result_json`): the result with the time
  * it ran. The parameters of each blocker and warning stay, so that the text can be built in the language of every
  * later request. The per-filament entries (`filaments`, with what each mapped slot held) are kept since to-do
- * `release-seen-mapping`; a result stored before has none.
+ * `release-seen-mapping`; a result stored before has none. Its warnings may end with those of the job's start.
  */
 export const StoredPreflightResultSchema = z.object({
   phase: z.enum(PREFLIGHT_PHASES),
   status: z.enum(['passed', 'blocked']),
   checked_at: z.string(),
   blockers: z.array(PreflightBlockerSchema),
-  warnings: z.array(PreflightWarningSchema),
+  warnings: z.array(z.union([PreflightWarningSchema, StartWarningSchema])),
   print_mapping: PrintAmsMappingSchema.nullable(),
   filaments: z.array(CheckedFilamentEntrySchema).optional(),
 });
@@ -269,6 +291,11 @@ export const JobPreflightWarningSchema = PreflightWarningSchema.extend({ message
 });
 export type JobPreflightWarning = z.infer<typeof JobPreflightWarningSchema>;
 
+export const JobStartWarningSchema = StartWarningSchema.extend({ message: messageField() }).meta({
+  id: 'JobStartWarning',
+});
+export type JobStartWarning = z.infer<typeof JobStartWarningSchema>;
+
 export const JobPreflightResultSchema = z
   .object({
     phase: z.enum(PREFLIGHT_PHASES).meta({
@@ -279,7 +306,10 @@ export const JobPreflightResultSchema = z
       .string()
       .meta({ description: 'When the check ran, ISO 8601 in UTC', example: '2026-12-17T14:03:00Z' }),
     blockers: z.array(JobPreflightBlockerSchema),
-    warnings: z.array(JobPreflightWarningSchema),
+    warnings: z.array(z.union([JobPreflightWarningSchema, JobStartWarningSchema])).meta({
+      description:
+        "The pre-flight's warnings, then those of the job's start once it went out (`k_profile_not_selected`)",
+    }),
     print_mapping: PrintAmsMappingSchema.nullable().meta({
       description: 'The filament mapping the check produced, as `project_file` sends it; `null` when none',
     }),

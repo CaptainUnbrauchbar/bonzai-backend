@@ -2,10 +2,15 @@
 // people (the pre-flight's blockers and warnings) are built here, in the language of the request.
 
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
-import type { JobPreflightResult, StoredPreflightResult } from '../../shared/preflight.ts';
+import {
+  isStartWarning,
+  type JobPreflightResult,
+  type StoredPreflightResult,
+} from '../../shared/preflight.ts';
 import type { Job, PlateStatus, QueueDecision } from '../../shared/queue.ts';
 import { formatPreflightBlocker, formatPreflightWarning } from '../preflight/check.ts';
 import { preflightFingerprint, type FingerprintSource } from '../preflight/fingerprint.ts';
+import { formatStartWarning } from '../printer/kprofile.ts';
 import type { Decision } from './machine.ts';
 import type { JobRecord, PlateRecord } from './store.ts';
 
@@ -38,7 +43,10 @@ export function serializePreflightResult(result: StoredPreflightResult, m: ApiMe
     status: result.status,
     checked_at: result.checked_at,
     blockers: result.blockers.map((blocker) => ({ ...blocker, message: formatPreflightBlocker(blocker, m) })),
-    warnings: result.warnings.map((warning) => ({ ...warning, message: formatPreflightWarning(warning, m) })),
+    warnings: result.warnings.map((warning) => ({
+      ...warning,
+      message: isStartWarning(warning) ? formatStartWarning(warning, m) : formatPreflightWarning(warning, m),
+    })),
     print_mapping: result.print_mapping,
     // The spool's tag id stays inside the bridge (`CheckedFilamentEntrySchema`).
     ...(result.filaments

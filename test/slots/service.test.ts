@@ -626,6 +626,54 @@ describe('the feed check and the re-read', () => {
   });
 });
 
+describe('the K profiles for the start (AP-33 step 3)', () => {
+  it('names every slot with a spool the bridge wrote, its K profile and filament ID – never a Bambu spool', async () => {
+    const { service } = await setup({
+      answer: (input) =>
+        Promise.resolve(
+          input.amsId === 255
+            ? { ...written, k_profile: { status: 'failed', cali_idx: null, name: null, reason: null } }
+            : written,
+        ),
+    });
+    service.start();
+    await service.assign(at(0, 0), PETG);
+    await service.assign(at(255, 254), GREY);
+    // The watcher assigned the known Bambu spool of slot 1 by itself.
+    expect(service.list().slots[1]?.assignment?.source).toBe('bambu');
+
+    expect(service.assignedProfiles()).toEqual([
+      { amsId: 0, trayId: 0, caliIdx: 1, filamentId: 'GFG99' },
+      // The external holder's K step failed: no choice kept, the start chooses again.
+      { amsId: 255, trayId: 254, caliIdx: null, filamentId: 'GFL99' },
+    ]);
+  });
+
+  it('names no filament ID for a spool the copy no longer has, and nothing in the replay', async () => {
+    const { service, db, spools } = await setup();
+    await service.assign(at(0, 0), PETG);
+    db.run('DELETE FROM spool_copy WHERE app_id = ?', PETG);
+    expect(spools.find(PETG)).toBeNull();
+    expect(service.assignedProfiles()).toEqual([{ amsId: 0, trayId: 0, caliIdx: 1, filamentId: null }]);
+
+    expect((await setup({ readOnly: true })).service.assignedProfiles()).toEqual([]);
+  });
+
+  it('keeps the K profile a start chose again, for a written slot only', async () => {
+    const { service } = await setup();
+    service.start();
+    await service.assign(at(0, 0), PETG);
+    service.keepKProfile({ amsId: 0, trayId: 0 }, 5);
+    expect(service.assignedProfiles()).toEqual([{ amsId: 0, trayId: 0, caliIdx: 5, filamentId: 'GFG99' }]);
+    expect(service.list().slots[0]?.assignment?.cali_idx).toBe(5);
+    // The known Bambu spool of slot 1 (assigned by the watcher) and a slot without a spool take nothing.
+    service.keepKProfile({ amsId: 0, trayId: 1 }, 7);
+    service.keepKProfile({ amsId: 0, trayId: 3 }, 7);
+    expect(service.list().slots[1]?.assignment).toMatchObject({ source: 'bambu', cali_idx: null });
+    expect(service.list().slots[3]?.assignment ?? null).toBeNull();
+  });
+});
+
 describe('read-only (the replay)', () => {
   it('refuses assigning and releasing with 503 and does not watch', async () => {
     const { service, feed, calls, events } = await setup({ readOnly: true });

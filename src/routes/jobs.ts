@@ -59,6 +59,9 @@ export type JobRouteDeps = {
   cancel?: (id: number) => Promise<JobRecord>;
 };
 
+/** Who may read the queue (`GET /api/queue`); the live feed's `queue` messages go to the same kinds. */
+export const QUEUE_ROLES = ['admin', 'panel'] as const;
+
 const JobIdParams = z.object({
   id: z.coerce.number().int().min(1).meta({ description: 'Job id' }),
 });
@@ -126,7 +129,7 @@ export function jobRoutes({
     createRoute({
       method: 'get',
       path: '/api/queue',
-      ...allow('admin', 'panel'),
+      ...allow(...QUEUE_ROLES),
       tags: ['Queue'],
       summary: 'Queue overview',
       description:

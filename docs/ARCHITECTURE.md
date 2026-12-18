@@ -116,7 +116,11 @@ when they need it. Read the section of the area you change; keep it current in t
   of ended jobs". `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
   `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
-  not fatal) and, in simulation mode, a 1 s watcher (stopped on shutdown) to `queue.printerObserved`. `wiring.ts`
+  not fatal; a printer without a status report for `REPORT_STALE_MS`, 10 s, is out of sight for the queue as after
+  a lost connection – it hears `connected: false`, and again of the printer only from a full report – so a
+  half-open connection neither starts a job nor lets the plate be confirmed, and its gap counts for the plate as
+  an outage; this watch is stopped on shutdown) and, in simulation mode, a 1 s watcher (stopped on shutdown) to
+  `queue.printerObserved`. `wiring.ts`
   also syncs `plate.type` automatically from fresh P2S build-plate camera detections (`detected_plate_type` mapped
   from `device.plate.cur_id`: `P0101` → `textured_plate`, `P0501` → `eng_plate`) only when `cur_id` differs from
   the one of the fresh report before (kept across reconnects; the first one after a bridge start is the baseline).
@@ -252,9 +256,28 @@ when they need it. Read the section of the area you change; keep it current in t
   message; for the admin and the panel (not the slicer) `{"type":"nfc","event":…,"state":{…}}` with the NFC state
   right after the first snapshot and at every NFC event, unthrottled (see "NFC reader"); for the admin and the
   panel also `{"type":"slots","event":…,"slots":[…]}` with the spools in the slots right after that and at every
-  change of an assignment (see "AMS slots and spool assignment"), and `{"type":"spool_load","event":…,"state":{…}}`
+  change of an assignment (see "AMS slots and spool assignment"), `{"type":"spool_load","event":…,"state":{…}}`
   with the load window after an NFC scan right after that and at every event of it (see "Load window after a
-  scan"). The feed
+  scan"); for the token kinds that may read the queue (admin
+  and panel, `QUEUE_ROLES` of `src/routes/jobs.ts`; never the slicer's key, whose device-page ticket keeps the role
+  `slicer`) `{"type":"queue","revision":"…","changed_at":"…","summary":{…}}` right after that and then whenever what
+  `GET /api/queue` answers changed, at most one a second (to-do `live-queue-message`). It is a **change marker, not
+  the list**: each client asks `GET /api/queue` with its own `ended` and language, and a list with 50 ended jobs is
+  large, while a marker cannot go stale – the client fetches when `revision` differs from the one it has (opaque,
+  compared for equality, new after every start of the bridge). `summary` holds the plate's state, the active job's id,
+  the counts of queued and ended jobs and the highest job id (a new upload shows without a fetch).
+  `src/services/queue/revision.ts` counts the revision: a change of the queue (every mutation, also one refused and
+  rolled back, every look at the printer, a re-check that checked something) marks it stale, and the next read takes
+  a fingerprint of the plate row, the decision and the jobs that have not ended, and counts a new revision only when
+  that differs – so a rolled-back change sends nothing and a committed one is never missed, without work in the
+  queue's transaction. The queue notifies at every status report and ended jobs are never deleted, so the ended ones
+  go into the fingerprint only by aggregates: their count, highest id, latest `updated_at` (every write of a job sets
+  it) with how many share it, and how many carry each outcome (the only field that changes on an ended job). A read
+  stays below a millisecond with thousands of ended jobs (the test: 3,000 under 5 ms); the queue's decision reads
+  only the jobs that have not ended as well. A
+  removed file of an ended job (`has_file`) is no change of a row: the retention calls `touch()` after a run that
+  removed one. The feed reads the revision at most once per second for all clients and only while a client of the
+  queue is connected; the client's poll stays as the fallback while the feed is down. The feed
   (`src/services/printer/live.ts`, no Hono) reads the snapshot every 250 ms while a client is
   connected – the same path for MQTT, replay, simulation and the plate of the queue – and sends a client the new
   one when it differs from its last and that one is at least 1 s old: a first change goes out within 250 ms, a burst
@@ -432,7 +455,8 @@ when they need it. Read the section of the area you change; keep it current in t
   OrcaSlicer 2.5.4 loads on the owner's desktop. Its printer agent `bruno-bridge`, chosen in the bridge's printer
   preset, turns `GET /api/printer` into printer-shaped status messages, so OrcaSlicer's own AMS sync sets the
   filament slots and colours; its script part then moves each slot to the preset the snapshot names
-  (`slicer_preset` per tray and for the external spool, see the printer snapshot above) or to the user's preset with the slot's
+  (`slicer_preset` per tray and for the external spool, see the printer snapshot above; only a preset for the slot's
+  material) or to the user's preset with the slot's
   `filament_id`. It reads with the preset's print host and API key (the slicer token, in `X-API-Key`), follows no
   redirect (the key goes to the print host only, so the bridge must answer `/api/printer` at that address itself)
   and stops with a notice on a `schema_version` other than 1, so a change that raises it needs a new plug-in too. Install
@@ -794,9 +818,10 @@ when they need it. Read the section of the area you change; keep it current in t
   `createPrinterControlService` (`src/services/printer/control.ts`, no Hono):
   - **Reachable for commands** means connected *and* a status report since that connection, at most 10 s old
     (`REPORT_STALE_MS`; the P2S reports about once a second). A half-open connection, which MQTT's keepalive
-    finds only after about 90 s, takes no commands (`unavailable`, 503). The slot commands (`writeSlot`,
-    `checkSlotFeed`, `rereadSlot`) need more: slot values of this connection (see "AMS slots and spool
-    assignment", fresh slot values).
+    finds only after about 90 s, takes no commands (`unavailable`, 503); after the same 10 s the queue counts the
+    printer as out of sight too (`wiring.ts`, `docs/QUEUE.md`). The slot commands (`writeSlot`, `checkSlotFeed`,
+    `rereadSlot`) need more: slot values of this connection (see "AMS slots and spool assignment", fresh slot
+    values).
   - **Invariant #8:** every command subscribes before publishing, fails fast on a `result: "FAIL"` reply to its own
     command and `sequence_id` (`ERROR STATE` → 409, anything else → 503) or on a disconnect (503), and resolves
     only when a later status report shows the new state: `paused`; `printing`/`preparing` after a resume;
@@ -807,9 +832,13 @@ when they need it. Read the section of the area you change; keep it current in t
     nozzle, plate type and filaments: `src/services/preflight/`), sends only from a `passed` result, only that
     result's `print_mapping`, and only when it equals `input.releasedMapping` (the job's `printMapping`). It
     also refuses during a filament change purge (spike B: the printer answers `ERROR STATE` then) and while
-    another command waits for its confirmation (two starts at once). `beforeSend` runs once all checks passed,
-    right before the publish: the queue's `startSent(id, taskId)` goes there, so the plate is occupied from the
-    sent command on; if it throws, nothing is sent. The start counts as confirmed only by a report of
+    another command waits for its confirmation (two starts at once). Once that gate passed it checks the K
+    profiles of the used slots and chooses again where a slot shows another one (AP-33 step 3, see "AMS slots and
+    spool assignment"); then it waits until no other command is in flight (a light command sent meanwhile; refused
+    as busy after the command limit), and after any such wait it runs the gate once more, from a fresh look.
+    `beforeSend(notes)` runs once all checks passed, right before the publish: the queue's `startSent(id, taskId,
+    remoteName, notes.warnings)` goes there, so the plate is occupied from the sent command on and the job keeps the
+    start's warnings; if it throws, nothing is sent. The start counts as confirmed only by a report of
     `preparing`/`printing` that names its `task_id` (20 s). After a 503 or 504 the command may have reached the
     printer: the queue keeps the plate occupied and the job follows the reports (`docs/QUEUE.md`). Its only
     caller is the queue runner (`src/services/queue/runner.ts`: release → FTPS upload → start; `docs/QUEUE.md`,
@@ -1020,7 +1049,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `[::1]`, for development against `npm run dev` of the app) and `APP_API_TOKEN` (an admin's token, `pq_` and 43
     characters, created in the app under More > For scripts and AI agents; a malformed one stops the start like any
     malformed variable). With either one empty the access is **off** and the bridge runs as before; with exactly one
-    set it warns once at the start (`missing`). `APP_SYNC_MINUTES` (1–1440, default 10): the refresh period. With
+    set it warns once at the start (`missing`). `APP_SYNC_MINUTES` (1–1440, default 10): the refresh period.
+    `APP_SEND_BOOKINGS` (`true`/`false`, default `false`): whether the usage of a print goes to the app as bookings
+    ("Usage bookings" below; the Ansible role's variable for it would be `bridge_app_send_bookings`). With
     `MOCK_HARDWARE=true` and no `APP_URL`/`APP_API_TOKEN` a **fake app in memory** (`src/adapters/app/fake.ts`, three
     spools: an original Bambu spool, one with a tag, one without) stands in, so the whole path runs in development
     and tests without the internet; with both set, mock hardware talks to the real app (for example the app on this
@@ -1060,7 +1091,9 @@ when they need it. Read the section of the area you change; keep it current in t
     transaction – at the start, every `APP_SYNC_MINUTES`, and on demand; a refresh
     under way is joined, never started twice – and (2) by the app's answer to a create or a link, written at once
     (a row that still holds the same tag UID loses it). A create or link that ends while a refresh runs is kept if
-    it is newer than the refresh's list. **A failed refresh keeps the copy** and records its time and failure code in
+    it is newer than the refresh's list, and so is what a booking's answer left in a spool while a refresh runs
+    (`beginRefresh` marks the start; `setQuantity` notes the spool, and `replaceAll` keeps its row from the list's
+    older value until the next refresh). **A failed refresh keeps the copy** and records its time and failure code in
     `spool_sync` (never a text of the app, a URL or a token); the first failure of a row is a warning in the log, a
     success afterwards an info line. Lookups and the search never ask the app.
   - **Create** (`create`, the panel's "new spool"): the fields are checked with zod (`SpoolCreateSchema`: material
@@ -1261,6 +1294,44 @@ when they need it. Read the section of the area you change; keep it current in t
     sending it with success (00:07:02), as it shows the external form of `ams_filament_setting`. The hardware test
     has to confirm `extrusion_cali_sel` for an AMS slot and with a profile other than -1, and that the report then
     shows the slot's new `cali_idx`.
+  - **The K profile again before a print** (AP-33 step 3, to-do `kprofile-reselect-before-print`; built 2026-12-18,
+    **not yet tried at the printer**; scope section 4 item 5: the printer can lose a slot's profile, e.g. after a
+    restart). In `startPrint`, after its pre-flight passed and before `project_file`: for every slot the print's
+    mapping uses (`slotsOfMapping`: the AMS slots of `ams_mapping2`, or the external holder) that holds a spool the
+    bridge wrote (`assignedProfiles` of the slot service: every row but `bambu`, with its `cali_idx` and the spool's
+    filament ID the bridge writes for the spool now), `planKProfileReselection` (`kprofile.ts`, pure) decides: the
+    slot shows the profile the bridge chose last → nothing (the common case); another one, or no choice kept →
+    **choose again**, never send the old choice: the printer's list for the nozzle it has now
+    (`extrusion_cali_get`, once for all slots), the one rule `kProfileTarget` (also the K step's after a write):
+    exactly one profile with the filament ID and the nozzle → that one, also over another the slot shows; none or
+    several → the printer default, unless the slot shows a profile that fits – one of several a person selected at
+    the printer stays (never back to "no profile" while one fits). `extrusion_cali_sel` only when the choice differs
+    from what the slot shows, and the slot assignment keeps the choice (`keepKProfile`, its `cali_idx`), so the next
+    start sends nothing – also when the choice is the printer default. Never touched: a slot that may hold an
+    original Bambu spool by `writeSlot`'s condition (`bambu` true, or an AMS slot whose tag fields are not reported:
+    `bambuSpoolStatus`). Nothing sent and a warning: no such slot in the report, a slot being read, no `cali_idx`,
+    the spool unknown, or **a slot that no longer shows the filament ID the bridge writes for its spool** (set to
+    another filament at the printer, or the spool changed in the app since; the assignment keeps no copy of what was
+    written, so the spool's filament ID now stands for it). Each selection is confirmed by a report showing the
+    slot's `cali_idx` (10 s), all of it within 30 s
+    (`DEFAULT_K_PROFILE_RESELECT_BUDGET_MS`; a slot not reached in time gets a warning), and the control is busy
+    meanwhile. Only slot values of this connection count (`slotPartsMissing`): right after a reconnect, before a
+    report carried the AMS again, the merged report may show the profiles of before a restart of the printer, so
+    every such slot gets a warning and nothing is sent. **A selection that fails does not stop the start:** it is
+    logged, and the job keeps a warning `k_profile_not_selected` (scope `moment`, `target` the slot) after the
+    warnings of its pre-flight result (`preflight_result.warnings`, in place of those of an earlier start; a job
+    without a kept result gets one of phase `start` carrying only them); the panel's job details and the app's job
+    card show it as they show the pre-flight's warnings ("The K profile of slot A1 could not be checked or selected
+    again before the start: the printer may print this filament with its default K value."). The printer then prints
+    with whatever profile it has. A printer gone away meanwhile ends the start as before (503 at the second gate).
+    When every profile is as chosen – the common case – nothing is sent but `project_file`, and the hook runs in the
+    same tick as before (a replay of the recorded start `print-ams` says so). The recordings show `cali_idx` in
+    every status report for every filled tray and the external holder (`vir_slot`), always -1 (no slot had a profile
+    of its own); an empty tray reports none. Whether the printer really loses a selected profile, and when, whether a
+    selection on an idle printer comes back in the slot's `cali_idx`, whether an index survives adding or deleting
+    profiles, and whether a slot keeps its index after a nozzle change (then the bridge would see no difference and
+    send nothing), only the printer can show. The control mock keeps the profiles it selected, so it selects
+    nothing again; its K step after a write uses the same rule.
   - **Spool → slot values** (`setting.ts`): the material trimmed and in upper case as `tray_type`, the copy's
     `filament_id` as `tray_info_idx`, the colour `#RRGGBB` as `RRGGBBFF`; a spool without one of them is refused
     (409, naming the spool and what to set in the app). The nozzle temperatures are the spool's when it has both,
@@ -1333,7 +1404,6 @@ when they need it. Read the section of the area you change; keep it current in t
     watcher, and a change of an assignment, a write, a feed check or a re-read answers 503. Spools go out of the
     simulated AMS and into it through two admin-only routes, registered only with the simulation (see "Load window
     after a scan", mock hardware).
-  - **Next:** the K profile selected again before a print (the printer can lose it).
 - Load window after a scan (AP-33, step 2; built 2026-12-18, **tried with mock hardware only, not yet at the printer
   and the reader**): a spool scanned at the NFC reader goes into the slot it is pushed into. `src/services/spool-load/`
   (no Hono): `rules.ts` – what a scan opens, which slot took the spool, when the AMS has read it and what happens
@@ -1683,14 +1753,21 @@ when they need it. Read the section of the area you change; keep it current in t
     goes nowhere, without an error (it is still kept on the job). **Deploy the change while no job is active:** a job
     that is starting or printing when the bridge restarts into this version has no record yet, so it ends with a
     record made at its end – without `sent_at`, progress or spools.
+  - **When a record ends** – with its job (`end`), by the printer's state (`endByPrinter`) or unseen (`endLost`) –
+    the hook `onRecordEnded` (`PrintHistoryDeps`) hears of it with the record as it ended, inside the same savepoint:
+    the usage bookings ("Usage bookings" below) compute what the print took then, in the transaction of the end. A
+    record that ends before its start command went out is not told. The record keeps the result as **`usage`**
+    (migration `0013_print_record_usage.sql`, `usage_json`): `null` while it runs, for a print that never printed
+    and for a print from the screen.
   - **API:** `GET /api/history?limit=&before=` (`allow('admin', 'panel')`, never the slicer) – `{ records,
     next_before }`, newest first by record id, `limit` 1–200 (default 50), `before` the `next_before` of the page
-    before (`null` on the last page); each record as `PrintRecord` (above, snake_case, `duration_s`). 503 on a
+    before (`null` on the last page); each record as `PrintRecord` (above, snake_case, `duration_s`, `usage`). 503 on a
     bridge without print records (tests of other areas). The panel's own history view still lists ended jobs from
     `GET /api/jobs`.
-- Outbox (AP-27, choice B14, to-do `bridge-print-records-outbox`; built 2026-12-18 against the fake app, **nothing
-  enqueued in production yet** – the events and progress snapshots come with to-do `bridge-events-progress-wiring`,
-  the usage bookings with AP-34): the scope's `Outbox`, events and usage bookings waiting for the app, each delivered
+- Outbox (AP-27, choice B14, to-do `bridge-print-records-outbox`; built 2026-12-18 against the fake app; the job
+  events go through it since to-do `bridge-events-progress-wiring` – see "Job events and progress" below –, the
+  usage bookings since to-do `usage-bookings-ap34` while `APP_SEND_BOOKINGS` is on): the scope's `Outbox`, events and
+  usage bookings waiting for the app, each delivered
   exactly once, also across an outage of the internet and a restart of the bridge. `src/services/outbox/` (no Hono):
   `service.ts` (the worker), `store.ts` (the SQL, table `outbox`, migrations `0009_outbox.sql` and
   `0010_outbox_app_error.sql`);
@@ -1719,6 +1796,9 @@ when they need it. Read the section of the area you change; keep it current in t
     is there and takes the token for its spools, not that it has the channel; for `unreachable`, `unauthorized` and
     `forbidden` it lets `hello` be asked at once, which decides. A `hello` whose `now` is more than 5 minutes off the
     bridge's clock is logged as a warning. Its `limits` are not used yet: the outbox sends one item per call.
+    `askGate()` lets a sender outside the outbox – the progress snapshots, never queued – have `hello` asked while
+    nothing waits: once at once while the gate is unchecked or its next ask is due, never while it is open, and
+    without a timer of its own, so a closed gate is asked no more often than with entries waiting.
   - **Enqueue:** `outbox.enqueue({ kind, path, method?, payload, ttlMs?, id? })` → the id. Synchronous, without a
     transaction of its own: called inside the transaction of the change it reports, both are kept or neither; the
     worker looks once that transaction is over. `path` must be under `/api/`; `id` (a UUID in lower case) only when
@@ -1777,3 +1857,190 @@ when they need it. Read the section of the area you change; keep it current in t
     on `hello` and on every delivery), one of another contract, or an unreadable answer, and `helloCalls()` counts
     the asks. `test/app/fake-app-server.ts` serves it over HTTP under `/api/bridge/`. With mock hardware and no
     `APP_URL` the outbox delivers to it.
+- Job events and progress (AP-27, AP-47, to-do `bridge-events-progress-wiring`; built 2026-12-18 against the fake
+  app): what the app hears of a job that points to one of its requests, by contract 1 of the bridge → app channel
+  (`../docs/BRIDGE_APP_CHANNEL.md`, sections 4 and 6). `src/services/channel/` (no Hono): `events.ts` (the job
+  events), `progress.ts` (the snapshots); the bodies' schemas in `src/shared/channel.ts`, written from the contract in
+  its stricter reading where the app's own schemas are looser (any UUID version, fractions of a second, unknown fields,
+  optional end fields): the bridge sends nothing only one side would take. **Off without app access**
+  (`APP_URL`/`APP_API_TOKEN` unset and no mock hardware): no event is written, no snapshot sent – so the changes of
+  such a period never reach the app, also not once the access is set (by design: nothing piles up for an app that is
+  not there). Every call to
+  `/api/bridge/*` – `hello`, the outbox's deliveries, the progress – carries **`X-Bridge-Time`**, the bridge's clock
+  when that attempt goes out (`BRIDGE_TIME_HEADER` in `src/adapters/app/client.ts`; set per attempt, never stored with
+  an outbox entry), so that the app corrects an event's `occurred_at` for the difference between the two clocks
+  before it compares it with a person's last change.
+  - **Job events** go through the outbox, written by the queue's hooks inside the transaction of the change they
+    report (`src/index.ts` composes `onJobSaved` from the events' hook and then the print records' – so that a
+    job's end event goes into the outbox ahead of the bookings its record's end writes –, and sets the new
+    `onJobDeleted`, which the queue calls in `remove` after the delete, guarded like `onJobSaved`): an event exists if
+    and only if its change was saved; its id (a UUID) is made once and is the item's `id` and the entry's
+    `Idempotency-Key`; `occurred_at` is the time of the change (`startedAt`, `finishedAt`, the outcome's
+    `updated_at`), never of the delivery. The outbox is opened before the queue, because the queue's opening can end
+    a job already (`bridge_restarted`). The body is the whole call, `{ "events": [ <one event> ] }`, to
+    `POST /api/bridge/events`; the entry's `kind` is the event's type. `job_started` at `STARTING` → `PRINTING` or
+    `PAUSED` (with `estimated_seconds` from the file, `data` left out without one); `job_completed`, `job_failed` (the
+    job's `failure_reason`), `job_cancelled` at the end (with `open_jobs`, `print_seconds` between `startedAt` and
+    `finishedAt`, `energy` from the print record – `null` until AP-44 – and for a failed or cancelled print
+    `printed_share`, the record's highest progress, `null` for a job that never printed); `job_outcome` with the
+    plate confirmation's outcome; `job_removed` for a deleted `QUEUED` job. `open_jobs` counts the other jobs of the
+    request that are `QUEUED`, `UPLOADING`, `STARTING`, `PRINTING` or `PAUSED`, in the same transaction. A job's
+    `filename` and `plate` stay as they were when it is queued again (`requeue`), so the app knows the reprint of a
+    failed plate. **A job without a request sends none** (the owner's own prints): the contract has no job event
+    without one; the notices for push messages (`print_finished`, `print_paused`, `hms_error`) go for every print
+    (below). The bridge cannot set or change a job's request
+    after its upload, so the contract's `job_started` for a request set on an active job and `job_removed` for a
+    request taken away never arise. A job event never expires (no `expires_at`): however long the app lacked the
+    channel, the events go in their order once the gate opens – how the app keeps weeks-old events from becoming
+    pushes is the app's (see the contract). Writing an event runs in a savepoint of its own (`SAVEPOINT job_event`):
+    one that fails is undone and logged (once for a run of failures), and the change goes through without it – the
+    app never hears of it. So it is **counted as `lost`** (`Outbox.lost(kind)`) and shown in the outbox's summary
+    (`lost: { count, last_at, last_kind }` in `GET /api/app-access` and `GET /api/outbox`). The count lives in memory
+    and starts at 0 with every start of the bridge; with the log line for each run that is enough for now – a table
+    would need a migration for something that should not happen.
+  - **Progress snapshots** (`PUT /api/bridge/requests/{request_id}/progress`) are **direct calls, never outbox
+    entries** (contract, section 6: never queued, never repeated): while a job with a request is active, each look of
+    the queue at the printer may send one – at once when `state` changes (`preparing` for `UPLOADING`, `STARTING` or a
+    printer that prepares, `printing`, `paused`) and the end state once when the job ends (`finished` with 100 %, the
+    last layer and 0 minutes; `failed`, `cancelled` with the last values and no time left); otherwise at most every
+    30 s and only when a value changed; with values unchanged once every 90 s while the printer reports, so that a
+    paused print does not go stale in the app (120 s). Values only of a print the printer has shown (before, its
+    reading names the print before); unknown ones `null`, never 0; `expected_end_at` is `captured_at` plus the
+    remaining minutes. A snapshot that fails is dropped – the next one goes at its time, so only the newest travels.
+    **Only what was sent counts as sent:** while the outbox's gate is not open (the first job after a start, before
+    `hello` answered) and for 15 minutes after a `401` or `403`, the snapshot stays due – it asks for the gate
+    (`askGate`, at most once per 30 s) – and the moment the gate opens (`Outbox.onGateOpened`) a fresh one goes; a
+    job that ended meanwhile sends its end state then. **Nothing silences a job for good:** after a `404` (no such 3D
+    request, or an app that lost the channel – its outbox then closes the gate) the job waits until the gate opens
+    again; after `stored: false, reason: ended` (the app has not taken the job's `job_started` yet, as after a new
+    database, or the job is over there) it tries again after a minute. One log line per failure class, never the
+    body. The snapshot names nothing of the printer. The interval is the contract's 30 s, not
+    yet the `limits` of the app's `hello` (the outbox does not keep them).
+  - **Fake app:** `createFakeApp({ checkChannel: true })` (mock hardware and these tests) refuses an events body that
+    does not fit `src/shared/channel.ts` with 400, as the app does, and keeps the progress snapshots
+    (`controls.progress()`, answered `stored`, `older` for an older `captured_at`, or as `queueProgressOutcomes`
+    says); `test/app/fake-app-server.ts` serves `PUT /api/bridge/requests/{id}/progress`. The contract's examples are
+    fixtures in `test/fixtures/channel/` (`hello.json`, `progress.json`, one events body per job event type and per
+    notice type, `print_finished_screen.json` for a print without a job; `print_failed.json` is the bridge's own example
+    of its addition, not yet the contract's): the bodies the bridge sends equal them but
+    for the ids and the time, and the app's tests should assert the same files.
+- Notices (AP-40, to-do `push-event-detectors-bridge`; built 2026-12-18 against the fake app): what a person wants to
+  hear about at the printer, for the admins' devices, by section 4.3 of the contract. `src/services/channel/notices.ts`
+  (no Hono): the detectors as pure functions over one look at the printer and what they remember, and the watch that
+  runs them after every change of the queue (which hears of every fresh printer report) and writes their notices into
+  the outbox – `kind` is the notice's type, `expires_at` its `occurred_at` plus the time to live, which is also the
+  entry's: a late notice is dropped, never delivered hours late. **Off without app access and in the replay** (its
+  prints are no printer's now).
+
+  | Notice | Fires | Lives |
+  | --- | --- | --- |
+  | `print_finished` | once per print: `FINISH` of a print the bridge saw running or paused – a queue job's (with or without a request) or one from the printer's screen (`job: null`, `data.name` the printer's name of it) | 6 h |
+  | `print_failed` | once per print: `FAILED` of a print the bridge saw running or paused that no person stopped; `reason` (`filament_runout`, `error`, `unknown`), `print_error`, `message` (the catalogue's text of the code) and `name` as for `print_finished` – the bridge's addition to the contract | 6 h |
+  | `print_paused` | once per pause the printer made, again after a resume; `cause`, `print_error` and `message` (below); **never a pause a person made** (cause `user`) | 1 h |
+  | `hms_error` | once per code of severity `fatal` or `serious` **while the printer prepares, prints or is paused**, again when it comes back after it was gone for a minute or more (a shorter gap is the same error flickering); never for a code that explains the pause told, while that pause lasts; `message` the catalogue's text in English and German, `null` without one | 1 h |
+
+  - **A look** is the printer's state, how it names the print (the queue's `printRef`, the `task_id`; a print from
+    the screen by its name), `print_error`, the HMS list and, from the MQTT state store where there is one, whether
+    the AMS is in a filament change and when the printer last confirmed a `pause` or a `stop` command. No look while
+    the queue sees the printer out of sight – it hears of a new connection only from its first report that names
+    `gcode_state` – nor while the state is unknown: a reconnect never reports from stale values. Besides the queue's
+    changes the watch looks once more when a wait ends (a timer), in case no report comes before.
+  - **Once per occurrence, also across a restart:** what the detectors remember – the print last seen, its name and
+    how far it was told (`active`, `pausing`, `paused`, `finishing`, `failing`, `ended`; a phase that waits with
+    since when, a told pause with the HMS codes that explain it), the HMS errors told and since when they are gone –
+    is kept in `notice_memory` (migration 0012), written in one savepoint with the notices it led to; a write that
+    fails is undone, logged once for a run of failures, and tried again at the next look. Waits and the minute of a
+    gone HMS code count on the monotonic clock; after a restart they go on from the wall-clock time they began. A
+    restart in the second between the printer's confirmation of a pause or a stop and the report that shows it loses
+    the confirmation (the hints live in the process): that pause or stop then counts as no person's. A `FINISH` of a
+    print the bridge never saw running is no news (the first look after a start, a print from the screen that came
+    and went out of sight) – unless the queue completed the print's job within the last minute, so that every
+    `job_completed` has its `print_finished`; a finish, a failure or a pause that happened while the printer was out
+    of sight or the bridge was down, of a print it saw running, is told when it is seen, `occurred_at` then being
+    that moment. A `FAILED` the bridge never saw running is no news either.
+  - **No pause for the queue's own filament changes:** the printer stays `RUNNING` while the AMS changes (recordings
+    `print-ams`, `pause-resume-stop`); only `PAUSE` counts.
+  - **A pause waits for its code** (`PAUSE_CODE_WAIT_MS`, 20 s): the printer names a code some seconds after the
+    state (the recordings: `print_error` 2 s after its HMS entry; the stop's `0300-400C` 6 and 16 s after `FAILED`).
+    It goes the moment `print_error` names one, a person's pause (a `pause` confirmed at most 30 s before it began,
+    from the panel, the app or the slicer in the network) is settled at once and sends nothing, and any other goes
+    when the wait ends with the cause known then; a pause that ends before its wait (a resume) sends nothing.
+    `occurred_at` is the moment the pause began.
+  - **The cause of a pause:** a runout by `print_error` (`xxxx-8011`, `xxxx-801A` of the AMS and the external spool,
+    `0300-8004`, `0300-8015`; every code of that shape says so in Bambu Lab's lists) or an HMS runout entry
+    (`07xx-2s00-0002-0001`); a prompt of the AMS or the external spool to load or unload (`xxxx-C0xx`, the external
+    spool's `07FF-C006` while a spool was fed by hand) `filament_change`; any other code `error` (a cut that failed,
+    a jam, a clog, the plate warnings); without a code `user` for a confirmed `pause` (sends nothing), then `error`
+    for an active HMS error, `filament_change` while the AMS is in one, else `unknown`. `message` is the catalogue's
+    text of `print_error`, else of the first HMS error that explains the pause. The simulation has no state store:
+    its pauses are never a person's.
+  - **What explains a pause:** its HMS runout entry, the HMS errors of the module its `print_error` names (the first
+    four digits: `0700-2000-0002-0001` for `0700-8011`), or, without a code, the HMS errors that paused it. None of
+    them is an `hms_error` while the pause lasts – one runout is one push – and an HMS error that appears while the
+    pause waits for its code is held until the pause is settled.
+  - **A failure waits for the signs of a stop** (`FAIL_CODE_WAIT_MS`, 30 s): the stop's code `0300-400C`, a `stop`
+    the printer confirmed at most 30 s before, or the queue's cancel of the job (`CANCELLED`) – then it sends nothing
+    (a person did it). Another code sends `print_failed` at once (`filament_runout` for a runout, else `error`),
+    none at the end of the wait (`error` with an active HMS error, else `unknown`). Only a new code counts: at
+    `FAILED` the code of before (the told pause's, or the last look's while the print ran) stays a while – the print's
+    memory keeps it (`code`) – so a stop at the screen after a runout pause is no `print_failed filament_runout`. A
+    pause made at the printer's screen confirms no command and goes as `unknown` after its wait
+    (`docs/DETECTION_TESTS.md`, test 4).
+  - **The job events first:** the finish or failure of a queue job's print is told only once the queue has ended the
+    job (`JOB_END_WAIT_MS`, 60 s, for a queue that cannot: its look at the report failed), so that `job_completed` and
+    `job_failed` are in the outbox before `print_finished` and `print_failed`; the queue tells its listeners also
+    after a change that threw, and the store's state alone would run ahead.
+  - **The job of a notice** is the queue job that printed the print (`printRef`), with its `request_id` (`null` for a
+    job without a request), `null` for a print from the screen; an HMS error, which goes only while the printer works
+    on a print, names that print's job. For a job with a request the outbox keeps the order of `job_completed` before
+    the `print_finished` of the same job: the app tells the request's owner from the job event and the admins from
+    the notice, and an admin who owns the request hears it once (the app's rule).
+- Usage bookings (AP-34, to-do `usage-bookings-ap34`; built 2026-12-18 against the fake app): what a print took of
+  each filament, for the spool assigned to its slot at the start, by section 5 of the contract.
+  `src/services/channel/bookings.ts` (no Hono): `planUsage` (pure: a print record → what is booked), `bookingOf` (the
+  contract's item), and the service the history's `onRecordEnded` and the outbox's `onDelivered` call.
+  - **When and how:** once per print, when its record ends, inside the savepoint of the end – within the queue's
+    transaction for a job's end, within the history's own for an end by the printer's state – so a booking exists if
+    and only if the end was saved, and a restart neither loses nor doubles one (a record whose `usage` is kept is done
+    with). From the record's file grams per filament with the slot and spool at the start:
+
+    | The print | Booked |
+    | --- | --- |
+    | completed (also one called "failed" at the plate: the filament was used) | the file's grams per filament, `share` 1 |
+    | failed or cancelled after it printed | grams × the printed share, rounded to 0.01 g |
+    | ended unseen (`printer_lost_print`) | the same, as `failed` |
+    | a start that timed out and printed after all | by how the print really ended (its record goes on and ends then) |
+    | a job that never printed (no `started_at`) | nothing |
+    | from the printer's screen (no job, no file data) | nothing: `usage` stays `null`; a person deducts it by hand in the app |
+    | a filament without grams, or 0 g after the share | no booking for it |
+    | a slot without a spool | a booking with `spool_id: null`, the filament's material and colour, so the usage is not lost silently |
+
+  - **The printed share** is the record's `progress_percent` (the printer's `mc_percent`, the highest seen) – the same
+    share the job events send as `printed_share`. It follows the slicer's time estimate, not the filament: the start
+    sequence counts as time, and layers differ in what they take. The file's grams (`used_g` of the plate in
+    `slice_info.config`) include the purge line, the flushes and the prime tower as the slicer counts them, so
+    nothing is added for the start: an early cancel is booked a few grams off either way, a completed print as the file
+    says. Grams over the contract's 10 kg are capped there.
+  - **Sent** – one outbox entry per booking (`kind: booking`, `POST /api/bridge/bookings`, the body
+    `{ "bookings": [ <one> ] }`, the contract's checklist; the app books each in a transaction of its own), its id
+    made once and both the item's `id` and the `Idempotency-Key` – only with **`APP_SEND_BOOKINGS=true`** and app
+    access. **Off by default** until the owner decides how the app's deduction by hand and the bookings exclude each
+    other (contract 5.1, to-do `manual-deduction-vs-bridge-booking`): off, the usage is computed and kept on the
+    record all the same (`usage.sent: false`, booking ids `null`), so the history shows it, and **it is never sent
+    later**, also when the switch goes on: a person deducted those prints by hand. **The switch is the brake for the
+    bookings that wait as well:** while it is off the outbox holds back its pending `booking` entries (its `held`
+    option) – they stay pending, are neither sent nor parked nor dropped, the other entries go past them, and the
+    summary counts them as `held` (`GET /api/app-access`, `GET /api/outbox`); once the switch is on again they go,
+    with their keys. Held, not dropped: a dropped booking is a deduction lost for good, while a held one can still go
+    once the owner has decided.
+  - **The answer** (the outbox's new `onDelivered`, which hands over the app's body of a 2xx; the client's `deliver`
+    resolves with it): per booking its `result` and `remaining_g` are kept on the record; `booked` sets the spool's
+    copy to what the app says is left at once (`spool_copy.quantity_g`, also for the pre-flight's low-filament
+    warning) – not for a repeat (`duplicate`), whose answer is the first one's; `unassigned` and `spool_missing` stay
+    a note on the record (and a log line). An answer never sends anything again. A usage that cannot be written (the
+    savepoint fails) is lost for good, as the record has ended: each one is an error line with its record and job,
+    for a deduction by hand.
+  - **Fake app:** with `checkChannel` it refuses a bookings body that does not fit `src/shared/channel.ts` with 400,
+    and answers bookings like the app: a spool it has loses the grams (never below 0) and the answer says what is
+    left, no spool is `unassigned`, an unknown one `spool_missing`, a repeat gets the first answer with `duplicate`.
+    The contract's example is `test/fixtures/channel/bookings.json`.

@@ -1,0 +1,17 @@
+{
+  "events": [
+    {
+      "id": "0193e3a2-7c1e-7b3a-9d5e-2f1d3b4c5a91",
+      "type": "print_failed",
+      "occurred_at": "2026-12-18T02:13:40Z",
+      "expires_at": "2026-12-18T08:13:40Z",
+      "job": null,
+      "data": {
+        "reason": "error",
+        "print_error": 50348035,
+        "message": { "en": "A made-up text of the code.", "de": "Ein erfundener Text des Codes." },
+        "name": "bracket"
+      }
+    }
+  ]
+}

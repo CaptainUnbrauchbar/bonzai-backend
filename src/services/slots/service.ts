@@ -20,6 +20,8 @@
 //   - The watcher acts on fresh reports only (`rules.ts`), and keeps in memory which slots the AMS has not read
 //     since they were seen empty (`unverified`).
 //   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
+//   - Before a print starts, the control service selects the K profiles of the used slots again
+//     (`assignedProfiles`): every slot with a spool the bridge wrote, never one with an original Bambu spool.
 
 import { conflict, notFound, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -35,9 +37,11 @@ import type {
   SlotReleaseReason,
   SlotRereadResult,
 } from '../../shared/slots.ts';
+import type { Spool } from '../../shared/spools.ts';
 import type { Database } from '../../db/database.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
 import { findSlot, slotsAwaitedError, type PrinterControlService } from '../printer/control.ts';
+import type { AssignedSlotProfile } from '../printer/kprofile.ts';
 import { normalizeMaterial } from '../preflight/mapping.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
 import type { SlicerPresetLookup } from '../printer/snapshot.ts';
@@ -68,6 +72,17 @@ export interface SlotService {
   checkFeed(slot: SlotParam): Promise<SlotFeedCheckResult>;
   /** Reads an AMS slot's spool again (`ams_get_rfid`), with the slot afterwards (see the rules above). */
   reread(slot: SlotParam): Promise<SlotRereadResult>;
+  /**
+   * The slots holding a spool the bridge wrote – never an original Bambu spool, whose profile the printer manages –
+   * with the K profile it chose last and the filament ID it writes for the spool: the start checks those slots.
+   * Empty for the replay.
+   */
+  assignedProfiles(): AssignedSlotProfile[];
+  /**
+   * Keeps the K profile the start chose again for a slot with a spool the bridge wrote, so that the next start finds
+   * it (and sends nothing). Nothing for another slot or the replay.
+   */
+  keepKProfile(address: { amsId: number; trayId: number }, caliIdx: number): void;
   /** Starts the watcher on the printer's reports. */
   start(): void;
   stop(): void;
@@ -96,6 +111,16 @@ export type SlotServiceOptions = {
   /** The replay of a recording: its slots are no printer's now. No watcher; `assign` and `release` answer 503. */
   readOnly?: boolean;
 };
+
+/** The filament ID the bridge wrote for a spool (`slotSettingOfSpool`); `null` for one it cannot write or not know. */
+function filamentIdOf(spool: Spool | null): string | null {
+  if (!spool) return null;
+  try {
+    return slotSettingOfSpool(spool).tray_info_idx;
+  } catch {
+    return null;
+  }
+}
 
 const isExternal = (amsId: number, trayId: number) =>
   amsId === EXTERNAL_AMS_ID && trayId === EXTERNAL_TRAY_ID;
@@ -383,6 +408,30 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         if (latest) observe(latest);
       }
       return { started_at: read.started_at, finished_at: read.finished_at, slot: currentView(amsId, trayId) };
+    },
+
+    assignedProfiles() {
+      if (options.readOnly) return [];
+      return store
+        .all()
+        .filter((row) => row.source !== 'bambu')
+        .map((row) => ({
+          amsId: row.ams_id,
+          trayId: row.tray_id,
+          caliIdx: row.cali_idx,
+          filamentId: filamentIdOf(spools.find(row.spool_id)),
+        }));
+    },
+
+    keepKProfile({ amsId, trayId }, caliIdx) {
+      if (options.readOnly) return;
+      if (store.setCaliIdx(amsId, trayId, caliIdx)) {
+        log.info('Kept the K profile chosen again for a slot', {
+          ams_id: amsId,
+          tray_id: trayId,
+          cali_idx: caliIdx,
+        });
+      }
     },
 
     slicerPresets() {

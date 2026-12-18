@@ -7,6 +7,8 @@ import { openDatabase } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { silentLogger, type Logger } from '../../src/lib/log.ts';
+import { isoNow } from '../../src/lib/time.ts';
+import { createSpoolCopyStore } from '../../src/services/spools/copy.ts';
 import { createSpoolService, SpoolConflictError } from '../../src/services/spools/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import { SpoolCreateSchema, SpoolLinkSchema } from '../../src/shared/spools.ts';
@@ -175,6 +177,56 @@ describe('refresh', () => {
 
     expect(spools.byNfcUid(NEW_UID).id).toBe(created.id);
     expect(spools.state().spoolCount).toBe(4);
+  });
+
+  it('keeps what a booking’s answer left in a spool while a refresh was under way; the other rows follow the list', async () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    const fake = createFakeApp({ now: () => new Date('2026-12-18T10:00:00Z') });
+    let clock = Date.parse('2026-12-18T12:00:00Z');
+    let release: () => void = () => undefined;
+    let gate: Promise<void> | null = null;
+    const app = wrapped(fake.inventory, {
+      listFilaments: async () => {
+        const list = await fake.inventory.listFilaments(); // the list before the booking
+        if (gate) await gate;
+        return list;
+      },
+    });
+    const spools = createSpoolService({
+      db,
+      app,
+      source: 'fake',
+      syncIntervalMinutes: 10,
+      log: silentLogger,
+      now: () => new Date(clock),
+    });
+    await spools.refresh();
+    const quantity = (appId: number) =>
+      db.get<{ quantity_g: number }>('SELECT quantity_g FROM spool_copy WHERE app_id = ?', appId)?.quantity_g;
+    const [first, second] = db.all<{ app_id: number; quantity_g: number }>(
+      'SELECT app_id, quantity_g FROM spool_copy ORDER BY app_id',
+    );
+    if (!first || !second) throw new Error('the fake app has spools');
+    // Another spool changed by hand in the copy (as if out of date): the refresh puts the list's value back.
+    db.run('UPDATE spool_copy SET quantity_g = 1 WHERE app_id = ?', second.app_id);
+
+    clock += 600_000;
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const refreshing = spools.refresh();
+    // A booking is answered while the list is on its way: the copy follows at once.
+    clock += 1000;
+    createSpoolCopyStore(db).setQuantity(first.app_id, first.quantity_g - 23.4, isoNow(new Date(clock)));
+    clock += 1000;
+    release();
+    await refreshing;
+
+    expect(quantity(first.app_id)).toBeCloseTo(first.quantity_g - 23.4);
+    expect(quantity(second.app_id)).toBe(second.quantity_g);
+    expect(spools.state().spoolCount).toBe(3);
+    await spools.close();
   });
 
   it('refreshes at the start and stops at close', async () => {
