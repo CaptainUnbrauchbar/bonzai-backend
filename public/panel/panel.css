@@ -788,6 +788,11 @@ svg.i {
   line-height: 1.35;
 }
 
+/* The warm-bed line of the plate gate on a cool bed: its place is kept, so nothing below it moves */
+.top-warn.is-reserved {
+  visibility: hidden;
+}
+
 .top-next-hint {
   margin: 0;
   font-size: 12px;

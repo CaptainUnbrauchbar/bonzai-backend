@@ -120,7 +120,7 @@ export const TAP_ABSORB_MS: number;
 export function absorbUntil(untilMs: number, nowMs: number, ms?: number): number;
 export const CLICK_AFTER_UP_MS: number;
 export type TapGuard = {
-  pointerDown(id: number, absorbed?: boolean): void;
+  pointerDown(id: number, absorbed?: boolean, nowMs?: number): void;
   layoutChanged(): void;
   pointerUp(id: number, nowMs: number): void;
   pointerCancel(id: number): void;
@@ -160,6 +160,7 @@ export function plateHoldBlock(
     | undefined,
   phase?: 'start' | 'keep',
 ): PlateHoldBlock | null;
+export function streamLossView(lastState: unknown): 'shield' | 'awake';
 export function plateConfirmOutcome(
   lastJob: { status?: string } | null | undefined,
   button: 'clear' | 'failed',

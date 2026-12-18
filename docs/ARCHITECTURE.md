@@ -347,7 +347,8 @@ when they need it. Read the section of the area you change; keep it current in t
   banner + "Ignore issue" action on ignorable build-plate warnings `0500-8051` / `0500-8062` via
   `POST /api/printer/ignore`, and 1.5 s hold-to-cancel when printing, prominent plate clearance gate that names
   the job the confirmation starts – the first released one – or says that none is released yet, shows a warm bed
-  (≥ 45 °C) as an alert line, and confirms on a **hold of 2 s** (to-do `panel-plate-hold-confirm`, owner
+  (≥ 45 °C) as an alert line (its place kept while the gate shows, invisible on a cool bed, so the buttons and the
+  queue never move when the bed crosses 45 °C), and confirms on a **hold of 2 s** (to-do `panel-plate-hold-confirm`, owner
   2026-12-18: the panel stands at the printer, so there is no confirmation sheet; the app keeps its sheet, as it
   may confirm from afar): **Plate is clear** and, after a print of the queue, **Print failed**, each with the hint
   `hold 2 s`; a teal fill grows over the button (`--hold` through the CSSOM, on animation frames only while held),
@@ -419,8 +420,12 @@ when they need it. Read the section of the area you change; keep it current in t
   output is never touched. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
   active brightness (a finger still down as the page appears clicks nothing). When that stream breaks, the panel
-  treats the display as awake and runs its own idle timer until the stream is back; a touch on its standby image
-  counts as awake at once, so a helper that stopped in `standby` never keeps the plate gate from confirming. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
+  runs its own idle timer until the stream is back (`streamLossView`): after `active` or `dimmed` it treats the
+  display as awake; after `off` or `standby` the display may still be dark (only the helper switches it on), so
+  the page stays behind the standby shield and the first touch only reveals it, never acting on what lies under the
+  finger. A touch on the standby image counts as awake at once, so a helper that stopped in `standby` or `off`
+  never keeps the plate gate from confirming. The tap guard forgets, at each press, the lifted pointers whose click
+  can no longer come. **Spools in the slots** (AP-33 step 1, see "AMS slots and spool assignment"): every slot row
   and the external row show the assigned spool of the copy (name, maker · material · `manual` or `Bambu RFID`, the
   grams left with a fill bar from `quantity_g` / `nominal_weight_g`; without an assignment what the AMS reports) and
   `[state]` hints for an unknown Bambu spool (`[new spool]`), an unverified slot (`unverified`, when the bridge sends
