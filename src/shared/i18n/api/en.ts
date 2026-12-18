@@ -158,10 +158,11 @@ export const en = {
       `${code} is refused: set a temperature through POST /api/printer/temperature, which switches the heater off after 30 minutes.`,
     gcodeNotAllowed: (code: string, allowed: string) =>
       `${code} is not on the allowlist of the free line, which allows only commands that neither move nor heat: ${allowed}.`,
-    gcodeParams: (code: string, letters: string) =>
-      letters === ''
+    gcodeParams: (code: string, params: string) =>
+      params === ''
         ? `${code} takes no parameters.`
-        : `${code} takes only the parameters ${letters}, each at most once.`,
+        : `${code} takes only ${params} (whole numbers in these ranges, an axis letter without a value), each at most once.`,
+    gcodeOnlyComment: 'The line holds only a comment: there is nothing to send.',
     gcodeNotConfirmed: 'A G-code line is sent only once the person confirmed it (confirm: true).',
     slotWithoutTemperatures: 'The slot has no nozzle temperatures. Set its filament first.',
     slotTooHot: (max: number) =>

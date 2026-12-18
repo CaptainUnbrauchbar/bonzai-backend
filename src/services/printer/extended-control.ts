@@ -547,14 +547,16 @@ export function createExtendedControl({
   /** The holds of the file, armed again; one whose time has passed waits for the printer to be in sight. */
   function restoreHolds(): void {
     for (const stored of heatHolds?.load() ?? []) {
-      const offAtMs = Date.parse(stored.off_at);
-      if (!Number.isFinite(offAtMs) || holds[stored.heater]) continue;
+      const storedMs = Date.parse(stored.off_at);
+      if (!Number.isFinite(storedMs) || holds[stored.heater]) continue;
+      // Never longer than the limit from now: a clock that jumped, or a file written by hand, cannot stretch it.
+      const offAtMs = Math.min(storedMs, nowMs() + limits.heatHoldMs);
       const hold: HeatHold = { expected: stored.expected, offAtMs, timer: null };
       holds[stored.heater] = hold;
       arm(stored.heater, hold, Math.max(0, offAtMs - nowMs()));
       log.info('Armed again a heater target the bridge had set before its restart', {
         heater: stored.heater,
-        off_at: stored.off_at,
+        off_at: new Date(offAtMs).toISOString(),
       });
     }
   }

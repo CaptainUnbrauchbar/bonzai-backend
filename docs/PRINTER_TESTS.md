@@ -104,19 +104,20 @@ the screen).
 ### 5. One G-code line (harmless lines)
 
 - **Needs:** the plate confirmed clear in the bridge, and **no released job in the queue or `QUEUE_AUTOSTART=false`**
-  (confirming the plate clear starts a released job by itself). The line takes only the allowlist (fans, speed and
-  flow factors, `M400`, motors on and off, the progress shown): no move, no homing, no heat, refused with 400
-  otherwise. The power switch is its stop all the same.
+  (confirming the plate clear starts a released job by itself). The line takes only the allowlist with bounded
+  values (the part cooling fan `P1`, `M400`, motors on and off, the progress shown): no move, no homing, no heat, no
+  factor, refused with 400 otherwise, and it goes out in its checked form (the comment dropped). The power switch is
+  its stop all the same.
 - **Send:** `/api/printer/gcode` with `{"line":"M400","confirm":true}` (waits for moves to end: nothing happens
-  while idle). Then `{"line":"M106 P3 S128","confirm":true}` and `{"line":"M106 P3 S0","confirm":true}` to see what
-  `P3` drives on the P2S.
-- **At the printer:** nothing for `M400`; for `P3`, which fan runs, if any.
+  while idle). Then `{"line":"M106 P1 S128","confirm":true}` and `{"line":"M107 P1","confirm":true}`.
+- **At the printer:** nothing for `M400`; the part cooling fan at about half speed, then off.
 - **Expected answer:** 202 with `status` `sent`; `printer_reply` `success` (the printer answered our sequence id
   within 3 s) or `none`.
-- **The recording must show:** the answer to our `gcode_line` (our `sequence_id`? `result`, `return_code`); for `P3`
-  which of `big_fan1_speed`, `big_fan2_speed` and `airduct.parts` move.
-- **Assumed:** the printer answers a `gcode_line` from the bridge under the bridge's `sequence_id`; `P3` is no fan of
-  the P2S itself.
+- **The recording must show:** the answer to our `gcode_line` (our `sequence_id`? `result`, `return_code`); for
+  `M106 P1` the part fan's entry in `airduct.parts` and `cooling_fan_speed` moving. The other fan indices (`P2`,
+  `P3`) stay off the list until a recording of the screen's own fan controls shows what they drive on the P2S
+  (to-do `snapshot-fans-airduct-recording`).
+- **Assumed:** the printer answers a `gcode_line` from the bridge under the bridge's `sequence_id`.
 
 ### 6. Homing and jogging from the printer's own screen (record only; the bridge sends nothing)
 

@@ -32,37 +32,36 @@ function refusal(call: () => unknown): string {
 }
 
 describe('gcode_line: one free line', () => {
-  it('sends the line as it is, with the line end the printer expects', () => {
-    const cmd = buildGcodeLineCommand(SEQ, 'M106 P3 S128 ; chamber fan?');
+  it('sends the checked form: capitals, one blank, no leading zeros, the comment dropped', () => {
+    const cmd = buildGcodeLineCommand(SEQ, 'M106 P1 S128 ; part fan at half');
     expect(cmd).toEqual({
       namespace: 'print',
       command: 'gcode_line',
       sequenceId: SEQ,
-      payload: { print: { sequence_id: SEQ, command: 'gcode_line', param: 'M106 P3 S128 ; chamber fan?\n' } },
+      payload: { print: { sequence_id: SEQ, command: 'gcode_line', param: 'M106 P1 S128\n' } },
     });
     // Compact JSON without whitespace outside the strings (scope section 4 item 2).
     expect(encodePrinterCommand(cmd.payload)).toBe(
-      '{"print":{"sequence_id":"30001","command":"gcode_line","param":"M106 P3 S128 ; chamber fan?\\n"}}',
+      '{"print":{"sequence_id":"30001","command":"gcode_line","param":"M106 P1 S128\\n"}}',
     );
-    // Leading blanks are kept: the line is not rewritten.
-    expect(paramOf(buildGcodeLineCommand(SEQ, '  M400'))).toBe('  M400\n');
-    expect(paramOf(buildGcodeLineCommand(SEQ, `;${'x'.repeat(119)}`))).toBe(`;${'x'.repeat(119)}\n`);
+    expect(paramOf(buildGcodeLineCommand(SEQ, '  m0106   p1 s0128  '))).toBe('M106 P1 S128\n');
+    expect(paramOf(buildGcodeLineCommand(SEQ, 'm18 x y;by hand'))).toBe('M18 X Y\n');
   });
 
   it.each([
     'M106 P1 S255',
-    'm106 p2 s0',
+    'M106 S0',
+    'M106 P1',
     'M107',
-    'M107 P3',
-    'M220 S80',
-    'M221 S95',
+    'M107 P1',
     'M400',
     'M17',
+    'M17 Z',
     'M18 X Y',
-    'M84 S30',
-    'M73 P50 R12',
-    'M0106 S128',
-    '; only a comment',
+    'M84 E',
+    'M73 P0',
+    'M73 P100 R9999',
+    'M73 R0',
   ])('allows %s', (line) => {
     expect(() => buildGcodeLineCommand(SEQ, line)).not.toThrow();
   });
@@ -79,6 +78,10 @@ describe('gcode_line: one free line', () => {
     ['the bed heater', 'M140 S110', 'POST /api/printer/temperature'],
     ['a blocking bed wait', 'M190 S60', 'POST /api/printer/temperature'],
     ['a PID tuning', 'M303 E0 S200', 'POST /api/printer/temperature'],
+    // Factors the next print would inherit: the speed route exists, the flow factor belongs to the slicer.
+    ['the speed factor', 'M220 S80', 'not on the allowlist'],
+    ['a huge flow factor', 'M221 S5000', 'not on the allowlist'],
+    ['a negative flow factor', 'M221 S-50', 'not on the allowlist'],
     ['saving settings', 'M500', 'not on the allowlist'],
     ['loading settings', 'M501', 'not on the allowlist'],
     ['factory settings', 'M502', 'not on the allowlist'],
@@ -90,10 +93,26 @@ describe('gcode_line: one free line', () => {
     ['another AMS macro', 'M623', 'not on the allowlist'],
     ['a tool change', 'T1', 'not on the allowlist'],
     ['no command at all', 'hello', 'not on the allowlist'],
+    ['a line number', 'N1 M400', 'not on the allowlist'],
     ['a second command on the line', 'M400 G28', 'takes no parameters'],
-    ['a parameter the command does not take', 'M106 P1 S128 Z5', 'only the parameters P, S'],
-    ['a parameter twice', 'M220 S80 S200', 'only the parameters S'],
-    ['a parameter that is not a number', 'M106 Sx', 'only the parameters P, S'],
+    ['a fan index unproven on the P2S', 'M106 P2 S128', 'takes only P1, S0–255'],
+    ['the chamber fan index', 'M106 P3 S128', 'takes only P1, S0–255'],
+    ['another fan off', 'M107 P3', 'takes only P1'],
+    ['a fan speed above 255', 'M106 P1 S256', 'takes only P1, S0–255'],
+    ['a negative fan speed', 'M106 S-1', 'takes only P1, S0–255'],
+    ['a fractional fan speed', 'M106 S127.5', 'takes only P1, S0–255'],
+    ['an exponent', 'M106 S2.5e3', 'takes only P1, S0–255'],
+    ['a hex value', 'M106 S0x10', 'takes only P1, S0–255'],
+    ['a speed without a value', 'M106 S', 'takes only P1, S0–255'],
+    ['words run together', 'M106 P1S255', 'takes only P1, S0–255'],
+    ['a parameter the command does not take', 'M106 P1 S128 Z5', 'takes only P1, S0–255'],
+    ['a parameter twice', 'M106 S80 S200', 'takes only P1, S0–255'],
+    ['a parameter that is not a number', 'M106 Sx', 'takes only P1, S0–255'],
+    ['a progress above 100', 'M73 P101', 'takes only P0–100, R0–9999'],
+    ['remaining minutes above 9999', 'M73 R10000', 'takes only P0–100, R0–9999'],
+    ['a motor off delay', 'M84 S30', 'takes only X, Y, Z, E'],
+    ['an axis with a value', 'M18 X5', 'takes only X, Y, Z, E'],
+    ['only a comment', '; only a comment', 'only a comment'],
   ])('refuses %s (%s)', (_name, line, rule) => {
     expect(refusal(() => buildGcodeLineCommand(SEQ, line))).toContain(rule);
   });

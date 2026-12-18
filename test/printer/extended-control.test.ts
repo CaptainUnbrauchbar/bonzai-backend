@@ -479,6 +479,13 @@ describe('the time limit of a target the bridge set', () => {
     expect(h.published.at(-1)?.print).toMatchObject({ param: 'M140 S0\n' });
   });
 
+  it('never arms a restored hold for longer than the limit from now', async () => {
+    // A clock that jumped back, or a file written by hand: five hours ahead.
+    const file = memoryHolds([{ heater: 'bed', expected: 60, off_at: '2026-12-18T17:00:00.000Z' }]);
+    const h = harness(undefined, silentLogger, file.store);
+    expect(h.clock.pending.map((p) => p.ms)).toEqual([HOLD]);
+  });
+
   it('switches a past hold off as soon as the printer is in sight after a restart', async () => {
     const file = memoryHolds([{ heater: 'nozzle', expected: null, off_at: '2026-12-18T11:50:00.000Z' }]);
     const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-18T12:00:00.000Z' });

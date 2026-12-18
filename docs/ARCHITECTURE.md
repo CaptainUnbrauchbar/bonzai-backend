@@ -876,7 +876,8 @@ when they need it. Read the section of the area you change; keep it current in t
     no report confirmed (504, a lost connection) is held as well, and any target above 0 is switched off at the end.
     The route's answer says when (`off_at`). **The holds survive a restart** (every deploy is one): each is kept in
     `<DATA_DIR>/heat-holds.json` (`src/services/printer/heat-holds.ts`, written to a temporary file and renamed;
-    not the database – a few bytes of the control's state) and armed again at the start; one whose time passed
+    not the database – a few bytes of the control's state) and armed again at the start, never for longer than the
+    limit from now (a clock that jumped, a file written by hand); one whose time passed
     while the bridge was down is switched off as soon as this connection's reports show the printer. **A graceful
     stop switches the held heaters off** (shutdown step `held heaters`, before the printer connection closes; 5 s
     for the report); one it cannot end stays in the file. The bridge never switches off a target it did not set.
@@ -892,28 +893,31 @@ when they need it. Read the section of the area you change; keep it current in t
     report that confirms it: its answer is `202` with `status: "sent"` and whether the printer answered the command
     (`printer_reply`, 3 s); the service itself refuses it without `confirm: true`, and its log names only its
     length. Every command logs what it set (heater and target, fan and percent, mode, slot).
-  - **The G-code allowlist** (`GCODE_ALLOWLIST` in `src/services/printer/commands.ts`, review of PR 86): refused by
-    default; allowed only what an admin needs that no route of its own gives and that can neither move nor heat,
-    each with its parameter letters (each at most once, a number or nothing), case ignored, a comment after `;`
-    allowed, as is a line that is only a comment:
-    - `M106 P S` – a fan by index and speed (0–255): the fan route sets only the part cooling fan, and which index
-      drives the P2S's chamber fan is still to be seen (docs/PRINTER_TESTS.md step 5).
-    - `M107 P` – a fan off.
-    - `M220 S` – the speed factor in percent: takes effect only on moves, which the line cannot start.
-    - `M221 S` – the flow factor in percent: the same, only on extrusion.
+  - **The G-code allowlist** (`GCODE_ALLOWLIST` in `src/services/printer/commands.ts`, reviews of PR 86): refused by
+    default; allowed only what an admin needs that no route of its own gives and that can neither move nor heat nor
+    set a factor the next print would inherit. Each parameter at most once, a whole number in its range (no sign,
+    point or exponent) or an axis letter without a value; case ignored. The line goes out in its checked form –
+    capitals, one blank between the words, no leading zeros, the comment after `;` dropped – so the printer gets
+    exactly what was checked:
+    - `M106 P1 S0–255` – the part cooling fan at any of the 256 speeds (the fan route has steps of 10 %). Only
+      index 1 (ha-bambulab's for the part fan): which fans `P2`/`P3` drive on the P2S no recording shows yet.
+    - `M107 P1` – the part cooling fan off.
     - `M400` – waits until moves have ended; does nothing itself (a harmless probe of the line).
     - `M17 X Y Z E` – motors on: they hold where they are.
-    - `M18`/`M84 X Y Z E S` – motors off, e.g. to move the head or the bed by hand; afterwards the printer homes
-      before its next print.
-    - `M73 P R` – the progress and remaining time the screen shows.
+    - `M18`/`M84 X Y Z E` – motors off, e.g. to move the head or the bed by hand; afterwards the printer homes
+      before its next print. No `S` (an idle delay would stay set).
+    - `M73 P0–100 R0–9999` – the progress (percent) and remaining minutes the screen shows.
 
     Refused with 400 naming the rule: every G-code (`G0`–`G3` moves, `G4`, `G28` homing, `G29` probing:
     `extended.gcodeMove`), every heater code (`M104`, `M109`, `M140`, `M190`, `M141`, `M191`, `M303`: use
     `POST /api/printer/temperature`, which has the plate rule and the time limit: `extended.gcodeHeater`), and
-    anything not listed (`extended.gcodeNotAllowed`, naming the list) – settings (`M500`–`M504`), files (`M23`,
-    `M24`), firmware (`M997`), Bambu's macros (`M1002`, `M620`–`M623`), tool changes (`T`) among them; a parameter
-    the command does not take, or a second command on the line, `extended.gcodeParams`. The strict rules (plate
-    clear, nothing else under way) stay around the line all the same.
+    anything not listed (`extended.gcodeNotAllowed`, naming the list) – the speed and flow factors (`M220`, `M221`:
+    the speed route exists, the flow factor belongs to the slicer, and the printer may keep either for the next
+    print), settings (`M500`–`M504`), files (`M23`, `M24`), firmware (`M997`), Bambu's macros (`M1002`,
+    `M620`–`M623`), tool changes (`T`) and line numbers (`N`) among them; a parameter the command does not take,
+    out of its range, or a second command on the line, `extended.gcodeParams`; a line that is only a comment,
+    `extended.gcodeOnlyComment` (nothing to send). The strict rules (plate clear, nothing else under way) stay
+    around the line all the same.
   - **Routes** in `src/routes/printer-control.ts`, all `allow('admin')`, bodies up to 1 KiB (413 beyond):
     `POST /api/printer/temperature`, `fan`, `airduct` (200), `gcode` (202 `sent`; needs `confirm: true`), `load`,
     `unload` (202 `started`). The panel gets none of them for now (loading and unloading on the panel is open). The

@@ -156,6 +156,8 @@ describe('extended control routes against the simulated printer', () => {
     ['a move off the allowlist', '/api/printer/gcode', { line: 'G1 Z-20', confirm: true }],
     ['a heater code off the allowlist', '/api/printer/gcode', { line: 'M140 S110', confirm: true }],
     ['a settings code off the allowlist', '/api/printer/gcode', { line: 'M502', confirm: true }],
+    ['a flow factor off the allowlist', '/api/printer/gcode', { line: 'M221 S5000', confirm: true }],
+    ['a fan speed out of range', '/api/printer/gcode', { line: 'M106 P1 S300', confirm: true }],
     ['a G-code line of 121 characters', '/api/printer/gcode', { line: 'M'.repeat(121), confirm: true }],
     ['the external holder', '/api/printer/load', { ams_id: 255, tray_id: 254 }],
     ['a slot that does not exist', '/api/printer/load', { ams_id: 0, tray_id: 9 }],

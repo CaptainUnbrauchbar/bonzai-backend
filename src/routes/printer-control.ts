@@ -170,12 +170,15 @@ export function printerControlRoutes({ control }: PrinterControlRouteDeps) {
       tags: ['Printer'],
       summary: 'Send one G-code line (admin only)',
       description:
-        `Sends one G-code line as it is: 1 to ${GCODE_LINE_MAX} printable ASCII characters, no line break ` +
-        '(400 otherwise), only with `confirm: true` – the person was asked first. **Only commands of an allowlist, ' +
-        `which can neither move nor heat:** ${Object.keys(GCODE_ALLOWLIST).join(', ')} (each with its own ` +
-        'parameters), or a line that is only a comment. Everything else is refused with 400 naming the rule: every ' +
-        'G-code (moves, homing, probing), every heater code (use `POST /api/printer/temperature`), settings, files, ' +
-        'firmware and Bambu macros. The strict rules hold around it as well: only over a build plate confirmed ' +
+        `Sends one G-code line: 1 to ${GCODE_LINE_MAX} printable ASCII characters, no line break (400 ` +
+        'otherwise), only with `confirm: true` – the person was asked first. **Only commands of an allowlist, which ' +
+        'can neither move nor heat nor set a factor the next print inherits, with bounded values:** ' +
+        `${Object.keys(GCODE_ALLOWLIST).join(', ')} (\`M106 P1 S0–255\`, \`M107 P1\`, \`M73 P0–100 R0–9999\`, axis ` +
+        'letters without a value). It goes out in its checked form: capitals, one blank between the words, the ' +
+        'comment after `;` dropped. Everything else is refused with 400 naming the rule: every G-code (moves, ' +
+        'homing, probing), every heater code (use `POST /api/printer/temperature`), the speed and flow factors, ' +
+        'settings, files, firmware, Bambu macros, a value out of its range, a line that is only a comment. The ' +
+        'strict rules hold around it as well: only over a build plate confirmed ' +
         'clear, never during a print. No status report shows what a line did: the bridge ' +
         'publishes it, waits up to 3 s for the printer’s answer and answers **202 with `status: "sent"`** – sent, ' +
         'not done; `printer_reply` says whether the printer answered success, a `FAIL` answer is refused (409 for ' +
