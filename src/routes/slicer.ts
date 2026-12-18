@@ -171,7 +171,7 @@ export function slicerRoutes({ queue, files, printer, log, defaultLanguage }: Sl
       const { job } = await queueSlicerUpload({
         queue,
         files,
-        snapshot: () => printer.snapshot(),
+        printer,
         saved,
         plate,
         printRequested,

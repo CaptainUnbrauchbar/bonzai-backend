@@ -551,6 +551,41 @@ describe('a start that timed out', () => {
   });
 });
 
+describe('a savepoint of the watch that can neither be released nor undone', () => {
+  it('is rolled back where it was opened, logged once, and the queue goes on', () => {
+    const { log, lines } = capturingLogger();
+    let refuseRelease = false;
+    // The connection as the print records see it: RELEASE of their savepoint fails, both times.
+    const stubborn: Database = {
+      ...db,
+      exec: (sql) => {
+        if (refuseRelease && sql === 'RELEASE print_record') throw new Error('disk I/O error');
+        db.exec(sql);
+      },
+    };
+    unwatch?.();
+    history = createPrintHistory({ db: stubborn, log, now });
+    queue = createQueueService({ db, log, now, onJobSaved: history.jobSaved });
+    unwatch = history.watch({ queue, reading: () => reading, foreignPrints: true });
+
+    const benchy = { name: 'benchy', plate: 1, started_at: '2026-12-18T09:59:00Z' };
+    refuseRelease = true;
+    report('RUNNING', null, { ...benchy, progress_percent: 10 });
+    report('RUNNING', null, { ...benchy, progress_percent: 20 });
+
+    // Nothing is left open: the queue's next change goes through, and so do later records.
+    expect(db.inTransaction()).toBe(false);
+    expect(
+      lines.filter((line) => line.msg === 'A print record left its transaction open; it was rolled back'),
+    ).toEqual([expect.objectContaining({ level: 'error', what: 'watch' })]);
+    queue.setPlateType('textured_plate');
+    expect(queue.plate().type).toBe('textured_plate');
+    refuseRelease = false;
+    report('RUNNING', null, { ...benchy, progress_percent: 30 });
+    expect(records()).toEqual([expect.objectContaining({ file_name: 'benchy', progress_percent: 30 })]);
+  });
+});
+
 describe('logging', () => {
   it('logs a run of failures of the watch once, and again after one write succeeded', () => {
     const { log, lines } = capturingLogger();

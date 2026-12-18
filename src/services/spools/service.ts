@@ -81,6 +81,8 @@ export type SpoolService = {
   find(id: number): Spool | null;
   /** The spool of the copy with this Bambu spool ID, or `null`. Answers from the copy also while the access is off. */
   findByTrayUuid(uuid: string): Spool | null;
+  /** The spool of the copy with this tag UID, or `null`. Answers from the copy also while the access is off. */
+  findByNfcUid(uid: string): Spool | null;
   search(query: string | undefined, limit: number): SpoolList;
   create(input: SpoolCreate, options?: { language?: Language }): Promise<Spool>;
   link(id: number, input: SpoolLink, options?: { language?: Language }): Promise<Spool>;
@@ -353,6 +355,12 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       return row ? spoolOf(row) : null;
     },
 
+    findByNfcUid(uid) {
+      const normalized = nfcUidOf(uid);
+      const row = normalized === null ? null : store.byNfcUid(normalized);
+      return row ? spoolOf(row) : null;
+    },
+
     search(query, limit) {
       client();
       const wanted = words(query ?? '');
@@ -492,6 +500,7 @@ export function offSpoolService(
     },
     find: () => null,
     findByTrayUuid: () => null,
+    findByNfcUid: () => null,
     search: () => {
       throw off();
     },
