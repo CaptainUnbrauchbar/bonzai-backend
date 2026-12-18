@@ -117,6 +117,10 @@ export function testApp(
     slotMock?: AppDeps['slotMock'];
     /** The load window; none unless given. */
     spoolLoad?: AppDeps['spoolLoad'];
+    /** The print records; none unless given (`GET /api/history` answers 503). */
+    history?: AppDeps['history'];
+    /** The outbox; none unless given (`GET /api/outbox` answers 503). */
+    outbox?: AppDeps['outbox'];
     /** `null`: NFC off. Default: the mock reader (with its routes). */
     nfc?: { nfc: NfcService; mock: MockNfcControls | null } | null;
   } = {},
@@ -158,6 +162,8 @@ export function testApp(
     slots: extra.slots,
     slotMock: extra.slotMock === undefined ? (simulated?.slotControls ?? null) : extra.slotMock,
     spoolLoad: extra.spoolLoad,
+    history: extra.history,
+    outbox: extra.outbox,
   });
 }
 
