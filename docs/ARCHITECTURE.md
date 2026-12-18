@@ -235,7 +235,21 @@ when they need it. Read the section of the area you change; keep it current in t
   message; for the admin and the panel (not the slicer) `{"type":"nfc","event":…,"state":{…}}` with the NFC state
   right after the first snapshot and at every NFC event, unthrottled (see "NFC reader"); for the admin and the
   panel also `{"type":"slots","event":…,"slots":[…]}` with the spools in the slots right after that and at every
-  change of an assignment (see "AMS slots and spool assignment"). The feed
+  change of an assignment (see "AMS slots and spool assignment"); for the token kinds that may read the queue (admin
+  and panel, `QUEUE_ROLES` of `src/routes/jobs.ts`; never the slicer's key, whose device-page ticket keeps the role
+  `slicer`) `{"type":"queue","revision":"…","changed_at":"…","summary":{…}}` right after that and then whenever what
+  `GET /api/queue` answers changed, at most one a second (to-do `live-queue-message`). It is a **change marker, not
+  the list**: each client asks `GET /api/queue` with its own `ended` and language, and a list with 50 ended jobs is
+  large, while a marker cannot go stale – the client fetches when `revision` differs from the one it has (opaque,
+  compared for equality, new after every start of the bridge). `summary` holds the plate's state, the active job's id,
+  the counts of queued and ended jobs and the highest job id (a new upload shows without a fetch).
+  `src/services/queue/revision.ts` counts the revision: a change of the queue (every mutation, also one refused and
+  rolled back, every look at the printer, a re-check that checked something) marks it stale, and the next read takes
+  a fingerprint of the job and plate rows and the decision and counts a new revision only when that differs – so a
+  rolled-back change sends nothing and a committed one is never missed, without work in the queue's transaction. A
+  removed file of an ended job (`has_file`) is no change of a row: the retention calls `touch()` after a run that
+  removed one. The feed reads the revision at most once per second for all clients and only while a client of the
+  queue is connected; the client's poll stays as the fallback while the feed is down. The feed
   (`src/services/printer/live.ts`, no Hono) reads the snapshot every 250 ms while a client is
   connected – the same path for MQTT, replay, simulation and the plate of the queue – and sends a client the new
   one when it differs from its last and that one is at least 1 s old: a first change goes out within 250 ms, a burst
