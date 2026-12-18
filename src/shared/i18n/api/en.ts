@@ -295,6 +295,18 @@ export const en = {
       aborted: 'The bridge is stopping.',
     },
   },
+  /**
+   * Our own texts of printer codes confirmed on the P2S, used when the HMS catalogue (src/services/hms/) has none for
+   * them. Keys: the `print_error` code as 8 hex digits (`XXXX-XXXX` without the dash). Our own wording: no sentence
+   * here may equal one of Bambu Lab's (checked against its lists, en and de, on 2026-12-18).
+   */
+  hms: {
+    printErrors: {
+      '0300400C': 'The print was stopped before it was finished.',
+      '05008051': 'The build plate on the bed is not the one the file was sliced for.',
+      '05008062': 'The printer could not read the marker of the build plate.',
+    },
+  },
   history: {
     off: 'The print history is not available on this bridge.',
   },

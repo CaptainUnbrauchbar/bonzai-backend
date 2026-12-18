@@ -1,13 +1,25 @@
 // Where the slot assignment learns what is in the slots: the slot details of the printer's reports (the state
 // store, fed by MQTT or the replay) or of the simulation. The service does not know which one stands behind it.
+//
+// Fresh, for the store: the printer is reachable, its last report is recent enough for a command, and the slot
+// values are those of this connection. The store merges reports and keeps the last values across an outage, so after
+// a (re)connect the slot list is the one of before until the reports of the new connection have carried everything
+// it is decoded from (`slotPartsMissing` of ../printer/state.ts; in practice the answer to `pushall`). Until then
+// the observation is not fresh, as without a connection, and no listener hears of it: a first report that is partial
+// would otherwise pass a slot that was empty before the outage off as empty now, and the next full report as an
+// insertion.
 
 import { reportIsFresh, type ObservablePrinterState } from '../printer/control.ts';
 import type { SlotDetail } from '../printer/model.ts';
+import { slotPartsMissing } from '../printer/state.ts';
 
 export type SlotObservation = {
   /** Every AMS slot and the external holder, as the latest report shows them. */
   slots: SlotDetail[];
-  /** From a report of the current connection that is recent enough to act on (as for a printer command). */
+  /**
+   * The slot values are the printer's now: of the current connection, from a report recent enough to act on (as for
+   * a printer command). `false`: nobody acts on them.
+   */
   fresh: boolean;
 };
 
@@ -15,8 +27,9 @@ export interface SlotSource {
   /** What the latest report shows; `null` before the first one. */
   current(): SlotObservation | null;
   /**
-   * Calls the listener with every fresh observation: every status report of a reachable printer, or every poll of
-   * the simulation while it is reachable. Returns the unsubscribe function.
+   * Calls the listener with every fresh observation: every status report of a reachable printer once the reports of
+   * its connection have carried the slot values, or every poll of the simulation while it is reachable. Returns the
+   * unsubscribe function.
    */
   subscribe(listener: (observation: SlotObservation) => void): () => void;
 }
@@ -30,11 +43,16 @@ export function slotSourceFromStore(
     current() {
       const state = store.state();
       if (!state.status) return null;
-      return { slots: state.status.slots, fresh: reportIsFresh(state.connection, nowMs()) };
+      return {
+        slots: state.status.slots,
+        fresh: reportIsFresh(state.connection, nowMs()) && slotPartsMissing(state).length === 0,
+      };
     },
     subscribe(listener) {
       return store.subscribe((update) => {
         if (!update.isStatusReport || !update.state.status || !update.state.connection.reachable) return;
+        // Slot values of before the connection was made are no observation (see the header).
+        if (slotPartsMissing(update.state).length > 0) return;
         listener({ slots: update.state.status.slots, fresh: true });
       });
     },

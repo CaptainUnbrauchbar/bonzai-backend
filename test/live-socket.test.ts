@@ -8,11 +8,14 @@ import WebSocket from 'ws';
 import { silentLogger, type Logger } from '../src/lib/log.ts';
 import { createTicketStore, type TicketStore } from '../src/lib/tickets.ts';
 import { createWebSocketServer, LIVE_MAX_MESSAGE } from '../src/lib/websocket.ts';
+import { createHmsCatalogue } from '../src/services/hms/catalogue.ts';
 import { createPrinterLive, LIVE_CLOSE, type PrinterLive } from '../src/services/printer/live.ts';
+import { createPrinterService, type PrinterService } from '../src/services/printer/snapshot.ts';
 import { LiveTicketSchema, PrinterLiveMessageSchema, type PrinterLiveMessage } from '../src/shared/live.ts';
 import { PrinterSnapshotSchema } from '../src/shared/printer.ts';
 import type { Role } from '../src/shared/roles.ts';
 import type { ErrorResponse } from '../src/shared/schemas.ts';
+import { HMS_READING, readingSource, TEST_TEXTS, testHmsFile } from './hms/fixtures.ts';
 import { APP_ORIGIN, as, capturingLogger, testApp, testPrinter } from './helpers.ts';
 
 type Running = { base: string; live: PrinterLive; server: ServerType };
@@ -26,9 +29,9 @@ afterEach(async () => {
 });
 
 async function start(
-  options: { maxClients?: number; tickets?: TicketStore; log?: Logger } = {},
+  options: { maxClients?: number; tickets?: TicketStore; log?: Logger; printer?: PrinterService } = {},
 ): Promise<Running> {
-  const printer = testPrinter();
+  const printer = options.printer ?? testPrinter();
   const log = options.log ?? silentLogger;
   const live = createPrinterLive({ printer, log, maxClients: options.maxClients });
   const app = testApp({}, log, printer, { live, tickets: options.tickets });
@@ -45,10 +48,14 @@ async function start(
   return run;
 }
 
-async function fetchTicket(base: string, role: Role = 'admin'): Promise<string> {
+async function fetchTicket(
+  base: string,
+  role: Role = 'admin',
+  headers: Record<string, string> = {},
+): Promise<string> {
   const res = await fetch(`http://${base}/api/printer/live/ticket`, {
     method: 'POST',
-    headers: as(role, { Origin: APP_ORIGIN }),
+    headers: as(role, { Origin: APP_ORIGIN, ...headers }),
   });
   expect(res.status).toBe(200);
   return LiveTicketSchema.parse(await res.json()).ticket;
@@ -269,5 +276,45 @@ describe('the live WebSocket', () => {
     expect((await closedB).code).toBe(LIVE_CLOSE.goingAway);
     expect(live.size).toBe(0);
     await expect(connect(base, { ticket: await fetchTicket(base) })).rejects.toThrow('HTTP 503');
+  });
+});
+
+describe('the texts on the live WebSocket (AP-43)', () => {
+  const hmsPrinter = () =>
+    createPrinterService({
+      source: readingSource(HMS_READING),
+      plate: () => ({ state: 'unknown', since: '2026-12-18T10:00:00Z', type: null }),
+      hms: createHmsCatalogue(testHmsFile()),
+    });
+  const texts = (message: PrinterLiveMessage) =>
+    message.type === 'snapshot'
+      ? [message.snapshot.hms?.[0]?.message, message.snapshot.print_error_message]
+      : [];
+
+  it("are in the language of the ticket request, not in that of the browser's handshake", async () => {
+    const { base } = await start({ printer: hmsPrinter() });
+
+    const german = await connect(base, {
+      ticket: await fetchTicket(base, 'panel', { 'Accept-Language': 'de' }),
+      headers: { Origin: APP_ORIGIN, 'Accept-Language': 'en-US,en' },
+    });
+    const english = await connect(base, {
+      ticket: await fetchTicket(base, 'admin', { 'Accept-Language': 'en' }),
+      headers: { Origin: APP_ORIGIN, 'Accept-Language': 'de' },
+    });
+
+    expect(texts(german.first)).toEqual([TEST_TEXTS.door.de, TEST_TEXTS.wrongPlate.de]);
+    expect(texts(english.first)).toEqual([TEST_TEXTS.door.en, TEST_TEXTS.wrongPlate.en]);
+    german.socket.close();
+    english.socket.close();
+  });
+
+  it("are in the language of the handshake's Accept-Language with a header token", async () => {
+    const { base } = await start({ printer: hmsPrinter() });
+
+    const { socket, first } = await connect(base, { headers: as('panel', { 'Accept-Language': 'de-AT' }) });
+
+    expect(texts(first)).toEqual([TEST_TEXTS.door.de, TEST_TEXTS.wrongPlate.de]);
+    socket.close();
   });
 });
