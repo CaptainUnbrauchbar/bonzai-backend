@@ -28,6 +28,9 @@
 //     The feed check is confirmed by a report showing the feeder move (the slot's hall bit or `state` 27) and done
 //     when the slot is ready again; the re-read by a report showing the slot being read (a read state or its
 //     `tray_reading_bits` bit), done when the slot is ready again with its tag fields reported.
+//   - The extended control (AP-42: temperatures, fans, airduct, moves and homing, a G-code line, loading and
+//     unloading a slot) is ./extended-control.ts with the rules of ./control-rules.ts; it shares the reachability
+//     check and the lock (`busy()`) of this service.
 
 import { nodeTimers, type PrinterCommandTransport, type Timers } from '../../adapters/printer/connection.ts';
 import { AppError, conflict, gatewayTimeout, notFound, unavailable } from '../../lib/errors.ts';
@@ -72,6 +75,12 @@ import {
   type SlotAddress,
   type SlotSetting,
 } from './commands.ts';
+import {
+  createExtendedControl,
+  readOnlyExtendedControl,
+  type ExtendedPrinterControl,
+  type ExtendedTimeouts,
+} from './extended-control.ts';
 import { chooseKProfile, parseKProfiles } from './kprofile.ts';
 import {
   EXTERNAL_AMS_ID,
@@ -255,7 +264,7 @@ export function startInputForJob(
  */
 export type BeforeStartSent = () => void;
 
-export interface PrinterControlService {
+export interface PrinterControlService extends ExtendedPrinterControl {
   pause(): Promise<PrinterControlResult>;
   resume(): Promise<PrinterControlResult>;
   /** Sends `ignore` to skip a recoverable warning pause (e.g. build-plate mismatch 0500-8051 / unread 0500-8062). */
@@ -296,8 +305,9 @@ export interface PrinterControlService {
   rereadSlot(address: SlotAddress): Promise<SlotReread>;
   /**
    * Whether a command sequence is under way (a command waiting for its confirmation, a plate scan, a slot write, a
-   * feed check, a re-read): then `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed` and `rereadSlot` refuse
-   * with `commandInProgress`. Read-only; the queue runner waits on it before a start.
+   * feed check, a re-read, a filament change the bridge sent until it is over): then `startPrint`, `detectPlate`,
+   * `writeSlot`, `checkSlotFeed`, `rereadSlot` and the extended commands that move, heat or feed refuse with
+   * `commandInProgress`. Read-only; the queue runner waits on it before a start.
    */
   busy(): boolean;
 }
@@ -330,6 +340,12 @@ export type PrinterControlOptions = {
   slotCheckTimeoutMs?: number;
   slotReadStartTimeoutMs?: number;
   slotReadTimeoutMs?: number;
+  /**
+   * Whether the queue has an active job (uploading, starting, printing): the extended commands that move, heat or
+   * feed refuse then. Without it they always refuse – the safe side for a control that does not know the queue.
+   */
+  queueActive?: () => boolean;
+  extendedTimeouts?: Partial<ExtendedTimeouts>;
 };
 
 const ACTIVE_STATES: ReadonlySet<PrinterStateName> = new Set(['preparing', 'printing', 'paused']);
@@ -437,6 +453,8 @@ export function createPrinterControlService({
   slotCheckTimeoutMs = DEFAULT_SLOT_CHECK_TIMEOUT_MS,
   slotReadStartTimeoutMs = DEFAULT_SLOT_READ_START_TIMEOUT_MS,
   slotReadTimeoutMs = DEFAULT_SLOT_READ_TIMEOUT_MS,
+  queueActive = () => true,
+  extendedTimeouts,
 }: PrinterControlOptions): PrinterControlService {
   let sequence = 20_000;
   const nextSequenceId = () => {
@@ -452,7 +470,7 @@ export function createPrinterControlService({
   /** True while the AMS checks a slot's feed or reads a slot again (the re-read waits beyond its command). */
   let amsSlotBusy = false;
   /** Another command sequence is under way: a start, a plate scan or a slot write would race against it. */
-  const busy = () => inFlight > 0 || detectingPlate || writingSlot || amsSlotBusy;
+  const busy = (): boolean => inFlight > 0 || detectingPlate || writingSlot || amsSlotBusy || extended.busy();
 
   /** The printer as the feed check and the re-read see it. */
   const feederPrinter = (status: PrinterStatus): FeederPrinter => ({
@@ -460,6 +478,21 @@ export function createPrinterControlService({
     filamentChanging: status.filament_changing,
     extruderEmpty: status.feed === null ? null : status.feed.kind === 'none',
     slots: status.slots,
+  });
+
+  /** Temperatures, fans, airduct, moves, a G-code line, loading a slot (AP-42): same reachability, same lock. */
+  const extended = createExtendedControl({
+    store,
+    transport,
+    log,
+    timers,
+    now,
+    nextSequenceId,
+    requireReachable,
+    busy,
+    plate,
+    queueActive,
+    timeouts: extendedTimeouts,
   });
 
   /** The printer, if it may take a command now: connected, and a report since the connect within the limit. */
@@ -1006,6 +1039,8 @@ export function createPrinterControlService({
       }
     },
 
+    ...extended.control,
+
     busy,
   };
 }
@@ -1028,6 +1063,7 @@ export function createReadOnlyPrinterControl(log: Logger): PrinterControlService
     writeSlot: () => refuse('write_slot'),
     checkSlotFeed: () => refuse('check_slot_feed'),
     rereadSlot: () => refuse('reread_slot'),
+    ...readOnlyExtendedControl(refuse),
     busy: () => false,
   };
 }

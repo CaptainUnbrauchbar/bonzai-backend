@@ -156,6 +156,7 @@ function openPrinter(): {
       store,
       transport: connection,
       plate: () => queue.plate(),
+      queueActive: () => queue.activeJob() !== null,
       log,
     });
     const uploader = createFtpsUploader({ printer: config.printer, log });
@@ -193,6 +194,7 @@ function openPrinter(): {
   const simulated = createSimulatedPrinterControl({
     source: createPrinterSimulation(),
     plate: () => queue.plate(),
+    queueActive: () => queue.activeJob() !== null,
     log,
   });
   // The queue watches the simulation as the control mock changes it, as it would watch the real printer; a print
