@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   autoOffHolds,
+  offBlock,
   offHold,
   offWarnings,
   printerForSafety,
@@ -27,6 +28,7 @@ function input(values: Partial<OffSafetyInput['printer']> & Partial<OffSafetyInp
       nozzleC: values.nozzleC === undefined ? 28 : values.nozzleC,
       bedC: values.bedC === undefined ? 25 : values.bedC,
       lastReportAgoMs: values.lastReportAgoMs === undefined ? 1000 : values.lastReportAgoMs,
+      updating: values.updating ?? null,
     },
     plug: values.plug ?? plugAt(13.2),
   };
@@ -125,7 +127,9 @@ describe('the hints and the hold of a person’s off (the owner’s rule of 2026
       nozzleC: 28,
       bedC: 25,
       lastReportAgoMs: 1000,
+      updating: null,
     });
+    expect(printerForSafety(reading({ nowMs: NOW, updating: true }), NOW).updating).toBe(true);
     expect(printerForSafety(reading({ nowMs: NOW, lastReportAgoMs: 31_000 }), NOW).inSight).toBe(false);
     expect(printerForSafety(reading({ nowMs: NOW, reachable: false }), NOW).inSight).toBe(false);
     expect(printerForSafety(reading({ nowMs: NOW, state: 'unknown' }), NOW).inSight).toBe(false);
@@ -133,6 +137,45 @@ describe('the hints and the hold of a person’s off (the owner’s rule of 2026
       inSight: false,
       lastReportAgoMs: null,
     });
+  });
+});
+
+describe('the refusal during a firmware update', () => {
+  const block = (values: Parameters<typeof input>[0] = {}) => offBlock(input(values));
+
+  it('refuses while the printer in sight reports an update, whatever else it does', () => {
+    expect(block({ updating: true })).toBe('off_updating');
+    expect(block({ updating: true, state: 'printing' })).toBe('off_updating');
+    expect(block({ updating: true, activeJob: 'PRINTING', plug: plugAt(150) })).toBe('off_updating');
+  });
+
+  it('allows when no update runs or none is known', () => {
+    expect(block({ updating: false })).toBeNull();
+    expect(block({ updating: null })).toBeNull();
+    expect(block()).toBeNull();
+    expect(block({ state: 'printing' })).toBeNull();
+  });
+
+  it('out of sight: an update last reported as running still counts for 30 minutes after the last report', () => {
+    const gone = { inSight: false, updating: true };
+    expect(block({ ...gone, lastReportAgoMs: 40_000 })).toBe('off_updating');
+    expect(block({ ...gone, lastReportAgoMs: 29 * 60_000 })).toBe('off_updating');
+    expect(block({ ...gone, lastReportAgoMs: 31 * 60_000 })).toBeNull();
+    expect(block({ ...gone, lastReportAgoMs: null })).toBeNull();
+    expect(block({ inSight: false, updating: null, lastReportAgoMs: 40_000 })).toBeNull();
+    expect(block({ inSight: false, updating: false, lastReportAgoMs: 40_000 })).toBeNull();
+  });
+
+  it('is no hint and changes neither the hints nor the hold (the emergency stop stays as it was)', () => {
+    expect(warn({ updating: true })).toEqual([]);
+    expect(hold({ updating: true })).toBe('normal');
+    expect(hold({ updating: true, state: 'printing' })).toBe('emergency');
+  });
+
+  it('keeps the automatic off away', () => {
+    const base = { ...input({ updating: true }), releasedWaiting: false };
+    expect(autoOffHolds(base)).toBe(false);
+    expect(autoOffHolds({ ...base, printer: { ...base.printer, updating: false } })).toBe(true);
   });
 });
 

@@ -6,7 +6,7 @@
 // 15 minutes after the end, and then switches the plug off as a person's normal off would: never as the emergency stop
 // (should the bridge judge an off an emergency by then, a new print under way, it switches nothing). Nothing is switched
 // while another queue job is active or a released one waits to start ("the queue continues"), when the plug cannot be
-// switched, or when the job's switch was turned off meanwhile. The wait lives in memory only: a stop of the bridge
+// switched, a firmware update is running (an off is refused then), or when the job's switch was turned off meanwhile. The wait lives in memory only: a stop of the bridge
 // drops it (logged). No Hono.
 //
 // It follows the queue through its notifications (after every change, and at every look at the printer): the job that
@@ -122,6 +122,10 @@ export function createOffAfterPrint({
       drop('Power off after the print skipped: the plug cannot be switched', {
         reason: status.switch.unavailable,
       });
+      return;
+    }
+    if (status.switch.off_blocked !== null) {
+      drop('Power off after the print skipped: the off is refused', { reason: status.switch.off_blocked });
       return;
     }
     if (status.switch.off_hold === 'emergency') {

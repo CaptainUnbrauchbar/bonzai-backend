@@ -35,6 +35,10 @@ const SAFETY =
   '`switch.off_hold` is `emergency`: the off is an emergency stop that ends the print, held 10 s, and needs ' +
   '`"emergency": true` in the body (else 409 `conflict`, `details[0].path` `plug.off_needs_emergency`, then one entry ' +
   "per hint; the message is the first hint's text). Otherwise `normal` (a 2 s hold). Switching on is never refused. " +
+  'A firmware update of the printer or an AMS (`upgrade_state`, also as last reported less than 30 min ago while the ' +
+  'printer is out of sight, since an update restarts it) refuses every off but the emergency stop: ' +
+  '`switch.off_blocked` is `off_updating` and `off_hold` `emergency`; an off without `"emergency": true`, the automatic ' +
+  'one and the one after a print are a 409 `conflict` with `details[0].path` `plug.off_updating`. ' +
   "A switch never changes the plate's state; a print that a power cut ended ends by the queue's own rule " +
   '(`printer_lost_print`).';
 
@@ -85,7 +89,8 @@ export function plugRoutes({ plug }: PlugRouteDeps) {
         409: {
           description:
             'An off while the printer may be printing without `"emergency": true` (`conflict`, `details[0].path` ' +
-            '`plug.off_needs_emergency`, then one entry per hint)',
+            '`plug.off_needs_emergency`, then one entry per hint), or an off during a firmware update that is no ' +
+            'emergency stop (`conflict`, `details[0].path` `plug.off_updating`)',
           content: errorContent,
         },
         503: {
