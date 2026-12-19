@@ -47,7 +47,7 @@ import {
 } from '../../shared/channel.ts';
 import type { PrintRecord, PrintResult, RecordBooking, RecordUsage } from '../../shared/history.ts';
 import { createRecordStore, recordOf } from '../history/store.ts';
-import type { Outbox } from '../outbox/service.ts';
+import { BOOKING_OUTBOX_KIND, type Outbox } from '../outbox/service.ts';
 import type { SpoolService } from '../spools/service.ts';
 
 /** What a print took, before ids and answers: one entry per filament used. */
@@ -163,7 +163,7 @@ export function createUsageBookings({
           if (!send) return { ...kept, id: null };
           const id = randomUUID();
           const body: BookingsBody = { bookings: [bookingOf(record, plan, entry, id)] };
-          outbox.enqueue({ kind: 'booking', path: BOOKINGS_PATH, payload: body, id });
+          outbox.enqueue({ kind: BOOKING_OUTBOX_KIND, path: BOOKINGS_PATH, payload: body, id });
           return { ...kept, id };
         });
         const usage: RecordUsage = {

@@ -500,6 +500,7 @@ describe('history and outbox routes', () => {
     expect(doc.paths['/api/history']?.get?.['x-roles']).toEqual(['admin', 'panel']);
     expect(doc.paths['/api/outbox']?.get?.['x-roles']).toEqual(['admin']);
     expect(doc.paths['/api/outbox/{id}/retry']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/outbox/{id}']?.delete?.['x-roles']).toEqual(['admin']);
   });
 });
 
