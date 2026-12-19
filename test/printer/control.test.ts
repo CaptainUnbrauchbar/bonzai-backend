@@ -12,6 +12,7 @@ import {
   createPrinterControlService,
   createReadOnlyPrinterControl,
   REPORT_STALE_MS,
+  ReportsAwaitedError,
   startInputForJob,
   type PlateView,
   type StartPrintInput,
@@ -500,6 +501,134 @@ describe('a printer that has gone quiet takes no commands (half-open connection)
     // Reachable again: pause is refused for the printer's state now, not for the connection.
     await expect(control.pause()).rejects.toMatchObject({ status: 409, code: 'conflict' });
     expect(published).toEqual([]);
+  });
+});
+
+describe('fresh after a reconnect: commands wait for what they read from the new connection', () => {
+  /** A control on a store fed by hand, its clock always just after the last report. */
+  function directHarness() {
+    const store = createPrinterStateStore({ kind: 'printer', startedAt: '2026-12-17T10:00:00Z' });
+    const published: { print?: { command?: string } }[] = [];
+    let clockMs = Date.parse('2026-12-17T10:00:00.000Z');
+    const control = createPrinterControlService({
+      store,
+      transport: {
+        publish: async (payload) => void published.push(payload as { print?: { command?: string } }),
+      },
+      plate: () => ({ state: 'clear', type: 'textured_plate' }),
+      log: silentLogger,
+      nowMs: () => clockMs,
+      commandTimeoutMs: 2000,
+    });
+    let second = 0;
+    const at = () => {
+      second += 1;
+      clockMs = Date.parse('2026-12-17T10:00:00.000Z') + second * 1000;
+      return new Date(clockMs).toISOString();
+    };
+    return {
+      store,
+      control,
+      commands: () => published.map((payload) => payload.print?.command),
+      report: (print: Record<string, unknown>) =>
+        store.handle({ type: 'message', at: at(), payload: { print: { command: 'push_status', ...print } } }),
+      reconnect: () => {
+        store.handle({ type: 'disconnected', at: at() });
+        store.handle({ type: 'connected', at: at() });
+      },
+    };
+  }
+
+  it('refuses a start until the reports of this connection carried the slots and the stick: 503, nothing sent', async () => {
+    const { fake, store, control } = await connectHarness();
+    // Before the outage: the whole report, the AMS status and the plate marker included.
+    fake.report(readyReport({ ams_status: 0, device: { plate: { base: 1, cur_id: 'plate-a' } } }));
+    await waitFor(() => expect(store.state().report_parts).toContain('plate_marker'));
+    expect(control.startAwaitsReports()).toBe(false);
+    fake.dropClients();
+    await waitFor(() => expect(store.state().connection.reachable).toBe(false));
+    // The fake printer answers `pushall` with a partial report: state, stick, temperatures; no AMS, no nozzle.
+    await waitFor(() => expect(store.state().report_parts).toContain('gcode_state'));
+    expect(control.startAwaitsReports()).toBe(true);
+    const sentBefore = fake.requests.length;
+
+    const refused = control.startPrint(sampleStart, () => {
+      throw new Error('the hook must not run');
+    });
+    await expect(refused).rejects.toBeInstanceOf(ReportsAwaitedError);
+    await expect(refused).rejects.toMatchObject({
+      status: 503,
+      code: 'unavailable',
+      details: [{ path: 'printer.awaiting_reports' }],
+    });
+    // The plate scan reads the plate marker of this connection too; the slots alone do not do.
+    await expect(control.detectPlate()).rejects.toBeInstanceOf(ReportsAwaitedError);
+    expect(fake.requests).toHaveLength(sentBefore);
+
+    // The AMS, its status and the nozzle of this connection: the start goes out (the plate marker it does not read).
+    fake.report(readyReport({ ams_status: 0 }));
+    await waitFor(() => expect(control.startAwaitsReports()).toBe(false));
+    const start = control.startPrint(sampleStart, () => undefined);
+    await waitFor(() => expect(projectFiles(fake)).toHaveLength(1));
+    fake.report(readyReport({ gcode_state: 'PREPARE', task_id: TASK_ID, subtask_id: TASK_ID }));
+    await expect(start).resolves.toMatchObject({ task_id: TASK_ID });
+  });
+
+  it('waits for the stick of this connection as well', () => {
+    const h = directHarness();
+    h.store.handle({ type: 'connected', at: '2026-12-17T10:00:00.000Z' });
+    h.report(readyReport().print);
+    expect(h.control.startAwaitsReports()).toBe(false);
+    h.reconnect();
+    const { sdcard: _sdcard, ...withoutStick } = readyReport().print;
+    h.report(withoutStick);
+    expect(h.store.state().report_parts).not.toContain('sdcard');
+    expect(h.control.startAwaitsReports()).toBe(true);
+    h.report({ sdcard: true });
+    expect(h.control.startAwaitsReports()).toBe(false);
+  });
+
+  it('refuses pause, resume, ignore and the speed until this connection named the print state: 503 in English and German', async () => {
+    const h = directHarness();
+    h.store.handle({ type: 'connected', at: '2026-12-17T10:00:00.000Z' });
+    h.report(readyReport({ gcode_state: 'RUNNING' }).print);
+    h.reconnect();
+    // A report of this connection without the print state: `RUNNING` is that of before the outage.
+    h.report({ nozzle_temper: 220 });
+    for (const attempt of [
+      () => h.control.pause(),
+      () => h.control.resume(),
+      () => h.control.ignore(),
+      () => h.control.setSpeed('sport'),
+    ]) {
+      await expect(attempt()).rejects.toMatchObject({
+        status: 503,
+        details: [{ path: 'printer.awaiting_print_state' }],
+      });
+    }
+    expect(h.commands()).toEqual([]);
+    expect(API_MESSAGES.en.control.printStateAwaited).toContain('print state');
+    expect(API_MESSAGES.de.control.printStateAwaited).toContain('Druckzustand');
+
+    h.report({ gcode_state: 'IDLE' });
+    await expect(h.control.pause()).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('sends the stop without waiting for the print state of this connection, and confirms it by the next report', async () => {
+    const h = directHarness();
+    h.store.handle({ type: 'connected', at: '2026-12-17T10:00:00.000Z' });
+    // Before the outage the printer was idle: a refusal by that state could leave a print running that began since.
+    h.report(readyReport({ gcode_state: 'IDLE' }).print);
+    h.reconnect();
+    h.report({ nozzle_temper: 220 });
+    const stop = h.control.stop();
+    await waitFor(() => expect(h.commands()).toEqual(['stop']));
+    h.report({ gcode_state: 'FAILED' });
+    await expect(stop).resolves.toMatchObject({ state: 'failed' });
+
+    // With the print state of this connection the rule is as before: nothing to stop.
+    await expect(h.control.stop()).rejects.toMatchObject({ status: 409 });
+    expect(h.commands()).toEqual(['stop']);
   });
 });
 

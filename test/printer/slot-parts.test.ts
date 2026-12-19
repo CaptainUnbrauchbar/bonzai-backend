@@ -10,9 +10,12 @@ import {
   type SlotPart,
 } from '../../src/services/printer/model.ts';
 import { classifyMessage, mergeReport, type JsonObject } from '../../src/services/printer/report.ts';
+import { DETECT_PLATE_PARTS, START_PARTS } from '../../src/services/printer/control.ts';
 import {
   initialPrinterState,
   reducePrinterState,
+  reportPartSeen,
+  reportPartsMissing,
   slotPartsMissing,
   type PrinterEvent,
   type PrinterState,
@@ -349,5 +352,33 @@ describe('the recordings of the P2S', () => {
 
     expect(afterFirst).toHaveLength(25);
     expect(afterFirst.every((missing) => missing === 0)).toBe(true);
+  });
+
+  it('carry what a start and a plate scan read with the first status report after a connect (control.ts)', () => {
+    const parts = [...START_PARTS, ...DETECT_PLATE_PARTS];
+    let state = initialPrinterState(null);
+    const afterFirst: string[][] = [];
+    let carriedEverything = 0;
+    for (const file of recordingFiles()) {
+      const lines = readRecording(file).filter((line) => line.topic.endsWith('/report'));
+      state = reducePrinterState(state, { type: 'connected', at: lines[0]?.t ?? '' });
+      if (state.status) expect(reportPartsMissing(state, parts)).not.toEqual([]);
+      let seen = false;
+      for (const line of lines) {
+        state = reducePrinterState(state, { type: 'message', at: line.t, payload: line.payload });
+        if (!seen && classifyMessage(line.payload).kind === 'status') {
+          seen = true;
+          afterFirst.push(reportPartsMissing(state, parts));
+          if (parts.every((part) => reportPartSeen(state, part) || part === 'vt_tray'))
+            carriedEverything += 1;
+        }
+      }
+      state = reducePrinterState(state, { type: 'disconnected', at: lines.at(-1)?.t ?? '' });
+    }
+
+    expect(afterFirst).toHaveLength(25);
+    expect(afterFirst.every((missing) => missing.length === 0)).toBe(true);
+    // Not merely held back: the stick and the plate marker are in every first report of the P2S (`vt_tray` is not).
+    expect(carriedEverything).toBe(25);
   });
 });

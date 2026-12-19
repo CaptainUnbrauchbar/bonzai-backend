@@ -703,6 +703,8 @@ export function createSimulatedPrinterControl({
 
     // A feed check, a re-read and a filament change take a while; every other simulated command is confirmed at once.
     busy: () => amsWork !== null || extended.busy(),
+    // The simulation's report is whole from the start: nothing of it is of before an outage.
+    startAwaitsReports: () => false,
   };
 
   const slots = (): SlotObservation | null => {
