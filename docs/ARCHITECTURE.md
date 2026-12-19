@@ -888,8 +888,8 @@ when they need it. Read the section of the area you change; keep it current in t
        nearest `same` slot is mapped automatically (`auto_color`, no warning) when it is clearly nearer than every
        other slot of the material whose colour is `same` or `similar`: that one is at least twice as far and at least 0.02 (one just
        noticeable difference) farther (`CLEARLY_NEARER_RATIO`, `CLEARLY_NEARER_GAP`). Otherwise → **ambiguous**,
-       listing the `same` and `similar` slots (the spools' remaining weight is to decide there later, to-do
-       `preflight-slot-choice-by-weight`). A `similar` slot is never picked among several (they are listed as the choice),
+       listing the `same` and `similar` slots, except where the spools' remaining weight settles it (to-do
+       `preflight-slot-choice-by-weight`, "Remaining weight" below). A `similar` slot is never picked among several (they are listed as the choice),
        and a slot without a colour is never `same`, so it never wins over one that fits.
      - Exactly one loaded slot with the material, not taken by an override, in a `different` colour or none →
        mapped automatically (`auto_material`), with a non-blocking `color_mismatch` warning when its colour is
@@ -934,6 +934,17 @@ when they need it. Read the section of the area you change; keep it current in t
        1 kg (Bambu sells smaller spools too). Without either – a third-party spool, `remain` -1 while the AMS
        still estimates, a tag without a weight – nothing is known and nothing is warned: an unknown weight never
        warns and never blocks.
+     **Choice by weight (to-do `preflight-slot-choice-by-weight`):** the same weights settle a tie of colour, and
+     only that. When the nearest `same` slot is not clearly nearer (above) and every slot that is not clearly farther
+     than it – the nearest and its equally near rivals – is `same`, the slot whose spool has enough for this
+     filament's grams (`used_grams` at most what is left) wins if every other of them is known to be short
+     (`auto_color`, the entry carries `decided_by_weight: true`, no warning). Exactly one enough and no unknown among
+     the others, otherwise nothing changes: both or neither enough, a weight unknown (neither copy nor estimate), a
+     filament without grams, or a `similar` slot as near all leave the choice ambiguous for a person. So weight never
+     beats the material or the colour rules and never overrides a clear colour winner (which keeps its `low_filament`
+     warning if its spool is short); it counts this filament's grams alone, not what other filaments put on the slot
+     (that stays the warning's job). The weights move with bookings and weighings, and the automatic re-check runs
+     again then: a mapping chosen by weight that turns another one sends the released job back on hold by item 7.
      The warning names its slot, not its grams, in the release value (item 8: `warningKey` leaves the grams out),
      so a booking or a weighing that changes the grams of a warning does not make a released or shown job differ
      from what was seen; only a warning that appears (or one of another slot) does.
