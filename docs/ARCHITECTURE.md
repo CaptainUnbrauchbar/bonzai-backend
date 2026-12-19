@@ -84,7 +84,11 @@ when they need it. Read the section of the area you change; keep it current in t
   `preflight_fingerprint` compares it with that fresh result in the same transaction and is refused with 409
   (`ReleaseChangedError`, the job in the answer as `job`) when the mapping differs, a mapped slot holds another
   spool, a warning is new or the job had no result when it was shown (`docs/QUEUE.md`,
-  "A release applies to what the person saw"); `preflight-recheck.ts` (stopped on
+  "A release applies to what the person saw"); last, a release with `acknowledge_runout: false` whose job is
+  expected to empty a spool (`runout.ts`, `forecastRunout` through `releaseRunoutForecast` in `intake.ts`: its grams
+  and those of the active job and the queued jobs ahead of it on the same slot against what is left) is refused with
+  409 (`RunoutUnacknowledgedError`, the forecast as `runout`), nothing released and no state changed (`docs/QUEUE.md`,
+  "The run-out prompt"); `preflight-recheck.ts` (stopped on
   shutdown) watches the queue and printer state store and debounces (`RECHECK_DEBOUNCE_MS`, 500 ms) an automatic
   re-check of all `QUEUED` jobs on the first fresh report after start, when the printer returns to sight (reconnect
   or silent gap > `REPORT_STALE_MS`), or when `preflightInputFingerprint` changes (plate type, AMS and
@@ -630,7 +634,12 @@ when they need it. Read the section of the area you change; keep it current in t
   once the plate is `clear`. The job details (a column of actions beside the facts) offer Start/Release or **Hold**
   for a released job, **Move up**/**Move down** (`POST …/move`, disabled at the ends: `moveOptions`), the re-check,
   and **Delete** behind a confirm step (filled danger button on the left, away from Delete in the rail; Cancel takes
-  Delete's place). A refused release (`releaseRefusal`) shows the blockers (the job keeps the fresh result; the note
+  Delete's place). Every release sends `acknowledge_runout: false`: a job expected to empty a spool comes back as a
+  409 with the forecast (`runoutRefusal`), and the details show the **run-out prompt** in the same confirm style –
+  per spool the slot, the material, what is left and what the queue needs (`runoutLines`, a Bambu estimate marked),
+  that the spool can be swapped during the print, **Release anyway** (or **Start anyway**) on the left, away from
+  Release, and **Cancel**; the confirm sends the same release with `acknowledge_runout: true` (`jobRetry`). A refused
+  release (`releaseRefusal`) shows the blockers (the job keeps the fresh result; the note
   goes once a re-check gives another result: `preflightKey`) or, for a changed filament mapping, the bridge's
   message above the new mapping with the button still there for a second release; any other failure the bridge's
   message with **Try again**, also when the bridge has not answered within 15 s (`JOB_ACTION_TIMEOUT_MS`); a job
@@ -989,6 +998,12 @@ when they need it. Read the section of the area you change; keep it current in t
      The warning names its slot, not its grams, in the release value (item 8: `warningKey` leaves the grams out),
      so a booking or a weighing that changes the grams of a warning does not make a released or shown job differ
      from what was seen; only a warning that appears (or one of another slot) does.
+     **Run-out forecast (to-do `release-runout-prompt`):** the same weights, and the same per-slot sums
+     (`gramsByTarget`), carry the queue-wide case at a release: the job's grams plus those of the jobs before it on
+     the slot (the active job whole against the copy, which books a print only at its end, its unprinted part against
+     the Bambu estimate; the queued jobs ahead, released or on hold) against what is left. It is no part of the
+     pre-flight result or its value and never blocks: it only lets a client ask the person before the release
+     (`docs/QUEUE.md`, "The run-out prompt"). `low_filament` is its per-job case and stays as it is.
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
      `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
      external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.

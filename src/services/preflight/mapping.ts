@@ -269,7 +269,7 @@ type NearestChoice = { slot: LoadedSlot; by_weight: boolean };
  * knows) when there is one, else a Bambu spool's own estimate (the AMS's fill level times the filament on a full
  * spool as its tag says). `null` when nothing is known (a third-party spool, a tag still being read).
  */
-function knownRemainingGrams(
+export function knownRemainingGrams(
   target: FilamentTarget,
   ams: readonly AmsUnit[],
   spools: readonly SpoolRemainingInfo[],
@@ -353,6 +353,30 @@ function checkColorWarning(
 }
 
 /**
+ * The grams a job takes from each slot, all its filaments mapped there together, keyed by `targetKey`: only mapped
+ * entries with grams count. The low-filament warning and the run-out forecast of a release (`forecastRunout`) read
+ * the same sums.
+ */
+export function gramsByTarget(
+  entries: readonly Pick<FilamentMappingEntry, 'status' | 'target' | 'used_grams'>[],
+): Map<string, { target: FilamentTarget; grams: number }> {
+  const byTarget = new Map<string, { target: FilamentTarget; grams: number }>();
+  for (const entry of entries) {
+    if (
+      entry.status !== 'mapped' ||
+      entry.target === null ||
+      entry.used_grams === null ||
+      entry.used_grams <= 0
+    )
+      continue;
+    const key = targetKey(entry.target);
+    const prev = byTarget.get(key);
+    byTarget.set(key, { target: entry.target, grams: (prev?.grams ?? 0) + entry.used_grams });
+  }
+  return byTarget;
+}
+
+/**
  * Warns (`low_filament`, never a blocker) about a slot whose spool has less left than the job takes from it, all its
  * filaments mapped there together: from the copy's weight (`spools`, exact as far as the app knows) when there is
  * one, else from a Bambu spool's own estimate (`estimated: true`). An unknown weight gives no warning.
@@ -363,24 +387,7 @@ function checkRemainingWarnings(
   spools: readonly SpoolRemainingInfo[],
   warnings: UnscopedWarning[],
 ): void {
-  const requiredByTarget = new Map<string, { target: FilamentTarget; grams: number }>();
-  for (const entry of entries) {
-    if (
-      entry.status !== 'mapped' ||
-      entry.target === null ||
-      entry.used_grams === null ||
-      entry.used_grams <= 0
-    )
-      continue;
-    const key = targetKey(entry.target);
-    const prev = requiredByTarget.get(key);
-    requiredByTarget.set(key, {
-      target: entry.target,
-      grams: (prev?.grams ?? 0) + entry.used_grams,
-    });
-  }
-
-  for (const [, { target, grams }] of requiredByTarget) {
+  for (const [, { target, grams }] of gramsByTarget(entries)) {
     const known = knownRemainingGrams(target, ams, spools);
     if (known !== null && grams > known.grams) {
       warnings.push({

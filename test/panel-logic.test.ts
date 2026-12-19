@@ -75,6 +75,8 @@ import {
   releaseBody,
   releaseRefusal,
   refusedReleaseJob,
+  runoutRefusal,
+  runoutLines,
   RELEASE_REFUSED_INERT_MS,
   releaseInert,
   jobRetry,
@@ -1972,5 +1974,99 @@ describe('a release nobody saw (review of the follow-ups)', () => {
     });
     expect(layoutChanged(before, appeared)).toBe(true);
     expect(layoutChanged(hold, release)).toBe(true);
+  });
+});
+
+describe('the run-out prompt (to-do release-runout-prompt)', () => {
+  const A1 = { kind: 'ams', unit: 0, slot: 0 };
+  const forecast = {
+    target: A1,
+    remaining_grams: 120.4,
+    needed_grams: 90,
+    ahead_grams: 80,
+    estimated: false,
+  };
+  const job = {
+    id: 7,
+    preflight_result: {
+      filaments: [{ filament_id: 1, type: 'PLA', target: A1, target_material: 'PLA Matte' }],
+    },
+  };
+
+  it('asks the bridge for the prompt with the release, and acknowledges it once confirmed', () => {
+    const shown = { id: 7, preflight_fingerprint: 'abc' };
+    expect(releaseBody(shown, undefined, false)).toEqual({
+      preflight_fingerprint: 'abc',
+      acknowledge_runout: false,
+    });
+    expect(releaseBody(shown, true, true)).toEqual({
+      preflight_fingerprint: 'abc',
+      power_off_after: true,
+      acknowledge_runout: true,
+    });
+    expect(releaseBody(null, undefined, false)).toEqual({ acknowledge_runout: false });
+  });
+
+  it('reads the forecast only from a 409 that carries one', () => {
+    expect(runoutRefusal({ status: 409, runout: [forecast] })).toEqual([forecast]);
+    expect(runoutRefusal({ status: 409, runout: [] })).toBeNull();
+    expect(runoutRefusal({ status: 409, runout: [{ target: A1 }] })).toBeNull();
+    expect(runoutRefusal({ status: 409 })).toBeNull();
+    expect(runoutRefusal({ status: 400, runout: [forecast] })).toBeNull();
+    expect(runoutRefusal(null)).toBeNull();
+  });
+
+  it('says per spool what is left and what the queue needs, in German with the decimal comma', () => {
+    expect(runoutLines([forecast], job, TEXTS.de, 'de')).toEqual([
+      'A1 · PLA Matte: noch etwa 120 g, die Warteschlange braucht etwa 170 g',
+    ]);
+    expect(runoutLines([forecast], job, TEXTS.en, 'en')).toEqual([
+      'A1 · PLA Matte: about 120 g left, the queue needs about 170 g',
+    ]);
+    // Nothing ahead: the job's own need; a Bambu estimate is marked; the external holder; small grams with a decimal.
+    const own = {
+      target: { kind: 'external' },
+      remaining_grams: 6.5,
+      needed_grams: 9.25,
+      ahead_grams: 0,
+      estimated: true,
+    };
+    expect(runoutLines([own], { id: 1 }, TEXTS.de, 'de')).toEqual([
+      'Ext · –: noch etwa 6,5 g, der Auftrag braucht etwa 9,3 g (Schätzung des AMS)',
+    ]);
+    expect(runoutLines([own], { id: 1 }, TEXTS.en, 'en')).toEqual([
+      'Ext · –: about 6.5 g left, the job needs about 9.3 g (AMS estimate)',
+    ]);
+    expect(runoutLines(null, job, TEXTS.en, 'en')).toEqual([]);
+    // The name the slot reports, when the snapshot has it.
+    const snapshot = { ams: [{ id: 0, trays: [{ slot: 0, name: 'PLA Basic' }] }], external_spool: null };
+    expect(runoutLines([forecast], job, TEXTS.en, 'en', snapshot)).toEqual([
+      'A1 · PLA Basic: about 120 g left, the queue needs about 170 g',
+    ]);
+  });
+
+  it('confirms by sending the same release again, acknowledged; a failed confirmed release retries as confirmed', () => {
+    const shown = { id: 7, preflight_fingerprint: 'abc' };
+    expect(
+      jobRetry({ kind: 'confirm-runout', action: 'release', runout: [forecast], shownJob: shown }),
+    ).toEqual({
+      action: 'release',
+      shownJob: shown,
+      acknowledgeRunout: true,
+    });
+    expect(jobRetry({ kind: 'confirm-runout', action: 'start', runout: [forecast], shownJob: null })).toEqual(
+      {
+        action: 'start',
+        shownJob: null,
+        acknowledgeRunout: true,
+      },
+    );
+    expect(jobRetry({ kind: 'confirm-runout', action: 'delete' })).toBeNull();
+    expect(
+      jobRetry({ kind: 'error', action: 'release', message: 'x', shownJob: shown, acknowledgeRunout: true }),
+    ).toEqual({ action: 'release', shownJob: shown, acknowledgeRunout: true });
+    expect(
+      jobRetry({ kind: 'error', action: 'release', message: 'x', shownJob: shown, acknowledgeRunout: false }),
+    ).toEqual({ action: 'release', shownJob: shown });
   });
 });

@@ -10,7 +10,8 @@ import type { SpoolIds, SpoolRemainingInfo } from '../preflight/mapping.ts';
 import type { PrinterService } from '../printer/snapshot.ts';
 import { extractThreeMfThumbnail, parseThreeMf } from '../threemf/index.ts';
 import type { JobFileStore, SavedUpload } from './files.ts';
-import type { PreflightCheck, QueueService } from './service.ts';
+import { forecastRunout } from './runout.ts';
+import type { PreflightCheck, QueueService, RunoutForecaster } from './service.ts';
 import type { JobRecord } from './store.ts';
 
 export type QueueSavedInput = {
@@ -143,6 +144,24 @@ export type ReleasePrinter = Pick<PrinterService, 'snapshot' | 'spoolIds' | 'spo
  */
 export function releasePreflightCheck(printer: ReleasePrinter): PreflightCheck {
   return (job) => evaluateJobReleasePreflight(job, printer.snapshot(), printer.spoolIds(), printer.spools());
+}
+
+/**
+ * The run-out forecast of a release (`forecastRunout`) against the printer as it is at the moment of the release:
+ * the AMS (a Bambu spool's own estimate), the active print's progress and what the copy says is left in the slots –
+ * the same weights as the release pre-flight's `low_filament`.
+ */
+export function releaseRunoutForecast(printer: ReleasePrinter): RunoutForecaster {
+  return (job, open) => {
+    const snapshot = printer.snapshot();
+    return forecastRunout({
+      job,
+      open,
+      ams: snapshot.ams,
+      spools: printer.spools(),
+      progressPercent: snapshot.job?.progress_percent ?? null,
+    });
+  };
 }
 
 export type SlicerUploadInput = {

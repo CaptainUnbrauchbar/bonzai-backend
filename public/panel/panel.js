@@ -107,6 +107,8 @@ import {
   powerOffAfterView,
   releaseRefusal,
   refusedReleaseJob,
+  runoutRefusal,
+  runoutLines,
   RELEASE_REFUSED_INERT_MS,
   releaseInert,
   jobRetry,
@@ -197,13 +199,15 @@ $('power-off-hold-hint').textContent = holdHintText(PLUG_HOLD_MS, t, lang);
  * `details` (a refused release names its blockers there), or `null`.
  */
 class RequestError extends Error {
-  constructor(status, message = null, details = null, job = null) {
+  constructor(status, message = null, details = null, job = null, runout = null) {
     super(message || `HTTP ${status}`);
     this.status = status;
     this.apiMessage = message;
     this.details = details;
     /** The job a refused release carries as it is now (`ReleaseConflict.job`), or `null`. */
     this.job = job;
+    /** The spools a release refused for the run-out prompt names (`ReleaseConflict.runout`), or `null`. */
+    this.runout = runout;
   }
 }
 
@@ -223,15 +227,17 @@ async function apiRequest(path, init = {}) {
     let message = null;
     let details = null;
     let job = null;
+    let runout = null;
     try {
       const body = await res.json();
       if (typeof body?.error?.message === 'string') message = body.error.message;
       if (Array.isArray(body?.error?.details)) details = body.error.details;
       if (body?.job !== null && typeof body?.job === 'object') job = body.job;
+      if (Array.isArray(body?.runout)) runout = body.runout;
     } catch {
       // Non-JSON error body (e.g. proxy 502).
     }
-    throw new RequestError(res.status, message, details, job);
+    throw new RequestError(res.status, message, details, job, runout);
   }
   if (res.status === 204) return null;
   return res.json();
@@ -372,9 +378,11 @@ let queueView = 'queue';
 /** The scroll position of each view, kept while the other one is shown. */
 const viewScroll = { queue: 0, history: 0 };
 /**
- * What the job details show instead of the details: `{ kind: 'confirm-delete' }` or
- * `{ kind: 'error', action, message, shownJob }` (`shownJob`: the job as it was shown when the failed run started;
- * "Try again" sends that, `jobRetry`).
+ * What the job details show instead of the details: `{ kind: 'confirm-delete' }`, the run-out prompt
+ * `{ kind: 'confirm-runout', action, runout, shownJob }` (a release the bridge refused until the person confirms that a
+ * spool will likely run out; "Release anyway" sends it again acknowledged) or
+ * `{ kind: 'error', action, message, shownJob, acknowledgeRunout }` (`shownJob`: the job as it was shown when the
+ * failed run started; "Try again" sends that, `jobRetry`).
  */
 let jobWork = null;
 /**
@@ -2374,7 +2382,7 @@ async function togglePowerOffAfter(row) {
   }
 }
 
-/** The work view of the job details: the delete confirmation, or a failed action with "Try again". */
+/** The work view of the job details: the delete confirmation, the run-out prompt, or a failed action with "Try again". */
 function renderJobWork(job, name) {
   const work = jobWork;
   const led = $('mj-work-led');
@@ -2386,8 +2394,13 @@ function renderJobWork(job, name) {
   // The way back stays usable while the action runs: it gives the action up, like Close.
   main.disabled = stopped || running;
   // The delete confirm puts its danger button on the left, away from where "Delete" stood in the rail on the right,
-  // and "Cancel" where "Delete" was: a second tap on "Delete" can never confirm.
-  $('mj-work-actions').classList.toggle('is-danger-left', work.kind === 'confirm-delete');
+  // and "Cancel" where "Delete" was: a second tap on "Delete" can never confirm. The run-out prompt does the same for
+  // "Release" (in the rail on the right, or on the card): a double tap never releases anyway.
+  $('mj-work-actions').classList.toggle(
+    'is-danger-left',
+    work.kind === 'confirm-delete' || work.kind === 'confirm-runout',
+  );
+  error.className = work.kind === 'confirm-runout' ? 'modal-alert warn runout-lines' : 'modal-alert bad';
 
   if (work.kind === 'confirm-delete') {
     setLed(led, '', '');
@@ -2398,6 +2411,29 @@ function renderJobWork(job, name) {
     back.textContent = t.cancelAction;
     main.className = 'btn btn-danger modal-btn modal-btn-primary';
     main.textContent = jobButtonText(job.id, 'delete', t.deleteConfirm);
+    return;
+  }
+
+  if (work.kind === 'confirm-runout') {
+    // What will likely run out, one line per spool (slot, material, what is left, what the queue needs), in the
+    // warning tone; that it can be swapped during the print; "Release anyway" on the left, "Cancel" on the right.
+    setLed(led, '', '');
+    $('mj-work-title').textContent = t.runoutTitle;
+    error.hidden = false;
+    error.replaceChildren(
+      ...runoutLines(work.runout, work.shownJob ?? job, t, lang, latestSnapshot).map((line) => {
+        const row = document.createElement('span');
+        row.className = 'runout-line';
+        row.textContent = line;
+        return row;
+      }),
+    );
+    text.hidden = false;
+    text.textContent = t.runoutBody;
+    back.textContent = t.cancelAction;
+    main.className = 'btn btn-primary modal-btn modal-btn-primary';
+    const label = own(t.runoutConfirm, work.action) ?? t.runoutConfirm.release;
+    main.textContent = jobButtonText(job.id, work.action, label);
     return;
   }
 
@@ -2916,15 +2952,15 @@ async function recheckJob(jobId) {
  * gives the action up (`abandonShownJobAction`). An answer changes only the details of its own job
  * (`jobAnswerTarget`): with another job's details open it goes to the banner, after it was given up nowhere.
  */
-async function runJobAction(jobId, action, shownJob = null) {
+async function runJobAction(jobId, action, shownJob = null, { acknowledgeRunout = false } = {}) {
   if (stopped || busy.job !== null || !Number.isInteger(jobId) || jobId < 1) return;
   // A refusal that brought the job holds Start and Release back for a moment (`RELEASE_REFUSED_INERT_MS`).
   if ((action === 'start' || action === 'release') && releaseHeldBack()) return;
   const shown = shownJob?.id === jobId ? shownJob : null;
-  const request = jobActionRequest(jobId, action, shown);
+  const request = jobActionRequest(jobId, action, shown, acknowledgeRunout);
   if (request === null) return;
   const controller = new AbortController();
-  const run = { id: jobId, action, controller, timedOut: false, shownJob: shown };
+  const run = { id: jobId, action, controller, timedOut: false, shownJob: shown, acknowledgeRunout };
   const timer = setTimeout(() => {
     run.timedOut = true;
     controller.abort();
@@ -2963,6 +2999,21 @@ async function runJobAction(jobId, action, shownJob = null) {
       // Given up: the queue, read below, shows what the bridge did.
     } else if (refusal(error)) {
       if (inspectedJobId === jobId) jobWork = null;
+    } else if ((action === 'start' || action === 'release') && runoutRefusal(error) !== null) {
+      // The run-out prompt: nothing was released. The job's details show it; "Release anyway" sends the release
+      // again, acknowledged. With another job's details open, the bridge's message goes to the banner.
+      if (jobAnswerTarget(run, busy.job, inspectedJobId) === 'details') {
+        inspectedJobId = jobId;
+        jobNotice = null;
+        jobWork = {
+          kind: 'confirm-runout',
+          action,
+          runout: runoutRefusal(error),
+          shownJob: run.shownJob ?? null,
+        };
+      } else {
+        showActionError(error);
+      }
     } else {
       const seen = action === 'start' || action === 'release' ? refusedReleaseJob(error) : null;
       if (seen !== null && seen.id === jobId) {
@@ -2993,14 +3044,16 @@ async function runJobAction(jobId, action, shownJob = null) {
 
 /**
  * The request of a job action, given the signal of its time limit; it resolves to the bridge's answer. A release
- * sends the `preflight_fingerprint` of the job as it was shown (`shownJob`), none without one (an older bridge).
+ * sends the `preflight_fingerprint` of the job as it was shown (`shownJob`), none without one (an older bridge),
+ * and `acknowledge_runout`: `false` asks for the run-out prompt, `true` once the person confirmed it.
  */
-function jobActionRequest(jobId, action, shownJob = null) {
+function jobActionRequest(jobId, action, shownJob = null, acknowledgeRunout = false) {
   if (action === 'start' || action === 'release') {
     // From the details: "Power off after the print" as their switch shows it; from a card the job keeps its value.
     const fromDetails = shownJob !== null && inspectedJobId === jobId;
     const view = fromDetails ? powerOffAfterView(shownJob, latestPlug, powerOffWork) : null;
-    const body = releaseBody(shownJob, view?.on);
+    // The panel shows the run-out prompt: `false` until the person confirmed it (`releaseBody`).
+    const body = releaseBody(shownJob, view?.on, acknowledgeRunout === true);
     return (signal) => apiPost(`/api/jobs/${jobId}/release`, body, { signal });
   }
   if (action === 'hold') return (signal) => apiPost(`/api/jobs/${jobId}/hold`, undefined, { signal });
@@ -3059,6 +3112,7 @@ function showJobFailure(run, error, target) {
       action,
       message: answer.message || t.actionFailed,
       shownJob: run.shownJob ?? null,
+      acknowledgeRunout: run.acknowledgeRunout === true,
     };
   }
 }
@@ -3386,7 +3440,11 @@ $('btn-job-work-back').addEventListener('click', () => {
 $('btn-job-work-main').addEventListener('click', () => {
   if (inspectedJobId === null || busy.job !== null) return;
   const retry = jobRetry(jobWork);
-  if (retry !== null) void runJobAction(inspectedJobId, retry.action, retry.shownJob);
+  if (retry !== null) {
+    void runJobAction(inspectedJobId, retry.action, retry.shownJob, {
+      acknowledgeRunout: retry.acknowledgeRunout === true,
+    });
+  }
 });
 
 $('btn-light').addEventListener('click', () => void toggleLight());
