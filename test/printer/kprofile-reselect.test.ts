@@ -4,6 +4,7 @@ import { silentLogger } from '../../src/lib/log.ts';
 import {
   createPrinterControlService,
   DEFAULT_K_PROFILE_RESELECT_BUDGET_MS,
+  ReportsAwaitedError,
   type PlateView,
   type StartNotes,
   type StartPrintInput,
@@ -778,7 +779,7 @@ describe('the start checks the K profiles of its slots', () => {
     await start;
   });
 
-  it('warns and selects nothing after a reconnect until a report of this connection carried the slots', async () => {
+  it('refuses the start after a reconnect until a report of this connection carried the slots (nothing sent)', async () => {
     const h = harness([assigned(0, 0, 3)]);
     // Before the outage the printer showed the bridge's profile.
     h.report(ready({ 0: { cali_idx: 3 } }));
@@ -786,10 +787,18 @@ describe('the start checks the K profiles of its slots', () => {
     h.store.handle({ type: 'connected', at: '2026-12-18T12:00:02.500Z' });
     // A fresh but partial first report: no AMS. The merged report still shows profile 3, of before the outage.
     h.report({ command: 'push_status', gcode_state: 'IDLE', nozzle_temper: 26 });
+    expect(h.control.startAwaitsReports()).toBe(true);
+    await expect(h.control.startPrint(START, h.hook)).rejects.toBeInstanceOf(ReportsAwaitedError);
+    expect(h.commands()).toEqual([]);
+    expect(h.notes).toEqual([]);
+
+    // The answer to `pushall`: the slots of this connection, still the bridge's profile. Now it goes, as usual.
+    h.report(ready({ 0: { cali_idx: 3 } }));
+    expect(h.control.startAwaitsReports()).toBe(false);
     const start = h.control.startPrint(START, h.hook);
     await flush();
     expect(h.commands()).toEqual(['project_file']);
-    expect(h.notes[0]?.warnings).toEqual([kProfileWarning({ amsId: 0, trayId: 0 })]);
+    expect(h.notes[0]?.warnings).toEqual([]);
     h.confirmStart();
     await start;
   });

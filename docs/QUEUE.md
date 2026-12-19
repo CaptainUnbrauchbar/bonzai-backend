@@ -366,6 +366,17 @@ the rules of the queue and of the control in order; it has none of its own about
   left, or the bridge sets the slot up – counts as a busy control for the runner as well
   (`controlHeldByLoadWindow`, wired in `src/index.ts`), for 100 s at most, so that a job waiting for it does not
   run into the 2 minutes; the rules of the start are untouched.
+- **Fresh reports after a reconnect are no failure either:** the control refuses a start until the status reports
+  of the current connection have carried what it reads – the slots, the feed, `gcode_state`, `ams_status`, the
+  nozzle, the USB stick (`START_PARTS`; the merged report would still show those of before the outage, so a
+  filament could be mapped to a slot whose spool was swapped meanwhile; `docs/ARCHITECTURE.md`, "Fresh after a
+  reconnect"). The runner treats it as a busy control: while `control.startAwaitsReports()` it takes no job (the
+  job stays released, nothing is uploaded) and looks again every second; with the file on the stick it waits in
+  `UPLOADING`, within the same 2 minutes, then puts the job back on hold with `start_refused` as for a busy control
+  (logged with `cause: reports_awaited`). A start the control refuses for it after all (`ReportsAwaitedError`, a
+  reconnect while it chose K profiles again; nothing was sent) is waited out the same way and tried again with
+  the same `task_id`, never put on hold for it. Nothing is uploaded or sent twice. In practice the answer to
+  `pushall` ends the wait within a second of the connect.
 - **Before the send** anything else that fails puts the job back on hold with its reason (table above); a refused
   start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
 - **When the hold cannot be written** (`startAborted` fails – a database error, typically right after `startSent`

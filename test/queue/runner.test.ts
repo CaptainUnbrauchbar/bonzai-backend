@@ -9,6 +9,7 @@ import { migrate } from '../../src/db/migrate.ts';
 import { conflict } from '../../src/lib/errors.ts';
 import {
   createPrinterControlService,
+  ReportsAwaitedError,
   type PrinterControlService,
 } from '../../src/services/printer/control.ts';
 import { createPrinterService } from '../../src/services/printer/snapshot.ts';
@@ -138,12 +139,16 @@ async function harness(
   // under way), with the refusal the real control gives then.
   let forcedBusy = false;
   const starts: string[] = [];
+  /** Refusals the next calls of `startPrint` give before the real control sees them. */
+  const startRefusals: Error[] = [];
   const runnerControl: PrinterControlService = {
     ...control,
     busy: () => forcedBusy || control.busy(),
     startPrint: (input, beforeSend) => {
       starts.push(input.taskId);
       if (forcedBusy) return Promise.reject(conflict((m) => m.control.commandInProgress));
+      const refusal = startRefusals.shift();
+      if (refusal) return Promise.reject(refusal);
       return control.startPrint(input, beforeSend);
     },
   };
@@ -289,6 +294,27 @@ async function harness(
       abortFailures = count;
     },
     abortCalls: () => abortCalls,
+    /** The next call of `startPrint` is refused with `error`, nothing sent (a reconnect during the start). */
+    refuseNextStart: (error: Error) => {
+      startRefusals.push(error);
+    },
+    /**
+     * Drops the MQTT connection; the adapter connects again after 1 s and asks for `pushall`, which the fake printer
+     * answers with a partial report (state, stick, temperatures; no AMS, no nozzle). Resolves once that has come.
+     */
+    reconnectPartially: async () => {
+      const before = store.current().connection.since;
+      fake.dropClients();
+      await waitFor(() => expect(store.current().connection.reachable).toBe(false));
+      await waitFor(() => {
+        const { connection } = store.current();
+        expect(connection.reachable).toBe(true);
+        expect(connection.since).not.toBe(before);
+        expect(Date.parse(connection.last_report_at ?? '')).toBeGreaterThanOrEqual(
+          Date.parse(connection.since ?? ''),
+        );
+      });
+    },
     projectFiles,
     stops,
     stors,
@@ -734,6 +760,90 @@ describe('a busy printer control (a slot write, a plate scan)', () => {
     await pause(100);
     expect(h.projectFiles()).toEqual([]);
     expect(h.uploads).toHaveLength(1);
+  });
+});
+
+describe('fresh after a reconnect: a start waits for the reports of the new connection', () => {
+  it('takes no job while the first reports after a reconnect are partial, and starts it once when the slots come', async () => {
+    const h = await harness();
+    await h.reconnectPartially();
+    expect(h.control.startAwaitsReports()).toBe(true);
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await h.quiet();
+    await pause(100);
+    // The merged report still shows the AMS of before the outage: no upload, no start, the job stays released.
+    expect(h.queue.decision()).toEqual({ action: 'start', jobId: job.id });
+    expect(h.uploads).toEqual([]);
+    expect(h.starts).toEqual([]);
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'QUEUED', onHold: false, holdReason: null });
+
+    h.fake.report(readyReport());
+    await waitFor(() => expect(h.projectFiles()).toHaveLength(1));
+    await h.quiet();
+    expect(h.uploads).toHaveLength(1);
+    expect(h.starts).toHaveLength(1);
+    expect(h.projectFiles()).toHaveLength(1);
+    expect(String(h.projectFiles()[0]?.task_id)).toBe(h.queue.job(job.id).printRef);
+  });
+
+  it('waits with its file on the stick through a reconnect during the upload, and starts once without a second upload', async () => {
+    const h = await harness();
+    const release = h.holdUploads();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await waitFor(() => expect(h.uploads).toHaveLength(1));
+    await h.reconnectPartially();
+    release();
+    await waitFor(() => expect(h.stors()).toHaveLength(1));
+    await pause(150);
+    expect(h.queue.job(job.id).status).toBe('UPLOADING');
+    expect(h.starts).toEqual([]);
+    expect(h.lines).toContainEqual(expect.objectContaining({ job: job.id, cause: 'reports_awaited' }));
+
+    h.fake.report(readyReport());
+    await waitFor(() => expect(h.projectFiles()).toHaveLength(1));
+    await h.quiet();
+    expect(h.uploads).toHaveLength(1);
+    expect(h.stors()).toHaveLength(1);
+    expect(h.starts).toHaveLength(1);
+    expect(h.queue.job(job.id).holdReason).toBeNull();
+  });
+
+  it('treats a refusal for awaited reports from the start itself as a wait: no hold, one send', async () => {
+    const h = await harness();
+    h.refuseNextStart(new ReportsAwaitedError());
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await waitFor(() => expect(h.projectFiles()).toHaveLength(1));
+    await h.quiet();
+    expect(h.starts).toHaveLength(2);
+    expect(h.starts[0]).toBe(h.starts[1]);
+    expect(h.uploads).toHaveLength(1);
+    expect(h.projectFiles()).toHaveLength(1);
+    expect(h.queue.job(job.id).holdReason).toBeNull();
+  });
+
+  it('gives up after the wait limit when the reports never come: back on hold, nothing sent, the plate clear', async () => {
+    const h = await harness({ busyLimitMs: 300 });
+    const release = h.holdUploads();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await waitFor(() => expect(h.uploads).toHaveLength(1));
+    await h.reconnectPartially();
+    release();
+
+    await waitFor(() => expect(h.queue.job(job.id).holdReason).toBe('start_refused'));
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'QUEUED', onHold: true });
+    expect(h.queue.plate().state).toBe('clear');
+    expect(h.starts).toEqual([]);
+    expect(h.projectFiles()).toEqual([]);
+    expect(h.lines).toContainEqual(
+      expect.objectContaining({
+        msg: expect.stringContaining('given up') as unknown,
+        cause: 'reports_awaited',
+      }),
+    );
   });
 });
 
