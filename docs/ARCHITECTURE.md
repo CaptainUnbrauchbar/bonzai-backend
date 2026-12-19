@@ -585,12 +585,14 @@ when they need it. Read the section of the area you change; keep it current in t
   `[automatische bettnivellierung]`, `[düse aufheizen]`, `[kammerluft reinigen]` after the last layer; `stageWord`),
   the state word while paused, without a stage and for `printing`; the facts beside it give way so the row stays one
   line. Another firmware than the bridge was tested with (`firmware.check.status` `older` or `newer`) is a quiet
-  muted word beside the printer's state in the top bar (`firmwareWord`); fans and the air duct are not shown. Live updates rebuild the lists in place (each view
+  muted word beside the printer's name in the top bar (`firmwareWord`); fans and the air duct are not shown. Live updates rebuild the lists in place (each view
   keeps its scroll position) and never close an open sheet; the details close only when their job has started or
   is gone. The
-  header keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
-  `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear) beside the chamber
-  light toggle (`POST /api/printer/light`). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
+  top bar names the printer without its state – the queue column shows it (owner, 2026-12-19) – and keeps beside
+  the name only an open door or a missing USB stick, another firmware and the feed's word (`[sim]`, `[polling]`).
+  At its right it keeps the build plate type picker always visible (`PUT /api/plate/type` plus idle camera scan via
+  `POST /api/plate/detect` when `plate.state === 'clear'`, never confirming the plate clear), then the chamber
+  light toggle (`POST /api/printer/light`), then, at the very right, the plug button (below). Live state over `/api/printer/live` (ticket + 60 s silence watchdog + 5 s REST
   fallback) plus `GET /api/queue` on start, on state/plate/job transitions, after every panel action and every 10 s.
   **Auto-dim, standby lockscreen and screen-off:** `bruno-kiosk-idle.service`
   (`deploy/ansible/roles/kiosk/files/display-idle.mjs`, pure logic tested in `test/kiosk-idle.test.ts`) watches
@@ -658,10 +660,17 @@ when they need it. Read the section of the area you change; keep it current in t
   for an empty, loaded or still-read slot, without the printer, and the re-read while any filament is loaded –
   `printActive`, `extruderLoaded` of the snapshot), and the details show one reason line (`slotReasonText`: the
   main action's first, then the re-read's, then the feed check's). The alert of an unverified slot suggests
-  **Re-read tag**. A slot list that is not the printer's now (`fresh` `false` in `GET /api/slots` and the live
+  **Re-read tag**. The AMS card's head has a refresh button (icon only, as the chamber light; owner's variant A of
+  2026-12-19, to-do `spool-copy-stale-weight`): a tap calls `POST /api/app-access/refresh` (the bridge reads the
+  spool copy from the app, and a copy that changed sends the `slots` list again on the live feed), takes the
+  answer as the app-access state and then reads `GET /api/slots` itself, for a feed that is not live. Meanwhile the
+  button is dimmed and the head says `[lädt]` / `[loading]` with the cursor, at least 0.6 s (`amsHeadWord`); a
+  failure is the passing notice with the bridge's text, and the AMS view stays as it was. It is disabled without
+  the panel token and while `GET /api/app-access` says the access is off (`amsRefreshEnabled`). A slot list that is
+  not the printer's now (`fresh` `false` in `GET /api/slots` and the live
   `slots` message, `slotFreshness`; a bridge without the field counts as fresh) keeps its rows, dimmed, with
   `[stand 19:42]` (`stale_since`) or, for `awaiting_slots`, `[wartet auf das ams]` in the card's head
-  (`slotsStaleWord`), and Assign, Check feed and Re-read are disabled with the reason – waiting for the AMS's state
+  (`slotsStaleWord`; `amsHeadWord`), and Assign, Check feed and Re-read are disabled with the reason – waiting for the AMS's state
   from the printer, never "printer unreachable" (linking and removing an assignment stay). A 503 with
   `details[0].path` `slots.awaiting_slots` (`isAwaitingSlots`) is a passing note in the details, not an error, and the
   list is read again. The slot details' coming and going parts (alerts, note, reason, actions) count in the layout
@@ -680,7 +689,10 @@ when they need it. Read the section of the area you change; keep it current in t
   warning that it could not be selected). The list is rebuilt only on opening, loading and a chip, so a live update
   keeps its scroll position. Creating a spool from the panel is the later to-do `panel-spool-dialogs`. Tried with
   `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. The smart plug (AP-44) has its own
-  routes and live message (below, "Smart plug"); the panel's plug sheet (a tap on the top bar's reading) offers
+  routes and live message (below, "Smart plug"); the top bar's last button, at the very right, is the plug's (the owner's
+  variant A of 2026-12-19): a grey button with a plug icon, the power it draws and a chevron (`plugReading`;
+  `switching off` while a switch-off runs; `plug offline` muted, with a hairline, without the chevron and no tap;
+  its `aria-label` names the plug, "Printer plug: 150 W", for the icon), and a tap opens the plug sheet. The sheet offers
   "Switch the printer off" whenever the plug is on – a hold of 2 s, of 10 s while the printer prints (`switch.off_hold`
   `emergency`, sent with `"emergency": true`) – and lists `switch.off_warnings` under it as hints, never as a lock
   (owner, 2026-12-19). The plate types keep their English original names in both languages (`PLATE_NAMES`), as the
@@ -1479,7 +1491,8 @@ when they need it. Read the section of the area you change; keep it current in t
     script with an API token, a phone away from home) reaches the copy with the next periodic refresh, as before,
     and so does every change for a bridge or an app from before this (the route is from v0.3; before it joined a
     refresh under way instead of following it). The app's printer tab also takes a slot's grams from its own
-    inventory, not from the copy (app v1.16.0).
+    inventory, not from the copy (app v1.16.0). The panel's AMS card has the same refresh as a button in its head
+    (see the touch panel, AP-45, above).
   - **The refusal while the slots are awaited** (`slotsAwaitedError` in `control.ts`): `PUT /api/slots/…`,
     `…/check` and `…/reread` answer 503 `unavailable`, as for a printer out of reach, but with a text of their own
     in English and German ("The printer is connected, but since the connection was made it has not yet reported

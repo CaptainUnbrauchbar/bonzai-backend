@@ -17,9 +17,12 @@
 //     once the plate is clear.
 //   - The printer's smart plug (AP-44; `GET /api/plug`, live `plug` messages): while the plug is off the queue
 //     column says "Printer is off" with "Switch the printer on" (a hold of 2 s, `POST /api/plug/switch`), then "starting"
-//     until the printer's first report – no "unreachable" alarm meanwhile. The top bar shows the power beside the
-//     printer's state; a tap opens the plug sheet, which switches the printer off on a hold of 2 s, never while it
-//     prints, disabled with the reason whenever the bridge would refuse the off.
+//     until the printer's first report – no "unreachable" alarm meanwhile. The top bar's last button, at the very
+//     right, shows the power; a tap opens the plug sheet, which switches the printer off on a hold of 2 s (10 s as
+//     the emergency stop while it prints), disabled with the reason whenever the bridge would refuse the off.
+//   - The top bar names the printer without its state (the queue column shows that) and carries the plate type,
+//     the chamber light and the plug; the AMS card's head has a refresh button for the spool copy
+//     (`POST /api/app-access/refresh`).
 //
 // Display idle standby & low-power sleep:
 //   - Follows `bruno-kiosk-idle.service` via SSE (`GET /kiosk/events` on the kiosk loopback proxy):
@@ -111,7 +114,8 @@ import {
   stageWord,
   firmwareWord,
   slotFreshness,
-  slotsStaleWord,
+  amsHeadWord,
+  amsRefreshEnabled,
   isAwaitingSlots,
   withJob,
   RELOAD_RECHECK_MS,
@@ -157,6 +161,8 @@ const WAKE_ABSORB_MS = 320;
 const RECHECK_SETTLE_MS = 1_500;
 /** The time limit of the queue read that follows a failed job action. */
 const QUEUE_AFTER_FAILURE_MS = 5_000;
+/** The least time the AMS head shows `[loading]` after a refresh tap, so that a quick answer is still seen. */
+const AMS_REFRESH_MIN_MS = 600;
 
 const lang = pickLanguage(location.search, navigator.languages);
 const idleConfig = pickIdleTimeouts(location.search);
@@ -175,6 +181,7 @@ for (const element of document.querySelectorAll('[data-t-plug]')) {
 
 const $ = (id) => document.getElementById(id);
 $('btn-light').setAttribute('aria-label', t.lightLabel);
+$('btn-ams-refresh').setAttribute('aria-label', t.amsRefreshLabel);
 $('wake-shield').setAttribute('aria-label', t.wakeShieldLabel);
 $('plate-clear-label').textContent = t.plateClearBtn;
 $('plate-failed-label').textContent = t.plateFailedBtn;
@@ -303,6 +310,8 @@ const busy = {
   plateConfirmKind: null,
   recheckJobId: null,
   slot: false,
+  /** A refresh of the spool copy from the AMS card's head under way. */
+  amsRefresh: false,
   /** A switch of the plug under way: `on` or `off`; `null` when none. */
   plug: null,
   /**
@@ -743,16 +752,6 @@ function refusal(error) {
 
 // --- rendering ------------------------------------------------------------------------------------------------
 
-const STATE_TONES = {
-  idle: 's-wait',
-  preparing: 's-print',
-  printing: 's-print',
-  paused: 's-warn',
-  finished: 's-ready',
-  failed: 's-bad',
-  unknown: 's-done',
-};
-
 const PREFLIGHT_TONES = {
   passed: 's-ready',
   blocked: 's-bad',
@@ -762,29 +761,18 @@ const PREFLIGHT_TONES = {
 function renderTopbar(snapshot, queue, mode = derivePanelMode(snapshot, queue, currentPower())) {
   $('printer-name').textContent = printerDisplayName(snapshot);
 
-  if (!snapshot) {
-    setLed($('printer-state'), '', '');
-    setLed($('printer-alert'), '', '');
-  } else if (mode === 'power_off') {
-    // Off at its plug: a state, not an alarm.
-    setLed($('printer-state'), t.power.off, 's-done');
-    setLed($('printer-alert'), '', '');
-  } else if (mode === 'power_starting') {
-    setLed($('printer-state'), t.power.starting, 's-wait', true);
-    setLed($('printer-alert'), '', '');
-  } else if (!snapshot.connection?.reachable || snapshot.state === 'unknown') {
-    setLed($('printer-state'), t.feed.offline, 's-bad');
-    setLed($('printer-alert'), '', '');
-  } else {
-    const state = own(STATE_TONES, snapshot.state) ? snapshot.state : 'unknown';
-    const active = state === 'printing' || state === 'preparing';
-    setLed($('printer-state'), t.states[state], STATE_TONES[state], active);
-
-    if (snapshot.door_open === true) setLed($('printer-alert'), t.doorOpen, 's-warn');
-    else if (snapshot.usb_stick === false) setLed($('printer-alert'), t.usbMissing, 's-bad');
-    else setLed($('printer-alert'), '', '');
-  }
-  // Another firmware than the bridge was tested with: a quiet word beside the printer's state, nothing refused.
+  // The printer's state is not repeated here: the queue column shows it (owner, 2026-12-19). Only what it does not
+  // show stays beside the name: an open door or a missing USB stick of a printer that reports.
+  const reports =
+    snapshot &&
+    mode !== 'power_off' &&
+    mode !== 'power_starting' &&
+    snapshot.connection?.reachable &&
+    snapshot.state !== 'unknown';
+  if (reports && snapshot.door_open === true) setLed($('printer-alert'), t.doorOpen, 's-warn');
+  else if (reports && snapshot.usb_stick === false) setLed($('printer-alert'), t.usbMissing, 's-bad');
+  else setLed($('printer-alert'), '', '');
+  // Another firmware than the bridge was tested with: a quiet word beside the printer's name, nothing refused.
   const firmware = snapshot?.connection?.reachable ? firmwareWord(snapshot, t) : null;
   setLed($('printer-firmware'), firmware ?? '', firmware ? 's-done' : '');
 
@@ -811,11 +799,13 @@ function renderTopbar(snapshot, queue, mode = derivePanelMode(snapshot, queue, c
   lightBtn.setAttribute('aria-pressed', snapshot?.chamber_light === true ? 'true' : 'false');
   lightBtn.disabled = stopped || !reachable || busy.light;
 
-  // The plug's reading beside the printer's state: the power while on, "plug offline" muted; a tap opens its sheet.
+  // The plug's button at the very right: the power while on, "plug offline" muted; a tap opens its sheet.
   const reading = plugReading(latestPlug, t, lang);
   const plugBtn = $('btn-plug');
   plugBtn.hidden = reading === null;
-  plugBtn.textContent = reading?.text ?? '';
+  $('plug-value').textContent = reading?.text ?? '';
+  // The icon carries the meaning on screen; the label names the plug for a screen reader.
+  plugBtn.setAttribute('aria-label', reading ? `${t.plug.title}: ${reading.text}` : t.plug.title);
   plugBtn.classList.toggle('is-muted', reading?.tone === 'muted');
   plugBtn.disabled = stopped || !reading?.tappable;
 }
@@ -865,10 +855,14 @@ function renderAmsPanel(snapshot) {
     envParts.push(`${Math.round(currentUnit.temperature)} °C`);
   }
   $('ams-env').textContent = envParts.join(' · ');
-  // A slot list that is not the printer's now: the rows stay, dimmed, and the head says as of when.
-  const staleWord = slotsStaleWord(slotsFreshness, t, clock);
-  setLed($('ams-stale'), staleWord ?? '', staleWord ? 's-warn' : '');
-  $('card-ams').classList.toggle('is-stale', staleWord !== null);
+  // A slot list that is not the printer's now: the rows stay, dimmed, and the head says as of when; while the spool
+  // copy is refreshed the head says `[loading]` and the refresh button dims.
+  const headWord = amsHeadWord(slotsFreshness, busy.amsRefresh, t, clock);
+  setLed($('ams-stale'), headWord?.text ?? '', headWord?.tone ?? '', headWord?.live ?? false);
+  $('card-ams').classList.toggle('is-stale', slotsFreshness.fresh === false);
+  const refreshBtn = $('btn-ams-refresh');
+  refreshBtn.disabled = !amsRefreshEnabled({ stopped, refreshing: busy.amsRefresh, appAccess });
+  refreshBtn.classList.toggle('is-busy', busy.amsRefresh);
 
   const list = $('ams-list');
   list.replaceChildren();
@@ -2611,6 +2605,31 @@ async function refreshSlots() {
   }
 }
 
+/**
+ * The AMS card's refresh: the bridge reads the spool copy from the app again (`POST /api/app-access/refresh`; a copy
+ * that changed sends the slots on the live feed), then the panel reads the slots itself, for a feed that is not live.
+ * A failure is a passing notice; the AMS view stays as it was.
+ */
+async function refreshSpoolCopy() {
+  if (!amsRefreshEnabled({ stopped, refreshing: busy.amsRefresh, appAccess })) return;
+  busy.amsRefresh = true;
+  const started = performance.now();
+  renderAll();
+  try {
+    const answer = await apiPost('/api/app-access/refresh');
+    if (answer && typeof answer === 'object') appAccess = answer;
+    clearNotice('action');
+    await refreshSlots();
+  } catch (error) {
+    showActionError(error);
+  } finally {
+    const rest = AMS_REFRESH_MIN_MS - (performance.now() - started);
+    if (rest > 0) await new Promise((resolve) => setTimeout(resolve, rest));
+    busy.amsRefresh = false;
+    renderAll();
+  }
+}
+
 async function refreshAppAccess() {
   if (stopped) return;
   try {
@@ -3371,6 +3390,7 @@ $('btn-job-work-main').addEventListener('click', () => {
 });
 
 $('btn-light').addEventListener('click', () => void toggleLight());
+$('btn-ams-refresh').addEventListener('click', () => void refreshSpoolCopy());
 $('btn-plug').addEventListener('click', () => {
   if (stopped || $('btn-plug').disabled) return;
   plugFailure = null;
