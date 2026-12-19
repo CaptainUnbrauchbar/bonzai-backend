@@ -32,6 +32,15 @@
 //     merged report keeps those of before an outage. So they are refused (`unavailable`, 503) until the status
 //     reports of the current connection have carried the slot values themselves (`slotPartsMissing`, ./state.ts):
 //     a first report that is partial proves nothing about the slots.
+//   - Fresh after a reconnect: the same holds for the other commands that decide on the printer's state. `startPrint`
+//     is refused (`ReportsAwaitedError`, 503) until the reports of this connection have carried what its pre-flight
+//     and its rules read (`START_PARTS`: the slot parts – trays, external holder, feed, `gcode_state`, `ams_status`,
+//     nozzle – and the USB stick); the queue runner waits on `startAwaitsReports()` as on a busy control. The plate
+//     scan needs `gcode_state`, `ams_status` and the plate marker of this connection (`DETECT_PLATE_PARTS`), as it
+//     waits for another marker than the one it saw first. Pause, resume, ignore and the speed need `gcode_state` of
+//     this connection (`printStateAwaited`, 503). The stop does not wait: without a print state of this connection
+//     it is sent anyway, since a stop to a printer that turns out idle does nothing and refusing it could leave a
+//     print running. The light reads no state. In practice the answer to `pushall` at the connect carries all of it.
 //   - The extended control (AP-42: temperatures, the part cooling fan, the air duct, a G-code line, loading and
 //     unloading a slot) is ./extended-control.ts with the rules of ./control-rules.ts; it shares the reachability
 //     check and the lock (`busy()`) of this service, and loading and unloading the slot-values check above.
@@ -116,14 +125,18 @@ import {
 } from './kprofile.ts';
 import {
   EXTERNAL_AMS_ID,
+  SLOT_PARTS,
   TRAY_READ_STATES,
   TRAY_READY,
   type PrinterStatus,
+  type ReportPart,
   type SlotDetail,
 } from './model.ts';
 import type { CommandReply, JsonObject } from './report.ts';
 import {
   readingOf,
+  reportPartSeen,
+  reportPartsMissing,
   slotPartsMissing,
   type PrinterState,
   type PrinterStateListener,
@@ -363,6 +376,12 @@ export interface PrinterControlService extends ExtendedPrinterControl {
    */
   rereadSlot(address: SlotAddress): Promise<SlotReread>;
   /**
+   * Whether a start would be refused now because the reports since the connection was made have not yet carried
+   * everything it reads (`START_PARTS`; `ReportsAwaitedError`). Read-only; the queue runner waits on it as on
+   * `busy()`. Says nothing about the connection itself.
+   */
+  startAwaitsReports(): boolean;
+  /**
    * Whether a command sequence is under way (a command waiting for its confirmation, a plate scan, a slot write, a
    * feed check, a re-read, a start selecting K profiles again, a filament change the bridge sent until it is over):
    * then `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed`, `rereadSlot` and the extended commands that heat
@@ -430,6 +449,36 @@ const ACTIVE_STATES: ReadonlySet<PrinterStateName> = new Set(['preparing', 'prin
 export function slotsAwaitedError(): AppError {
   const text = (m: ApiMessages) => m.slots.awaitingSlots;
   return new AppError('unavailable', 503, text, [{ path: 'slots.awaiting_slots', message: text }]);
+}
+
+/**
+ * What a start reads of the printer's reports, all of which must be this connection's: the slot parts (the trays and
+ * the external holder the pre-flight maps the filaments to, the feed, `gcode_state` for "ready", `ams_status` for a
+ * filament change, the nozzle) and the USB stick it prints from. The printer model comes from `get_version`, the
+ * plate state and type from the queue.
+ */
+export const START_PARTS: readonly ReportPart[] = [...SLOT_PARTS, 'sdcard'];
+/** What the plate scan reads: no print, no filament change, and the marker it waits to see change. */
+export const DETECT_PLATE_PARTS: readonly ReportPart[] = ['gcode_state', 'ams_status', 'plate_marker'];
+
+/**
+ * The refusal of a start (or a plate scan) while the printer is connected and reports, but its reports since the
+ * connection was made have not yet carried everything the command reads: the merged report still holds values of
+ * before an outage. 503 with `details[0].path` `printer.awaiting_reports`; the queue runner waits instead of putting
+ * the job on hold. Nothing was sent.
+ */
+export class ReportsAwaitedError extends AppError {
+  constructor() {
+    const text = (m: ApiMessages) => m.control.reportsAwaited;
+    super('unavailable', 503, text, [{ path: 'printer.awaiting_reports', message: text }]);
+    this.name = 'ReportsAwaitedError';
+  }
+}
+
+/** The refusal of pause, resume, ignore and the speed until this connection's reports have named `gcode_state`. */
+export function printStateAwaitedError(): AppError {
+  const text = (m: ApiMessages) => m.control.printStateAwaited;
+  return new AppError('unavailable', 503, text, [{ path: 'printer.awaiting_print_state', message: text }]);
 }
 
 /**
@@ -658,6 +707,30 @@ export function createPrinterControlService({
     if (missing.length > 0) {
       log.warn('Slot command refused: no report since the connect has carried the slot values', { missing });
       throw slotsAwaitedError();
+    }
+    return current;
+  }
+
+  /** The printer for a command that reads `parts`: each must be this connection's where the merged report holds it. */
+  function requireReportsOf(parts: readonly ReportPart[], action: string): PrinterState {
+    const current = requireReachable();
+    const missing = reportPartsMissing(current, parts);
+    if (missing.length > 0) {
+      log.warn('Printer command refused: no report since the connect has carried what it reads', {
+        action,
+        missing,
+      });
+      throw new ReportsAwaitedError();
+    }
+    return current;
+  }
+
+  /** The printer for a command that decides on the print state: `gcode_state` of this connection. */
+  function requirePrintState(action: string): PrinterState {
+    const current = requireReachable();
+    if (!reportPartSeen(current, 'gcode_state')) {
+      log.warn('Printer command refused: no report since the connect has named the print state', { action });
+      throw printStateAwaitedError();
     }
     return current;
   }
@@ -1043,7 +1116,7 @@ export function createPrinterControlService({
 
   return {
     async pause() {
-      const current = requireReachable();
+      const current = requirePrintState('pause');
       const state = current.status?.state ?? 'unknown';
       if (state === 'paused') throw conflict((m) => m.control.alreadyPaused);
       if (state !== 'printing' && state !== 'preparing') {
@@ -1060,7 +1133,7 @@ export function createPrinterControlService({
     },
 
     async resume() {
-      const current = requireReachable();
+      const current = requirePrintState('resume');
       const state = current.status?.state ?? 'unknown';
       if (state !== 'paused') {
         throw conflict((m) => m.control.notPaused);
@@ -1078,7 +1151,7 @@ export function createPrinterControlService({
     },
 
     async ignore() {
-      const current = requireReachable();
+      const current = requirePrintState('ignore');
       const state = current.status?.state ?? 'unknown';
       if (state !== 'paused') {
         throw conflict((m) => m.control.notPaused);
@@ -1099,7 +1172,11 @@ export function createPrinterControlService({
     async stop() {
       const current = requireReachable();
       const state = current.status?.state ?? 'unknown';
-      if (!ACTIVE_STATES.has(state)) {
+      if (!reportPartSeen(current, 'gcode_state')) {
+        // Right after a (re)connect the state may be that of before the outage: a stop is sent anyway. To a printer
+        // that turns out idle it does nothing; refusing it could leave a print running.
+        log.info('Stop sent before a report of this connection named the print state', { last_known: state });
+      } else if (!ACTIVE_STATES.has(state)) {
         throw conflict((m) => m.control.nothingToStop);
       }
       const cmd = buildPrintControlCommand(nextSequenceId(), 'stop');
@@ -1116,7 +1193,7 @@ export function createPrinterControlService({
     },
 
     async setSpeed(level) {
-      const current = requireReachable();
+      const current = requirePrintState('speed');
       const state = current.status?.state ?? 'unknown';
       if (!ACTIVE_STATES.has(state)) {
         throw conflict((m) => m.control.notPrinting);
@@ -1144,7 +1221,7 @@ export function createPrinterControlService({
     },
 
     async detectPlate() {
-      const current = requireReachable();
+      const current = requireReportsOf(DETECT_PLATE_PARTS, 'detect_plate');
       if (busy()) throw conflict((m) => m.control.commandInProgress);
       const state = current.status?.state ?? 'unknown';
       if (ACTIVE_STATES.has(state)) throw conflict((m) => m.control.printerBusyForDetect);
@@ -1196,7 +1273,8 @@ export function createPrinterControlService({
     },
 
     async startPrint(input, beforeSend) {
-      const first = requireReachable();
+      // Everything the gate and the K-profile check read must be this connection's (`START_PARTS`).
+      const first = requireReportsOf(START_PARTS, 'start');
       // Two starts at once (or a start during a plate scan or a slot write) would race against the printer state.
       if (busy()) throw conflict((m) => m.control.commandInProgress);
       const gate = (current: PrinterState) =>
@@ -1223,7 +1301,7 @@ export function createPrinterControlService({
           // Time passed since the first look – selections, the printer's list, or a wait for another command: the
           // start goes out from a fresh look, by the same rules. A printer gone offline meanwhile ends the start
           // here, as it would have ended it before.
-          cmd = gate(requireReachable()).command;
+          cmd = gate(requireReportsOf(START_PARTS, 'start')).command;
         } finally {
           preparingStart = false;
         }
@@ -1353,6 +1431,7 @@ export function createPrinterControlService({
     ...extended.control,
 
     busy,
+    startAwaitsReports: () => reportPartsMissing(store.state(), START_PARTS).length > 0,
   };
 }
 
@@ -1376,5 +1455,6 @@ export function createReadOnlyPrinterControl(log: Logger): PrinterControlService
     rereadSlot: () => refuse('reread_slot'),
     ...readOnlyExtendedControl(refuse),
     busy: () => false,
+    startAwaitsReports: () => false,
   };
 }

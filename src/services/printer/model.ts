@@ -691,10 +691,25 @@ export const SLOT_PARTS = [
 ] as const;
 export type SlotPart = (typeof SLOT_PARTS)[number];
 
+/**
+ * Every piece of a report the tracker (state.ts) follows per connection: the slot parts, and what else a command
+ * decides on (../printer/control.ts, "fresh after a reconnect"):
+ *
+ *   sdcard              p.sdcard: the USB stick a start prints from (the start pre-flight's `usb_stick`)
+ *   plate_marker        p.device.plate (an object; `cur_id` is the marker the chamber camera read): the plate scan
+ *                       waits for a marker other than the one it saw before, so it must be the printer's of now
+ */
+export const REPORT_PARTS = [...SLOT_PARTS, 'sdcard', 'plate_marker'] as const;
+export type ReportPart = (typeof REPORT_PARTS)[number];
+
+const SLOT_PART_SET: ReadonlySet<ReportPart> = new Set(SLOT_PARTS);
+/** Whether a report part is one of the slot parts. */
+export const isSlotPart = (part: ReportPart): part is SlotPart => SLOT_PART_SET.has(part);
+
 const arrayOnly = (value: Json | undefined): Json | undefined => (Array.isArray(value) ? value : undefined);
 
 /** Where each piece sits in a `print` object; `undefined` when the object does not hold it. */
-const SLOT_PART_VALUE: Record<SlotPart, (p: JsonObject) => Json | undefined> = {
+const REPORT_PART_VALUE: Record<ReportPart, (p: JsonObject) => Json | undefined> = {
   // Anything but an array decodes to no units and no feed at all: such a value is no piece.
   units: (p) => arrayOnly(at(p, 'ams', 'ams')),
   tray_exist_bits: (p) => at(p, 'ams', 'tray_exist_bits'),
@@ -708,11 +723,21 @@ const SLOT_PART_VALUE: Record<SlotPart, (p: JsonObject) => Json | undefined> = {
   ams_status: (p) => p.ams_status,
   nozzle_diameter: (p) => p.nozzle_diameter,
   nozzle_info: (p) => arrayOnly(at(p, 'device', 'nozzle', 'info')),
+  sdcard: (p) => p.sdcard,
+  plate_marker: (p) => {
+    const plate = at(p, 'device', 'plate');
+    return isObject(plate) ? plate : undefined;
+  },
 };
+
+/** The report parts a `print` object holds: a merged report, or one report alone. */
+export function reportPartsHeld(p: JsonObject): ReportPart[] {
+  return REPORT_PARTS.filter((part) => REPORT_PART_VALUE[part](p) !== undefined);
+}
 
 /** The slot parts a `print` object holds: a merged report, or one report alone. */
 export function slotPartsHeld(p: JsonObject): SlotPart[] {
-  return SLOT_PARTS.filter((part) => SLOT_PART_VALUE[part](p) !== undefined);
+  return reportPartsHeld(p).filter(isSlotPart);
 }
 
 /**
@@ -721,10 +746,15 @@ export function slotPartsHeld(p: JsonObject): SlotPart[] {
  * carries the part whole only if it leaves out none of the keys the merged one has.
  */
 export function slotPartsCarried(report: JsonObject, merged: JsonObject): SlotPart[] {
-  return SLOT_PARTS.filter((part) => {
-    const carried = SLOT_PART_VALUE[part](report);
+  return reportPartsCarried(report, merged).filter(isSlotPart);
+}
+
+/** `slotPartsCarried` for every report part. */
+export function reportPartsCarried(report: JsonObject, merged: JsonObject): ReportPart[] {
+  return REPORT_PARTS.filter((part) => {
+    const carried = REPORT_PART_VALUE[part](report);
     if (carried === undefined) return false;
-    const after = SLOT_PART_VALUE[part](merged);
+    const after = REPORT_PART_VALUE[part](merged);
     if (!isObject(carried) || !isObject(after)) return true;
     return Object.keys(after).every((key) => Object.hasOwn(carried, key));
   });

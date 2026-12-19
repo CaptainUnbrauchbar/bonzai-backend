@@ -94,6 +94,10 @@ export const de = {
       'Der Drucker hat den Befehl in seinem jetzigen Zustand abgelehnt, etwa während eines Filamentwechsels.',
     commandInProgress:
       'Ein anderer Druckerbefehl wartet noch auf seine Bestätigung. Versuche es gleich noch einmal.',
+    reportsAwaited:
+      'Der Drucker ist wieder verbunden, hat aber seit dem Verbindungsaufbau noch nicht alles gemeldet, wovon dieser Befehl abhängt (Fächer, USB-Stick, Druckzustand, Plattenmarkierung). Versuche es gleich noch einmal.',
+    printStateAwaited:
+      'Der Drucker ist wieder verbunden, hat aber seit dem Verbindungsaufbau seinen Druckzustand noch nicht gemeldet. Versuche es gleich noch einmal.',
     preflightBlocked: 'Die Vorabprüfung verhindert den Start gerade.',
     mappingChanged:
       'Die Filamente kämen aus anderen Fächern als bei der Freigabe des Auftrags. Prüfe den Auftrag und gib ihn erneut frei.',
