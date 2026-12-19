@@ -1,4 +1,4 @@
-﻿// The bridge â†’ app channel (contract 1, `docs/BRIDGE_APP_CHANNEL.md` of the main repository): the bodies the
+// The bridge → app channel (contract 1, `docs/BRIDGE_APP_CHANNEL.md` of the main repository): the bodies the
 // bridge sends to `/api/bridge/*` for job events, usage bookings and progress snapshots. Pure zod, no Hono. The bridge builds its
 // bodies by these types, the fake app checks what it takes against them (`createFakeApp({ checkChannel: true })`),
 // and the tests check the contract's examples in `test/fixtures/channel/` with them.

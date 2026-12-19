@@ -1,5 +1,5 @@
-﻿// The progress of a request's running job for the app (AP-47, contract 1, section 6): the pace â€“ at once on a change
-// of state, at most every 30 s while values change, unchanged values once every 90 s while the printer reports â€“ the
+// The progress of a request's running job for the app (AP-47, contract 1, section 6): the pace – at once on a change
+// of state, at most every 30 s while values change, unchanged values once every 90 s while the printer reports – the
 // end state once, nothing without a request or before the gate is open, no further snapshot after a 404, a pause
 // after a 401, a failed snapshot dropped and never repeated, and the stop.
 
@@ -280,7 +280,7 @@ describe('the pace', () => {
     expect(states()).toEqual(['preparing', 'printing', 'finished']);
   });
 
-  it('sends a cancelled jobâ€™s end with its last values and no time left', async () => {
+  it('sends a cancelled job’s end with its last values and no time left', async () => {
     const id = await readyAndStart();
     await report('RUNNING', { progress_percent: 12, remaining_minutes: 80 });
     queue.cancel(id);
@@ -344,7 +344,7 @@ describe('what is never sent', () => {
     expect(snapshots().at(-1)).toMatchObject({ job_id: first, state: 'printing' });
   });
 
-  it('after ended â€“ the app has not taken the job_started yet â€“ the job tries again after a minute', async () => {
+  it('after ended – the app has not taken the job_started yet – the job tries again after a minute', async () => {
     fake.controls.queueProgressOutcomes('stored');
     const id = await readyAndStart();
     const ended = fake.controls.progress().length;
@@ -394,7 +394,7 @@ describe('what is never sent', () => {
 });
 
 describe('the body', () => {
-  it('fits contract 1 and names nothing of the printer; the contractâ€™s example fits too', async () => {
+  it('fits contract 1 and names nothing of the printer; the contract’s example fits too', async () => {
     await readyAndStart();
     await report('RUNNING', {
       progress_percent: 42,
