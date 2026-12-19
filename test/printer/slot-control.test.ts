@@ -291,6 +291,8 @@ describe('writeSlot: the filament values', () => {
     expect(await pending).toEqual({
       confirmed_at: '2026-12-18T10:00:05Z',
       k_profile: { status: 'set', cali_idx: 0, name: 'Bambu PETG Basic', reason: 'matched' },
+      // The nozzle the profile was chosen for, kept by the slot assignment.
+      nozzle_diameter: 0.4,
     });
     expect(h.clock.pending).toEqual([]);
   });
@@ -434,6 +436,7 @@ describe('writeSlot: the K profile', () => {
     expect(await pending).toEqual({
       confirmed_at: expect.any(String) as unknown,
       k_profile: { status: 'failed', cali_idx: null, name: null, reason: null },
+      nozzle_diameter: 0.4,
     });
     expect(h.commands()).toEqual(['ams_filament_setting', 'extrusion_cali_get']);
   });
@@ -603,6 +606,7 @@ describe('writeSlot on the simulated printer', () => {
     expect(await mock.writeSlot({ amsId: 0, trayId: 1, setting })).toEqual({
       confirmed_at: '2026-12-16T12:00:00Z',
       k_profile: { status: 'set', cali_idx: 1, name: 'Generic PETG', reason: 'matched' },
+      nozzle_diameter: 0.4,
     });
     expect(source.current().ams[0]?.trays[1]).toMatchObject({
       material: 'PETG',

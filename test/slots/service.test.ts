@@ -91,6 +91,7 @@ const reread =
 const written: SlotWriteResult = {
   confirmed_at: '2026-12-18T12:00:01Z',
   k_profile: { status: 'set', cali_idx: 1, name: 'Generic PETG', reason: 'matched' },
+  nozzle_diameter: 0.4,
 };
 
 const dirs: string[] = [];
@@ -650,9 +651,10 @@ describe('the K profiles for the start (AP-33 step 3)', () => {
     expect(service.list().slots[1]?.assignment?.source).toBe('bambu');
 
     expect(service.assignedProfiles()).toEqual([
-      { amsId: 0, trayId: 0, caliIdx: 1, filamentId: 'GFG99' },
-      // The external holder's K step failed: no choice kept, the start chooses again.
-      { amsId: 255, trayId: 254, caliIdx: null, filamentId: 'GFL99' },
+      // The nozzle the choice was made for is kept with it.
+      { amsId: 0, trayId: 0, caliIdx: 1, caliNozzle: 0.4, filamentId: 'GFG99' },
+      // The external holder's K step failed: no choice kept, and no nozzle; the start chooses again.
+      { amsId: 255, trayId: 254, caliIdx: null, caliNozzle: null, filamentId: 'GFL99' },
     ]);
   });
 
@@ -661,7 +663,9 @@ describe('the K profiles for the start (AP-33 step 3)', () => {
     await service.assign(at(0, 0), PETG);
     db.run('DELETE FROM spool_copy WHERE app_id = ?', PETG);
     expect(spools.find(PETG)).toBeNull();
-    expect(service.assignedProfiles()).toEqual([{ amsId: 0, trayId: 0, caliIdx: 1, filamentId: null }]);
+    expect(service.assignedProfiles()).toEqual([
+      { amsId: 0, trayId: 0, caliIdx: 1, caliNozzle: 0.4, filamentId: null },
+    ]);
 
     expect((await setup({ readOnly: true })).service.assignedProfiles()).toEqual([]);
   });
@@ -670,14 +674,44 @@ describe('the K profiles for the start (AP-33 step 3)', () => {
     const { service } = await setup();
     service.start();
     await service.assign(at(0, 0), PETG);
-    service.keepKProfile({ amsId: 0, trayId: 0 }, 5);
-    expect(service.assignedProfiles()).toEqual([{ amsId: 0, trayId: 0, caliIdx: 5, filamentId: 'GFG99' }]);
+    service.keepKProfile({ amsId: 0, trayId: 0 }, 5, 0.6);
+    expect(service.assignedProfiles()).toEqual([
+      { amsId: 0, trayId: 0, caliIdx: 5, caliNozzle: 0.6, filamentId: 'GFG99' },
+    ]);
     expect(service.list().slots[0]?.assignment?.cali_idx).toBe(5);
     // The known Bambu spool of slot 1 (assigned by the watcher) and a slot without a spool take nothing.
-    service.keepKProfile({ amsId: 0, trayId: 1 }, 7);
-    service.keepKProfile({ amsId: 0, trayId: 3 }, 7);
+    service.keepKProfile({ amsId: 0, trayId: 1 }, 7, 0.4);
+    service.keepKProfile({ amsId: 0, trayId: 3 }, 7, 0.4);
     expect(service.list().slots[1]?.assignment).toMatchObject({ source: 'bambu', cali_idx: null });
     expect(service.list().slots[3]?.assignment ?? null).toBeNull();
+  });
+
+  it('keeps the nozzle with the choice across a restart, and knows none for a row from before it', async () => {
+    const first = await setup();
+    await first.service.assign(at(0, 0), PETG);
+    first.service.keepKProfile({ amsId: 0, trayId: 0 }, 4, 0.6);
+    // A restart: a new service over the same database.
+    const restarted = await setup({ db: first.db });
+    expect(restarted.service.assignedProfiles()).toEqual([
+      { amsId: 0, trayId: 0, caliIdx: 4, caliNozzle: 0.6, filamentId: 'GFG99' },
+    ]);
+    // A row written before migration 0018 has no nozzle (the column's NULL).
+    first.db.run('UPDATE slot_assignment SET cali_nozzle = NULL');
+    expect((await setup({ db: first.db })).service.assignedProfiles()).toMatchObject([
+      { caliIdx: 4, caliNozzle: null },
+    ]);
+  });
+
+  it('keeps no nozzle for a choice that failed', async () => {
+    const failed = await setup({
+      answer: () =>
+        Promise.resolve({
+          ...written,
+          k_profile: { status: 'failed', cali_idx: null, name: null, reason: null },
+        }),
+    });
+    await failed.service.assign(at(0, 0), PETG);
+    expect(failed.service.assignedProfiles()).toMatchObject([{ caliIdx: null, caliNozzle: null }]);
   });
 });
 

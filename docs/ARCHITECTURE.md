@@ -1569,14 +1569,15 @@ when they need it. Read the section of the area you change; keep it current in t
     mapping uses (`slotsOfMapping`: the AMS slots of `ams_mapping2`, or the external holder) that holds a spool the
     bridge wrote (`assignedProfiles` of the slot service: every row but `bambu`, with its `cali_idx` and the spool's
     filament ID the bridge writes for the spool now), `planKProfileReselection` (`kprofile.ts`, pure) decides: the
-    slot shows the profile the bridge chose last → nothing (the common case); another one, or no choice kept →
+    slot shows the profile the bridge chose last **and the bridge chose it for the nozzle the printer has now** →
+    nothing (the common case); another one, no choice kept, or a choice made for another nozzle or for none known →
     **choose again**, never send the old choice: the printer's list for the nozzle it has now
     (`extrusion_cali_get`, once for all slots), the one rule `kProfileTarget` (also the K step's after a write):
     exactly one profile with the filament ID and the nozzle → that one, also over another the slot shows; none or
     several → the printer default, unless the slot shows a profile that fits – one of several a person selected at
     the printer stays (never back to "no profile" while one fits). `extrusion_cali_sel` only when the choice differs
-    from what the slot shows, and the slot assignment keeps the choice (`keepKProfile`, its `cali_idx`), so the next
-    start sends nothing – also when the choice is the printer default. Never touched: a slot that may hold an
+    from what the slot shows, and the slot assignment keeps the choice with the nozzle diameter (`keepKProfile`, its
+    `cali_idx` and `cali_nozzle`), so the next start sends nothing – also when the choice is the printer default. Never touched: a slot that may hold an
     original Bambu spool by `writeSlot`'s condition (`bambu` true, or an AMS slot whose tag fields are not reported:
     `bambuSpoolStatus`). Nothing sent and a warning: no such slot in the report, a slot being read, no `cali_idx`,
     the spool unknown, or **a slot that no longer shows the filament ID the bridge writes for its spool** (set to
@@ -1584,7 +1585,18 @@ when they need it. Read the section of the area you change; keep it current in t
     written, so the spool's filament ID now stands for it). Each selection is confirmed by a report showing the
     slot's `cali_idx` (10 s), all of it within 30 s
     (`DEFAULT_K_PROFILE_RESELECT_BUDGET_MS`; a slot not reached in time gets a warning), and the control is busy
-    meanwhile. Only slot values of this connection count (`slotPartsMissing`): right after a reconnect, before a
+    meanwhile. **The nozzle is kept with the choice** (`fix/kprofile-nozzle`, to-do `kprofile-nozzle-with-choice`)
+    because the printer keeps a slot's `cali_idx` through a nozzle change: the same index with another nozzle would
+    otherwise look unchanged, and a profile chosen for the old nozzle would stay. The profiles are matched by filament
+    ID and nozzle diameter only (`profileFits`), so the diameter is the whole nozzle key (the nozzle type is not part
+    of the match). The diameters are compared as the list does (`sameDiameter`, 0.001 mm). **A choice kept without its
+    nozzle** (`cali_nozzle` NULL: every row from before migration 0018, or a choice made while the printer reported
+    no nozzle) **is chosen again**, not trusted: that costs one read of the printer's list at the next start, sends
+    nothing when the slot already shows the right profile, and keeps the nozzle, so it happens once per slot; the
+    other way (trusting it) would leave a profile of the wrong nozzle in place, which prints with a wrong pressure
+    advance. The choice again is the same rule as always, so it never touches a slot that may hold an original Bambu
+    spool. A printer that reports **no nozzle** at the start leaves nothing to compare or choose by: the choice
+    stands, as before. Only slot values of this connection count (`slotPartsMissing`): right after a reconnect, before a
     report carried the AMS again, the merged report may show the profiles of before a restart of the printer, so
     every such slot gets a warning and nothing is sent. **A selection that fails does not stop the start:** it is
     logged, and the job keeps a warning `k_profile_not_selected` (scope `moment`, `target` the slot) after the
@@ -1609,7 +1621,10 @@ when they need it. Read the section of the area you change; keep it current in t
   - **Assignments** (`slot_assignment`, migration `0007_slot_assignment.sql`): one row per slot, a spool in one slot
     at most, `source` `manual`, `bambu` or `scan` (written by the bridge like a `manual` one, but after an NFC scan:
     the load window calls `assign` with it), the Bambu spool ID of a `bambu` row,
-    `assigned_at`, and `cali_idx`, the K profile selected last (`null` for a Bambu spool or after a failed K step).
+    `assigned_at`, `cali_idx`, the K profile selected last (`null` for a Bambu spool or after a failed K step), and
+    `cali_nozzle` (migration `0018_slot_cali_nozzle.sql`), the nozzle diameter in mm the choice was made for (`null`
+    when unknown: rows from before 0018, a Bambu spool, a failed K step; set by `assign` from the write's result and by
+    `keepKProfile`; internal, not in the API). It is the one key to see that a nozzle change made a choice stale.
     No foreign key to the copy, which a refresh replaces whole; an assignment whose spool left the copy is listed
     with `spool: null`. It survives a restart.
     - **Assign** (`PUT`): needs fresh slot values (503), a slot the report names (404), the app access (503) and the
