@@ -472,6 +472,12 @@ export const en = {
       delivered: 'The app took this entry already.',
       expired: 'The time to live of this entry has run out; it is not sent any more.',
     },
+    /** Why an entry cannot be dropped: only a parked one can (`DELETE /api/outbox/{id}`). */
+    notDroppable: {
+      pending: 'This entry waits for its delivery; only an entry the app refused (parked) can be dropped.',
+      delivered: 'The app took this entry already; there is nothing to drop.',
+      expired: 'The time to live of this entry has run out; it is deleted on its own later.',
+    },
     /** Why the gate is closed: nothing is delivered, nothing is lost. */
     gate: {
       no_endpoints:

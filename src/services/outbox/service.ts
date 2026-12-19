@@ -156,6 +156,13 @@ export interface Outbox {
    * expired (a parked one whose time to live has run out is marked expired here).
    */
   retry(id: string): OutboxEntryView;
+  /**
+   * An admin drops a parked entry on purpose (the usage booking nobody will send again): it is deleted for good.
+   * Throws 404 for an unknown id and 409 for an entry that is not parked – waiting, delivered or expired (a parked
+   * one whose time to live has run out is marked expired here, and refused as such). Logs the id and the kind, never
+   * the payload.
+   */
+  drop(id: string): void;
   /** Newest first. */
   list(options: { state?: OutboxState; limit: number }): OutboxEntryView[];
 }
@@ -189,6 +196,14 @@ export type OutboxOptions = {
    */
   held?: readonly string[];
 };
+
+/** The kind of a usage booking (`services/channel/bookings.ts`). */
+export const BOOKING_OUTBOX_KIND = 'booking';
+/**
+ * Kinds whose parked entries the prune never deletes by age: a booking nobody sent again is filament never deducted,
+ * so it stays until an admin sends it again (`retry`) or drops it (`drop`).
+ */
+const KEEP_PARKED_KINDS: readonly string[] = [BOOKING_OUTBOX_KIND];
 
 /** Delivered entries are kept this long, parked and expired ones this long, for a look afterwards. */
 const KEEP_DELIVERED_MS = 7 * 24 * 3600_000;
@@ -359,6 +374,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
     const removed = store.prune(
       isoNow(new Date(at - KEEP_DELIVERED_MS)),
       isoNow(new Date(at - KEEP_DROPPED_MS)),
+      KEEP_PARKED_KINDS,
     );
     if (removed > 0) log.debug('Old outbox entries removed', { removed });
   }
@@ -651,6 +667,8 @@ export function createOutbox(options: OutboxOptions): Outbox {
     },
 
     status() {
+      // A parked entry past its time to live is expired now, not after the worker's next round.
+      store.expireParked(isoNow(now()));
       const counts = store.counts();
       const head = store.head(held);
       const heldBack = store.heldCount(held);
@@ -703,8 +721,9 @@ export function createOutbox(options: OutboxOptions): Outbox {
       if (!store.retry(id, at)) {
         const row = store.byId(id);
         if (!row) throw notFound((m) => m.outbox.unknownEntry(id));
-        // Parked, but its time to live has run out: it is never sent any more.
-        if (row.state === 'parked') store.expire(at);
+        // Parked, but its time to live has run out: it is never sent any more. Only this entry is marked: the
+        // waiting ones are the worker's (one may be under delivery right now).
+        if (row.state === 'parked') store.expireEntry(id, at);
         const state = row.state === 'parked' ? 'expired' : row.state;
         throw conflict((m) => m.outbox.notParked[state]);
       }
@@ -714,7 +733,21 @@ export function createOutbox(options: OutboxOptions): Outbox {
       return viewOf(row);
     },
 
+    drop(id) {
+      // A parked entry past its time to live is expired already, as the list shows it.
+      store.expireEntry(id, isoNow(now()));
+      const row = store.byId(id);
+      if (!row) throw notFound((m) => m.outbox.unknownEntry(id));
+      if (row.state !== 'parked') {
+        const state = row.state;
+        throw conflict((m) => m.outbox.notDroppable[state]);
+      }
+      store.dropParked(id);
+      log.info('An admin drops a parked outbox entry', { entry: id, kind: row.kind });
+    },
+
     list({ state, limit }) {
+      store.expireParked(isoNow(now()));
       return store.list(limit, state).map(viewOf);
     },
   };

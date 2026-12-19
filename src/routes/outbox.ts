@@ -88,8 +88,8 @@ export function outboxRoutes({ outbox, defaultLanguage }: OutboxRouteDeps) {
         'The summary of the outbox (as in `GET /api/app-access`) and its entries, newest first: kind, target, ' +
         'state (`pending`, `delivered`, `parked`, `expired`), attempts, the next try, how the last one failed and ' +
         "the app's own error code and message of it. Never the payload. Entries are delivered one at a time in " +
-        'their order, each with its id as `Idempotency-Key`; delivered ones are kept 7 days, parked and expired ' +
-        'ones 30 after their last try.',
+        'their order, each with its id as `Idempotency-Key`; delivered ones are kept 7 days, parked (but not a parked ' +
+        'usage booking) and expired ones 30 after their last try.',
       request: { query: OutboxQuerySchema },
       responses: {
         200: jsonContent(OutboxListSchema, 'The outbox'),
@@ -132,6 +132,35 @@ export function outboxRoutes({ outbox, defaultLanguage }: OutboxRouteDeps) {
       if (!outbox) throw unavailable((m) => m.outbox.off);
       const m = requestMessages(c, defaultLanguage);
       return c.json(entryOf(outbox.retry(c.req.valid('param').id), m), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'delete',
+      path: '/api/outbox/{id}',
+      ...allow('admin'),
+      tags: ['Outbox'],
+      summary: 'Drop a parked entry',
+      description:
+        'Deletes an entry the app refused for good (`parked`), when nobody will send it again – a ' +
+        'usage booking dropped this way is filament that is never deducted. A parked booking is otherwise kept ' +
+        'until it is sent again or dropped (the other parked and the expired entries are deleted 30 days after ' +
+        'their last try). Only a parked entry: a waiting, delivered or expired one is 409. Logged with its id and ' +
+        'kind, never the payload.',
+      request: { params: OutboxIdParamSchema },
+      responses: {
+        204: { description: 'The entry is deleted' },
+        400: errorResponses[400],
+        404: errorResponses[404],
+        409: errorResponses[409],
+        503: errorResponses[503],
+      },
+    }),
+    (c) => {
+      if (!outbox) throw unavailable((m) => m.outbox.off);
+      outbox.drop(c.req.valid('param').id);
+      return c.body(null, 204);
     },
   );
 
