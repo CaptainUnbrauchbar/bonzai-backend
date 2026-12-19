@@ -25,6 +25,9 @@ export const PRINT_ERROR_CODES = {
 
 const hex8 = (value: number) => (value >>> 0).toString(16).toUpperCase().padStart(8, '0');
 
+/** A numeric Bambu `print_error` code as the 8 hex digits the printer's lists use (`50348044` → `"0300400C"`). */
+export const printErrorHex = hex8;
+
 /** Formats a numeric Bambu `print_error` code as `XXXX-XXXX` (e.g. `83918929` → `"0500-8051"`). */
 export function formatPrintErrorCode(code: number): string {
   const hex = hex8(code);

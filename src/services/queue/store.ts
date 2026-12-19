@@ -1,6 +1,7 @@
 // The queue in the database: the SQL for `jobs` and `plate`, and the mapping between rows and records.
 // No rules here – they are in machine.ts, and service.ts applies them.
 
+import { z } from 'zod';
 import type { Database, SqlValue } from '../../db/database.ts';
 import type { JobPrintOptions, TriState } from '../../shared/control.ts';
 import type { PlateType } from '../../shared/plate.ts';
@@ -77,6 +78,13 @@ export type JobRecord = QueueJob &
     printOptions: JobPrintOptions;
     /** Power off after the print: the plug goes off once the job ended `COMPLETED` and the nozzle cooled (AP-44). */
     powerOffAfter: boolean;
+    /**
+     * The printer's last non-zero `print_error` seen while this job's print ran, paused or failed (to-do
+     * `job-print-error-code`); `null` when none. Only a `FAILED` job serves it.
+     */
+    printError: number | null;
+    /** The HMS codes (`XXXX-XXXX-XXXX-XXXX`) that were active when `printError` was last seen; empty without. */
+    printErrorHms: string[];
     /** The job's file name on the printer's USB stick, once the file is there; `null` before. Never leaves the bridge. */
     remoteName: string | null;
     createdAt: string;
@@ -128,6 +136,8 @@ type JobRow = {
   flow_cali: TriState;
   timelapse: number;
   power_off_after: number;
+  print_error: number | null;
+  print_error_hms_json: string | null;
   created_at: string;
   updated_at: string;
   started_at: string | null;
@@ -149,7 +159,8 @@ export type CorruptColumn = (
     | 'objects_json'
     | 'print_mapping_json'
     | 'preflight_result_json'
-    | 'filament_overrides_json',
+    | 'filament_overrides_json'
+    | 'print_error_hms_json',
 ) => void;
 
 function parseJsonArray<T>(raw: string | null, corrupt: () => void): T[] {
@@ -207,6 +218,19 @@ function parseOverrides(raw: string | null, corrupt: () => void): ManualFilament
   return [];
 }
 
+/** The stored HMS codes of a failure; a list that cannot be read counts as none. */
+function parseHmsCodes(raw: string | null, corrupt: () => void): string[] {
+  if (raw === null) return [];
+  try {
+    const parsed = z.array(z.string()).safeParse(JSON.parse(raw));
+    if (parsed.success) return parsed.data;
+  } catch {
+    // Reported below.
+  }
+  corrupt();
+  return [];
+}
+
 function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
   return {
     id: row.id,
@@ -248,6 +272,8 @@ function toRecord(row: JobRow, corrupt?: CorruptColumn): JobRecord {
       timelapse: row.timelapse === 1,
     },
     powerOffAfter: row.power_off_after === 1,
+    printError: row.print_error,
+    printErrorHms: parseHmsCodes(row.print_error_hms_json, () => corrupt?.(row.id, 'print_error_hms_json')),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     startedAt: row.started_at,
@@ -361,7 +387,8 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
      SET status = ?, queue_position = ?, on_hold = ?, preflight = ?, print_ref = ?, cancel_requested = ?,
          failure_reason = ?, outcome = ?, started_at = ?, finished_at = ?, updated_at = ?, print_mapping_json = ?,
          preflight_result_json = ?, hold_reason = ?, remote_name = ?, request_id = ?, filament_overrides_json = ?,
-         bed_leveling = ?, flow_cali = ?, timelapse = ?, power_off_after = ?
+         bed_leveling = ?, flow_cali = ?, timelapse = ?, power_off_after = ?, print_error = ?,
+         print_error_hms_json = ?
      WHERE id = ?`,
     job.status,
     job.queuePosition,
@@ -384,6 +411,8 @@ export function saveJob(db: Database, job: JobRecord, now: string): JobRecord {
     job.printOptions.flow_cali,
     job.printOptions.timelapse ? 1 : 0,
     job.powerOffAfter ? 1 : 0,
+    job.printError,
+    job.printErrorHms.length > 0 ? JSON.stringify(job.printErrorHms) : null,
     job.id,
   );
   return findJob(db, job.id) as JobRecord;

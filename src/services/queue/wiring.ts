@@ -11,6 +11,7 @@ import { classifyMessage } from '../printer/report.ts';
 import type { PrinterStateSource } from '../printer/source.ts';
 import type { PrinterEvent, PrinterState, PrinterStateStore } from '../printer/state.ts';
 import type { PrinterObservation } from './machine.ts';
+import type { PrintErrorLook } from './print-error.ts';
 import type { QueueService } from './service.ts';
 
 const GCODE_STATE_OF: Record<PrinterStateName, string | null> = {
@@ -47,7 +48,7 @@ export function observationFromPrinterEvent(
   event: PrinterEvent,
   state: PrinterState,
   atMs: number,
-): PrinterObservation | null {
+): (PrinterObservation & PrintErrorLook) | null {
   if (event.type === 'disconnected') {
     return { at: atMs, connected: false, gcodeState: null, printRef: null };
   }
@@ -60,6 +61,8 @@ export function observationFromPrinterEvent(
     connected: true,
     gcodeState: state.status.gcode_state,
     printRef: printRefOf(state.status),
+    printError: state.status.print_error,
+    hmsCodes: state.status.hms.map((entry) => entry.code),
   };
 }
 
@@ -76,7 +79,7 @@ export function observationFromReading(
   reading: PrinterReading,
   atMs: number,
   printRefOf: (reading: PrinterReading) => string | null = simulatedPrintRef,
-): PrinterObservation {
+): PrinterObservation & PrintErrorLook {
   if (!reading.connection.reachable) {
     return { at: atMs, connected: false, gcodeState: null, printRef: null };
   }
@@ -85,6 +88,8 @@ export function observationFromReading(
     connected: true,
     gcodeState: GCODE_STATE_OF[reading.state],
     printRef: printRefOf(reading),
+    printError: reading.print_error ?? null,
+    hmsCodes: (reading.hms ?? []).map((entry) => entry.code),
   };
 }
 

@@ -157,6 +157,7 @@ export function createApp(
       files: jobFiles,
       printer,
       defaultLanguage: config.defaultLanguage,
+      hms,
       cancel: runner ? (id) => runner.cancel(id) : undefined,
     }),
   );

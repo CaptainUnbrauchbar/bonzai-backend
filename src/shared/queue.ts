@@ -14,6 +14,7 @@ import { MOVES } from '../services/queue/service.ts';
 import { PRINT_OUTCOMES } from '../services/queue/store.ts';
 import { JobPrintOptionsSchema } from './control.ts';
 import { PlateTypeSchema } from './plate.ts';
+import { HmsCodeSchema } from './printer.ts';
 import { JobPreflightResultSchema, ManualFilamentMappingSchema } from './preflight.ts';
 import { ErrorResponseSchema } from './schemas.ts';
 import { ParsedFilamentSchema, ParsedObjectSchema } from './threemf.ts';
@@ -64,6 +65,40 @@ export const SetPlateTypeRequestSchema = z
   })
   .meta({ id: 'SetPlateTypeRequest' });
 export type SetPlateTypeRequest = z.infer<typeof SetPlateTypeRequestSchema>;
+
+/** The printer's reason a print failed, kept with the job (to-do `job-print-error-code`). */
+export const JobPrintErrorSchema = z
+  .object({
+    code: z.number().int().min(1).meta({
+      description:
+        "The printer's `print_error` as a number (e.g. `50348044`), the same as `GET /api/printer`'s",
+      example: 50348044,
+    }),
+    hex: z
+      .string()
+      .regex(/^[0-9A-F]{8}$/)
+      .meta({
+        description:
+          "The same code as the printer's lists show it, 8 hex digits (`code` 50348044 is `0300400C`)",
+        example: '0300400C',
+      }),
+    message: z
+      .string()
+      .nullable()
+      .meta({
+        description:
+          'What the code means, in the language of the request (`Accept-Language`), English when the catalogue has ' +
+          'no German text. `null` when the bridge has no text for the code (no HMS catalogue installed): show ' +
+          '`hex` alone then, never nothing',
+      }),
+    hms: z.array(HmsCodeSchema.pick({ code: true }).extend({ message: z.string().nullable() })).meta({
+      description:
+        'The active HMS entries of the printer at the moment the code was last seen, each with its text (`null` ' +
+        'without one); empty when the printer showed none. Texts as in `message`',
+    }),
+  })
+  .meta({ id: 'JobPrintError' });
+export type JobPrintError = z.infer<typeof JobPrintErrorSchema>;
 
 export const JobSchema = z
   .object({
@@ -122,6 +157,15 @@ export const JobSchema = z
         'True after a person asked to cancel an active print that is still stopping on the printer',
     }),
     failure_reason: z.enum(FAILURE_REASONS).nullable(),
+    print_error: JobPrintErrorSchema.nullable().meta({
+      description:
+        "The printer's own reason the print failed: the last non-zero `print_error` of the job's print (the one " +
+        'nearest to the failure) with the HMS entries active then. The printer clears its code a few seconds ' +
+        'after a failure, so this is the one place that still names it later. Only a `FAILED` job has one, and ' +
+        'only when the printer reported a code during its print (a job that failed for a bridge-side reason, ' +
+        'such as `start_timeout`, has `null`); `null` for every other job and for jobs before this field ' +
+        'existed. Added after the first release of the job answer: readers that do not know it ignore it',
+    }),
     outcome: z.enum(PRINT_OUTCOMES).nullable(),
     requeued_from: z.number().int().min(1).nullable(),
     has_thumbnail: z.boolean().meta({

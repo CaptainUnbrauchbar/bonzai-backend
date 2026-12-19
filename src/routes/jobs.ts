@@ -25,8 +25,9 @@ import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
 import { drainingBodyLimit } from '../lib/body-limit.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
-import { requestMessages } from '../lib/language.ts';
+import { requestLanguage, requestMessages } from '../lib/language.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent, zodToAppError } from '../lib/openapi.ts';
+import type { HmsCatalogue } from '../services/hms/catalogue.ts';
 import type { PrinterService } from '../services/printer/snapshot.ts';
 import type { JobFileStore } from '../services/queue/files.ts';
 import { deleteJobWithFiles, queueUploadedThreeMf, releasePreflightCheck } from '../services/queue/intake.ts';
@@ -57,6 +58,8 @@ export type JobRouteDeps = {
   printer: PrinterService;
   /** The language of texts in a job when the request names none. */
   defaultLanguage: Language;
+  /** The HMS texts of a failed job's printer codes; without it their messages are `null`. */
+  hms?: Pick<HmsCatalogue, 'hms' | 'printError'>;
   /** The cancel as the queue runner does it (it stops the printer); `queue.cancel` unless given. */
   cancel?: (id: number) => Promise<JobRecord>;
 };
@@ -102,13 +105,15 @@ export function jobRoutes({
   files,
   printer,
   defaultLanguage,
+  hms,
   cancel = async (id) => queue.cancel(id),
 }: JobRouteDeps) {
   const app = createRouter();
   /** A job for the response, its texts in the language of the request; whether its file is still stored. */
   const jobOf = (c: Context) => {
     const m = requestMessages(c, defaultLanguage);
-    return (job: JobRecord) => serializeJob(job, m, hasStoredFile(files, job.filePath));
+    const texts = hms && { catalogue: hms, language: requestLanguage(c, defaultLanguage) };
+    return (job: JobRecord) => serializeJob(job, m, hasStoredFile(files, job.filePath), texts);
   };
   const check = releasePreflightCheck(printer);
 
