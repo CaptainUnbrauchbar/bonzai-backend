@@ -259,7 +259,9 @@ async function setup(options: SetupOptions = {}) {
   };
   const slots = createSlotService({ db, source: feed.source, control, spools, log: silentLogger });
   const slotEvents: SlotEvent[] = [];
-  slots.subscribe((event) => slotEvents.push(event));
+  slots.subscribe((event) => {
+    if (event) slotEvents.push(event);
+  });
   if (options.watcher !== false) slots.start();
   const nfc = fakeNfc();
   /** While set, the link of a tag to its spool waits for it: the app answers late. */

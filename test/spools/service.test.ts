@@ -153,6 +153,55 @@ describe('refresh', () => {
     expect(calls).toBe(1);
   });
 
+  it('follows a refresh under way with one more when asked to refresh after it, shared by every such caller', async () => {
+    let calls = 0;
+    const { fake } = setup();
+    const { spools } = setup({
+      app: wrapped(fake.inventory, {
+        listFilaments: async () => {
+          calls += 1;
+          return fake.inventory.listFilaments();
+        },
+      }),
+    });
+
+    // The first list is read before the edit: a caller that knows of the edit asks for a refresh after it.
+    const first = spools.refresh();
+    fake.controls.edit(2, { quantity: 427 });
+    await Promise.all([first, spools.refresh({ after: true }), spools.refresh({ after: true })]);
+    expect(calls).toBe(2);
+    expect(spools.find(2)?.quantity_g).toBe(427);
+
+    // Nothing under way: `after` is an ordinary refresh.
+    await spools.refresh({ after: true });
+    expect(calls).toBe(3);
+
+    // Closed while one is under way: the one asked to follow it never reaches the app.
+    const last = spools.refresh();
+    const follower = spools.refresh({ after: true });
+    await spools.close();
+    await Promise.allSettled([last, follower]);
+    expect(calls).toBe(4);
+  });
+
+  it('follows a failed refresh under way with one more, and tells the listeners of each success', async () => {
+    const { spools, fake } = setup();
+    let changes = 0;
+    const unsubscribe = spools.subscribe(() => (changes += 1));
+    fake.controls.setFailure('network');
+    const first = spools.refresh();
+    fake.controls.setFailure(null);
+    const [firstResult] = await Promise.allSettled([first, spools.refresh({ after: true })]);
+    expect(firstResult.status).toBe('rejected');
+    expect(changes).toBe(1);
+
+    await spools.create(SpoolCreateSchema.parse({ material: 'PLA', nfc_uid: 'AABBCCDD' }));
+    expect(changes).toBe(2);
+    unsubscribe();
+    await spools.refresh();
+    expect(changes).toBe(2);
+  });
+
   it('keeps a spool created while a refresh was under way', async () => {
     const { fake } = setup();
     let release: () => void = () => undefined;
