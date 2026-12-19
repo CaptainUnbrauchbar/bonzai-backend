@@ -4,16 +4,16 @@ Bridge between the web app (`../workshop`) and a Bambu Lab P2S with AMS 2 Pro, o
 server at the printer (NFC reader, Bluetooth, touch display). Submodule of `bruno` (`../`): its `CLAUDE.md`
 has the agent workflow (to-do list, worktrees in `../.work/`).
 
-> **Status (2026-12-19):** v0.6.0 – printer state and control, the machine queue with plate clearance and the
+> **Status (2026-12-19):** v0.6.1 – printer state and control, the machine queue with plate clearance and the
 > automatic pre-flight re-check (colour by family, a material mismatch blocks), the queue runner, the slicer upload,
 > the touch panel and kiosk (the queue is run from the panel, the plate is confirmed by a 1 s hold, a release applies
-> to what was seen, the display wakes on events), the NFC service with the load window for a scanned spool, the
-> access to the app with job events, notices, progress and usage bookings, the spools in the AMS slots, the print
-> records with their energy, the K profile before a start, a queued job's edit, the extended printer control (AP-42)
-> and the smart plug through the server's MQTT bridge (AP-44: switching with hints and a 10 s emergency stop while
-> printing, a per-job power off after the print). Versions: tags `v0.x.y` with GitHub releases,
-> in sensible minor steps (owner, 2026-12-18). Order and state: `docs/DEVELOPMENT_PLAN.md` (update its status
-> table at the end of every step).
+> to what was seen, the display wakes on events and stays dark once off), the NFC service with the load window for a
+> scanned spool, the access to the app with job events, notices, progress and usage bookings, the spools in the AMS
+> slots, the print records with their energy, the K profile before a start, a queued job's edit, the extended printer
+> control (AP-42) and the smart plug through the server's MQTT bridge (AP-44: switching with hints and a 10 s
+> emergency stop while printing, a per-job power off after the print). Versions: tags `v0.x.y` with GitHub releases,
+> in sensible minor steps (owner, 2026-12-18). Order and state: `docs/DEVELOPMENT_PLAN.md` (update its status table
+> at the end of every step).
 
 **Details live in `docs/ARCHITECTURE.md`** (layers, config, routes and access, origins, database, logging, start and
 stop, queue and plate, errors, languages, hardware, deployment): read the section of the area you change and update
