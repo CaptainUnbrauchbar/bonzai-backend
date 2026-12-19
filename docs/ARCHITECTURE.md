@@ -103,6 +103,10 @@ when they need it. Read the section of the area you change; keep it current in t
   the connection half a second after an answer, so a client still sending met a reset instead of the 413 (Chrome
   sent the upload again). Bounded: at most 1 GiB beyond the limit and 60 s; past that, or when `Content-Length`
   announces more, the 413 goes at once with `Connection: close` (to-do `upload-413-drain-body`);
+  `POST /api/files/local` (the slicer upload, streamed with busboy in `src/lib/multipart.ts`) does the same
+  with the same bounds (`UPLOAD_DRAIN_BYTES`, `UPLOAD_DRAIN_MS`, to-do `slicer-413-drain-body`): after a 413 for the
+  body or the file, its partial file removed, the rest of the body is read and dropped before the answer, and past a
+  bound the answer carries `Connection: close`;
   `files.ts` and `intake.ts` write the file to `DATA_DIR/files/` (held to the file limit), parse it with AP-20,
   extract plate thumbnails to `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted;
   internal paths never leave the bridge. `src/services/retention/service.ts` removes the files of old ended jobs at
