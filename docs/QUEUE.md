@@ -110,7 +110,13 @@ time: a re-check that changes nothing keeps it. The pre-flight, the comparison a
 transaction, so no re-check comes between them. A release without the value behaves as before (only a mapping that
 changed with the release's own check is refused); it becomes required once the panel and the app send it. For a job
 that is released already nothing changes: a re-check that passes with another mapping puts it back on hold
-(`mapping_changed`), by the same notion of another mapping; a new warning alone does not.
+(`mapping_changed`), by the same notion of another mapping; a new warning alone does not (whether it should is the
+owner's open question `released-job-new-warning`). That holds for the low-filament warning from the spools'
+remaining weight too (to-do `preflight-spool-remaining`, `docs/ARCHITECTURE.md`, pre-flight "Remaining weight"): a
+booking that leaves too little on a released job's spool adds `low_filament` to its result, and the job stays
+released and starts; on a job on hold, a warning that appears after the person looked refuses the release
+(`new_warning`), while grams that drift with a booking or a weighing do not, since a warning counts by its slot,
+not its grams.
 
 **Editing a job on hold** (to-do `bridge-job-edit-api`, 2026-12-18): a person may change three things on a job that
 is `QUEUED` and on hold – a released job is put on hold first, an active or ended one cannot be changed (409, with a
@@ -145,8 +151,11 @@ and re-checks every `QUEUED` job (debounced, 500 ms) once after the first fresh 
 whenever the printer comes back in sight (after a disconnect or a silent gap longer than `REPORT_STALE_MS`), and
 whenever a fingerprint of the release inputs changes: plate type on the bed, AMS and external-spool trays
 (`present`, `material`, `color_hex`, `filament_id`) with the spools' tag ids from the slot details (a tag read a
-report after the contents brings a re-check, so the stored value has it before a release), nozzle diameter, and
-printer model. It never runs while the
+report after the contents brings a re-check, so the stored value has it before a release), nozzle diameter,
+printer model, and what the copy of the app's spools says is left on the spools in the slots (a booking, a weighing
+or an assignment; the slot service tells the re-checker, as no printer report brings it). A Bambu spool's own fill
+level is not an input (it changes with every few percent of a print): its estimate follows the next re-check. It
+never runs while the
 printer is out of sight (disconnected or no fresh report), so a printer that is switched off never takes back
 existing releases. It also waits until the printer's model is known (the answer to `get_version`): without it every
 job would be blocked and every released job put on hold. And it waits while the inputs are in flux (`inFlux`): an

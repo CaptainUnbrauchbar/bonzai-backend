@@ -50,6 +50,7 @@ import {
   StartRefusedError,
   type PrinterControlService,
 } from '../printer/control.ts';
+import type { SpoolRemainingInfo } from '../preflight/mapping.ts';
 import type { JobFileStore } from './files.ts';
 import type { HoldReason } from './machine.ts';
 import type { QueueService } from './service.ts';
@@ -81,6 +82,11 @@ export type QueueRunnerOptions = {
   uploader: PrinterFileUploader;
   files: Pick<JobFileStore, 'resolvePath'>;
   printer: () => PrinterLook;
+  /**
+   * What is left on the spools in the slots, for the start's pre-flight (its low-filament warning, never a reason
+   * to refuse): the release pre-flight's source, `PrinterService.spools()`; none unless given.
+   */
+  spools?: () => readonly SpoolRemainingInfo[];
   log: Logger;
   /** `false` (`QUEUE_AUTOSTART=false`): the runner starts no job; it still stops after a cancel. */
   autostart?: boolean;
@@ -142,6 +148,7 @@ export function createQueueRunner({
   uploader,
   files,
   printer,
+  spools = () => [],
   log,
   autostart = true,
   timers = nodeTimers,
@@ -568,7 +575,7 @@ export function createQueueRunner({
 
       let sent = false;
       try {
-        await control.startPrint(startInputForJob(job, remoteName, id), (notes) => {
+        await control.startPrint(startInputForJob(job, remoteName, id, spools()), (notes) => {
           // Throws when the job was cancelled during the upload: then nothing is sent.
           queue.startSent(job.id, id, remoteName, notes.warnings);
           sent = true;

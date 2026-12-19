@@ -13,7 +13,7 @@ import {
   preflightFingerprint,
   printMappingKey,
 } from '../../src/services/preflight/fingerprint.ts';
-import { samePrintMapping } from '../../src/services/preflight/mapping.ts';
+import { samePrintMapping, type SpoolRemainingInfo } from '../../src/services/preflight/mapping.ts';
 import { prepareStart, StartRefusedError, startInputForJob } from '../../src/services/printer/control.ts';
 import type { PrinterStateSource } from '../../src/services/printer/source.ts';
 import { createPrinterService, type PrinterService } from '../../src/services/printer/snapshot.ts';
@@ -37,6 +37,8 @@ let app: ReturnType<typeof testApp>;
 let clock: string;
 /** The one PLA spool in the AMS: its slot, colour, what is left of it and its tag's spool id (none without). */
 let spool: { slot: number; color: string; remain: number; uuid?: string };
+/** What the copy of the app's spools says is left on the spools in the slots (`PrinterService.spools()`). */
+let left: SpoolRemainingInfo[];
 
 /** The printer with the spool as `spool` says; its tag id only in the slot details, as the printer reports it. */
 function spoolSource(): PrinterStateSource {
@@ -51,6 +53,8 @@ function spoolSource(): PrinterStateSource {
         ...tray!,
         color_hex: spool.color,
         remain_percent: spool.remain,
+        // A 1 kg spool, as its tag says: `remain` 1 % is 10 g.
+        nominal_weight_g: 1000,
       };
       return snapshot;
     },
@@ -64,6 +68,7 @@ beforeEach(() => {
   jobFiles = createJobFileStore(dataDir);
   clock = '2026-12-18T10:00:00Z';
   spool = { slot: 0, color: '#FFFFFFFF', remain: 80 };
+  left = [];
   queue = createQueueService({ db, log: capturingLogger().log, now: () => clock });
   printer = createPrinterService({
     source: spoolSource(),
@@ -76,6 +81,7 @@ beforeEach(() => {
       spool.uuid === undefined
         ? []
         : [{ ams_id: 0, tray_id: spool.slot, present: true, tray_uuid: spool.uuid }],
+    spoolRemaining: () => left,
   });
   app = testApp({}, undefined, printer, { queue, jobFiles });
   queue.setPlateType('textured_plate');
@@ -663,5 +669,56 @@ describe('what the mapped slots held, in the value', () => {
     };
     expect(compareSeen(seen, { ...result([entry()]), warnings: [startWarning] })).toBe('current');
     expect(preflightFingerprint({ ...result([entry()]), warnings: [startWarning] })).toBe(seen);
+  });
+});
+
+describe("the copy's weight of the spools in the release pre-flight (to-do preflight-spool-remaining)", () => {
+  const inSlot0 = (grams: number): SpoolRemainingInfo[] => [
+    { target: { kind: 'ams', unit: 0, slot: 0 }, remaining_grams: grams },
+  ];
+
+  it('warns at the upload when the slot has less than the job takes, before the AMS estimate', async () => {
+    // The AMS estimates 800 g (80 % of a 1 kg spool); the copy says 10 g: the app's weight counts.
+    left = inSlot0(10);
+    const uploaded = await slicerUpload();
+    expect(uploaded.preflight).toBe('passed');
+    expect(uploaded.preflight_result?.warnings).toEqual([
+      expect.objectContaining({
+        code: 'low_filament',
+        target: { kind: 'ams', unit: 0, slot: 0 },
+        required_grams: 15,
+        remaining_grams: 10,
+        estimated: false,
+      }),
+    ]);
+  });
+
+  it('gives no warning with enough left, nor where the copy has no weight', async () => {
+    left = inSlot0(400);
+    expect((await slicerUpload()).preflight_result?.warnings).toEqual([]);
+    left = [];
+    expect((await slicerUpload()).preflight_result?.warnings).toEqual([]);
+  });
+
+  it('releases what was seen when only the grams changed, and refuses when the warning is new', async () => {
+    left = inSlot0(10);
+    const uploaded = await slicerUpload();
+    // A booking took a few grams more: the same warning, other grams.
+    left = inSlot0(7);
+    recheck();
+    const drifted = await getJob(uploaded.id);
+    expect(drifted.preflight_result?.warnings[0]).toMatchObject({ code: 'low_filament', remaining_grams: 7 });
+    expect(drifted.preflight_fingerprint).toBe(uploaded.preflight_fingerprint);
+    expect((await release(uploaded.id, uploaded.preflight_fingerprint)).status).toBe(200);
+
+    // Another job, seen with enough left; the spool is weighed with too little before the release.
+    left = inSlot0(400);
+    const other = await slicerUpload();
+    left = inSlot0(12);
+    const refused = await release(other.id, other.preflight_fingerprint);
+    expect(refused.status).toBe(409);
+    const body = ReleaseConflictSchema.parse(await refused.json());
+    expect(body.job?.preflight_result?.warnings.map((w) => w.code)).toEqual(['low_filament']);
+    expect(queue.job(other.id)).toMatchObject({ onHold: true });
   });
 });

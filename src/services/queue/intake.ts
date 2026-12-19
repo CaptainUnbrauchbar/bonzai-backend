@@ -6,7 +6,7 @@ import type { Logger } from '../../lib/log.ts';
 import type { PreflightResult } from '../../shared/preflight.ts';
 import type { PrinterSnapshot } from '../../shared/printer.ts';
 import { preflightPrinterFromSnapshot, runPreflight } from '../preflight/index.ts';
-import type { SpoolIds } from '../preflight/mapping.ts';
+import type { SpoolIds, SpoolRemainingInfo } from '../preflight/mapping.ts';
 import type { PrinterService } from '../printer/snapshot.ts';
 import { extractThreeMfThumbnail, parseThreeMf } from '../threemf/index.ts';
 import type { JobFileStore, SavedUpload } from './files.ts';
@@ -104,13 +104,15 @@ export async function queueUploadedThreeMf({
 }
 
 /**
- * Evaluates job-scope pre-flight (`phase: 'release'`) for a queued job against a live printer snapshot and the tag
- * ids of the spools in the slots (part of what a release applies to, `preflight_fingerprint`).
+ * Evaluates job-scope pre-flight (`phase: 'release'`) for a queued job against a live printer snapshot, the tag
+ * ids of the spools in the slots (part of what a release applies to, `preflight_fingerprint`) and what is left on
+ * them (the low-filament warning; none without).
  */
 export function evaluateJobReleasePreflight(
   job: JobRecord,
   snapshot: PrinterSnapshot,
   spoolIds: SpoolIds,
+  spools: readonly SpoolRemainingInfo[] = [],
 ): PreflightResult {
   return runPreflight(
     {
@@ -124,21 +126,23 @@ export function evaluateJobReleasePreflight(
       printer: { ...preflightPrinterFromSnapshot(snapshot), spool_ids: spoolIds },
       // The slots a person chose by hand: every pre-flight of the job maps those filaments there.
       overrides: job.filamentOverrides,
+      spools,
     },
     { phase: 'release' },
   );
 }
 
-/** What the release pre-flight reads of the printer: the snapshot and the spools' tag ids. */
-export type ReleasePrinter = Pick<PrinterService, 'snapshot' | 'spoolIds'>;
+/** What the release pre-flight reads of the printer: the snapshot, the spools' tag ids and what is left on them. */
+export type ReleasePrinter = Pick<PrinterService, 'snapshot' | 'spoolIds' | 'spools'>;
 
 /**
  * The release pre-flight against the printer as it is at the moment of the check (the snapshot is asked inside the
  * queue's transaction, so the plate type it reads is the one stored then). Every release pre-flight goes through
- * here, so each reads the spools' tag ids the same way and a job's value does not change by who checked it.
+ * here – a person's release and re-check, the slicer upload, the automatic re-check – so each reads the spools' tag
+ * ids and weights the same way and a job's value does not change by who checked it.
  */
 export function releasePreflightCheck(printer: ReleasePrinter): PreflightCheck {
-  return (job) => evaluateJobReleasePreflight(job, printer.snapshot(), printer.spoolIds());
+  return (job) => evaluateJobReleasePreflight(job, printer.snapshot(), printer.spoolIds(), printer.spools());
 }
 
 export type SlicerUploadInput = {

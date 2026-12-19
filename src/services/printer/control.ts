@@ -273,6 +273,7 @@ export type StartPrintInput = Omit<ProjectFileParams, 'bedType' | 'mapping'> & {
   file: PreflightFileInfo;
   /** Slots a person chose by hand for the job. */
   overrides?: readonly ManualFilamentMapping[];
+  /** What is left on the spools in the slots (the low-filament warning, never a blocker); none without. */
   spools?: readonly SpoolRemainingInfo[];
   /** The mapping of the release pre-flight the person released (`JobRecord.printMapping`); `null` blocks. */
   releasedMapping: PrintAmsMapping | null;
@@ -281,7 +282,8 @@ export type StartPrintInput = Omit<ProjectFileParams, 'bedType' | 'mapping'> & {
 /**
  * The start input for a job of the queue: its parsed file data, its plate and MD5, the mapping it was released
  * with, the slots a person chose by hand (the start's pre-flight maps with them as the release's did, so a
- * hand-mapped job meets its released mapping) and its print options. `fileName` is the name on the stick
+ * hand-mapped job meets its released mapping), its print options and what is left on the spools in the slots
+ * (`spools`, as the release pre-flight reads them: `PrinterService.spools()`). `fileName` is the name on the stick
  * (`remoteFileNameForJob` of the FTPS adapter), `taskId` a fresh one (`newTaskId()`).
  */
 export function startInputForJob(
@@ -300,6 +302,7 @@ export function startInputForJob(
   >,
   fileName: string,
   taskId: string,
+  spools: readonly SpoolRemainingInfo[] = [],
 ): StartPrintInput {
   return {
     fileName,
@@ -315,6 +318,7 @@ export function startInputForJob(
       filaments: job.filaments,
     },
     overrides: job.filamentOverrides,
+    spools,
     releasedMapping: job.printMapping,
     bedLeveling: job.printOptions.bed_leveling,
     flowCali: job.printOptions.flow_cali,

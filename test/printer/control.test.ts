@@ -14,6 +14,7 @@ import {
   REPORT_STALE_MS,
   ReportsAwaitedError,
   startInputForJob,
+  StartRefusedError,
   type PlateView,
   type StartPrintInput,
 } from '../../src/services/printer/control.ts';
@@ -236,6 +237,40 @@ describe('print start over MQTT (fake printer)', () => {
 
     expect(hook).not.toHaveBeenCalled();
     expect(projectFiles(fake)).toHaveLength(0);
+  });
+
+  it('starts with a low-filament warning, but a blocked start keeps it and sends nothing (preflight-spool-remaining)', async () => {
+    const { fake, control, setPlate } = await connectHarness({ state: 'occupied', type: 'textured_plate' });
+    const hook = vi.fn();
+    // The job takes 12 g from slot 0; the copy says 5 g are left there.
+    const lowStart: StartPrintInput = {
+      ...sampleStart,
+      spools: [{ target: { kind: 'ams', unit: 0, slot: 0 }, remaining_grams: 5 }],
+    };
+
+    const refused = await control.startPrint(lowStart, hook).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(StartRefusedError);
+    expect((refused as StartRefusedError).reason).toBe('preflight_blocked');
+    expect((refused as StartRefusedError).preflight.warnings).toEqual([
+      {
+        code: 'low_filament',
+        scope: 'job',
+        target: { kind: 'ams', unit: 0, slot: 0 },
+        required_grams: 12,
+        remaining_grams: 5,
+        estimated: false,
+      },
+    ]);
+    expect(hook).not.toHaveBeenCalled();
+    expect(projectFiles(fake)).toHaveLength(0);
+
+    // A warning is no reason to refuse: with the plate clear the start goes out.
+    setPlate({ state: 'clear', type: 'textured_plate' });
+    const pending = control.startPrint(lowStart, hook);
+    await waitFor(() => expect(projectFiles(fake)).toHaveLength(1));
+    expect(hook).toHaveBeenCalledOnce();
+    fake.report({ print: { command: 'push_status', gcode_state: 'PREPARE', task_id: TASK_ID } });
+    await pending;
   });
 
   it('refuses when the filaments would come from another slot than at the release', async () => {
