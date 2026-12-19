@@ -205,6 +205,43 @@ describe('POST /api/files/local (OrcaSlicer streaming upload)', () => {
     expect(release.status).toBe(409);
   });
 
+  it('answers with the job when its pre-flight fails after it was added: 201, pre-flight pending, no duplicate', async () => {
+    const { log, lines } = capturingLogger();
+    const ready = createPrinterService({
+      source: readyP2sSource(),
+      plate: () => {
+        const { state, since, type } = queue.plate();
+        return { state, since, type };
+      },
+    });
+    // The pre-flight cannot read the printer (as a database error would break `checkPreflight`).
+    const broken = {
+      ...ready,
+      snapshot: () => {
+        throw Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR' });
+      },
+    };
+    const app = testApp({}, log, broken, { queue, jobFiles });
+    const mp = buildMultipart([
+      { kind: 'file', name: 'file', filename: 'cube.gcode.3mf', data: makeOrcaThreeMf([1]) },
+    ]);
+
+    const res = await app.request('/api/files/local', {
+      method: 'POST',
+      headers: { 'X-API-Key': TEST_TOKENS.slicer, 'Content-Type': mp.contentType },
+      body: new Uint8Array(mp.body),
+    });
+
+    expect(res.status).toBe(201);
+    const body = OctoPrintUploadResponseSchema.parse(await res.json());
+    expect(body.job).toMatchObject({ status: 'QUEUED', on_hold: true, preflight: 'pending' });
+    expect(queue.jobs().map((job) => job.id)).toEqual([body.job.id]);
+    expect(countStored('files')).toBe(1);
+    expect(lines).toContainEqual(
+      expect.objectContaining({ job_id: body.job.id, err_code: 'ERR_SQLITE_ERROR' }),
+    );
+  });
+
   it('enforces streaming size limit for both sized and chunked uploads and leaves no files behind', async () => {
     const archive = makeOrcaThreeMf([1]);
     // Set exact limit to archive.length: exact-size upload succeeds, +1 byte fails with 413!
