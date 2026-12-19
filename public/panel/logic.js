@@ -220,6 +220,8 @@ export const TEXTS = {
     slotsAwaiting: 'waiting for the ams',
     slotsAsOf: (clock) => `as of ${clock}`,
     slotsNoState: 'no state yet',
+    amsRefreshLabel: 'Refresh spools',
+    amsLoading: 'loading',
     left: (duration) => `${duration} left`,
     approxClock: (clock) => `~${clock}`,
     unnamedPrint: 'Active print',
@@ -423,6 +425,7 @@ export const TEXTS = {
     },
     plug: {
       title: 'Printer plug',
+      buttonLabel: 'Plug',
       on: 'on',
       off: 'off',
       offline: 'plug offline',
@@ -605,6 +608,8 @@ export const TEXTS = {
     slotsAwaiting: 'wartet auf das ams',
     slotsAsOf: (clock) => `stand ${clock}`,
     slotsNoState: 'noch kein stand',
+    amsRefreshLabel: 'Spulen aktualisieren',
+    amsLoading: 'lädt',
     left: (duration) => `noch ${duration}`,
     approxClock: (clock) => `ca. ${clock}`,
     unnamedPrint: 'Aktiver Druck',
@@ -808,6 +813,7 @@ export const TEXTS = {
     },
     plug: {
       title: 'Steckdose des Druckers',
+      buttonLabel: 'Steckdose',
       on: 'an',
       off: 'aus',
       offline: 'Steckdose offline',
@@ -2288,6 +2294,25 @@ export function slotsStaleWord(freshness, t, clock) {
   if (freshness.reason === 'awaiting_slots') return t.slotsAwaiting;
   const at = freshness.since ? clock(freshness.since) : null;
   return at ? t.slotsAsOf(at) : t.slotsNoState;
+}
+
+/**
+ * The state word in the AMS card's head (`{ text, tone, live }`), or `null` for none: `[loading]` with the cursor
+ * while the panel refreshes the spool copy (it wins), else the word of a list that is not fresh (`slotsStaleWord`).
+ */
+export function amsHeadWord(freshness, refreshing, t, clock) {
+  if (refreshing) return { text: t.amsLoading, tone: 's-print', live: true };
+  const stale = slotsStaleWord(freshness, t, clock);
+  return stale ? { text: stale, tone: 's-warn', live: false } : null;
+}
+
+/**
+ * Whether the AMS refresh button takes a tap: not without the panel token (`stopped`), not while a refresh runs, and
+ * not when the bridge has no access to the app (`appAccess.configured` false; unknown counts as on, the bridge then
+ * says why it refuses). `ctx`: `{ stopped, refreshing, appAccess }`.
+ */
+export function amsRefreshEnabled(ctx) {
+  return !ctx?.stopped && !ctx?.refreshing && ctx?.appAccess?.configured !== false;
 }
 
 /** Whether a refusal is the bridge's "waiting for the AMS's state" (503, `details[0].path` `slots.awaiting_slots`). */

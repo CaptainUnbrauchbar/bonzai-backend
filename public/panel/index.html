@@ -24,9 +24,7 @@
             <path class="logo-lines" d="M9 21.5h14M9 16.5h14M11.5 11.5h9"></path>
           </svg>
           <span class="printer-name" id="printer-name">bruno</span>
-          <span class="led" id="printer-state"></span>
-          <!-- The printer's smart plug (AP-44): the power it draws; a tap opens the plug sheet -->
-          <button class="plug-btn mono" id="btn-plug" type="button" hidden></button>
+          <!-- No state word here: the queue column shows the printer's state (owner, 2026-12-19) -->
           <span class="led" id="printer-alert"></span>
           <span class="led" id="printer-firmware"></span>
           <span class="led" id="meta-state"></span>
@@ -46,6 +44,15 @@
           >
             <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"></path>
+            </svg>
+          </button>
+          <!-- The printer's smart plug (AP-44), at the very right: the power it draws; a tap opens the plug sheet with
+               the switch-off -->
+          <button class="plug-btn" id="btn-plug" type="button" aria-haspopup="dialog" hidden>
+            <span class="plug-btn-lbl" id="plug-label" data-t-plug="buttonLabel">Plug</span>
+            <span class="plug-btn-val mono" id="plug-value"></span>
+            <svg class="i plug-btn-more" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 9 6 6 6-6"></path>
             </svg>
           </button>
         </div>
@@ -68,6 +75,18 @@
             <span class="card-head-end">
               <span class="led" id="ams-stale"></span>
               <span class="mono muted card-env" id="ams-env"></span>
+              <!-- Refreshes the spool copy from the app (POST /api/app-access/refresh); dims while it loads -->
+              <button
+                class="btn btn-secondary btn-icon"
+                id="btn-ams-refresh"
+                type="button"
+                aria-label="Refresh spools"
+              >
+                <svg class="i" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5"></path>
+                  <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"></path>
+                </svg>
+              </button>
             </span>
           </div>
 
