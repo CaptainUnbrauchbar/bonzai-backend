@@ -623,6 +623,20 @@ describe('fresh after a reconnect: commands wait for what they read from the new
     expect(h.control.startAwaitsReports()).toBe(false);
   });
 
+  it('tells that the print state of this connection is awaited: only while connected and before gcode_state', () => {
+    const h = directHarness();
+    expect(h.control.awaitsPrintState()).toBe(false); // not connected: a command is refused for that anyway
+    h.store.handle({ type: 'connected', at: '2026-12-17T10:00:00.000Z' });
+    expect(h.control.awaitsPrintState()).toBe(true);
+    h.report(readyReport().print);
+    expect(h.control.awaitsPrintState()).toBe(false);
+    h.reconnect();
+    h.report({ sdcard: true });
+    expect(h.control.awaitsPrintState()).toBe(true);
+    h.report({ gcode_state: 'IDLE' });
+    expect(h.control.awaitsPrintState()).toBe(false);
+  });
+
   it('refuses pause, resume, ignore and the speed until this connection named the print state: 503 in English and German', async () => {
     const h = directHarness();
     h.store.handle({ type: 'connected', at: '2026-12-17T10:00:00.000Z' });

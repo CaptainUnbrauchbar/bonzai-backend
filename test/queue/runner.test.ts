@@ -323,6 +323,21 @@ async function harness(
         );
       });
     },
+    /**
+     * A reconnect whose first report is partial and does not name `gcode_state`: the store is told directly (the real
+     * MQTT connection stays up, so a stop still reaches the fake printer). The merged report keeps the state of before.
+     */
+    reconnectBeforePrintState: () => {
+      const at = () => new Date().toISOString();
+      store.handle({ type: 'disconnected', at: at() });
+      store.handle({ type: 'connected', at: at() });
+      store.handle({
+        type: 'message',
+        at: at(),
+        payload: { print: { command: 'push_status', nozzle_temper: 25, bed_temper: 24 } },
+      });
+      expect(store.state().report_parts).not.toContain('gcode_state');
+    },
     projectFiles,
     stops,
     stors,
@@ -1099,6 +1114,89 @@ describe('cancel and stop', () => {
     await waitFor(() => expect(h.stops()).toHaveLength(1));
     h.fake.report(readyReport({ gcode_state: 'FAILED', task_id: taskId }));
     await waitFor(() => expect(h.queue.job(job.id).status).toBe('CANCELLED'));
+    await h.quiet();
+    expect(h.stops()).toHaveLength(1);
+  });
+
+  it('sends the stop of a cancel right after a reconnect that has not named the print state yet', async () => {
+    const h = await harness();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    const taskId = await sentTaskId(h);
+    // The print began during the outage; the merged report still says IDLE, and the first report is partial.
+    h.reconnectBeforePrintState();
+    expect(h.control.awaitsPrintState()).toBe(true);
+    expect(h.store.current().state).toBe('idle');
+
+    const cancelled = h.runner.cancel(job.id);
+    await waitFor(() => expect(h.stops()).toHaveLength(1));
+    h.fake.report(readyReport({ gcode_state: 'RUNNING', task_id: taskId }));
+    await pause(60);
+    // The printer still prints, and the person's stop is not repeated by the runner while it waits for the stop.
+    expect(h.stops()).toHaveLength(1);
+    h.fake.report(readyReport({ gcode_state: 'FAILED', task_id: taskId, print_error: 50348044 }));
+
+    expect(await cancelled).toMatchObject({ status: 'CANCELLED', failureReason: null });
+    await h.quiet();
+    expect(h.stops()).toHaveLength(1);
+    expect(h.queue.plate().state).toBe('occupied');
+    expect(h.lines).toContainEqual(
+      expect.objectContaining({
+        msg: expect.stringContaining('before a report of this connection') as unknown,
+      }),
+    );
+  });
+
+  it('sends no stop for a cancel when this connection has named an idle state (a start the printer never showed)', async () => {
+    const h = await harness();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await sentTaskId(h);
+    h.reconnectBeforePrintState();
+    h.fake.report(readyReport());
+    await waitFor(() => expect(h.control.awaitsPrintState()).toBe(false));
+    await waitFor(() => expect(h.queue.printerView()?.connected).toBe(true));
+
+    expect(await h.runner.cancel(job.id)).toMatchObject({ status: 'STARTING', cancelRequested: true });
+    await pause(100);
+    expect(h.stops()).toHaveLength(0);
+  });
+
+  it('sends no stop for a job that cannot be printing: an upload, or a job already ended', async () => {
+    const h = await harness();
+    const release = h.holdUploads();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await waitFor(() => expect(h.queue.job(job.id).status).toBe('UPLOADING'));
+    h.reconnectBeforePrintState();
+
+    expect(await h.runner.cancel(job.id)).toMatchObject({ status: 'CANCELLED' });
+    release();
+    await h.quiet();
+    expect(h.stops()).toHaveLength(0);
+    expect(h.projectFiles()).toEqual([]);
+    await expect(h.runner.cancel(job.id)).rejects.toMatchObject({ status: 409 });
+    expect(h.stops()).toHaveLength(0);
+  });
+
+  it('sends one stop when the person also presses stop while the stop of the cancel is under way', async () => {
+    const h = await harness();
+    const job = h.releasedJob();
+    h.confirmPlate();
+    const taskId = await sentTaskId(h);
+    h.reconnectBeforePrintState();
+
+    const cancelled = h.runner.cancel(job.id);
+    await waitFor(() => expect(h.stops()).toHaveLength(1));
+    const stopped = h.runner.stopPrinter();
+    await pause(60);
+    expect(h.stops()).toHaveLength(1);
+    h.fake.report(readyReport({ gcode_state: 'RUNNING', task_id: taskId }));
+    await pause(60);
+    h.fake.report(readyReport({ gcode_state: 'FAILED', task_id: taskId, print_error: 50348044 }));
+
+    await expect(stopped).resolves.toMatchObject({ state: 'failed' });
+    expect(await cancelled).toMatchObject({ status: 'CANCELLED' });
     await h.quiet();
     expect(h.stops()).toHaveLength(1);
   });

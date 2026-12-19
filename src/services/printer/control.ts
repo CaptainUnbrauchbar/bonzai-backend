@@ -389,6 +389,12 @@ export interface PrinterControlService extends ExtendedPrinterControl {
    */
   startAwaitsReports(): boolean;
   /**
+   * Whether the connection is up but no report of it has named `gcode_state` yet: the state of the merged report may
+   * be that of before the outage. The stop is sent anyway then (see `stop`); the queue runner's cancel does the same.
+   * False while unreachable (a command is refused then) and once this connection's reports have named the state.
+   */
+  awaitsPrintState(): boolean;
+  /**
    * Whether a command sequence is under way (a command waiting for its confirmation, a plate scan, a slot write, a
    * feed check, a re-read, a start selecting K profiles again, a filament change the bridge sent until it is over):
    * then `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed`, `rereadSlot` and the extended commands that heat
@@ -1449,6 +1455,10 @@ export function createPrinterControlService({
 
     busy,
     startAwaitsReports: () => reportPartsMissing(store.state(), START_PARTS).length > 0,
+    awaitsPrintState: () => {
+      const current = store.state();
+      return current.connection.reachable && !reportPartSeen(current, 'gcode_state');
+    },
   };
 }
 
@@ -1473,5 +1483,6 @@ export function createReadOnlyPrinterControl(log: Logger): PrinterControlService
     ...readOnlyExtendedControl(refuse),
     busy: () => false,
     startAwaitsReports: () => false,
+    awaitsPrintState: () => false,
   };
 }

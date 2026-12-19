@@ -959,7 +959,7 @@ when they need it. Read the section of the area you change; keep it current in t
     outage would let any new one pass for its result. **Pause, resume, ignore and the speed** need `gcode_state`
     carried by this connection, else 503 `printStateAwaited` (English and German, `details[0].path`
     `printer.awaiting_print_state`). **The stop** does not wait for it: without a print state of this connection it
-    is sent anyway (logged) – a stop to a printer that turns out idle does nothing, while a refusal by a state of
+    is sent anyway (logged; the queue runner's cancel of a job that may be printing does the same, `docs/QUEUE.md`) – a stop to a printer that turns out idle does nothing, while a refusal by a state of
     before the outage (idle) could leave a print running that began meanwhile; with the state of this connection
     the rule is as before (409 when nothing prints). It still needs the connection and a fresh report like every
     command. **The light** reads no state. The extended control has its own rule of the same kind ("Extended
