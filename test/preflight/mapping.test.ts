@@ -657,7 +657,13 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
   it('warns when remaining filament is too low (both exact inventory grams and Bambu remain_percent estimate)', () => {
     const ams = [
       amsUnit(0, [
-        tray(0, { material: 'PLA', color_hex: '#FFFFFF', bambu_spool: true, remain_percent: 3 }),
+        tray(0, {
+          material: 'PLA',
+          color_hex: '#FFFFFF',
+          bambu_spool: true,
+          remain_percent: 3,
+          nominal_weight_g: 1000,
+        }),
         tray(1, { material: 'PETG', color_hex: '#000000', bambu_spool: false, remain_percent: null }),
       ]),
     ];
@@ -688,6 +694,99 @@ describe('AMS mapping rules (material + colour, never by filament id)', () => {
         target: { kind: 'ams', unit: 0, slot: 1 },
         required_grams: 80,
         remaining_grams: 50,
+        estimated: false,
+      },
+    ]);
+  });
+
+  it('gives no low-filament warning when the weight is unknown (to-do preflight-spool-remaining)', () => {
+    const ams = [
+      amsUnit(0, [
+        // A Bambu spool whose tag names no spool weight: its percent alone says nothing in grams.
+        tray(0, { material: 'PLA', color_hex: '#FFFFFF', bambu_spool: true, remain_percent: 1 }),
+        // A Bambu spool still estimating (`remain` -1 reads as null).
+        tray(1, {
+          material: 'PETG',
+          color_hex: '#000000',
+          bambu_spool: true,
+          remain_percent: null,
+          nominal_weight_g: 1000,
+        }),
+        // A third-party spool, nothing in the copy.
+        tray(2, { material: 'ABS', color_hex: '#FF0000', bambu_spool: false, remain_percent: null }),
+      ]),
+    ];
+
+    const res = mapFilaments({
+      filaments: [
+        filament(1, { type: 'PLA', color_hex: '#FFFFFF', used_grams: 500 }),
+        filament(2, { type: 'PETG', color_hex: '#000000', used_grams: 500 }),
+        filament(3, { type: 'ABS', color_hex: '#FF0000', used_grams: 500 }),
+      ],
+      ams,
+      external_spool: null,
+    });
+
+    expect(res.blockers).toEqual([]);
+    expect(res.warnings).toEqual([]);
+  });
+
+  it('takes the copy before the AMS estimate and warns for the external holder too', () => {
+    const ams = [
+      amsUnit(0, [
+        tray(0, {
+          material: 'PLA',
+          color_hex: '#FFFFFF',
+          bambu_spool: true,
+          remain_percent: 90,
+          nominal_weight_g: 1000,
+        }),
+      ]),
+    ];
+    const lowIn = (res: ReturnType<typeof mapFilaments>) =>
+      res.warnings.filter((w) => w.code === 'low_filament');
+
+    // The AMS estimates 900 g, the copy says 20 g are left: the app's weight counts.
+    const fromAms = mapFilaments({
+      filaments: [filament(1, { type: 'PLA', color_hex: '#FFFFFF', used_grams: 30 })],
+      ams,
+      external_spool: null,
+      spools: [{ target: { kind: 'ams', unit: 0, slot: 0 }, remaining_grams: 20 }],
+    });
+    expect(lowIn(fromAms)).toEqual([
+      {
+        code: 'low_filament',
+        scope: 'job',
+        target: { kind: 'ams', unit: 0, slot: 0 },
+        required_grams: 30,
+        remaining_grams: 20,
+        estimated: false,
+      },
+    ]);
+
+    // A single-filament print from the external holder: its spool's weight from the copy.
+    const fromHolder = mapFilaments({
+      filaments: [filament(1, { type: 'PETG', color_hex: '#000000', used_grams: 25 })],
+      ams: [],
+      external_spool: {
+        present: true,
+        material: 'PETG',
+        name: null,
+        color_hex: '#000000',
+        remain_percent: null,
+        bambu_spool: false,
+        in_use: true,
+      },
+      spools: [{ target: { kind: 'external' }, remaining_grams: 24.5 }],
+    });
+    expect(fromHolder.print_mapping).not.toBeNull();
+    expect(lowIn(fromHolder)).toEqual([
+      {
+        code: 'low_filament',
+        scope: 'job',
+        target: { kind: 'external' },
+        required_grams: 25,
+        remaining_grams: 24.5,
         estimated: false,
       },
     ]);

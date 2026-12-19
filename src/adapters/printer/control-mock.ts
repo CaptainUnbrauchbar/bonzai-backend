@@ -149,6 +149,7 @@ const NOTHING = {
   name: null,
   color_hex: null,
   remain_percent: null,
+  nominal_weight_g: null,
   bambu_spool: null,
   filament_id: null,
 } as const;
@@ -175,6 +176,7 @@ function withContent<T extends ExternalSpool>(
       name: `${material} Basic`,
       color_hex: spool.colorHex ?? '#00AE42',
       remain_percent: spool.remainPercent ?? 100,
+      nominal_weight_g: 1000,
       bambu_spool: true,
       filament_id: spool.filamentId ?? 'GFA00',
     };

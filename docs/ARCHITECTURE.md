@@ -88,7 +88,9 @@ when they need it. Read the section of the area you change; keep it current in t
   shutdown) watches the queue and printer state store and debounces (`RECHECK_DEBOUNCE_MS`, 500 ms) an automatic
   re-check of all `QUEUED` jobs on the first fresh report after start, when the printer returns to sight (reconnect
   or silent gap > `REPORT_STALE_MS`), or when `preflightInputFingerprint` changes (plate type, AMS and
-  external-spool trays, nozzle, printer model), plus any newly queued `pending` jobs while the printer is in sight –
+  external-spool trays, nozzle, printer model, the spools' tag ids, and what the copy says is left on the spools in
+  the slots – a booking, a weighing or an assignment tells the re-checker through `spoolChanges`, the slot service's
+  `subscribe`, since no printer report brings it), plus any newly queued `pending` jobs while the printer is in sight –
   never running while the printer is out of sight or its model is not known yet (no `get_version` answer), so a
   switched-off printer or a missing model never revokes releases. The texts of `preflight_result` are built per
   request in `serialize.ts`. Creating the service *is* a start of the bridge: the
@@ -163,7 +165,9 @@ when they need it. Read the section of the area you change; keep it current in t
   door. It is an abstraction over the MQTT reports, not a copy: our names and units, and `null` for every value the
   bridge does not know – never a guess. `schema_version` (`PRINTER_SNAPSHOT_VERSION`) is raised with every change an
   existing reader could misread; a new field does not raise it and is added as optional (step 1.7 added
-  `filament_id` per filament position, `firmware.modules` and `usb_stick_space`). **`slicer_preset`** per AMS tray
+  `filament_id` per filament position, `firmware.modules` and `usb_stick_space`; `nominal_weight_g` per filament
+  position came with to-do `preflight-spool-remaining`: a Bambu spool's `tray_weight`, the filament on a full spool
+  as its tag says, `null` for any other spool and for `"0"`). **`slicer_preset`** per AMS tray
   and on `external_spool`, next to `filament_id` (AP-37, for the OrcaSlicer plug-in, which selects that preset): the
   copy's `slicer_preset` of the spool the slot assignment holds for that position (`slicerPresets` of
   `src/services/slots/service.ts`, added by `snapshot.ts`). `null` for an empty position, one without an
@@ -843,7 +847,7 @@ when they need it. Read the section of the area you change; keep it current in t
        other slot of the material whose colour is `same` or `similar`: that one is at least twice as far and at least 0.02 (one just
        noticeable difference) farther (`CLEARLY_NEARER_RATIO`, `CLEARLY_NEARER_GAP`). Otherwise → **ambiguous**,
        listing the `same` and `similar` slots (the spools' remaining weight is to decide there later, to-do
-       `preflight-spool-remaining`). A `similar` slot is never picked among several (they are listed as the choice),
+       `preflight-slot-choice-by-weight`). A `similar` slot is never picked among several (they are listed as the choice),
        and a slot without a colour is never `same`, so it never wins over one that fits.
      - Exactly one loaded slot with the material, not taken by an override, in a `different` colour or none →
        mapped automatically (`auto_material`), with a non-blocking `color_mismatch` warning when its colour is
@@ -861,13 +865,36 @@ when they need it. Read the section of the area you change; keep it current in t
      `same` or `similar`; colours that are not opaque are shown with their alpha, `#00000000` for clear), a matched
      slot without a colour (`color_unknown`),
      unverified external spool presence (`external_spool_unverified`), insufficient remaining grams
-     (`low_filament`, from inventory grams when present or Bambu `remain_percent` × 1000 g estimate), an override
+     (`low_filament`, see "Remaining weight" below), an override
      for a filament the plate does not use (`override_filament_not_used`, ignored) and a spool loaded from the
      external holder while the print maps to the AMS (`external_spool_loaded`, unverified how the P2S starts then)
      warn without blocking. A queue job keeps its overrides (`jobs.filament_overrides_json`, set with
      `PATCH /api/jobs/{id}` while it is on hold, to-do `bridge-job-edit-api`; `docs/QUEUE.md`, "Editing a job on
      hold"), and every pre-flight of the job passes them: the release (`evaluateJobReleasePreflight`, also for the
      automatic re-check) and the start (`startInputForJob`), so the start's mapping meets the released one.
+     **Remaining weight (to-do `preflight-spool-remaining`):** per mapped slot the grams of all filaments mapped
+     there together are compared with what is left on its spool; less left → `low_filament` (`required_grams`,
+     `remaining_grams`, `estimated`), a warning and never a blocker, in every phase (release, re-check, start).
+     What is left comes from two sources, in this order:
+     - **The copy of the app's spools** (`PreflightInput.spools`, `estimated: false`): the slot service's
+       `spoolRemaining()` gives per slot the `quantity_g` of the assigned spool's copy, by the rules of
+       `slicerPresets` (an AMS slot reported occupied, the external holder unless known empty, the slot reporting
+       the spool's material, fresh slot values, never in the replay). `quantity_g` 0 or less is left out: the app
+       gives a spool entered without any weight 0 g, and an empty spool is not loaded, so on a loaded spool it
+       means unknown. The copy wins over the AMS's estimate: it is the app's inventory, kept by the usage
+       bookings and weighings. Source: `PrinterService.spools()` (`spoolRemaining` in `src/index.ts`), read by
+       `releasePreflightCheck` – the release, a person's re-check, the slicer upload and the automatic re-check –
+       and by the queue runner for the start (`startInputForJob(…, spools)`); never in the snapshot.
+     - **A Bambu spool's own estimate** (`estimated: true`), only for an AMS slot without a weight in the copy:
+       `remain_percent` × `nominal_weight_g`, the AMS's fill level times the filament on a full spool as the
+       spool's tag says (`tray_weight`, 1000 in every recording). The percent is the printer's own estimate for a
+       spool it tracks, which is sound for a warning that never blocks; the weight is the tag's, never an assumed
+       1 kg (Bambu sells smaller spools too). Without either – a third-party spool, `remain` -1 while the AMS
+       still estimates, a tag without a weight – nothing is known and nothing is warned: an unknown weight never
+       warns and never blocks.
+     The warning names its slot, not its grams, in the release value (item 8: `warningKey` leaves the grams out),
+     so a booking or a weighing that changes the grams of a warning does not make a released or shown job differ
+     from what was seen; only a warning that appears (or one of another slot) does.
   6. **Output payload:** AMS prints yield `use_ams: true`, `ams_mapping` (`unit * 4 + slot`, or `unit` for AMS HT
      `>= 128`, `-1` for unused indices) and `ams_mapping2` (`{ ams_id, slot_id }`, `{ 255, 255 }` for unused);
      external-spool prints yield `use_ams: false`, `ams_mapping: [-1]`, `ams_mapping2: [{ ams_id: 255, slot_id: 0 }]`.

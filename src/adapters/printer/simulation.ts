@@ -99,6 +99,8 @@ function trays(progress: number, feeding: boolean): AmsTray[] {
       name: 'PLA Basic',
       color_hex: '#FFFFFF',
       remain_percent: 80 - Math.floor(progress / 20),
+      // A 1 kg spool, as its tag says.
+      nominal_weight_g: 1000,
       bambu_spool: true,
       in_use: feeding,
       filament_id: 'GFA00',
@@ -122,6 +124,7 @@ function trays(progress: number, feeding: boolean): AmsTray[] {
       name: 'PLA Matte',
       color_hex: '#FFAA00',
       remain_percent: 35,
+      nominal_weight_g: 1000,
       bambu_spool: true,
       in_use: false,
       filament_id: 'GFA01',
