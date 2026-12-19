@@ -85,3 +85,21 @@ export function normalizePlateType(raw: string | null | undefined): string | nul
   if (UNSET_PLATE_TYPES.has(key)) return null;
   return PLATE_TYPE_ALIASES.get(key) ?? trimmed;
 }
+
+/**
+ * The plate types by the English names the printer, Bambu Studio and OrcaSlicer show; the panel and the API texts
+ * use them in every language (owner, 2026-12-19; the panel's `PLATE_NAMES` is the same list).
+ */
+const PLATE_TYPE_LABELS: Record<PlateType, string> = {
+  textured_plate: 'Textured PEI Plate',
+  hot_plate: 'High Temp / Smooth PEI',
+  supertack_plate: 'Cool Plate SuperTack',
+  cool_plate: 'Cool Plate',
+  textured_cool_plate: 'Textured Cool Plate',
+  eng_plate: 'Engineering Plate',
+};
+
+/** A plate type as a name for people; an unknown value comes back unchanged. */
+export function plateTypeLabel(type: string): string {
+  return isKnownPlateType(type) ? PLATE_TYPE_LABELS[type] : type;
+}

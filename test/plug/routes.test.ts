@@ -98,7 +98,7 @@ describe('the plug routes', () => {
           {
             path: 'plug.off_job_active',
             message:
-              'Ein Job der Warteschlange wird gerade gesendet, gestartet oder gedruckt – Ausschalten bricht ihn ab.',
+              'Ein Auftrag der Warteschlange wird gerade gesendet, gestartet oder gedruckt – Ausschalten bricht ihn ab.',
           },
           { path: 'plug.off_hot', message: 'Düse oder Bett ist noch heiß.' },
           {

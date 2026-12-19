@@ -296,6 +296,8 @@ describe('formatting, slot display and filament chips', () => {
     // The plates keep their English original names in German too (owner, 2026-12-19).
     expect(plateTypeName('textured_plate', TEXTS.de, false)).toBe('Textured PEI Plate');
     expect(plateTypeName('textured_plate', TEXTS.de, true)).toBe('Textured PEI');
+    expect((TEXTS.de.nozzleShort as (mm: number) => string)(0.4)).toBe('0,4 mm');
+    expect((TEXTS.en.nozzleShort as (mm: number) => string)(0.4)).toBe('0.4 mm');
     expect(TEXTS.de.plateTypes).toEqual(TEXTS.en.plateTypes);
     expect(TEXTS.de.plateTypesShort).toEqual(TEXTS.en.plateTypesShort);
     expect(plateTypeName('future_plate', TEXTS.de, true)).toBe('future_plate');

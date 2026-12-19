@@ -703,8 +703,9 @@ when they need it. Read the section of the area you change; keep it current in t
   its `aria-label` names the plug, "Printer plug: 150 W", for the icon), and a tap opens the plug sheet. The sheet offers
   "Switch the printer off" whenever the plug is on – a hold of 2 s, of 10 s while the printer prints (`switch.off_hold`
   `emergency`, sent with `"emergency": true`) – and lists `switch.off_warnings` under it as hints, never as a lock
-  (owner, 2026-12-19). The plate types keep their English original names in both languages (`PLATE_NAMES`), as the
-  printer and the slicer name them. With a plug set up, a job that has not ended shows the toggle row "Power off
+  (owner, 2026-12-19). The plate types keep their English original names in both languages (`PLATE_NAMES`, and
+  `plateTypeLabel` in the pre-flight messages), as the printer and the slicer name them; the German texts write
+  decimals with a comma. With a plug set up, a job that has not ended shows the toggle row "Power off
   after the print" (`powerOffAfterView`, owner 2026-12-19): in the job details under Release (sent with the release
   as `power_off_after`) and in the running job's view; a tap sets it on the job at once
   (`PUT /api/jobs/{id}/power-off-after`), also while the job prints, and the tap guard counts the row and its state.
