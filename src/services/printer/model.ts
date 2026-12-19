@@ -56,6 +56,12 @@
 //                     `07FF-2000-0002-0002` and `07FF-7000-0002-0003` (both serious) while loading the external
 //                     spool, each with a `print_error` of its own (`print-external`). The texts come from the
 //                     catalogue (AP-43, src/services/hms/), not from here
+//   firmware update   p.upgrade_state (see `decodeUpdate`): `updating` while `status` names anything but a resting
+//                     value or `dis_state` is 2; `update_module` from its `module`. `null` while the report has none.
+//                     Every recording shows the same resting object (status IDLE, dis_state 0, module ""): no update was
+//                     recorded, so the running values come from ha-bambulab (MIT: UPGRADE_SUCCESS and UPGRADE_FAIL end
+//                     an update, a P1 and an X1 sample keep UPGRADE_SUCCESS with progress 100 and dis_state 1 or 3
+//                     long after it) and are the conservative reading, see `decodeUpdate`
 //   print_error       p.print_error: 50348044 after a stop, 83918929 plate mismatch, 83918946 marker unread; 0 when
 //                     none (spike B, plate-detection-spike)
 //   stage             p.stg_cur, named as ha-bambulab (MIT, `CURRENT_STAGE_IDS`) names the number, and only the
@@ -144,6 +150,13 @@ export type PrinterStatus = {
   fans: PrinterFans | null;
   /** p.device.airduct.modeCur; `null` when absent. */
   airduct_mode: number | null;
+  /**
+   * Whether a firmware update of the printer or an AMS is running (`decodeUpdate`); `null` while the printer has
+   * not reported `upgrade_state`. The merge keeps the last report's value across partial reports and an outage.
+   */
+  updating: boolean | null;
+  /** The module being updated (`upgrade_state.module`, e.g. `ota` or `ams/0`); `null` when none is named. */
+  update_module: string | null;
   /** p.print_error: 50348044 after a stop, 83918929 plate mismatch, 83918946 marker unread; 0 when none. */
   print_error: number | null;
   /** The active HMS entries (p.hms), without texts; `[]` when there are none or the report has no list. */
@@ -761,6 +774,33 @@ export function reportPartsCarried(report: JsonObject, merged: JsonObject): Repo
 }
 
 /** What a merged status report (the `print` object) means. Missing fields are `null`, never a guess. */
+/** `upgrade_state.dis_state` while the printer shows an update under way (0 none, 1 available, 3 finished). */
+const DIS_STATE_UPGRADING = 2;
+
+/**
+ * An `upgrade_state.status` that is no update under way: `IDLE`, `UPGRADE_SUCCESS` and anything that names a failure
+ * (`UPGRADE_FAIL`, `DOWNLOAD_FAIL`, …) – the printer is not flashing then. The finished values stay in the report long
+ * after the update (ha-bambulab's samples), so they must not read as "running".
+ */
+const UPDATE_RESTING = /^(?:IDLE|.*_SUCCESS|.*FAIL.*)$/;
+
+/**
+ * The firmware update of the printer or an AMS from `p.upgrade_state`. An update is running when `dis_state` is 2, or
+ * when `status` is set and is none of the resting values (`DOWNLOADING`, `FLASHING`, `UPGRADE_REQUEST`, anything the
+ * bridge has not seen: unsure counts as running, since a power cut in the middle of a flash can brick the device).
+ * `null` without `status` and `dis_state`: nothing known (a firmware without the field, or no report yet). The
+ * object merges key by key, so a partial report keeps what it leaves out.
+ */
+export function decodeUpdate(p: JsonObject): { updating: boolean | null; update_module: string | null } {
+  const state = p.upgrade_state;
+  if (!isObject(state)) return { updating: null, update_module: null };
+  const status = str(state.status)?.toUpperCase() ?? null;
+  const display = int(state.dis_state);
+  if (status === null && display === null) return { updating: null, update_module: null };
+  const updating = display === DIS_STATE_UPGRADING || (status !== null && !UPDATE_RESTING.test(status));
+  return { updating, update_module: updating ? str(state.module) : null };
+}
+
 export function decodeStatus(p: JsonObject): PrinterStatus {
   const gcodeState = str(p.gcode_state);
   const state = GCODE_STATES.get(gcodeState ?? '') ?? 'unknown';
@@ -781,6 +821,7 @@ export function decodeStatus(p: JsonObject): PrinterStatus {
     stage: int(p.stg_cur),
     fans: decodeFans(p),
     airduct_mode: int(at(p, 'device', 'airduct', 'modeCur')),
+    ...decodeUpdate(p),
     print_error: int(p.print_error),
     hms: decodeHms(p.hms),
     detected_plate_id: detectedPlateId,

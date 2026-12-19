@@ -50,6 +50,7 @@ describe('the plug as the MQTT bridge reports it', () => {
         can_on: false,
         can_off: false,
         unavailable: 'broker_unreachable',
+        off_blocked: null,
         off_hold: 'normal',
         off_warnings: [],
         pending: null,
@@ -412,6 +413,91 @@ describe('switching the plug', () => {
   });
 });
 
+describe('a firmware update of the printer or an AMS', () => {
+  const running = () => reading({ updating: true });
+
+  it('refuses a normal off, the automatic one and the one after a print with plug.off_updating, in both languages', async () => {
+    const log = capturingLogger();
+    const { service, transport } = plugService({ printer: running, log: log.log });
+    transport.ready();
+    expect(service.status().switch).toMatchObject({
+      can_off: true,
+      off_blocked: 'off_updating',
+      off_hold: 'emergency',
+    });
+    expect(PlugStatusSchema.parse(service.status())).toEqual(service.status());
+
+    const refused = await refusal(service.switchTo('off', 'person'));
+    expect(refused).toMatchObject({ status: 409, code: 'conflict', path: 'plug.off_updating' });
+    expect(refused.body.error.message).toMatch(/Firmware-Update/);
+    const english = await service.switchTo('off', 'person').catch((error: unknown) => error);
+    expect((english as AppError).toBody(API_MESSAGES.en).error.message).toMatch(/firmware update/);
+    await expect(service.switchTo('off', 'after_print')).rejects.toMatchObject({ status: 409 });
+    await expect(service.switchTo('off', 'auto')).rejects.toMatchObject({ status: 409 });
+    expect(transport.published).toEqual([]);
+    expect(log.lines.find((line) => line.msg === 'An off of the plug was refused')).toMatchObject({
+      level: 'warn',
+      reason: 'off_updating',
+    });
+  });
+
+  it('still lets a person switch off with the emergency stop: the update state could be wrong or stuck', async () => {
+    const log = capturingLogger();
+    const { service, transport } = plugService({ printer: running, log: log.log });
+    transport.ready();
+    transport.state('ON', 13.2);
+    const off = service.switchTo('off', 'person', { emergency: true });
+    await vi.advanceTimersByTimeAsync(10);
+    transport.state('OFF', 0);
+    expect((await off).followed).toBe(true);
+    expect(transport.published).toEqual(['OFF']);
+    expect(
+      log.lines.find((line) => line.msg === 'The plug is switched off during a firmware update'),
+    ).toMatchObject({ level: 'warn', by: 'person' });
+  });
+
+  it('still switches on, and allows the off again once the update is finished or not known', async () => {
+    let current = reading({ updating: true });
+    const { service, transport } = plugService({ printer: () => current });
+    transport.ready();
+    const on = service.switchTo('on', 'person');
+    await vi.advanceTimersByTimeAsync(10);
+    transport.state('ON', 13.2);
+    expect((await on).followed).toBe(true);
+
+    current = reading({ updating: false });
+    expect(service.status().switch).toMatchObject({ can_off: true, off_blocked: null });
+    current = reading({ updating: null });
+    const off = service.switchTo('off', 'person');
+    await vi.advanceTimersByTimeAsync(10);
+    transport.state('OFF', 0);
+    expect((await off).followed).toBe(true);
+    expect(transport.published).toEqual(['ON', 'OFF']);
+  });
+
+  it('judges the printer out of sight by its last report: refused for 30 minutes, then allowed', () => {
+    let current = reading({ updating: true });
+    const { service, transport } = plugService({ printer: () => current });
+    transport.ready();
+    // The printer restarts: unreachable, its last report one minute old.
+    current = reading({ updating: true, reachable: false, lastReportAgoMs: 60_000 });
+    expect(service.status().switch).toMatchObject({ off_blocked: 'off_updating', off_hold: 'emergency' });
+    current = reading({ updating: true, reachable: false, lastReportAgoMs: 31 * 60_000 });
+    expect(service.status().switch).toMatchObject({ can_off: true, off_blocked: null });
+  });
+
+  it('is not judged by a plug that cannot be switched at all: that stays a 503', async () => {
+    const { service, transport } = plugService({ printer: running });
+    transport.ready();
+    transport.message('sem6000/printer/availability', 'offline');
+    expect(service.status().switch).toMatchObject({
+      unavailable: 'unavailable',
+      off_blocked: 'off_updating',
+    });
+    expect((await refusal(service.switchTo('off', 'person'))).status).toBe(503);
+  });
+});
+
 describe('the automatic off', () => {
   it('switches off after the minutes of a cold idle printer without work, logged with the reason', async () => {
     const log = capturingLogger();
@@ -491,6 +577,29 @@ describe('the automatic off', () => {
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(transport.published).toEqual([]);
     expect(service.status().auto_off.due_at).toBeNull();
+  });
+
+  it('never switches off during a firmware update, and goes on once it is over', async () => {
+    let updating = true;
+    const { service, transport } = plugService({
+      autoOffMinutes: 5,
+      printer: () => reading({ updating }),
+    });
+    transport.ready(10);
+    for (let second = 0; second < 20 * 60; second += 10) {
+      vi.advanceTimersByTime(10_000);
+      transport.state('ON', 13.2);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.published).toEqual([]);
+    expect(service.status().auto_off.due_at).toBeNull();
+    updating = false;
+    for (let second = 0; second < 6 * 60; second += 10) {
+      vi.advanceTimersByTime(10_000);
+      transport.state('ON', 13.2);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.published).toEqual(['OFF']);
   });
 
   it('is off unless set up', async () => {

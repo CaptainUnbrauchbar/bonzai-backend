@@ -36,6 +36,13 @@ export const PLUG_POWER_MIN_REPORTS = 6;
  */
 export const PLUG_LAST_SEEN_HOT_MS = 20 * 60_000;
 
+/**
+ * With the printer out of sight: an update it last reported as running still counts this long after its last report.
+ * An update restarts the printer (the connection drops while it flashes and reboots), and an off then is the one that
+ * bricks it; the P2S and an AMS take well under half an hour. Past that the printer is lost, not updating.
+ */
+export const PLUG_UPDATE_HOLD_MS = 30 * 60_000;
+
 export const PLUG_STATES = ['on', 'off'] as const;
 export type PlugState = (typeof PLUG_STATES)[number];
 
@@ -58,6 +65,15 @@ export const PLUG_OFF_WARNINGS = [
   'off_unverified',
 ] as const;
 export type PlugOffWarning = (typeof PLUG_OFF_WARNINGS)[number];
+
+/**
+ * Why an off is refused outright, for every kind of off – a person's (also the emergency stop), the automatic one and
+ * the one after a print (`plug.<code>` in the `details` of a 409 `conflict`; `switch.off_blocked`):
+ * - `off_updating`: the printer or an AMS installs a firmware update (`upgrade_state`), or did when it was last seen
+ *   less than 30 min ago and has not come back: cutting the power mid-flash can leave the device unusable.
+ */
+export const PLUG_OFF_BLOCKS = ['off_updating'] as const;
+export type PlugOffBlock = (typeof PLUG_OFF_BLOCKS)[number];
 
 /**
  * How a person's off is held (the panel's and the app's hold button): `normal` (2 s), or `emergency` (10 s, and
@@ -92,16 +108,27 @@ export const PlugSwitchInfoSchema = z
     }),
     can_off: z.boolean().meta({
       description:
-        'Whether an off can be switched now: as `can_on`, and the plug is not off already. A person may always switch ' +
-        "off (the owner's rule of 2026-12-19); `off_hold` says how, `off_warnings` what to know",
+        'Whether an off can be switched now: as `can_on`, the plug is not off already and `off_blocked` is `null`. A ' +
+        "person may always switch off (the owner's rule of 2026-12-19) except during a firmware update; `off_hold` " +
+        'says how, `off_warnings` what to know',
     }),
     unavailable: z.enum(PLUG_UNAVAILABLE_REASONS).nullable().meta({
       description: 'Why the plug cannot be switched at all now; `null` when it can',
     }),
+    off_blocked: z
+      .enum(PLUG_OFF_BLOCKS)
+      .nullable()
+      .meta({
+        description:
+          '`off_updating` while the printer or an AMS installs a firmware update (or did when last seen, less than ' +
+          "30 min ago, and has not come back): every off is refused but a person's emergency stop, and `off_hold` is " +
+          '`emergency`. `null` otherwise. Judged also while the plug cannot be switched',
+      }),
     off_hold: z.enum(PLUG_OFF_HOLDS).meta({
       description:
         '`emergency` while the printer may be printing (it reports preparing, printing or paused; a queue job is ' +
-        'uploading, starting, printing or paused; or, out of sight, the plug drew more than 60 W in the last 3 min): ' +
+        'uploading, starting, printing or paused; a firmware update runs, see `off_blocked`; or, out of sight, the ' +
+        'plug drew more than 60 W in the last 3 min): ' +
         'hold the button 10 s and send `"emergency": true` – the off ends the print. `normal` otherwise (2 s), also ' +
         'when the printer is hot or not seen',
     }),
@@ -259,6 +286,7 @@ export function offPlugStatus(): PlugStatus {
       can_on: false,
       can_off: false,
       unavailable: 'not_configured',
+      off_blocked: null,
       off_hold: 'normal',
       off_warnings: [],
       pending: null,

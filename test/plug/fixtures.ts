@@ -90,6 +90,8 @@ export function reading(
     reachable?: boolean;
     lastReportAgoMs?: number | null;
     nowMs?: number;
+    /** `upgrade_state` as the model decodes it: running, or not known (`null`, the default). */
+    updating?: boolean | null;
   } = {},
 ): PrinterReading {
   const nowMs = values.nowMs ?? Date.now();
@@ -108,6 +110,7 @@ export function reading(
       bed: { current: values.bed === undefined ? 25 : values.bed, target: 0 },
       chamber: null,
     },
+    update: { running: values.updating ?? null, module: values.updating ? 'ota' : null },
   };
 }
 

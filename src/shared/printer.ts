@@ -153,6 +153,26 @@ export const PrinterFansSchema = z
   .meta({ id: 'PrinterFans' });
 export type PrinterFans = z.infer<typeof PrinterFansSchema>;
 
+export const PrinterUpdateSchema = z
+  .object({
+    running: z
+      .boolean()
+      .nullable()
+      .meta({
+        description:
+          'Whether a firmware update of the printer or an AMS is under way (`upgrade_state`): `true` while its status ' +
+          'is anything but idle, finished or failed; `null` while the printer has not said. The last value is kept ' +
+          'across partial reports and while the printer is out of sight (it restarts during an update)',
+      }),
+    module: z.string().nullable().meta({
+      description:
+        'The module being updated as the printer names it (`ota`, `ams/0`, …); `null` when none is named',
+      example: 'ota',
+    }),
+  })
+  .meta({ id: 'PrinterUpdate' });
+export type PrinterUpdate = z.infer<typeof PrinterUpdateSchema>;
+
 export const FirmwareCheckSchema = z
   .object({
     status: z.enum(FIRMWARE_STATUSES).meta({
@@ -538,6 +558,11 @@ export const PrinterReadingSchema = z.object({
         'The fans the P2S reports. It reports no auxiliary fan (`aux_part_fan` is false). Added after ' +
         `schema_version 1. ${unknownNote}`,
     }),
+  update: PrinterUpdateSchema.optional().meta({
+    description:
+      'The firmware update of the printer or an AMS (`upgrade_state`); the smart plug is not switched off while it ' +
+      'runs. Added after schema_version 1',
+  }),
   airduct_mode: AirductModeSchema.nullable()
     .optional()
     .meta({
