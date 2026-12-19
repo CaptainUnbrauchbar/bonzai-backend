@@ -613,7 +613,7 @@ export const TEXTS = {
     approxClock: (clock) => `ca. ${clock}`,
     unnamedPrint: 'Aktiver Druck',
     plateNumber: (n) => `Platte ${n}`,
-    nozzleShort: (mm) => `${mm} mm`,
+    nozzleShort: (mm) => `${String(mm).replace('.', ',')} mm`,
     pause: 'Pausieren',
     resume: 'Fortsetzen',
     stop: 'Abbrechen',

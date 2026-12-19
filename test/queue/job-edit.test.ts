@@ -374,7 +374,7 @@ describe('who and when', () => {
     const released = await patch(uploaded.id, { print_options: { timelapse: true } }, 'admin', 'de');
     expect(released.status).toBe(409);
     expect(((await released.json()) as ErrorResponse).error.message).toBe(
-      'Ändern lässt sich nur ein Job, der angehalten wartet. Halte ihn zuerst an; ein Job, der druckt oder beendet ist, lässt sich nicht ändern.',
+      'Ändern lässt sich nur ein Auftrag, der angehalten wartet. Halte ihn zuerst an; ein Auftrag, der druckt oder beendet ist, lässt sich nicht ändern.',
     );
 
     queue.printerObserved({ at: 1000, connected: true, gcodeState: 'IDLE', printRef: null });
@@ -529,7 +529,7 @@ describe('power off after the print (AP-44, the owner’s decision of 2026-12-19
       expect(res.status).toBe(409);
       expect(((await res.json()) as ErrorResponse).error).toMatchObject({
         code: 'conflict',
-        message: 'Dieser Job ist beendet: „Nach dem Druck ausschalten“ lässt sich nicht mehr ändern.',
+        message: 'Dieser Auftrag ist beendet: „Nach dem Druck ausschalten“ lässt sich nicht mehr ändern.',
       });
     },
   );

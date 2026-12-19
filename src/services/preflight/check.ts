@@ -16,7 +16,7 @@
 // `start` evaluates everything, right before the start.
 
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
-import { normalizePlateType, type PlateType } from '../../shared/plate.ts';
+import { normalizePlateType, plateTypeLabel, type PlateType } from '../../shared/plate.ts';
 import type { AmsUnit, ExternalSpool, PrinterSnapshot, PrinterStateName } from '../../shared/printer.ts';
 import type {
   ManualFilamentMapping,
@@ -279,7 +279,10 @@ export function formatPreflightBlocker(blocker: PreflightBlocker, m: ApiMessages
     case 'nozzle_mismatch':
       return t.nozzle_mismatch(blocker.expected ?? '?', blocker.actual ?? '?');
     case 'plate_type_mismatch':
-      return t.plate_type_mismatch(blocker.expected ?? '?', blocker.actual ?? '?');
+      return t.plate_type_mismatch(
+        plateTypeLabel(blocker.expected ?? '?'),
+        plateTypeLabel(blocker.actual ?? '?'),
+      );
     case 'filament_no_matching_material':
       return t.filament_no_matching_material(String(blocker.filament_id ?? '?'), blocker.expected ?? '?');
     case 'filament_ambiguous':

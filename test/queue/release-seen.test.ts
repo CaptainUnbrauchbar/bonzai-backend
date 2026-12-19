@@ -245,7 +245,7 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
     expect(refused.status).toBe(409);
     const body = ReleaseConflictSchema.parse(await refused.json());
     expect(body.error.message).toBe(
-      'Die Vorabprüfung hat eine neue Warnung gefunden, seit der Job angezeigt wurde. Prüfe den Job und gib ihn erneut frei.',
+      'Die Vorabprüfung hat eine neue Warnung gefunden, seit der Auftrag angezeigt wurde. Prüfe den Auftrag und gib ihn erneut frei.',
     );
     expect(body.job?.preflight_result?.warnings.map((w) => w.code)).toEqual(['low_filament']);
     expect(body.job?.preflight_result?.print_mapping).toEqual(SLOT_0);
@@ -292,7 +292,7 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
     const shade = await release(tagless.id, tagless.preflight_fingerprint, 'de');
     expect(shade.status).toBe(409);
     expect(ReleaseConflictSchema.parse(await shade.json()).error.message).toBe(
-      'In einem Fach, aus dem dieser Job druckt, liegt jetzt eine andere Spule als bei der Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+      'In einem Fach, aus dem dieser Auftrag druckt, liegt jetzt eine andere Spule als bei der Vorabprüfung. Prüfe den Auftrag und gib ihn erneut frei.',
     );
     expect(queue.job(tagless.id).onHold).toBe(true);
   });
@@ -308,7 +308,7 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
       ['en', 'This job has not been checked yet. Look at its pre-flight check first, then release it.'],
       [
         'de',
-        'Dieser Job wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
+        'Dieser Auftrag wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
       ],
     ] as const) {
       const pending = queue.add({ filename, filePath, plate, metadata });
@@ -338,7 +338,7 @@ describe('POST /api/jobs/{id}/release with the value the person saw', () => {
       ],
       [
         'de',
-        'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Job erneut an und gib ihn frei.',
+        'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Auftrag erneut an und gib ihn frei.',
       ],
     ] as const) {
       const res = await release(uploaded.id, seen, language);

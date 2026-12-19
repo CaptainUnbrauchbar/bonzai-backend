@@ -2,6 +2,9 @@
 
 import type { ApiMessages } from './en.ts';
 
+/** A number given as text, with the German decimal comma (`0.4` becomes `0,4`). */
+const comma = (value: string): string => value.replace('.', ',');
+
 export const de = {
   errors: {
     unknownPath: (method: string, path: string) => `${method} ${path} gibt es nicht.`,
@@ -26,10 +29,11 @@ export const de = {
       'Die Bridge nimmt gerade keine weiteren Kamera-Verbindungen an. Versuch es später noch einmal.',
   },
   queue: {
-    jobNotFound: (id: number) => `Den Job ${id} gibt es nicht.`,
-    thumbnailNotFound: (id: number) => `Job ${id} hat kein Vorschaubild.`,
-    notCancellable: 'Abbrechen kannst du nur einen Job, der gerade gestartet oder gedruckt wird.',
-    powerOffAfterEnded: 'Dieser Job ist beendet: „Nach dem Druck ausschalten“ lässt sich nicht mehr ändern.',
+    jobNotFound: (id: number) => `Den Auftrag ${id} gibt es nicht.`,
+    thumbnailNotFound: (id: number) => `Auftrag ${id} hat kein Vorschaubild.`,
+    notCancellable: 'Abbrechen kannst du nur einen Auftrag, der gerade gestartet oder gedruckt wird.',
+    powerOffAfterEnded:
+      'Dieser Auftrag ist beendet: „Nach dem Druck ausschalten“ lässt sich nicht mehr ändern.',
     multipartRequired: 'Die Anfrage muss Content-Type: multipart/form-data verwenden.',
     fileRequired: 'Im Formularfeld `file` muss eine .gcode.3mf-Datei mitgeschickt werden.',
     fileTooLarge: (maxMb: number) => `Die hochgeladene Datei ist größer als das Limit von ${maxMb} MiB.`,
@@ -39,35 +43,36 @@ export const de = {
       `Platte ${plate} ist in dieser Datei nicht enthalten (vorhanden: ${available}).`,
     invalidFormField: (field: string) => `Das Formularfeld \`${field}\` muss eine positive ganze Zahl sein.`,
     mappingChanged:
-      'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+      'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Auftrag und gib ihn erneut frei.',
     newWarning:
-      'Die Vorabprüfung hat eine neue Warnung gefunden, seit der Job angezeigt wurde. Prüfe den Job und gib ihn erneut frei.',
+      'Die Vorabprüfung hat eine neue Warnung gefunden, seit der Auftrag angezeigt wurde. Prüfe den Auftrag und gib ihn erneut frei.',
     spoolChanged:
-      'In einem Fach, aus dem dieser Job druckt, liegt jetzt eine andere Spule als bei der Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+      'In einem Fach, aus dem dieser Auftrag druckt, liegt jetzt eine andere Spule als bei der Vorabprüfung. Prüfe den Auftrag und gib ihn erneut frei.',
     notChecked:
-      'Dieser Job wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
+      'Dieser Auftrag wurde noch nicht geprüft. Sieh dir zuerst seine Vorabprüfung an und gib ihn dann frei.',
     optionsChanged:
-      'Die Druckoptionen dieses Jobs wurden geändert, seit er angezeigt wurde. Prüfe den Job und gib ihn erneut frei.',
+      'Die Druckoptionen dieses Auftrags wurden geändert, seit er angezeigt wurde. Prüfe den Auftrag und gib ihn erneut frei.',
     editNeedsHold:
-      'Ändern lässt sich nur ein Job, der angehalten wartet. Halte ihn zuerst an; ein Job, der druckt oder beendet ist, lässt sich nicht ändern.',
+      'Ändern lässt sich nur ein Auftrag, der angehalten wartet. Halte ihn zuerst an; ein Auftrag, der druckt oder beendet ist, lässt sich nicht ändern.',
     overrideNotUsed: (filamentId: number) =>
       `Filament ${filamentId} wird in diesem Druck nicht verwendet, deshalb kann ihm kein Fach zugewiesen werden.`,
     overrideTwice: (filamentId: number) => `Filament ${filamentId} wurde mehr als ein Fach zugewiesen.`,
     resultChanged:
-      'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Job erneut an und gib ihn frei.',
+      'Das Ergebnis der Vorabprüfung hat sich geändert, seit es angezeigt wurde. Sieh dir den Auftrag erneut an und gib ihn frei.',
     fileGone:
-      'Die Datei dieses Jobs ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
+      'Die Datei dieses Auftrags ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
     refusals: {
-      job_not_queued: 'Dieser Job wartet nicht mehr in der Warteschlange.',
-      job_is_active: 'Dieser Job wird gerade gestartet oder gedruckt. Brich ihn zuerst ab.',
-      job_not_ended: 'Nur ein beendeter Job kann erneut eingereiht werden.',
-      preflight_not_passed: 'Ein Job kann erst freigegeben werden, wenn seine Vorabprüfung bestanden ist.',
+      job_not_queued: 'Dieser Auftrag wartet nicht mehr in der Warteschlange.',
+      job_is_active: 'Dieser Auftrag wird gerade gestartet oder gedruckt. Brich ihn zuerst ab.',
+      job_not_ended: 'Nur ein beendeter Auftrag kann erneut eingereiht werden.',
+      preflight_not_passed:
+        'Ein Auftrag kann erst freigegeben werden, wenn seine Vorabprüfung bestanden ist.',
       printer_unknown: 'Die Bridge sieht den Zustand des Druckers nicht.',
       printer_printing: 'Der Drucker druckt gerade.',
     },
     plateRefusals: {
       job_is_active:
-        'Ein Job wird gerade gestartet oder gedruckt. Die Platte kann jetzt nicht bestätigt werden.',
+        'Ein Auftrag wird gerade gestartet oder gedruckt. Die Platte kann jetzt nicht bestätigt werden.',
       printer_unknown:
         'Die Bridge sieht den Zustand des Druckers nicht. Die Platte kann deshalb jetzt nicht bestätigt werden.',
       printer_printing: 'Der Drucker druckt gerade. Die Platte kann jetzt nicht bestätigt werden.',
@@ -314,7 +319,7 @@ export const de = {
       nozzle_unknown_in_file: 'In der Datei fehlt der Düsendurchmesser.',
       nozzle_unknown_on_printer: 'Die Bridge kennt den eingesetzten Düsendurchmesser des Druckers nicht.',
       nozzle_mismatch: (expected: string, actual: string) =>
-        `Diese Datei braucht eine ${expected}-mm-Düse, eingesetzt ist aber ${actual} mm.`,
+        `Diese Datei braucht eine ${comma(expected)}-mm-Düse, eingesetzt ist aber ${comma(actual)} mm.`,
       bed_plate_type_unset: 'Am Drucker ist noch keine Druckplatte eingestellt. Wähle die eingelegte Platte.',
       file_plate_type_unknown: 'In der Datei fehlt der Typ der Druckplatte.',
       plate_type_mismatch: (expected: string, actual: string) =>
@@ -339,7 +344,7 @@ export const de = {
       color_unknown: (filamentId: string, expected: string) =>
         `Filament ${filamentId} verlangt ${expected}, die Farbe im gewählten Slot ist aber unbekannt.`,
       low_filament: (required: string, remaining: string) =>
-        `Dieser Druck braucht etwa ${required} g, auf der Spule sind aber nur noch ${remaining} g.`,
+        `Dieser Druck braucht etwa ${comma(required)} g, auf der Spule sind aber nur noch ${comma(remaining)} g.`,
       external_spool_unverified:
         'Der externe Spulenhalter hat keinen Sensor. Prüfe vor dem Start, ob die Spule geladen ist.',
       external_spool_loaded:
@@ -466,7 +471,7 @@ export const de = {
       'Die Steckdose ist gerade nicht erreichbar: Die MQTT-Bridge, der sie gehört, ist offline oder erreicht sie nicht.',
     offPrinting: 'Der Drucker druckt – Ausschalten bricht den Druck ab.',
     offJobActive:
-      'Ein Job der Warteschlange wird gerade gesendet, gestartet oder gedruckt – Ausschalten bricht ihn ab.',
+      'Ein Auftrag der Warteschlange wird gerade gesendet, gestartet oder gedruckt – Ausschalten bricht ihn ab.',
     offHot: 'Düse oder Bett ist noch heiß.',
     offPowerHigh: 'Der Drucker zieht viel Strom – er heizt oder druckt vielleicht.',
     offUnverified:

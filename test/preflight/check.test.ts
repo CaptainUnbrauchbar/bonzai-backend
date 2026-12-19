@@ -313,6 +313,28 @@ describe('runPreflight', () => {
     );
   });
 
+  it('names the plates and writes decimals per language in its messages', () => {
+    const mismatch = {
+      code: 'plate_type_mismatch',
+      scope: 'job',
+      expected: 'textured_plate',
+      actual: 'eng_plate',
+    } as const;
+    expect(formatPreflightBlocker(mismatch, API_MESSAGES.de)).toBe(
+      'Diese Datei braucht die Platte Textured PEI Plate, eingelegt ist aber Engineering Plate.',
+    );
+    expect(formatPreflightBlocker(mismatch, API_MESSAGES.en)).toBe(
+      'This file requires plate Textured PEI Plate, but Engineering Plate is set on the bed.',
+    );
+    const nozzle = { code: 'nozzle_mismatch', scope: 'job', expected: '0.4', actual: '0.6' } as const;
+    expect(formatPreflightBlocker(nozzle, API_MESSAGES.de)).toBe(
+      'Diese Datei braucht eine 0,4-mm-Düse, eingesetzt ist aber 0,6 mm.',
+    );
+    expect(formatPreflightBlocker(nozzle, API_MESSAGES.en)).toBe(
+      'This file requires a 0.4 mm nozzle, but the printer has 0.6 mm.',
+    );
+  });
+
   it('has a text in both languages and a scope for every blocker and warning code', () => {
     for (const code of PREFLIGHT_BLOCKER_CODES) {
       const blocker = { code, scope: PREFLIGHT_BLOCKER_SCOPES[code], filament_id: 1 };

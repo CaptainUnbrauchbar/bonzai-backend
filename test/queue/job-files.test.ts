@@ -134,7 +134,7 @@ describe('POST /api/jobs/{id}/requeue', () => {
     });
     const german = await requeue(old.id, 'de');
     expect(((await german.json()) as ErrorResponse).error.message).toBe(
-      'Die Datei dieses Jobs ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
+      'Die Datei dieses Auftrags ist nicht mehr auf der Bridge gespeichert, deshalb kann er nicht erneut eingereiht werden. Lade die Datei noch einmal hoch, um sie zu drucken.',
     );
     expect(queue.jobs()).toEqual(before);
   });

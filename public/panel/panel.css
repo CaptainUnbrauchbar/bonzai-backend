@@ -54,6 +54,7 @@
   --warn-soft: #3d3426;
   --bad: #ff7b72;
   --bad-soft: #40292a;
+  --bad-fill: #b42318;
   --pop-shadow: 0 8px 28px rgb(0 0 0 / 0.5);
   --r-control: 4px;
   --r-field: 6px;
@@ -1842,8 +1843,8 @@ svg.i {
 
 /* Spools in the slots (AP-33): hints in the slot rows, the slot details' work view and the spool picker */
 .btn-danger {
-  background: var(--bad);
-  color: var(--ground);
+  background: var(--bad-fill);
+  color: var(--on-accent);
   font-weight: 600;
 }
 

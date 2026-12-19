@@ -145,11 +145,11 @@ describe('preflight_result on jobs', () => {
         scope: 'job',
         expected: 'textured_plate',
         actual: 'cool_plate',
-        message: 'This file requires plate textured_plate, but cool_plate is set on the bed.',
+        message: 'This file requires plate Textured PEI Plate, but Cool Plate is set on the bed.',
       },
     ]);
     expect((await getJob(uploaded.id, 'de')).preflight_result?.blockers[0]?.message).toBe(
-      'Diese Datei braucht die Platte textured_plate, eingelegt ist aber cool_plate.',
+      'Diese Datei braucht die Platte Textured PEI Plate, eingelegt ist aber Cool Plate.',
     );
   });
 
@@ -334,7 +334,7 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     expect(await res.json()).toEqual({
       error: {
         code: 'conflict',
-        message: 'Ein Job kann erst freigegeben werden, wenn seine Vorabprüfung bestanden ist.',
+        message: 'Ein Auftrag kann erst freigegeben werden, wenn seine Vorabprüfung bestanden ist.',
         details: [{ path: 'preflight.bed_plate_type_unset', message: BED_UNSET_DE }],
       },
     });
@@ -368,7 +368,7 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     expect(((await res.json()) as ErrorResponse).error.details).toEqual([
       {
         path: 'preflight.plate_type_mismatch',
-        message: 'This file requires plate textured_plate, but cool_plate is set on the bed.',
+        message: 'This file requires plate Textured PEI Plate, but Cool Plate is set on the bed.',
       },
     ]);
     expect(await getJob(uploaded.id)).toMatchObject({ on_hold: true, preflight: 'blocked' });
@@ -386,7 +386,7 @@ describe('POST /api/jobs/{id}/release runs the pre-flight again', () => {
     expect(body.error).toEqual({
       code: 'conflict',
       message:
-        'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Job und gib ihn erneut frei.',
+        'Die Filamente kämen jetzt aus anderen Fächern als bei der letzten Vorabprüfung. Prüfe den Auftrag und gib ihn erneut frei.',
     });
     // The job as it is now rides along, so that the client shows the new mapping at once.
     expect(body.job).toEqual(await getJob(uploaded.id, 'de'));
