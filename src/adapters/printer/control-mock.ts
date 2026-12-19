@@ -127,6 +127,23 @@ export interface MockSlotControls {
   remove(address: SlotAddress): void;
   /** Pushes a spool into an empty AMS slot. */
   insert(address: SlotAddress, spool?: MockSpoolInsert): void;
+  /** Fake drying runs of the simulated AMS. */
+  drying: MockDryingControls;
+}
+
+/** A drying run to start in the simulated AMS (`MOCK_HARDWARE=true`); the unit then reports it as the real one does. */
+export type MockDryingRun = {
+  filament: string;
+  temperature_c: number;
+  duration_hours: number;
+};
+
+/** Starting and stopping a fake drying run in the simulated AMS, for development and tests. No printer command. */
+export interface MockDryingControls {
+  /** The unit starts drying; a run in progress is replaced. Throws for a unit the simulated AMS does not have. */
+  start(amsId: number, run: MockDryingRun): void;
+  /** The unit stops drying; a unit that does not dry stays as it is. */
+  stop(amsId: number): void;
 }
 
 /** What a slot of the mock's AMS holds instead of the simulation's tray, once a spool was taken out or pushed in. */
@@ -376,6 +393,38 @@ export function createSimulatedPrinterControl({
   let detectedPlateOverride: { id: string; type: PlateView['type'] } | null = null;
   let print: MockPrint | null = null;
   const slotOverrides = new Map<string, SlotOverride>();
+  /** The fake drying runs by AMS unit, with the time they started (milliseconds of `nowMs`). */
+  const dryingRuns = new Map<number, MockDryingRun & { startedMs: number }>();
+  /** The units as they dry now: the setting and the countdown of the real one (recording of a PETG run). */
+  const withDrying = (reading: PrinterReading, at: number): PrinterReading => {
+    if (dryingRuns.size === 0) return reading;
+    return {
+      ...reading,
+      ams: reading.ams.map((unit) => {
+        const run = dryingRuns.get(unit.id);
+        if (!run) return unit;
+        const left = Math.ceil(run.duration_hours * 60 - (at - run.startedMs) / 60_000);
+        if (left <= 0) {
+          dryingRuns.delete(unit.id);
+          return unit;
+        }
+        return {
+          ...unit,
+          // Inside the unit it runs a few degrees below the setting and reads wet by its own level.
+          temperature: Math.round((run.temperature_c - 6) * 10) / 10,
+          humidity_level: 2,
+          drying: {
+            active: true,
+            filament: run.filament,
+            temperature_c: run.temperature_c,
+            duration_hours: run.duration_hours,
+            remaining_minutes: left,
+            reason_codes: [6],
+          },
+        };
+      }),
+    };
+  };
   /** Slots a spool was taken out of or pushed into: what they hold instead of the simulation's tray. */
   const slotContents = new Map<string, SlotContent>();
   let amsWork: AmsWork | null = null;
@@ -398,8 +447,8 @@ export function createSimulatedPrinterControl({
   const baseSource: PrinterStateSource = {
     kind: source.kind,
     current(): PrinterReading {
-      const raw = source.current();
       const at = nowMs();
+      const raw = withDrying(source.current(), at);
       const reading: PrinterReading =
         slotOverrides.size === 0 && slotContents.size === 0
           ? raw
@@ -729,7 +778,26 @@ export function createSimulatedPrinterControl({
     return { reading, slot };
   }
 
+  const dryingControls: MockDryingControls = {
+    start(amsId, run) {
+      if (!source.current().ams.some((unit) => unit.id === amsId)) {
+        throw notFound((m) => m.slots.unknownSlot(amsId, 0));
+      }
+      dryingRuns.set(amsId, { ...run, startedMs: nowMs() });
+      log.info('Simulated AMS: drying started', {
+        ams_id: amsId,
+        filament: run.filament,
+        temperature_c: run.temperature_c,
+        duration_hours: run.duration_hours,
+      });
+    },
+    stop(amsId) {
+      if (dryingRuns.delete(amsId)) log.info('Simulated AMS: drying stopped', { ams_id: amsId });
+    },
+  };
+
   const slotControls: MockSlotControls = {
+    drying: dryingControls,
     remove(address) {
       const { slot } = simulatedSlot(address);
       if (slot.in_use) throw conflict((m) => m.slots.slotInUse);
@@ -770,5 +838,13 @@ export function createSimulatedPrinterControl({
     extended.powerCut();
   }
 
-  return { source: wrappedSource, control, printRefOf, slots, slotControls, extended, powerCut };
+  return {
+    source: wrappedSource,
+    control,
+    printRefOf,
+    slots,
+    slotControls,
+    extended,
+    powerCut,
+  };
 }

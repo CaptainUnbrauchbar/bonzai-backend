@@ -15,7 +15,8 @@
 //                     values in 96 % (nozzle) and 99.8 % (bed) and never differ by more than 7 degrees – the two are
 //                     sampled at slightly different moments. A fallback only, while the P2S sends both. Chamber:
 //                     p.chamber_temper, which the P2S does not send
-//   AMS               p.ams.ams[]: id, humidity_raw (percent; `humidity` is a level from 1 to 5), temp; the trays below
+//   AMS               p.ams.ams[]: id, humidity_raw (percent), humidity (the unit's level from 1 to 5), temp, the
+//                     drying fields (`decodeDrying`); the trays below
 //   tray present      bit (unit × 4 + slot) of p.ams.tray_exist_bits, else the tray's `state` (10 = empty)
 //   tray contents     tray_type, tray_sub_brands, tray_color (RRGGBBAA), tray_info_idx (filament id), remain
 //   tray reading      `reading: true` (else absent) while the AMS reads the slot's spool: its bit of
@@ -123,6 +124,7 @@ import {
   hmsSeverity,
   type AirductMode,
   type AirductModeName,
+  type AmsDrying,
   type AmsTray,
   type AmsUnit,
   type ExternalSpool,
@@ -531,6 +533,40 @@ export function decodeFeed(p: JsonObject): Feed {
   return feed;
 }
 
+/**
+ * What a unit reports about drying (fixture `test/fixtures/ams-drying`, cut from a 12 h recording of 2026-12-19 whose
+ * first 27 minutes are a PETG run; the 24 recordings of spike B are idle). Idle: `dry_time` 0, `dry_setting` { dry_duration -1, dry_filament "", dry_temperature -1 }.
+ * Drying: `dry_time` the minutes left (685 of a 12 h run), the setting the run (12 h, "PETG", 65 degrees),
+ * `dry_sf_reason` [6]; the unit's `info` word has bits 0x400000 and 0x20 set in every report of the run and in none of
+ * the 13000 idle ones (not used: the countdown is the signal). A run ends with `dry_time` 0, the setting back at -1 and
+ * "", `dry_sf_reason` []. A run is active while its countdown is above 0. `null` when the unit reports none of the
+ * three fields; a field it reports wrongly typed is `null` or empty, never a guess.
+ */
+export function decodeDrying(unit: JsonObject): AmsDrying | null {
+  if (!('dry_time' in unit) && !('dry_setting' in unit) && !('dry_sf_reason' in unit)) return null;
+  const setting = isObject(unit.dry_setting) ? unit.dry_setting : {};
+  const positive = (value: Json | undefined) => {
+    const n = num(value);
+    return n !== null && n > 0 ? n : null;
+  };
+  const left = int(unit.dry_time);
+  const remaining = left === null ? null : Math.max(0, left);
+  const reasons = Array.isArray(unit.dry_sf_reason)
+    ? unit.dry_sf_reason.flatMap((code) => {
+        const n = int(code);
+        return n === null ? [] : [n];
+      })
+    : [];
+  return {
+    active: remaining !== null && remaining > 0,
+    filament: str(setting.dry_filament),
+    temperature_c: positive(setting.dry_temperature),
+    duration_hours: positive(setting.dry_duration),
+    remaining_minutes: remaining,
+    reason_codes: reasons,
+  };
+}
+
 /** The AMS units of a report, with the slot details of their trays. */
 function decodeUnits(p: JsonObject, feed: Feed): { units: AmsUnit[]; slots: SlotDetail[] } {
   const ams = isObject(p.ams) ? p.ams : {};
@@ -556,9 +592,12 @@ function decodeUnits(p: JsonObject, feed: Feed): { units: AmsUnit[]; slots: Slot
         return { slot, ...contents(tray, present, inUse), ...(reading ? { reading: true as const } : {}) };
       });
       const humidity = num(unit.humidity_raw);
+      const level = int(unit.humidity);
       return {
         id,
         humidity_percent: humidity === null ? null : Math.min(100, Math.max(0, humidity)),
+        humidity_level: level !== null && level >= 1 && level <= 5 ? level : null,
+        drying: decodeDrying(unit),
         temperature: num(unit.temp),
         firmware: null,
         trays: trays.sort((a, b) => a.slot - b.slot),
