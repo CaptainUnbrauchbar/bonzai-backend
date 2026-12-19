@@ -1,4 +1,11 @@
 ---
+# The 720p stream: ffmpeg encodes on the graphics through VAAPI (defaults/main.yml).
+- name: Install the VAAPI driver, vainfo and ffmpeg
+  ansible.builtin.apt:
+    name: '{{ go2rtc_packages }}'
+    state: present
+
+# `render` owns the render node (/dev/dri/renderD128); Debian's systemd creates the group.
 - name: Create the go2rtc account
   ansible.builtin.user:
     name: '{{ go2rtc_user }}'
@@ -7,6 +14,9 @@
     home: /nonexistent
     create_home: false
     comment: go2rtc
+    groups: [render]
+    append: true
+  notify: Restart go2rtc
 
 - name: Create the folder for the go2rtc binary
   ansible.builtin.file:
@@ -112,6 +122,28 @@
     state: started
     daemon_reload: true
   ignore_errors: '{{ ansible_check_mode }}'
+
+# As go2rtc's account, so that the group and the driver are checked together. Only a hint: a server without the
+# graphics (a container) still gets go2rtc and the 1080p stream; the 720p stream then fails, it never falls back.
+- name: Check that go2rtc's account can encode H.264 on the graphics
+  ansible.builtin.command:
+    argv:
+      [runuser, -u, '{{ go2rtc_user }}', --, vainfo, --display, drm, --device, '{{ go2rtc_render_device }}']
+  register: go2rtc_vainfo
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Say that the 720p stream cannot work
+  ansible.builtin.debug:
+    msg: >-
+      vainfo as {{ go2rtc_user }} lists no H.264 encoder on {{ go2rtc_render_device }} (exit code
+      {{ go2rtc_vainfo.rc }}): the 720p stream {{ go2rtc_stream_720p_name }} will fail. Check the graphics, the
+      package intel-media-va-driver and that {{ go2rtc_user }} is in the group render.
+  # A line such as `VAProfileH264High : VAEntrypointEncSliceLP`.
+  when: >-
+    go2rtc_vainfo.rc != 0
+    or go2rtc_vainfo.stdout is not search('VAProfileH264\\w*\\s*:\\s*VAEntrypointEncSlice')
 
 - name: Say that the camera has no stream yet
   ansible.builtin.debug:

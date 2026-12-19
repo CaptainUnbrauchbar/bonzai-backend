@@ -1,5 +1,6 @@
 // The camera relay (step 1.12): every viewer's WebSocket to the bridge is joined to a WebSocket of its own to
-// go2rtc, for the one configured stream. No Hono and no `ws` here – the route hands in each viewer as a
+// go2rtc, for the configured stream of the quality the viewer chose (`1080p`, the default, or `720p`; the adapter
+// maps the fixed name to the stream). No Hono and no `ws` here – the route hands in each viewer as a
 // `CameraClient`, the adapter (src/adapters/camera/go2rtc.ts) the connection to go2rtc.
 //
 // go2rtc's protocol (`www/video-rtc.js` and `internal/api/ws` of go2rtc 1.10): JSON texts `{"type","value"}` both
@@ -11,7 +12,8 @@
 //   (`{"type":"error","value":"<type>: …"}`) and never reach go2rtc: `webrtc` (the JSON form of the offer, which
 //   may name ICE servers that go2rtc would then contact), `mp4`, `hls` (needs go2rtc's HTTP paths, which are not
 //   published) and `mjpeg` (transcodes). Binary from the viewer closes the connection (1003), a text that is not
-//   such a JSON object too (1007). The viewer never names the stream or a path: the bridge sets `src` itself.
+//   such a JSON object too (1007). The viewer never names the stream or a path: the bridge sets `src` itself, from
+//   its configuration, by the quality the route checked.
 // - from go2rtc: `webrtc/answer`, `webrtc/candidate`, `mse` (the MIME type of the MSE video), `error`, and every
 //   binary message (fMP4 segments). Any other type is dropped.
 //
@@ -27,6 +29,7 @@
 
 import type { Upstream, UpstreamConnector } from '../../adapters/camera/go2rtc.ts';
 import type { Logger } from '../../lib/log.ts';
+import { DEFAULT_CAMERA_QUALITY, type CameraQuality } from '../../shared/camera.ts';
 
 export const CAMERA_DEFAULTS = {
   /** Viewers at once. Each one is a consumer of go2rtc; the panel and a phone or two need a handful. */
@@ -88,9 +91,17 @@ export interface CameraSession {
   closed(): void;
 }
 
+export type CameraOpenOptions = {
+  /** Which stream the viewer watches, by its fixed name; default `1080p`, the camera's own. */
+  quality?: CameraQuality;
+};
+
 export interface CameraRelay {
-  /** Registers a viewer and connects it to go2rtc; `null` when full or stopping (the route closes it then). */
-  open(client: CameraClient): CameraSession | null;
+  /**
+   * Registers a viewer and connects it to go2rtc for the stream of its quality; `null` when full or stopping (the
+   * route closes it then). Every viewer counts against the cap, whichever stream it watches.
+   */
+  open(client: CameraClient, options?: CameraOpenOptions): CameraSession | null;
   /** Whether a new viewer would be accepted. */
   accepting(): boolean;
   /** Viewers connected now. */
@@ -239,35 +250,38 @@ export function createCameraRelay(options: CameraRelayOptions): CameraRelay {
   }
 
   return {
-    open(client) {
+    open(client, { quality = DEFAULT_CAMERA_QUALITY } = {}) {
       if (stopping || entries.size >= o.maxClients) return null;
       const entry: Entry = { client, upstream: null, upstreamOpen: false, pending: [], alive: true };
       entries.add(entry);
       heartbeatTimer ??= setInterval(heartbeat, o.heartbeatMs);
-      log.debug('Camera viewer connected', { clients: entries.size });
+      log.debug('Camera viewer connected', { clients: entries.size, quality });
 
-      entry.upstream = connect({
-        onOpen: () => {
-          if (!entries.has(entry) || !entry.upstream) return;
-          entry.upstreamOpen = true;
-          for (const text of entry.pending.splice(0)) toUpstream(entry, text);
+      entry.upstream = connect(
+        {
+          onOpen: () => {
+            if (!entries.has(entry) || !entry.upstream) return;
+            entry.upstreamOpen = true;
+            for (const text of entry.pending.splice(0)) toUpstream(entry, text);
+          },
+          onText: (text) => fromUpstream(entry, text),
+          onBinary: (data) => {
+            if (entries.has(entry)) deliver(entry, data);
+          },
+          onClose: (opened, cause) => {
+            // While stopping, the viewer's entry goes when it answers the close of the stop.
+            if (!entries.has(entry) || stopping) return;
+            if (opened) {
+              log.info('The camera closed a connection', { cause: cause ?? null });
+              end(entry, CAMERA_CLOSE.badGateway, 'The camera connection closed');
+            } else {
+              log.warn('The camera is not reachable', { cause: cause ?? null });
+              end(entry, CAMERA_CLOSE.badGateway, 'The camera is not reachable');
+            }
+          },
         },
-        onText: (text) => fromUpstream(entry, text),
-        onBinary: (data) => {
-          if (entries.has(entry)) deliver(entry, data);
-        },
-        onClose: (opened, cause) => {
-          // While stopping, the viewer's entry goes when it answers the close of the stop.
-          if (!entries.has(entry) || stopping) return;
-          if (opened) {
-            log.info('The camera closed a connection', { cause: cause ?? null });
-            end(entry, CAMERA_CLOSE.badGateway, 'The camera connection closed');
-          } else {
-            log.warn('The camera is not reachable', { cause: cause ?? null });
-            end(entry, CAMERA_CLOSE.badGateway, 'The camera is not reachable');
-          }
-        },
-      });
+        quality,
+      );
 
       return {
         message: (data, isBinary) => fromClient(entry, data, isBinary),

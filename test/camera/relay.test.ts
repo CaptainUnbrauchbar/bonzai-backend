@@ -2,7 +2,7 @@
 // pings and the order of events are under the test's control. End to end: test/camera-socket.test.ts.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { UpstreamHandlers } from '../../src/adapters/camera/go2rtc.ts';
+import { go2rtcStreamUrl, type UpstreamHandlers } from '../../src/adapters/camera/go2rtc.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import {
   CAMERA_CLOSE,
@@ -10,6 +10,7 @@ import {
   type CameraClient,
   type CameraRelayOptions,
 } from '../../src/services/camera/relay.ts';
+import type { CameraQuality } from '../../src/shared/camera.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -41,9 +42,14 @@ function fakeViewer() {
 }
 
 function fakeGo2rtc() {
-  const connections: { handlers: UpstreamHandlers; sent: string[]; closed: boolean }[] = [];
-  const connect = (handlers: UpstreamHandlers) => {
-    const connection = { handlers, sent: [] as string[], closed: false };
+  const connections: {
+    handlers: UpstreamHandlers;
+    quality: CameraQuality;
+    sent: string[];
+    closed: boolean;
+  }[] = [];
+  const connect = (handlers: UpstreamHandlers, quality: CameraQuality) => {
+    const connection = { handlers, quality, sent: [] as string[], closed: false };
     connections.push(connection);
     return {
       sendText: (text: string) => connection.sent.push(text),
@@ -69,6 +75,16 @@ function setup(options: Partial<CameraRelayOptions> = {}) {
 }
 
 describe('the camera relay', () => {
+  it("connects each viewer to go2rtc for its quality, the camera's own 1080p by default", () => {
+    const { relay, go2rtc } = setup();
+
+    relay.open(fakeViewer().client, { quality: '720p' });
+    relay.open(fakeViewer().client, { quality: '1080p' });
+
+    expect(go2rtc.connections.map((connection) => connection.quality)).toEqual(['1080p', '720p', '1080p']);
+    expect(relay.size).toBe(3);
+  });
+
   it('holds messages until go2rtc is open, then sends them in order', () => {
     const { upstream, say } = setup();
 
@@ -194,5 +210,23 @@ describe('the camera relay', () => {
     expect(viewer.state.terminated).toBe(true);
     expect(relay.size).toBe(0);
     expect(relay.accepting()).toBe(false);
+  });
+});
+
+describe("go2rtc's stream address", () => {
+  const camera = { url: 'http://127.0.0.1:1984', streams: { '1080p': 'printer', '720p': 'printer_720p' } };
+
+  it('names the configured stream of the quality, never anything else', () => {
+    expect(go2rtcStreamUrl(camera, '1080p')).toBe('ws://127.0.0.1:1984/api/ws?src=printer');
+    expect(go2rtcStreamUrl(camera, '720p')).toBe('ws://127.0.0.1:1984/api/ws?src=printer_720p');
+    expect(go2rtcStreamUrl({ ...camera, url: 'https://camera.example' }, '720p')).toBe(
+      'wss://camera.example/api/ws?src=printer_720p',
+    );
+  });
+
+  it('refuses a name that is not a quality of its own, also one from the prototype', () => {
+    for (const quality of ['480p', 'toString', '__proto__', 'constructor']) {
+      expect(() => go2rtcStreamUrl(camera, quality as CameraQuality)).toThrow('Unknown camera quality');
+    }
   });
 });

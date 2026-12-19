@@ -6,6 +6,24 @@ import { z } from 'zod';
 /** The path of the WebSocket. A ticket is valid for this path only. */
 export const CAMERA_LIVE_PATH = '/api/camera/live';
 
+/**
+ * The two pictures a viewer may choose by name (owner, 2026-12-18): the camera's own 1080p stream for the desktop
+ * layout and OrcaSlicer's Device tab, and a 720p stream that go2rtc re-encodes on the server's graphics for the
+ * phone layout. The bridge maps each name to a go2rtc stream of its configuration; a viewer never names a stream.
+ */
+export const CAMERA_QUALITIES = ['1080p', '720p'] as const;
+export type CameraQuality = (typeof CAMERA_QUALITIES)[number];
+/** Without `quality` a viewer gets the camera's own stream, as before the choice existed. */
+export const DEFAULT_CAMERA_QUALITY: CameraQuality = '1080p';
+
+export const CameraQualitySchema = z.enum(CAMERA_QUALITIES).meta({
+  id: 'CameraQuality',
+  description:
+    "`1080p`: the camera's own stream (H.264, 1920 × 1080, 30 frames a second, about 1.8 to 2.0 Mbit/s), passed " +
+    "through. `720p`: 1280 × 720, 30 frames a second, about 1.1 Mbit/s, re-encoded on the server's graphics while " +
+    'someone watches it; it takes a moment longer to start',
+});
+
 export const CameraStatusSchema = z
   .object({
     available: z.boolean().meta({
