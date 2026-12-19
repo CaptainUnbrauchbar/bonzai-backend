@@ -14,13 +14,15 @@
 //
 // Before a print starts (AP-33 step 3; scope section 4 item 5: the printer can lose a slot's profile, e.g. after a
 // restart) the bridge checks every slot the print uses that holds a spool it wrote: the plan below says per slot what
-// to do, the control service does it (`startPrint`). When the slot shows the profile the bridge chose last, nothing
-// is sent (the common case). When it shows another, the bridge does not send its old choice again – the profile may
-// be lost, a person may have selected one at the printer, the nozzle may be another – but chooses again by the rule
-// from the printer's list, selects only if that differs from what the slot shows, and keeps the new choice. Never for
-// a slot that may hold an original Bambu spool (the condition of `writeSlot`), and never for a slot that no longer
-// shows the filament ID the bridge writes for its spool (changed at the printer, or the spool changed in the app):
-// then it warns and sends nothing. The recordings show `cali_idx` in every status report for every filled tray and
+// to do, the control service does it (`startPrint`). When the slot shows the profile the bridge chose last, and the
+// bridge chose it for the nozzle the printer has now (the slot assignment keeps the diameter with the choice, because
+// the printer keeps a slot's `cali_idx` through a nozzle change), nothing is sent (the common case). When it shows
+// another, or the choice was made for another nozzle or for none known, the bridge does not send its old choice
+// again – the profile may be lost, a person may have selected one at the printer, the nozzle may be another – but
+// chooses again by the rule from the printer's list, selects only if that differs from what the slot shows, and
+// keeps the new choice with the nozzle. Never for a slot that may hold an original Bambu spool (the condition of
+// `writeSlot`), and never for a slot that no longer shows the filament ID the bridge writes for its spool (changed at
+// the printer, or the spool changed in the app): then it warns and sends nothing. The recordings show `cali_idx` in every status report for every filled tray and
 // the external holder (`vir_slot`), always -1; an empty tray reports none.
 
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
@@ -82,7 +84,8 @@ export function parseKProfiles(body: JsonObject): KProfile[] {
   return profiles;
 }
 
-const sameDiameter = (a: number, b: number) => Math.abs(a - b) < 0.001;
+/** Whether two nozzle diameters (mm) are the same one, as the profile list matches them. */
+export const sameDiameter = (a: number, b: number) => Math.abs(a - b) < 0.001;
 
 /** Whether a profile is for the filament ID (case ignored) and the nozzle's diameter. */
 export function profileFits(profile: KProfile, filamentId: string, nozzleDiameter: number | null): boolean {
@@ -152,6 +155,11 @@ export type AssignedSlotProfile = SlotAddress & {
   /** The K profile the bridge chose for it last (-1 the printer default); `null` when it chose none. */
   caliIdx: number | null;
   /**
+   * The nozzle diameter (mm) `caliIdx` was chosen for; `null` when unknown: rows from before it was kept, or a
+   * choice made while the printer reported no nozzle.
+   */
+  caliNozzle: number | null;
+  /**
    * The filament ID the bridge writes for the spool (`slotSettingOfSpool` of the spool copy as it is now); `null`
    * when the spool is not known. The slot must show it: otherwise the slot no longer holds what the bridge would
    * write (changed at the printer, or the spool changed in the app since).
@@ -173,9 +181,11 @@ export function slotsOfMapping(mapping: PrintAmsMapping): SlotAddress[] {
 
 /**
  * What to do with one slot's K profile before a start:
- *   - `leave`: the slot shows the profile the bridge chose last (`same`: no command), or it may hold an original
+ *   - `leave`: the slot shows the profile the bridge chose last, and it was chosen for the nozzle the printer has
+ *     now (`same`: no command), or it may hold an original
  *     Bambu spool (`bambu`: never touched);
- *   - `choose`: the slot shows another profile than the bridge chose last, or the bridge kept no choice: choose
+ *   - `choose`: the slot shows another profile than the bridge chose last, the choice was made for another nozzle or
+ *     for none known, or the bridge kept no choice: choose
  *     again by the rule from the printer's list (`kProfileTarget`), select it only if it differs from what the slot
  *     shows, and keep it;
  *   - `unknown`: the bridge cannot or must not tell – the report names no such slot, its tag fields are not reported
@@ -205,8 +215,24 @@ const reportedSlot = (slots: readonly SlotDetail[], address: SlotAddress) =>
 const isReading = (slot: SlotDetail) =>
   slot.reading === true || (slot.state !== null && TRAY_READ_STATES.has(slot.state));
 
+/**
+ * Whether the bridge's choice was made for the nozzle the printer has now. The printer keeps a slot's `cali_idx`
+ * through a nozzle change, so the same index alone proves nothing. A choice kept without its nozzle (`null`, rows
+ * from before it was kept) is not trusted: choosing again costs one read of the printer's list, sends nothing when
+ * the slot already shows the right profile, and keeps the nozzle, so it happens once per slot. A printer that reports
+ * no nozzle leaves nothing to compare (and nothing to choose by): the choice stands.
+ */
+function choiceHolds(assigned: AssignedSlotProfile, nozzle: number | null): boolean {
+  if (nozzle === null) return true;
+  return assigned.caliNozzle !== null && sameDiameter(assigned.caliNozzle, nozzle);
+}
+
 /** The step for one slot the print uses that holds an assigned spool, from what the printer reports of it. */
-export function kProfileStep(assigned: AssignedSlotProfile, slot: SlotDetail | undefined): KProfileStep {
+export function kProfileStep(
+  assigned: AssignedSlotProfile,
+  slot: SlotDetail | undefined,
+  nozzle: number | null,
+): KProfileStep {
   if (!slot) return { kind: 'unknown', why: 'slot_unreported' };
   const bambu = bambuSpoolStatus(slot);
   if (bambu === 'bambu') return { kind: 'leave', why: 'bambu' };
@@ -217,7 +243,9 @@ export function kProfileStep(assigned: AssignedSlotProfile, slot: SlotDetail | u
   if (slot.tray_info_idx?.toUpperCase() !== assigned.filamentId.toUpperCase()) {
     return { kind: 'unknown', why: 'slot_changed' };
   }
-  if (assigned.caliIdx !== null && slot.cali_idx === assigned.caliIdx) return { kind: 'leave', why: 'same' };
+  if (assigned.caliIdx !== null && slot.cali_idx === assigned.caliIdx && choiceHolds(assigned, nozzle)) {
+    return { kind: 'leave', why: 'same' };
+  }
   return { kind: 'choose', filamentId: assigned.filamentId };
 }
 
@@ -229,11 +257,12 @@ export function planKProfileReselection(
   mapping: PrintAmsMapping,
   assigned: readonly AssignedSlotProfile[],
   slots: readonly SlotDetail[],
+  nozzle: number | null,
 ): KProfilePlanEntry[] {
   const plan: KProfilePlanEntry[] = [];
   for (const address of slotsOfMapping(mapping)) {
     const spool = assigned.find((entry) => sameAddress(entry, address));
-    if (spool) plan.push({ address, step: kProfileStep(spool, reportedSlot(slots, address)) });
+    if (spool) plan.push({ address, step: kProfileStep(spool, reportedSlot(slots, address), nozzle) });
   }
   return plan;
 }

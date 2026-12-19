@@ -84,9 +84,14 @@ export interface SlotService {
   assignedProfiles(): AssignedSlotProfile[];
   /**
    * Keeps the K profile the start chose again for a slot with a spool the bridge wrote, so that the next start finds
-   * it (and sends nothing). Nothing for another slot or the replay.
+   * it (and sends nothing), with the nozzle diameter (mm) it was chosen for – a later nozzle change is noticed by it.
+   * Nothing for another slot or the replay.
    */
-  keepKProfile(address: { amsId: number; trayId: number }, caliIdx: number): void;
+  keepKProfile(
+    address: { amsId: number; trayId: number },
+    caliIdx: number,
+    nozzleDiameter: number | null,
+  ): void;
   /** Starts the watcher on the printer's reports. */
   start(): void;
   stop(): void;
@@ -330,6 +335,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
           tray_uuid: uuid,
           assigned_at: isoNow(now()),
           cali_idx: null,
+          cali_nozzle: null,
         });
       }
       failing = false;
@@ -373,6 +379,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
           tray_uuid: slot.tray_uuid,
           assigned_at: isoNow(now()),
           cali_idx: null,
+          cali_nozzle: null,
         });
         return { slot: currentView(amsId, trayId), k_profile: null };
       }
@@ -385,6 +392,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
 
       const setting = slotSettingOfSpool(spool);
       const written = await control.writeSlot({ amsId, trayId, setting });
+      // The choice and the nozzle it was made for are kept together: no choice (a failure), no nozzle.
+      const chosen = written.k_profile.status !== 'failed' && written.k_profile.cali_idx !== null;
       put({
         ams_id: amsId,
         tray_id: trayId,
@@ -393,6 +402,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         tray_uuid: null,
         assigned_at: isoNow(now()),
         cali_idx: written.k_profile.status === 'failed' ? null : written.k_profile.cali_idx,
+        cali_nozzle: chosen ? written.nozzle_diameter : null,
       });
       return { slot: currentView(amsId, trayId), k_profile: written.k_profile };
     },
@@ -436,17 +446,19 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
           amsId: row.ams_id,
           trayId: row.tray_id,
           caliIdx: row.cali_idx,
+          caliNozzle: row.cali_nozzle,
           filamentId: filamentIdOf(spools.find(row.spool_id)),
         }));
     },
 
-    keepKProfile({ amsId, trayId }, caliIdx) {
+    keepKProfile({ amsId, trayId }, caliIdx, nozzleDiameter) {
       if (options.readOnly) return;
-      if (store.setCaliIdx(amsId, trayId, caliIdx)) {
+      if (store.setCaliIdx(amsId, trayId, caliIdx, nozzleDiameter)) {
         log.info('Kept the K profile chosen again for a slot', {
           ams_id: amsId,
           tray_id: trayId,
           cali_idx: caliIdx,
+          nozzle_diameter: nozzleDiameter,
         });
       }
     },

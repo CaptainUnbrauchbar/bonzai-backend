@@ -674,7 +674,7 @@ export function createSimulatedPrinterControl({
         tray_id: trayId,
         cali_idx: choice.cali_idx,
       });
-      return { confirmed_at: now(), k_profile: kProfile };
+      return { confirmed_at: now(), k_profile: kProfile, nozzle_diameter: reading.nozzle_diameter ?? null };
     },
 
     async checkSlotFeed(address) {

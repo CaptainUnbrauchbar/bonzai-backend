@@ -429,7 +429,7 @@ describe('the queue runner: the happy path', () => {
   it('chooses a lost K profile again first, and notes on the job the one it could not (AP-33 step 3)', async () => {
     // Slot 0 holds a spool the bridge wrote with K profile 3; the printer reports the default (-1): lost.
     const h = await harness({
-      assignedSlots: () => [{ amsId: 0, trayId: 0, caliIdx: 3, filamentId: 'GFL99' }],
+      assignedSlots: () => [{ amsId: 0, trayId: 0, caliIdx: 3, caliNozzle: 0.4, filamentId: 'GFL99' }],
     });
     h.fake.report(
       readyReport({
