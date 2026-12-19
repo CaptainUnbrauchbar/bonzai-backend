@@ -372,6 +372,18 @@ export function slotsStaleWord(
   t: Record<string, unknown>,
   clock: (iso: string) => string | null,
 ): string | null;
+export function amsHeadWord(
+  freshness: SlotFreshness | null | undefined,
+  refreshing: boolean,
+  t: Record<string, unknown>,
+  clock: (iso: string) => string | null,
+): { text: string; tone: string; live: boolean } | null;
+export function amsRefreshEnabled(
+  ctx:
+    | { stopped?: boolean; refreshing?: boolean; appAccess?: { configured?: boolean } | null }
+    | null
+    | undefined,
+): boolean;
 export function isAwaitingSlots(error: unknown): boolean;
 export type SlotBlockReason =
   | 'printer_offline'

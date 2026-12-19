@@ -65,6 +65,7 @@ function okPrinter(overrides: Partial<PreflightPrinterInfo> = {}): PreflightPrin
             name: 'PETG',
             color_hex: '#FFFFFFFF',
             remain_percent: 80,
+            nominal_weight_g: 1000,
             bambu_spool: true,
             in_use: false,
             filament_id: 'GFG03',
@@ -576,5 +577,18 @@ describe('preflightInputFingerprint', () => {
         ['external', 'AA'],
       ]),
     );
+  });
+
+  it('changes with what the copy says is left on a spool, in any order, so a booking brings a re-check', () => {
+    const slot0 = { target: { kind: 'ams', unit: 0, slot: 0 } as const, remaining_grams: 120 };
+    const holder = { target: { kind: 'external' } as const, remaining_grams: 300 };
+    const base = preflightInputFingerprint(baseSnapshot(), NO_IDS);
+    expect(preflightInputFingerprint(baseSnapshot(), NO_IDS, [])).toBe(base);
+    const weighed = preflightInputFingerprint(baseSnapshot(), NO_IDS, [slot0, holder]);
+    expect(weighed).not.toBe(base);
+    expect(preflightInputFingerprint(baseSnapshot(), NO_IDS, [holder, slot0])).toBe(weighed);
+    expect(
+      preflightInputFingerprint(baseSnapshot(), NO_IDS, [{ ...slot0, remaining_grams: 108 }, holder]),
+    ).not.toBe(weighed);
   });
 });

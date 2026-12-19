@@ -116,6 +116,41 @@ describe('the touch-panel page (/panel, AP-45)', () => {
     expect(html).not.toMatch(/<(?:input|textarea|select)\b/i);
   });
 
+  it('names the printer in the top bar without its state, and ends the bar with the plug button', () => {
+    const html = readFileSync(new URL('../public/panel/index.html', import.meta.url), 'utf8');
+    const topbar = html.slice(html.indexOf('<header class="topbar">'), html.indexOf('</header>'));
+
+    // The queue column shows the printer's state (owner, 2026-12-19): no state word beside the name.
+    expect(topbar).not.toContain('id="printer-state"');
+    expect(html).toContain('id="printer-name"');
+    // Plate type, chamber light, then the plug at the very right: the last button of the bar.
+    const actions = topbar.slice(topbar.indexOf('class="topbar-actions"'));
+    const order = ['id="btn-plate-type"', 'id="btn-light"', 'id="btn-plug"'].map((id) => actions.indexOf(id));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(actions.slice(order[2] as number)).not.toMatch(/<button\b[^>]*\bid="(?!btn-plug")/);
+    expect(topbar.slice(0, topbar.indexOf('class="topbar-actions"'))).not.toContain('id="btn-plug"');
+    // Variant A (owner, 2026-12-19): a plug icon, the watts, a chevron; the label names the plug for screen readers.
+    const plug = actions.slice(order[2] as number, actions.indexOf('</button>', order[2] as number));
+    expect(plug).toContain('plug-btn-icon');
+    expect(plug).toContain('id="plug-value"');
+    expect(plug).toContain('plug-btn-more');
+    const script = readFileSync(new URL('../public/panel/panel.js', import.meta.url), 'utf8');
+    expect(script).toContain(
+      "plugBtn.setAttribute('aria-label', reading ? `${t.plug.title}: ${reading.text}` : t.plug.title);",
+    );
+  });
+
+  it('has a refresh button in the head of the AMS card that refreshes the spool copy', () => {
+    const html = readFileSync(new URL('../public/panel/index.html', import.meta.url), 'utf8');
+    const script = readFileSync(new URL('../public/panel/panel.js', import.meta.url), 'utf8');
+    const head = html.slice(html.indexOf('<section class="card ams-panel"'), html.indexOf('id="ams-list"'));
+
+    expect(head).toContain('id="btn-ams-refresh"');
+    expect(script).toContain("apiPost('/api/app-access/refresh')");
+    expect(script).not.toContain("$('printer-state')");
+  });
+
   it('calls only API endpoints that the panel token is allowed to use, and no camera endpoint', () => {
     const script = readFileSync(new URL('../public/panel/panel.js', import.meta.url), 'utf8');
     const paths = [...script.matchAll(/['"`](\/api\/[^'"`]+)['"`]/g)].map((m) => m[1] as string);

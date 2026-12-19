@@ -351,30 +351,64 @@ svg.i {
   white-space: nowrap;
 }
 
-/* The printer's smart plug (AP-44): its power beside the printer's state, quiet; a tap opens the plug sheet. A
-   hairline marks it as a control without raising it; "plug offline" is muted and takes no tap. */
+/* The printer's smart plug (AP-44), the last button at the very right of the top bar (the owner's variant A of
+   2026-12-19): a plug icon, the power it draws and a chevron for the sheet it opens (with the switch-off). "Plug
+   offline" is muted, framed by a hairline only, without the chevron, and takes no tap. */
 .plug-btn {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
+  gap: 7px;
+  min-height: 42px;
+  padding: 0 10px 0 11px;
+  border: 1px solid transparent;
   border-radius: var(--r-control);
-  background: transparent;
-  color: var(--ink-2);
-  font: 500 12.5px/1 var(--f-mono);
-  font-variant-ligatures: none;
+  background: var(--btn);
+  color: var(--ink);
+  font: 500 14px/1 var(--f-sans);
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
 }
 
-.plug-btn.is-muted {
+.plug-btn:hover:not(:disabled) {
+  background: var(--btn-hover);
+}
+
+.plug-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  background: var(--btn-hover);
+}
+
+.plug-btn-icon {
+  color: var(--ink-2);
+}
+
+.plug-btn-val {
+  font: 600 13.5px/1 var(--f-mono);
+  font-variant-ligatures: none;
+}
+
+.plug-btn-more {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+
+.plug-btn.is-muted,
+.plug-btn.is-muted .plug-btn-icon {
   color: var(--muted);
 }
 
 .plug-btn:disabled {
-  border-color: transparent;
+  background: transparent;
+  border-color: var(--line);
   cursor: default;
+}
+
+.plug-btn:disabled .plug-btn-more {
+  display: none;
 }
 
 .topbar-actions {

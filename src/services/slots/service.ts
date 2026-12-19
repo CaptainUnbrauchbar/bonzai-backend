@@ -45,7 +45,7 @@ import type { Database } from '../../db/database.ts';
 import { validateAmsSlotAddress, validateSlotAddress } from '../printer/commands.ts';
 import { findSlot, slotsAwaitedError, type PrinterControlService } from '../printer/control.ts';
 import type { AssignedSlotProfile } from '../printer/kprofile.ts';
-import { normalizeMaterial } from '../preflight/mapping.ts';
+import { normalizeMaterial, type SpoolRemainingInfo } from '../preflight/mapping.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, type SlotDetail } from '../printer/model.ts';
 import type { SlicerPresetLookup } from '../printer/snapshot.ts';
 import type { SpoolService } from '../spools/service.ts';
@@ -106,6 +106,13 @@ export interface SlotService {
    * are no printer's now). Only the name leaves the copy.
    */
   slicerPresets(): SlicerPresetLookup;
+  /**
+   * What is left on the spools in the slots now, for the pre-flight's low-filament warning: per slot the
+   * `quantity_g` of the assigned spool's copy, by the same rules as `slicerPresets` (an occupied slot reporting the
+   * spool's material, fresh slot values, never in the replay). A spool with 0 g or less is left out: the app gives a
+   * spool entered without any weight 0 g, and an empty spool is not loaded, so on a loaded spool it means unknown.
+   */
+  spoolRemaining(): SpoolRemainingInfo[];
   /** Whether the slot values are the printer's right now, and if not why and since when; `list()` carries the same. */
   freshness(): SlotFreshness;
 }
@@ -199,6 +206,32 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
         row === null &&
         spools.findByTrayUuid(uuid) === null,
     };
+  }
+
+  /**
+   * The assigned spools whose copy may speak for their slot now (`slicerPresets`, `spoolRemaining`): none in the
+   * replay or while the slot values are not fresh (an old value could belong to a spool that left meanwhile).
+   */
+  function spoolsInSlots(): { row: AssignmentRow; spool: Spool }[] {
+    if (options.readOnly) return [];
+    const observation = source.current();
+    if (!observation || !freshnessOf(observation).fresh) return [];
+    const found: { row: AssignmentRow; spool: Spool }[] = [];
+    for (const row of store.all()) {
+      const slot = findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id });
+      // An AMS slot must be reported occupied. The external holder has no sensor (present only while it feeds,
+      // else unknown) and its assignment is never released by a report: only a holder known empty has no spool.
+      const empty = isExternal(row.ams_id, row.tray_id) ? slot?.present === false : slot?.present !== true;
+      if (empty || !slot) continue;
+      const spool = spools.find(row.spool_id);
+      if (!spool) continue;
+      // The slot must report the spool's material, as the pre-flight compares them: a stale assignment (above all
+      // the holder's, which no report ends) must not hand on a preset or a weight of another material.
+      const material = normalizeMaterial(spool.material);
+      if (material === null || material !== normalizeMaterial(slot.tray_type)) continue;
+      found.push({ row, spool });
+    }
+    return found;
   }
 
   /** Whether the slot values of an observation are the printer's now, as the API says it. */
@@ -464,26 +497,22 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     },
 
     slicerPresets() {
-      const none: SlicerPresetLookup = () => null;
-      if (options.readOnly) return none;
-      const observation = source.current();
-      if (!observation || !freshnessOf(observation).fresh) return none;
       const names = new Map<string, string>();
-      for (const row of store.all()) {
-        const slot = findSlot(observation.slots, { amsId: row.ams_id, trayId: row.tray_id });
-        // An AMS slot must be reported occupied. The external holder has no sensor (present only while it feeds,
-        // else unknown) and its assignment is never released by a report: only a holder known empty has no name.
-        const empty = isExternal(row.ams_id, row.tray_id) ? slot?.present === false : slot?.present !== true;
-        if (empty || !slot) continue;
-        const spool = spools.find(row.spool_id);
-        // The slot must report the spool's material, as the pre-flight compares them: a stale assignment (above all
-        // the holder's, which no report ends) must not hand the slicer a preset of another material.
-        const material = normalizeMaterial(spool?.material);
-        if (material === null || material !== normalizeMaterial(slot.tray_type)) continue;
-        const name = spool?.slicer_preset;
-        if (name) names.set(key(row.ams_id, row.tray_id), name);
+      for (const { row, spool } of spoolsInSlots()) {
+        if (spool.slicer_preset) names.set(key(row.ams_id, row.tray_id), spool.slicer_preset);
       }
       return (amsId, trayId) => names.get(key(amsId, trayId)) ?? null;
+    },
+
+    spoolRemaining() {
+      return spoolsInSlots()
+        .filter(({ spool }) => spool.quantity_g > 0)
+        .map(({ row, spool }) => ({
+          target: isExternal(row.ams_id, row.tray_id)
+            ? ({ kind: 'external' } as const)
+            : ({ kind: 'ams', unit: row.ams_id, slot: row.tray_id } as const),
+          remaining_grams: spool.quantity_g,
+        }));
     },
 
     start() {

@@ -26,6 +26,8 @@
 //                     set for third-party spools too. A third-party spool has both all zeros and `remain` -1
 //   remain_percent    `remain` of a Bambu spool from 0 to 100; -1 (still estimating, about 18 s after the read) and
 //                     any value of a third-party spool are `null`
+//   nominal_weight_g  `tray_weight` of a Bambu spool: the filament on a full spool as its tag says ("1000" in the
+//                     recordings); "0" (a third-party spool) and any value of a third-party spool are `null`
 //   external spool    p.vir_slot[] (P2S, id "255"), else p.vt_tray (older printers). The holder has no sensor: it is
 //                     `present` only while the printer feeds from it, otherwise not known
 //   in use            p.device.extruder.info[0].snow: unit << 8 | slot, 0xFF00 the external spool, 0xFFFF nothing.
@@ -334,6 +336,11 @@ const nonNegativeInt = (value: Json | undefined): number | null => {
   return n === null || n < 0 ? null : n;
 };
 
+const positiveInt = (value: Json | undefined): number | null => {
+  const n = int(value);
+  return n === null || n <= 0 ? null : n;
+};
+
 const percent = (value: Json | undefined): number | null => {
   const n = int(value);
   return n === null || n < 0 ? null : Math.min(100, n);
@@ -417,6 +424,7 @@ function contents(tray: JsonObject, present: boolean | null, inUse: boolean): Ex
       name: null,
       color_hex: null,
       remain_percent: null,
+      nominal_weight_g: null,
       bambu_spool: null,
       in_use: inUse,
       filament_id: null,
@@ -429,6 +437,7 @@ function contents(tray: JsonObject, present: boolean | null, inUse: boolean): Ex
     name: str(tray.tray_sub_brands),
     color_hex: colorHex(tray.tray_color),
     remain_percent: bambu === true ? percent(tray.remain) : null,
+    nominal_weight_g: bambu === true ? positiveInt(tray.tray_weight) : null,
     bambu_spool: bambu,
     in_use: inUse,
     filament_id: str(tray.tray_info_idx),

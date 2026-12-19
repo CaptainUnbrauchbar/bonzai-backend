@@ -84,6 +84,8 @@ import {
   firmwareWord,
   slotFreshness,
   slotsStaleWord,
+  amsHeadWord,
+  amsRefreshEnabled,
   isAwaitingSlots,
   RELOAD_IDLE_MS,
   RELOAD_RECHECK_MS,
@@ -1730,6 +1732,46 @@ describe('the panel follow-ups of 2026-12-18', () => {
       expect(reasons.slots_stale).toBeTruthy();
       expect(reasons.awaiting_slots).not.toBe(reasons.printer_offline);
     }
+  });
+
+  it('say [loading] with the cursor in the AMS head while the spool copy is refreshed, else the stale word', () => {
+    const clock = (iso: string) => (iso === '2026-12-18T18:42:00Z' ? '19:42' : null);
+    const stale = slotFreshness({ fresh: false, stale_since: '2026-12-18T18:42:00Z' });
+    const fresh = slotFreshness({ fresh: true });
+
+    expect(amsHeadWord(fresh, true, TEXTS.de, clock)).toEqual({ text: 'lädt', tone: 's-print', live: true });
+    expect(amsHeadWord(fresh, true, TEXTS.en, clock)).toEqual({
+      text: 'loading',
+      tone: 's-print',
+      live: true,
+    });
+    // The refresh wins over a list that is not fresh; once it answered the stale word is back.
+    expect(amsHeadWord(stale, true, TEXTS.en, clock)?.text).toBe('loading');
+    expect(amsHeadWord(stale, false, TEXTS.de, clock)).toEqual({
+      text: 'stand 19:42',
+      tone: 's-warn',
+      live: false,
+    });
+    expect(amsHeadWord(fresh, false, TEXTS.en, clock)).toBeNull();
+    expect(amsHeadWord(null, false, TEXTS.en, clock)).toBeNull();
+    for (const lang of ['en', 'de'] as const) expect(TEXTS[lang].amsRefreshLabel).toBeTruthy();
+  });
+
+  it('offer the AMS refresh unless the panel is stopped, a refresh runs or the app access is off', () => {
+    expect(amsRefreshEnabled({ stopped: false, refreshing: false, appAccess: null })).toBe(true);
+    expect(amsRefreshEnabled({ stopped: false, refreshing: false, appAccess: { configured: true } })).toBe(
+      true,
+    );
+    expect(amsRefreshEnabled({ stopped: true, refreshing: false, appAccess: { configured: true } })).toBe(
+      false,
+    );
+    expect(amsRefreshEnabled({ stopped: false, refreshing: true, appAccess: { configured: true } })).toBe(
+      false,
+    );
+    expect(amsRefreshEnabled({ stopped: false, refreshing: false, appAccess: { configured: false } })).toBe(
+      false,
+    );
+    expect(amsRefreshEnabled(null)).toBe(true);
   });
 
   it('tell the bridge\'s "waiting for the AMS" refusal from other 503s', () => {

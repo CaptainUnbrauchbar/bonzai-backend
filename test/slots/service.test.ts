@@ -873,6 +873,39 @@ describe('the OrcaSlicer preset per slot', () => {
   });
 });
 
+describe('what is left on the spools in the slots (to-do preflight-spool-remaining)', () => {
+  const WRITTEN = SLOTS.map((s) =>
+    (s.ams_id === 0 && s.tray_id === 0) || s.ams_id === 255 ? { ...s, tray_type: 'PETG' } : s,
+  );
+
+  it('gives the copy weight of each assigned spool by the rules of the presets, and none for 0 g', async () => {
+    const { service, feed, fake, spools } = await setup({ slots: WRITTEN });
+    await service.assign(at(0, 0), PETG);
+    await service.assign(at(255, 254), PETG);
+    fake.controls.edit(PETG, { quantity: 427 });
+    await spools.refresh({ after: true });
+    // PETG sits in one slot at most: the second assignment moved it to the holder.
+    expect(service.spoolRemaining()).toEqual([{ target: { kind: 'external' }, remaining_grams: 427 }]);
+
+    await service.assign(at(0, 0), PETG);
+    expect(service.spoolRemaining()).toEqual([
+      { target: { kind: 'ams', unit: 0, slot: 0 }, remaining_grams: 427 },
+    ]);
+
+    // Not fresh, or the slot reports another material: nothing is known of the slot's spool.
+    feed.report(WRITTEN, false);
+    expect(service.spoolRemaining()).toEqual([]);
+    feed.report(WRITTEN.map((s) => (s.ams_id === 0 && s.tray_id === 0 ? { ...s, tray_type: 'PLA' } : s)));
+    expect(service.spoolRemaining()).toEqual([]);
+    feed.report(WRITTEN);
+
+    // 0 g on a loaded spool is a spool entered without a weight: unknown, no weight.
+    fake.controls.edit(PETG, { quantity: 0 });
+    await spools.refresh({ after: true });
+    expect(service.spoolRemaining()).toEqual([]);
+  });
+});
+
 describe('the copy behind the slots (to-do spool-copy-stale-weight)', () => {
   const quantityIn = (service: Awaited<ReturnType<typeof setup>>['service'], trayId: number) =>
     service.list().slots.find((s) => s.ams_id === 0 && s.tray_id === trayId)?.spool?.quantity_g;
