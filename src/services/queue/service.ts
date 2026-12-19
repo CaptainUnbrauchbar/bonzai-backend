@@ -62,6 +62,7 @@ import {
   findJob,
   insertJob,
   listJobs,
+  listOpenJobs,
   listQueuedJobs,
   nextQueuePosition,
   readPlate,
@@ -111,6 +112,8 @@ export type QueueService = {
   // What is there
   /** The jobs in the order of `listJobs`; with `ended`, only that many of the ended ones, the latest. */
   jobs(options?: { ended?: number }): JobRecord[];
+  /** The jobs that have not ended – the active one, then the queued ones in order – and no ended row is read. */
+  openJobs(): JobRecord[];
   /** How many jobs have ended. */
   endedJobCount(): number;
   job(id: number): JobRecord;
@@ -479,10 +482,8 @@ export function createQueueService({
 
   const currentDecision = (): Decision<number> =>
     decide({
-      // The jobs that have not ended, in the same order; no ended one is read (there are thousands in time).
-      jobs: listJobs(db, corrupt, 0)
-        .filter((job) => !isFinal(job.status))
-        .map((job) => ({ id: job.id, job: core(job) })),
+      // The jobs that have not ended, in the order of the queue; no ended one is read (there are thousands in time).
+      jobs: listOpenJobs(db, corrupt).map((job) => ({ id: job.id, job: core(job) })),
       plate: readPlate(db).state,
       view,
     });
@@ -545,6 +546,7 @@ export function createQueueService({
 
   const service: QueueService = {
     jobs: (options = {}) => listJobs(db, corrupt, options.ended),
+    openJobs: () => listOpenJobs(db, corrupt),
     endedJobCount: () => countEndedJobs(db),
     job: mustFind,
     plate: () => readPlate(db),

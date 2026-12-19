@@ -204,6 +204,7 @@ describe('preflight_result on jobs', () => {
       [16, 'job_power_off_after'],
       [17, 'job_print_error'],
       [18, 'slot_cali_nozzle'],
+      [19, 'job_queue_indexes'],
     ]);
     openApp();
 

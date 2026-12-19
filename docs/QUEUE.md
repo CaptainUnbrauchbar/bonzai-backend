@@ -262,6 +262,7 @@ newest by their end (`?ended=0` … `1000` for another number; empty is the defa
 its rank, and `ended_total`, the count of all ended jobs.
 The panel shows the latest 20 of them, the app all it gets. **Ended job rows are not deleted:** a row is a few KB,
 the lists no longer grow with them, and the print records (`GET /api/history`) keep the long-term history anyway.
+The decision whether a job may start reads only the jobs that have not ended, so what it costs does not grow with them.
 
 ## The plate
 
@@ -424,7 +425,8 @@ the rules of the queue and of the control in order; it has none of its own about
 Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql` and
 `migrations/0003_job_print_mapping.sql`, `migrations/0004_job_preflight_result.sql`, `0005_job_start.sql` and
 `0014_job_edit.sql` – the slots chosen by hand and the print options, `0017_job_print_error.sql` – the printer's code of a
-failed job): `jobs`, and `plate`
+failed job, `0019_job_queue_indexes.sql` – two partial indexes, for the jobs that have not ended and for the ended
+ones in list order): `jobs`, and `plate`
 with its one row. The service changes them in transactions: a step that fails half-way leaves nothing behind.
 
 - **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate
