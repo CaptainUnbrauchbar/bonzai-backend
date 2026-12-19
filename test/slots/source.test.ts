@@ -130,6 +130,34 @@ describe('the slot source of the state store', () => {
     expect(r.heard[0]).toMatchObject({ fresh: true });
   });
 
+  it('says whether the AMS changes filament: ams_status 258–263 (recordings print-ams, filament-change) do, 0 and 768 do not', () => {
+    const r = rig();
+    const heard: (boolean | undefined)[] = [];
+    r.source.subscribe((observation) => heard.push(observation.filamentChanging));
+    r.connect();
+    r.report({ ...full([thirdParty(0), empty(1)]), ams_status: 0 });
+    expect(r.source.current()?.filamentChanging).toBe(false);
+
+    for (const [status, changing] of [
+      [258, true], // unload
+      [259, true],
+      [260, true],
+      [0, false],
+      [261, true], // load
+      [262, true],
+      [263, true],
+      [768, false], // the load is over: high byte 3
+    ] as const) {
+      r.report({ command: 'push_status', ams_status: status });
+      expect(r.source.current()?.filamentChanging, String(status)).toBe(changing);
+    }
+    // A partial report without `ams_status` keeps the value of the merge.
+    r.report({ command: 'push_status', ams_status: 263 });
+    r.report(temperatureOnly);
+    expect(r.source.current()?.filamentChanging).toBe(true);
+    expect(heard.at(-1)).toBe(true);
+  });
+
   it('is not fresh after a reconnect while the first report is partial: the slot list is the one of before', () => {
     const r = rig();
     r.listen();

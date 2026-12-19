@@ -266,6 +266,8 @@ export const de = {
         'Der Drucker ist verbunden, hat aber seit dem Verbindungsaufbau noch nicht gemeldet, was im AMS steckt, deshalb konnte die Bridge das Fach nicht einrichten. Es wurde nichts geschrieben. Scanne die Spule gleich noch einmal oder ordne sie dem Fach von Hand zu.',
       control_busy:
         'Ein anderer Druckerbefehl war zu lange unterwegs. Es wurde nichts geschrieben: Ordne die Spule dem Fach von Hand zu.',
+      filament_change:
+        'Das AMS war zu lange mit einem Filamentwechsel beschäftigt, deshalb wurde das Fach nicht eingerichtet. Es wurde nichts geschrieben. Scanne die Spule noch einmal, wenn der Drucker fertig ist, oder ordne sie dem Fach von Hand zu.',
       internal: 'Die Bridge ist beim Einrichten des Fachs gescheitert. Es wurde nichts weiter getan.',
     },
     teach: {

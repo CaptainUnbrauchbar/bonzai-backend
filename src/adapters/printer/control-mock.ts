@@ -712,7 +712,11 @@ export function createSimulatedPrinterControl({
   const slots = (): SlotObservation | null => {
     const reading = wrappedSource.current();
     if (reading.connection.last_report_at === null) return null;
-    return { slots: detailsOf(reading), fresh: reading.connection.reachable };
+    return {
+      slots: detailsOf(reading),
+      fresh: reading.connection.reachable,
+      filamentChanging: extended.filamentChanging(),
+    };
   };
 
   /** The AMS slot of the simulation a spool is taken out of or pushed into; throws for any other address. */

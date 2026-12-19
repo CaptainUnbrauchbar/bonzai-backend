@@ -33,7 +33,12 @@ import {
   offSpoolLoadState,
   type SpoolLoadNfcSource,
 } from '../../src/services/spool-load/service.ts';
-import { LOAD_HOLD_LIMIT_MS, LOAD_LEVEL_TIMEOUT_MS } from '../../src/services/spool-load/rules.ts';
+import {
+  LOAD_CHANGE_REST_MS,
+  LOAD_CHANGE_WAIT_MAX_MS,
+  LOAD_HOLD_LIMIT_MS,
+  LOAD_LEVEL_TIMEOUT_MS,
+} from '../../src/services/spool-load/rules.ts';
 import { createSpoolService } from '../../src/services/spools/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
 import type { NfcEvent, NfcTag } from '../../src/shared/nfc.ts';
@@ -102,6 +107,8 @@ const bambuTag = (uid = BAMBU_TAG) =>
 
 function fakeSource(initial: SlotObservation | null) {
   let current = initial;
+  /** The AMS changes filament: every report says so (`ams_status` high byte 1). */
+  let changing = false;
   const listeners = new Set<(observation: SlotObservation) => void>();
   const source: SlotSource = {
     current: () => current,
@@ -116,7 +123,17 @@ function fakeSource(initial: SlotObservation | null) {
     /** `staleReason`: why a report that is not fresh is none, as the real source names it. */
     report(slots: SlotDetail[], fresh = true, staleReason?: SlotObservation['staleReason']) {
       current = fresh || staleReason === undefined ? { slots, fresh } : { slots, fresh, staleReason };
+      if (changing) current = { ...current, filamentChanging: true };
       for (const listener of [...listeners]) listener(current);
+    },
+    /** A report of the same slots that says whether the AMS changes filament, and every one after it. */
+    change(on: boolean) {
+      changing = on;
+      this.report(current?.slots ?? []);
+    },
+    /** A report of the same slots, as the printer sends one every second or so. */
+    again() {
+      this.report(current?.slots ?? []);
     },
   };
 }
@@ -1635,6 +1652,331 @@ describe('a busy printer control', () => {
     expect(held.busy()).toBe(false);
     printer.busy = true;
     expect(held.busy()).toBe(true);
+  });
+});
+
+describe('a filament change of the AMS', () => {
+  // `ams_status` high byte 1 (258–263 in the recordings `print-ams`, `filament-change`, `print-external`) is a
+  // load, an unload or a purge: the AMS moves and the control refuses every write. The window's own time stands
+  // still meanwhile and nothing is written until the AMS has been at rest for 3 s. The printer reports every second.
+  type Feed = { again(): void; change(on: boolean): void };
+  /** The printer reports for `seconds`, once a second. */
+  const tick = async (feed: Feed, seconds: number) => {
+    for (let second = 0; second < seconds; second++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      feed.again();
+    }
+  };
+  /** The change is over: the report says so, and the AMS stays at rest for the 3 s. */
+  const endChange = async (feed: Feed) => {
+    feed.change(false);
+    await tick(feed, LOAD_CHANGE_REST_MS / 1_000);
+  };
+
+  it('is waited for by a spool pushed in during it: no failure, no write, then the slot is set up as usual', async () => {
+    const { nfc, feed, load, win, push, writes, kinds } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.change(true);
+
+    push(3);
+    expect(win().status).toBe('reading');
+    // Far past the 75 s hold and the 60 s of waiting: the change takes 3 min.
+    await tick(feed, 180);
+    expect(win()).toMatchObject({ status: 'reading', slot: { ams_id: 0, tray_id: 3 } });
+    expect(writes).toEqual([]);
+    expect(load.inFlux()).toBe(true);
+
+    // The AMS has not been at rest for 3 s yet.
+    feed.change(false);
+    await tick(feed, 2);
+    expect(win().status).toBe('reading');
+    expect(writes).toEqual([]);
+
+    await tick(feed, 1);
+    expect(win().status).toBe('writing');
+    await load.idle();
+
+    expect(writes).toHaveLength(1);
+    expect(win()).toMatchObject({ status: 'assigned', source: 'scan' });
+    expect(kinds()).toEqual(['opened', 'slot_detected', 'writing', 'assigned']);
+  });
+
+  it('that begins while the window waits stops its 60 s: what was left is left after the change', async () => {
+    const { nfc, feed, win, push, writes, load } = await setup();
+    nfc.place(tag(PETG_TAG));
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(win().expires_in_seconds).toBe(10);
+
+    feed.change(true);
+    await tick(feed, 180);
+    expect(win()).toMatchObject({ status: 'waiting', expires_in_seconds: 10 });
+
+    await endChange(feed);
+    expect(win()).toMatchObject({ status: 'waiting', expires_in_seconds: 10 });
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(win().status).toBe('waiting');
+
+    push(3);
+    await load.idle();
+    expect(win().status).toBe('assigned');
+    expect(writes).toHaveLength(1);
+  });
+
+  it('that begins while the window waits still lets it expire once the AMS is at rest and nobody pushes a spool in', async () => {
+    const { nfc, feed, win, writes } = await setup();
+    nfc.place(tag(PETG_TAG));
+    await vi.advanceTimersByTimeAsync(50_000);
+    feed.change(true);
+    await tick(feed, 120);
+    await endChange(feed);
+
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(win().status).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(win().status).toBe('expired');
+    expect(writes).toEqual([]);
+  });
+
+  it('is under way when the tag is scanned: the 60 s begin when it is over', async () => {
+    const { nfc, feed, win } = await setup();
+    feed.change(true);
+    nfc.place(tag(PETG_TAG));
+    await tick(feed, 90);
+    expect(win()).toMatchObject({ status: 'waiting', expires_in_seconds: 60 });
+
+    await endChange(feed);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(win()).toMatchObject({ status: 'waiting', expires_in_seconds: 30 });
+  });
+
+  it('that begins during the read gives the hold limit back as it stood: what was left of the 75 s is left', async () => {
+    const { nfc, feed, load, win, writes } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    await vi.advanceTimersByTimeAsync(40_000);
+
+    feed.change(true);
+    await tick(feed, 100);
+    expect(win().status).toBe('reading');
+    await endChange(feed);
+    // 35 s of the 75 s are left: the read that never ends fails when they are up, not before.
+    await vi.advanceTimersByTimeAsync(34_000);
+    expect(win().status).toBe('reading');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'read_timeout' } });
+    expect(writes).toEqual([]);
+    expect(load.inFlux()).toBe(false);
+  });
+
+  it('that begins during the read ends with the read that finishes after it: written once, after the rest', async () => {
+    const { nfc, feed, win, writes, load } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.report(withSlots(slot(0, 3, { state: 1, ...unread })));
+    feed.report(withSlots(slot(0, 3, { state: 5, reading: true, ...unread })));
+    await vi.advanceTimersByTimeAsync(10_000);
+    feed.change(true);
+    await tick(feed, 90);
+    feed.report(withSlots(slot(0, 3)));
+    expect(writes).toEqual([]);
+
+    await endChange(feed);
+    await load.idle();
+
+    expect(writes).toHaveLength(1);
+    expect(win().status).toBe('assigned');
+  });
+
+  it('that stops for a second between two changes does not count as over: nothing is written in the gap', async () => {
+    // `ams_status` 0 for one report between an unload and the load after it (recording `print-ams`, 22:43:28).
+    const { nfc, feed, win, push, writes, load } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.change(true);
+    push(3);
+
+    feed.change(false);
+    await tick(feed, 1);
+    expect(writes).toEqual([]);
+    feed.change(true);
+    await tick(feed, 30);
+    expect(win().status).toBe('reading');
+    expect(writes).toEqual([]);
+
+    await endChange(feed);
+    await load.idle();
+    expect(writes).toHaveLength(1);
+    expect(win().status).toBe('assigned');
+  });
+
+  it('that begins while the window waits for the control is waited for with the control: no write meanwhile', async () => {
+    const { nfc, feed, win, push, printer, writes, load } = await setup();
+    nfc.place(tag(PETG_TAG));
+    printer.busy = true;
+    push(3);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(win().status).toBe('writing');
+    feed.change(true);
+    await tick(feed, 200);
+    expect(win().status).toBe('writing');
+
+    printer.busy = false;
+    await tick(feed, 5);
+    expect(writes).toEqual([]);
+    await endChange(feed);
+    await tick(feed, 1);
+    await load.idle();
+
+    expect(writes).toHaveLength(1);
+    expect(win().status).toBe('assigned');
+  });
+
+  it('that the control refused a write for in the same moment is waited for like a busy control', async () => {
+    const { nfc, feed, win, push, printer, writes, load } = await setup();
+    nfc.place(tag(PETG_TAG));
+    // The change begins after the window looked and before the control did.
+    printer.write = () => {
+      feed.change(true);
+      printer.write = () => Promise.resolve(written);
+      return Promise.reject(conflict((m) => m.control.filamentChanging));
+    };
+
+    push(3);
+    await tick(feed, 1);
+    expect(win().status).toBe('writing');
+    expect(writes).toHaveLength(1);
+
+    await tick(feed, 120);
+    expect(writes).toHaveLength(1);
+    await endChange(feed);
+    await tick(feed, 1);
+    await load.idle();
+
+    expect(writes).toHaveLength(2);
+    expect(win().status).toBe('assigned');
+  });
+
+  it('that never ends ends a waiting window as expired after 10 min', async () => {
+    const { nfc, feed, win, writes, load } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.change(true);
+
+    await vi.advanceTimersByTimeAsync(LOAD_CHANGE_WAIT_MAX_MS - 1_000);
+    expect(win().status).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(win().status).toBe('expired');
+    expect(writes).toEqual([]);
+    expect(load.inFlux()).toBe(false);
+  });
+
+  it('that never ends fails a reading window after 10 min with filament_change, nothing written', async () => {
+    const { nfc, feed, win, push, writes, load, assignments } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.change(true);
+    push(3);
+
+    await vi.advanceTimersByTimeAsync(LOAD_CHANGE_WAIT_MAX_MS - 1_000);
+    expect(win().status).toBe('reading');
+    expect(load.inFlux()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'filament_change' } });
+    expect(win().failure?.message.en).toContain('filament change');
+    expect(win().failure?.message.de).toContain('Filamentwechsel');
+    expect(writes).toEqual([]);
+    expect(assignments()).toEqual([]);
+    expect(load.inFlux()).toBe(false);
+  });
+
+  it('that never ends fails a window that is set up as well, cleanly and with nothing written', async () => {
+    const { nfc, feed, win, push, printer, writes, load } = await setup();
+    nfc.place(tag(PETG_TAG));
+    printer.busy = true;
+    push(3);
+    expect(win().status).toBe('writing');
+    feed.change(true);
+
+    await tick(feed, LOAD_CHANGE_WAIT_MAX_MS / 1_000 + 2);
+    await load.idle();
+
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'filament_change' } });
+    expect(writes).toEqual([]);
+    expect(load.inFlux()).toBe(false);
+  });
+
+  it('that goes silent with the printer ends the window with what is true: out of sight', async () => {
+    const { nfc, feed, win, push, writes } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.change(true);
+    push(3);
+    feed.report(withSlots(), false);
+
+    await vi.advanceTimersByTimeAsync(LOAD_CHANGE_WAIT_MAX_MS);
+
+    expect(win()).toMatchObject({ status: 'failed', failure: { code: 'printer_unreachable' } });
+    expect(writes).toEqual([]);
+  });
+
+  it('counts all the changes of a window together against the 10 min', async () => {
+    const { nfc, feed, win } = await setup();
+    nfc.place(tag(PETG_TAG));
+    // Two changes of 4 min with a rest between them: 8 min, the window still waits with its whole 60 s.
+    for (let round = 0; round < 2; round++) {
+      feed.change(true);
+      await tick(feed, 240);
+      await endChange(feed);
+    }
+    expect(win()).toMatchObject({ status: 'waiting', expires_in_seconds: 60 });
+
+    // A third one runs into what is left of the 10 min.
+    feed.change(true);
+    await tick(feed, 100);
+    expect(win().status).toBe('waiting');
+    await tick(feed, 30);
+    expect(win().status).toBe('expired');
+  });
+
+  it('keeps the slot chosen by hand waiting too: a spool that stands ready is not set up during it', async () => {
+    const { nfc, feed, load, win, writes } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.change(true);
+
+    load.chooseSlot({ ams_id: 0, tray_id: 0 });
+    await tick(feed, 60);
+    expect(win()).toMatchObject({ status: 'reading', detection: 'manual' });
+    expect(writes).toEqual([]);
+
+    await endChange(feed);
+    // A slot not seen filling is set up after it has stood ready for 3 s.
+    await tick(feed, 4);
+    await load.idle();
+    expect(writes).toHaveLength(1);
+    expect(win().status).toBe('assigned');
+  });
+
+  it('is no reason to wait when the source does not tell: a window of a source without the flag behaves as before', async () => {
+    const { nfc, load, win, push, writes } = await setup();
+    nfc.place(tag(PETG_TAG));
+
+    push(3);
+    await load.idle();
+
+    expect(writes).toHaveLength(1);
+    expect(win().status).toBe('assigned');
+  });
+
+  it('a cancelled window drops its wait: nothing of it is left to end it later', async () => {
+    const { nfc, feed, load, win } = await setup();
+    nfc.place(tag(PETG_TAG));
+    feed.change(true);
+    load.cancel();
+    expect(win().status).toBe('cancelled');
+
+    await vi.advanceTimersByTimeAsync(LOAD_CHANGE_WAIT_MAX_MS + 1_000);
+
+    expect(win().status).toBe('cancelled');
   });
 });
 
