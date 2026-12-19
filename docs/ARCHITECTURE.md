@@ -1396,7 +1396,7 @@ when they need it. Read the section of the area you change; keep it current in t
     script with an API token, a phone away from home) reaches the copy with the next periodic refresh, as before,
     and so does every change for a bridge or an app from before this (the route is from v0.3; before it joined a
     refresh under way instead of following it). The app's printer tab also takes a slot's grams from its own
-    inventory, not from the copy (app v1.10.0).
+    inventory, not from the copy (app v1.16.0).
   - **The refusal while the slots are awaited** (`slotsAwaitedError` in `control.ts`): `PUT /api/slots/…`,
     `…/check` and `…/reread` answer 503 `unavailable`, as for a printer out of reach, but with a text of their own
     in English and German ("The printer is connected, but since the connection was made it has not yet reported
