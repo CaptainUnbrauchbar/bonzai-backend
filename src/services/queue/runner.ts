@@ -508,7 +508,7 @@ export function createQueueRunner({
         stick: stickOf(current),
         printer: activity(current),
         protectedNames: queue
-          .jobs()
+          .openJobs()
           .filter((other) => other.status === 'QUEUED' && other.remoteName !== null)
           .map((other) => other.remoteName as string),
       });
