@@ -239,6 +239,18 @@ const filamentFields = {
     .meta({
       description: `Filament left, as the printer estimates it. Only a Bambu spool reports it; ${unknownNote}`,
     }),
+  nominal_weight_g: z
+    .number()
+    .int()
+    .positive()
+    .nullable()
+    .optional()
+    .meta({
+      description:
+        "Filament on a full spool, in g, as the Bambu spool's tag says (`tray_weight`); with `remain_percent` it " +
+        `estimates what is left. Only a Bambu spool reports it. Added after schema_version 1. ${unknownNote}`,
+      example: 1000,
+    }),
   bambu_spool: z
     .boolean()
     .nullable()

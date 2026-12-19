@@ -6,6 +6,8 @@
 //   - installed nozzle diameter
 //   - printer model (`get_version` `ota.product`)
 //   - printer coming into sight (first fresh report after a bridge start, reconnect, or after a stale report gap)
+//   - what is left on the spools in the slots as the copy of the app's spools says (a booking, a weighing, an
+//     assignment: `spoolChanges`), for the low-filament warning
 // Also checks newly queued `pending` jobs while the printer is in sight so a person never has to tap
 // "run pre-flight again" after an admin upload or requeue.
 //
@@ -38,6 +40,11 @@ export type PreflightRecheckerOptions = {
   printer: PrinterService;
   /** Optional state store, subscribed so non-status messages like `get_version` (printer model) trigger promptly. */
   store?: Pick<PrinterStateStore, 'subscribe'> | null;
+  /**
+   * Optional: tells of a change of the slot assignment or the spool copy (`printer.spools()`), which no printer
+   * report brings.
+   */
+  spoolChanges?: ((listener: () => void) => () => void) | null;
   log: Logger;
   timers?: Timers;
   /** Wall clock in milliseconds, compared with `connection.last_report_at` via `reportIsFresh`. */
@@ -65,6 +72,7 @@ export function createPreflightRechecker({
   queue,
   printer,
   store = null,
+  spoolChanges = null,
   log,
   timers = nodeTimers,
   nowMs = () => Date.now(),
@@ -155,7 +163,7 @@ export function createPreflightRechecker({
     // Began meanwhile: the next report after it schedules again.
     if (inFlux()) return;
 
-    const fingerprint = preflightInputFingerprint(snapshot, printer.spoolIds());
+    const fingerprint = preflightInputFingerprint(snapshot, printer.spoolIds(), printer.spools());
     // A `pending` run checks only some jobs: inputs that changed since it was scheduled need every job checked.
     const runMode = fingerprint === lastCheckedFingerprint ? mode : 'all';
     const reportMs = Date.parse(snapshot.connection.last_report_at ?? '');
@@ -236,7 +244,7 @@ export function createPreflightRechecker({
         return;
       }
 
-      const fingerprint = preflightInputFingerprint(snapshot, printer.spoolIds());
+      const fingerprint = preflightInputFingerprint(snapshot, printer.spoolIds(), printer.spools());
       if (fingerprint !== lastCheckedFingerprint) {
         schedule('all', fingerprint);
         return;
@@ -261,6 +269,7 @@ export function createPreflightRechecker({
 
   const unsubscribeQueue = queue.subscribe(inspect);
   const unsubscribeStore = store ? store.subscribe(inspect) : null;
+  const unsubscribeSpools = spoolChanges ? spoolChanges(inspect) : null;
   inspect();
 
   return {
@@ -274,6 +283,7 @@ export function createPreflightRechecker({
       closed = true;
       unsubscribeQueue();
       unsubscribeStore?.();
+      unsubscribeSpools?.();
       clearPending();
       flushWaiters();
     },

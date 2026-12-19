@@ -418,6 +418,9 @@ const printer = createPrinterService({
   slicerPresets: () => slots.slicerPresets(),
   // The spools' tag ids for the release pre-flight: from the slot details, never in the snapshot.
   slots: () => slotSource.current()?.slots,
+  // What is left on the spools in the slots, for the pre-flight's low-filament warning: from the copy of the app's
+  // spools, never in the snapshot.
+  spoolRemaining: () => slots.spoolRemaining(),
 });
 // Running prints and prints from the printer's screen for the print records. The replay's prints are no printer's now.
 const stopHistory = history.watch({
@@ -520,6 +523,8 @@ const preflightRechecker = createPreflightRechecker({
   queue,
   printer,
   store: printerStore,
+  // A booking, a weighing or an assignment changes what is left on a slot's spool; no printer report tells of it.
+  spoolChanges: (listener) => slots.subscribe(() => listener()),
   log,
   // A slot being read reports no filament for a while; a slot command of the control changes the trays, and so does
   // a load window from its slot on: wait.
@@ -545,6 +550,7 @@ const runner = runnerPrinter
       uploader: runnerPrinter.uploader,
       files: jobFiles,
       printer: runnerPrinter.look,
+      spools: () => printer.spools(),
       log,
       autostart: config.queueAutostart,
     })
