@@ -59,6 +59,20 @@ A queued job also has:
   re-check and `POST /api/jobs/{id}/preflight` alike). A job that was on hold already keeps its reason, or none:
   such a pre-flight took no release back. Only a release clears it (and the start of the job).
 
+A job that failed also has:
+
+- **the printer's own reason** (`printError` with `printErrorHms`, served as `print_error`; since 2026-12-19, to-do
+  `job-print-error-code`, migration `0017_job_print_error.sql`): the last non-zero `print_error` of the job's print
+  with the HMS codes active at that look, or `null`. The printer clears its code a few seconds after a failure, so
+  the job keeps it. It is no input of any transition – the machine's rules are unchanged; the service keeps it
+  (`src/services/queue/print-error.ts`) at every look that the table below reads as the print's own (printing,
+  paused or failed – never a look that is no event, such as the old print's end shown while the job is `STARTING`,
+  or another print). A look without a code keeps what the job has (the failure report may already have cleared it);
+  a paused print that runs again without a code drops it, so that a later failure for another reason does not name a
+  stale one; `COMPLETED`, `CANCELLED` and a job back in the queue hold none. Only a `FAILED` job serves it, and
+  only when the printer reported a code during its print: a failure of the bridge's side (`start_timeout`,
+  `bridge_restarted`) has none, `printer_lost_print` the last one seen.
+
 **When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), automatically by the bridge
 (`src/services/queue/preflight-recheck.ts`) whenever a release input changes while the printer is in sight, on
 `POST /api/jobs/{id}/preflight` (a person asks for it again explicitly), and on every `POST /api/jobs/{id}/release`.
@@ -373,7 +387,8 @@ the rules of the queue and of the control in order; it has none of its own about
 
 Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql` and
 `migrations/0003_job_print_mapping.sql`, `migrations/0004_job_preflight_result.sql`, `0005_job_start.sql` and
-`0014_job_edit.sql` – the slots chosen by hand and the print options): `jobs`, and `plate`
+`0014_job_edit.sql` – the slots chosen by hand and the print options, `0017_job_print_error.sql` – the printer's code of a
+failed job): `jobs`, and `plate`
 with its one row. The service changes them in transactions: a step that fails half-way leaves nothing behind.
 
 - **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate

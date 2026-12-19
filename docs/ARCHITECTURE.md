@@ -288,6 +288,14 @@ when they need it. Read the section of the area you change; keep it current in t
   that did not answer the previous ping or has over 1 MiB waiting to be sent; at most 16 connections (close 1013
   for one that slips past the check of the handshake). At the stop it closes every connection with 1001, waits up
   to 1 s for the answers and cuts off the rest.
+- The printer's reason on a failed job (to-do `job-print-error-code`, migration `0017_job_print_error.sql`): a job's
+  `print_error` answer – `{ code, hex, message, hms: [{ code, message }] }` or `null`, additive to `failure_reason`,
+  on every job answer (`GET /api/queue`, `/api/jobs`, `/api/jobs/{id}` and the actions) – is the last non-zero
+  `print_error` of the job's print with the HMS codes active then, kept by the queue service (rules in
+  `docs/QUEUE.md`, "Jobs"; `wiring.ts` hands the looks' `print_error` and HMS codes to `printerObserved`), because
+  the printer clears both seconds after a failure. Only a `FAILED` job serves it. The texts (`message`) come from
+  the HMS catalogue below in the language of the request (`Accept-Language`, else `DEFAULT_LANGUAGE`), `null` without
+  a text; the codes are stored, never the texts, so a catalogue fetched later still explains an old failure.
 - HMS texts (AP-43): the printer reports codes only – HMS entries and `print_error`. `src/services/hms/catalogue.ts`
   says what they mean in English and German, and the snapshot service adds the text in the reader's language
   (`hms[].message`, `print_error_message`). The texts are Bambu Lab's HMS lists, and Bambu Lab claims copyright in
