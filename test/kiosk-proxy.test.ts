@@ -45,6 +45,7 @@ describe('the kiosk proxy', () => {
   let credentials = '';
   let bridge: http.Server | null = null;
   const seen: http.IncomingHttpHeaders[] = [];
+  let proxyLog = '';
 
   beforeAll(async () => {
     credentials = mkdtempSync(join(tmpdir(), 'kiosk-proxy-'));
@@ -62,6 +63,7 @@ describe('the kiosk proxy', () => {
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    proxy.stderr?.on('data', (chunk: Buffer) => (proxyLog += chunk.toString()));
     await new Promise<void>((resolve, reject) => {
       proxy.stdout?.on('data', (chunk: Buffer) => {
         if (chunk.toString().includes('listening')) resolve();
@@ -112,6 +114,19 @@ describe('the kiosk proxy', () => {
     });
   });
 
+  it('logs one line for all the failed requests of the first minute, with no token or query', async () => {
+    // The requests of the tests above and a few more, all against the same missing bridge.
+    for (let i = 0; i < 5; i += 1) {
+      await get(proxyPort, `/panel?lang=de&ticket=secret-ticket-${i}`, NAVIGATE);
+      await get(proxyPort, '/api/health', { accept: 'application/json' });
+    }
+    const lines = proxyLog.split('\n').filter((line) => line.includes('bridge'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('bridge not reachable (ECONNREFUSED)');
+    expect(proxyLog).not.toMatch(/secret-ticket|lang=de|\/api|\/panel/);
+    expect(proxyLog).not.toContain(TOKEN);
+  });
+
   describe('once the bridge is there', () => {
     let panelStatus = 200;
 
@@ -135,6 +150,9 @@ describe('the kiosk proxy', () => {
       expect(answer.body).toBe('<!doctype html><title>panel</title>');
       // A page load carries no token; only /api/* does.
       expect(seen.at(-1)?.['x-api-key']).toBeUndefined();
+      // The proxy says so once that the bridge is back.
+      expect(proxyLog).toMatch(/bridge reachable again after \d+ s \(\d+ failed requests in that time\)/);
+      expect(proxyLog).not.toContain(TOKEN);
     });
 
     it('shows the waiting page for a gateway error of a page load, and passes API answers on as they are', async () => {

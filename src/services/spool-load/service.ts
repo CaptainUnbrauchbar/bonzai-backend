@@ -55,6 +55,10 @@
 //   - A slot chosen by hand must be ready, being read, or hold a Bambu spool the AMS still measures. Any other one
 //     is refused at once – the slot the printer feeds from would never become ready, and the window would hold the
 //     queue runner until the read's time is up for nothing.
+//   - While the AMS changes filament (`filamentChanging` of the slot source, `ams_status` high byte 1) the window's
+//     own time stands still – the 60 s of waiting, the hold limit, the fill-level measurement – and nothing is
+//     set up or written: not until the AMS has been at rest for `LOAD_CHANGE_REST_MS`. The changes of one window
+//     may take `LOAD_CHANGE_WAIT_MAX_MS` together: then it ends (`expired` while waiting, else `filament_change`).
 //   - The set-up waits for a busy printer control (a re-read of another slot, a plate scan) for what is left of the
 //     hold limit. While it runs the window cannot be cancelled: a slot half set up helps nobody.
 //   - Only a tag the AMS itself read is learned (`tag_uid` of the slot begins with the scanned UID). With any other
@@ -105,6 +109,8 @@ import {
   decideLoad,
   isReading,
   LOAD_BUSY_POLL_MS,
+  LOAD_CHANGE_REST_MS,
+  LOAD_CHANGE_WAIT_MAX_MS,
   LOAD_HOLD_LIMIT_MS,
   LOAD_LEVEL_TIMEOUT_MS,
   LOAD_OWN_TAG_BACK_MS,
@@ -184,6 +190,10 @@ export type SpoolLoadServiceOptions = {
   settleMs?: number;
   levelTimeoutMs?: number;
   busyPollMs?: number;
+  /** How long the AMS must have been at rest before a filament change counts as over (`LOAD_CHANGE_REST_MS`). */
+  changeRestMs?: number;
+  /** How long a window waits for filament changes in all (`LOAD_CHANGE_WAIT_MAX_MS`). */
+  changeWaitMaxMs?: number;
 };
 
 /**
@@ -218,6 +228,17 @@ type Window = {
   holdUntilMs: number | null;
   /** The expiry while waiting; while reading the hold limit, or the limit of the AMS measuring a Bambu spool. */
   timer: unknown;
+  /**
+   * While the AMS changes filament the window's own limits stand still: when that began (monotonic ms), `null` while
+   * the AMS is at rest. Every limit of the window is counted on `clock(w)`, which stops there.
+   */
+  pausedAtMs: number | null;
+  /** The last report of a filament change (monotonic ms). */
+  lastChangeMs: number;
+  /** How long the window has waited for filament changes so far (the pauses that are over). */
+  changeMs: number;
+  /** Ends the window when the changes it waits for take too long (`LOAD_CHANGE_WAIT_MAX_MS`); `null` at rest. */
+  capTimer: unknown;
   /** AMS slots a fresh report of this window showed empty. */
   seenEmpty: Set<string>;
   watch: ReadWatch;
@@ -241,6 +262,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   const settleMs = options.settleMs ?? LOAD_SETTLE_MS;
   const levelTimeoutMs = options.levelTimeoutMs ?? LOAD_LEVEL_TIMEOUT_MS;
   const busyPollMs = options.busyPollMs ?? LOAD_BUSY_POLL_MS;
+  const changeRestMs = options.changeRestMs ?? LOAD_CHANGE_REST_MS;
+  const changeWaitMaxMs = options.changeWaitMaxMs ?? LOAD_CHANGE_WAIT_MAX_MS;
 
   const listeners = new Set<SpoolLoadListener>();
   /** The open window, or the last one. */
@@ -259,15 +282,18 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
 
   const isOpen = (w: Window | null): w is Window => w !== null && OPEN.has(w.view.status);
 
+  /** The window's own time (monotonic ms): it stands still while the AMS changes filament. */
+  const clock = (w: Window): number => w.pausedAtMs ?? nowMs();
+
   function viewOf(w: Window): SpoolLoadWindow {
     const waiting = w.view.status === 'waiting' && w.deadlineMs !== null;
     return {
       ...structuredClone(w.view),
       expires_at: waiting
-        ? isoNow(new Date(now().getTime() + Math.max(0, (w.deadlineMs as number) - nowMs())))
+        ? isoNow(new Date(now().getTime() + Math.max(0, (w.deadlineMs as number) - clock(w))))
         : null,
       expires_in_seconds: waiting
-        ? Math.max(0, Math.ceil(((w.deadlineMs as number) - nowMs()) / 1000))
+        ? Math.max(0, Math.ceil(((w.deadlineMs as number) - clock(w)) / 1000))
         : null,
     };
   }
@@ -301,19 +327,33 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     w.timer = null;
   }
 
+  function clearCap(w: Window): void {
+    if (w.capTimer !== null) timers.clearTimeout(w.capTimer);
+    w.capTimer = null;
+  }
+
+  /** The expiry runs until `deadlineMs` – not while the AMS changes filament: the time starts again at its end. */
+  function startExpiryTimer(w: Window): void {
+    if (w.pausedAtMs !== null || w.deadlineMs === null) return;
+    w.timer = timers.setTimeout(
+      () => {
+        w.timer = null;
+        if (current === w && w.view.status === 'waiting') finish(w, 'expired');
+      },
+      Math.max(0, w.deadlineMs - nowMs()),
+    );
+  }
+
   /** The window waits (again): its time starts now. */
   function armExpiry(w: Window): void {
     clearTimer(w);
-    w.deadlineMs = nowMs() + windowMs;
-    w.timer = timers.setTimeout(() => {
-      w.timer = null;
-      if (current === w && w.view.status === 'waiting') finish(w, 'expired');
-    }, windowMs);
+    w.deadlineMs = clock(w) + windowMs;
+    startExpiryTimer(w);
   }
 
   /** What is left of the time the window may hold its slot before the set-up is sent. */
   const holdLeftMs = (w: Window): number =>
-    w.holdUntilMs === null ? holdLimitMs : Math.max(0, w.holdUntilMs - nowMs());
+    w.holdUntilMs === null ? holdLimitMs : Math.max(0, w.holdUntilMs - clock(w));
 
   /**
    * The window has a slot and waits for the AMS: the 60 s no longer count, the read has what is left of the hold
@@ -323,6 +363,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   function armReadTimeout(w: Window): void {
     clearTimer(w);
     w.deadlineMs = null;
+    if (w.pausedAtMs !== null) return;
     w.timer = timers.setTimeout(() => {
       w.timer = null;
       if (current !== w || w.view.status !== 'reading') return;
@@ -338,13 +379,85 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   function armLevelTimeout(w: Window): void {
     clearTimer(w);
     w.deadlineMs = null;
+    if (w.pausedAtMs !== null) return;
+    const since = w.watch.levelSinceMs;
+    const levelLeftMs = since === null ? levelTimeoutMs : Math.max(0, levelTimeoutMs - (clock(w) - since));
     w.timer = timers.setTimeout(
       () => {
         w.timer = null;
         if (current === w && w.view.status === 'reading') beginSetUp(w);
       },
-      Math.min(levelTimeoutMs, holdLeftMs(w)),
+      Math.min(levelLeftMs, holdLeftMs(w)),
     );
+  }
+
+  /**
+   * The AMS changes filament (a load, an unload or a purge for a print or from the screen): it moves, and a slot
+   * written meanwhile is refused. The window's own time stands still – the 60 s of waiting, the hold limit, the
+   * fill-level measurement – and nothing is written until the AMS has been at rest for `changeRestMs`; the changes
+   * together may take `changeWaitMaxMs`, then the window ends.
+   */
+  function pause(w: Window): void {
+    w.pausedAtMs = nowMs();
+    clearTimer(w);
+    clearCap(w);
+    w.capTimer = timers.setTimeout(
+      () => {
+        w.capTimer = null;
+        if (current !== w || w.pausedAtMs === null) return;
+        // A window that is setting up its slot ends in its own wait (the write may be on its way).
+        if (w.view.status === 'waiting') return finish(w, 'expired');
+        if (w.view.status === 'reading') return failChangeTooLong(w);
+      },
+      Math.max(0, changeWaitMaxMs - w.changeMs),
+    );
+    log.info('A load window waits for a filament change', { id: w.view.id, status: w.view.status });
+  }
+
+  /** The AMS has been at rest long enough: the window's time goes on where it stood. */
+  function resume(w: Window): void {
+    const pausedAt = w.pausedAtMs;
+    if (pausedAt === null) return;
+    const waited = nowMs() - pausedAt;
+    w.changeMs += waited;
+    clearCap(w);
+    // Every limit moves by what the change took, so each has what it had left.
+    if (w.deadlineMs !== null) w.deadlineMs += waited;
+    if (w.holdUntilMs !== null) w.holdUntilMs += waited;
+    w.watch = {
+      ...w.watch,
+      readySinceMs: w.watch.readySinceMs === null ? null : w.watch.readySinceMs + waited,
+      levelSinceMs: w.watch.levelSinceMs === null ? null : w.watch.levelSinceMs + waited,
+    };
+    w.pausedAtMs = null;
+    log.info('A load window goes on after a filament change', {
+      id: w.view.id,
+      waited_ms: Math.round(waited),
+    });
+    if (w.view.status === 'waiting') startExpiryTimer(w);
+    else if (w.view.status === 'reading') {
+      if (w.watch.levelSinceMs !== null) armLevelTimeout(w);
+      else armReadTimeout(w);
+    }
+  }
+
+  /** What the latest fresh report says of a filament change: the window waits for it, or goes on after it. */
+  function trackChange(w: Window, observation: SlotObservation): void {
+    if (observation.filamentChanging === true) {
+      w.lastChangeMs = nowMs();
+      if (w.pausedAtMs === null) pause(w);
+    } else if (w.pausedAtMs !== null && nowMs() - w.lastChangeMs >= changeRestMs) {
+      resume(w);
+    }
+  }
+
+  /** Whether the changes the window waits for have taken their `changeWaitMaxMs` (the pause under way included). */
+  const changeTooLong = (w: Window): boolean =>
+    w.changeMs + (w.pausedAtMs === null ? 0 : nowMs() - w.pausedAtMs) >= changeWaitMaxMs;
+
+  function failChangeTooLong(w: Window): void {
+    const observation = source.current();
+    fail(w, observation?.fresh ? 'filament_change' : outOfSight(observation));
   }
 
   function finish(
@@ -353,6 +466,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     patch: Partial<Window['view']> = {},
   ): void {
     clearTimer(w);
+    clearCap(w);
+    w.pausedAtMs = null;
     w.deadlineMs = null;
     Object.assign(w.view, patch, { status, finished_at: isoNow(now()) });
     log.info('Load window ended', {
@@ -412,6 +527,10 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       deadlineMs: null,
       holdUntilMs: null,
       timer: null,
+      pausedAtMs: null,
+      lastChangeMs: 0,
+      changeMs: 0,
+      capTimer: null,
       seenEmpty: new Set(),
       watch: NEW_READ_WATCH,
       ownTagLeftAtMs: null,
@@ -421,6 +540,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     if (observation?.fresh) w.seenEmpty = watchInsertion(w.seenEmpty, observation.slots).seenEmpty;
     current = w;
     armExpiry(w);
+    // Scanned while the AMS changes filament: the time of the window does not run yet.
+    if (observation?.fresh) trackChange(w, observation);
     log.info('Load window opened', { id: w.view.id, mode, spool_id: spool?.id ?? null });
     emit('opened', w);
   }
@@ -517,7 +638,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     Object.assign(w.view, { slot, detection, candidates: [], status: 'reading' });
     w.watch = watch;
     // The hold begins with the first slot of the window; another slot in its place gets what is left.
-    if (w.holdUntilMs === null) w.holdUntilMs = nowMs() + holdLimitMs;
+    if (w.holdUntilMs === null) w.holdUntilMs = clock(w) + holdLimitMs;
     armReadTimeout(w);
     log.info('Load window has its slot', {
       id: w.view.id,
@@ -549,13 +670,14 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     const step = advanceRead(
       w.watch,
       findSlot(observation.slots, addressOf(slot)),
-      nowMs(),
+      clock(w),
       settleMs,
       levelTimeoutMs,
     );
     w.watch = step.watch;
     if (step.outcome === 'gone') return unbind(w, observation);
-    if (step.outcome === 'ready') return beginSetUp(w);
+    // While the AMS changes filament nothing is set up: the window stays as it is until the change is over.
+    if (step.outcome === 'ready') return w.pausedAtMs === null ? beginSetUp(w) : undefined;
     // The AMS went on to measure an original Bambu spool it has read (or began to read again): the other limit.
     const measuring = step.watch.levelSinceMs !== null;
     if (measuring && !measuringBefore) armLevelTimeout(w);
@@ -593,6 +715,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     const w = current;
     if (!isOpen(w)) return;
     try {
+      trackChange(w, observation);
       if (w.view.status === 'waiting') watchSlots(w, observation);
       else if (w.view.status === 'reading') watchRead(w, observation);
       failing = false;
@@ -676,15 +799,23 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     if (!slot) return fail(w, 'internal');
     const address = addressOf(slot);
     // The wait for a busy control has what the read left of the hold limit.
-    const until = w.holdUntilMs ?? nowMs() + holdLimitMs;
+    const fallbackUntil = clock(w) + holdLimitMs;
+    const until = (): number => w.holdUntilMs ?? fallbackUntil;
+    const stillWriting = (): boolean => current === w && w.view.status === 'writing' && !stopped;
     // The time for the AMS to measure an original Bambu spool is up: the slot counts as last read, whatever it does.
     const asLastRead = w.watch.levelSinceMs !== null;
     for (;;) {
-      // Another command sequence (a re-read of another slot, a plate scan, a start) goes first.
-      while (control.busy()) {
-        if (nowMs() >= until) return fail(w, 'control_busy');
+      // Another command sequence (a re-read of another slot, a plate scan, a start) goes first – and a filament
+      // change of the AMS, which refuses every slot write: the window's time stands still while it lasts.
+      for (;;) {
+        const seen = source.current();
+        if (seen?.fresh) trackChange(w, seen);
+        const changing = seen?.fresh === true && w.pausedAtMs !== null;
+        if (!control.busy() && !changing) break;
+        if (changing && changeTooLong(w)) return failChangeTooLong(w);
+        if (!changing && clock(w) >= until()) return fail(w, 'control_busy');
         await sleep(busyPollMs);
-        if (stopped) return;
+        if (!stillWriting()) return;
       }
       const observation = source.current();
       if (!observation?.fresh) return fail(w, outOfSight(observation));
@@ -765,7 +896,12 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       } catch (error) {
         if (stopped) return;
         // Another command took the control in the same moment: wait for it like for any busy control.
-        if (error instanceof AppError && error.status === 409 && control.busy() && nowMs() < until) continue;
+        if (error instanceof AppError && error.status === 409) {
+          // Or a filament change began in the same moment: the control refused the write for it.
+          const seen = source.current();
+          if (seen?.fresh) trackChange(w, seen);
+          if ((control.busy() || w.pausedAtMs !== null) && clock(w) < until()) continue;
+        }
         return failWrite(w, error);
       }
     }
@@ -819,7 +955,10 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
     stopped = true;
     for (const off of unsubscribe) off();
     unsubscribe = [];
-    if (current) clearTimer(current);
+    if (current) {
+      clearTimer(current);
+      clearCap(current);
+    }
     wake?.();
     listeners.clear();
   }
@@ -864,6 +1003,7 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
           ? slotsAwaitedError()
           : unavailable((m) => m.slots.printerUnknown);
       }
+      trackChange(w, observation);
       const detail = findSlot(observation.slots, address);
       if (!detail) throw notFound((m) => m.slots.unknownSlot(slot.ams_id, slot.tray_id));
       if (detail.ams_id !== EXTERNAL_AMS_ID && detail.present !== true) {
@@ -876,7 +1016,8 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
       if (choice === 'not_ready') throw conflict((m) => m.spoolLoad.slotNotReady);
       bind(w, slot, 'manual', choice === 'wait_for_level' ? READ_WATCH_AFTER_READ : NEW_READ_WATCH);
       // A slot that was filled a moment ago is read first; one that stands ready is set up at once.
-      if (choice === 'set_up') beginSetUp(w);
+      // While the AMS changes filament nothing is set up: the slot is watched like one just filled.
+      if (choice === 'set_up' && w.pausedAtMs === null) beginSetUp(w);
       else watchRead(w, observation);
       return state();
     },

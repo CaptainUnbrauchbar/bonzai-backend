@@ -366,7 +366,11 @@ when they need it. Read the section of the area you change; keep it current in t
   asset, no token. Chromium never retries a failed navigation and its plain error page has no script, so without it
   a kiosk that loaded `/panel` while the bridge was down (a reload at the wrong moment, or a boot: the kiosk waits
   for the proxy, not for the bridge) stayed dead until restarted; now it comes back by itself. Calls of the page's
-  script keep the plain 502 (`test/kiosk-proxy.test.ts`).
+  script keep the plain 502 (`test/kiosk-proxy.test.ts`). The waiting page retries every 3 s, so the proxy's log of
+  failed bridge requests is rate-limited (`proxy-down-log.mjs`, `test/kiosk-proxy-down-log.test.ts`): a line at the
+  first failure, then at most one summary per minute (how many requests failed since), and one line when the bridge
+  answers again (how long it was away). The lines hold counts, seconds and a Node error code only – no token, header,
+  path or query string.
 - Deployment (steps 1.11 and 1.12; details and commands in `deploy/ansible/README.md`): the server is provisioned
   with the Ansible playbook in `deploy/ansible/`, run on the server itself – Windows cannot be an Ansible control
   node – from a checkout brought over as a git bundle, because the server has no GitHub credentials. The bridge and
@@ -1769,7 +1773,38 @@ when they need it. Read the section of the area you change; keep it current in t
     on purpose: a window that fails early costs a second scan by the person who stands at the AMS anyway, while a
     job sent back on hold stops the queue until somebody releases it.
     **Not bounded by this:** a busy control before the window got its slot, or after it ended, adds to the
-    runner's wait as it does between any two commands.
+    runner's wait as it does between any two commands – and a filament change of the AMS (next point), during
+    which the control refuses a start anyway.
+  - **A filament change of the AMS** (to-do `spool-load-during-filament-change`; not yet tried at the printer): the
+    AMS loads, unloads or purges filament for a print or a command from the screen, it moves, and the control
+    refuses every slot write for as long (`filamentChanging`). A spool pushed in meanwhile – or a tag scanned
+    meanwhile – used to fail the window (`write_failed`, or `read_timeout` after a change of over 75 s). **What the
+    bridge recognises it by:** `ams_status` of the status report with the high byte 1 – `filament_changing` of the
+    printer status, passed on by the slot source as `filamentChanging` of each observation (the simulation says it
+    as the real printer does). Values in the recordings: 258 → 259 → 260 → 0 for an unload (`filament-change`
+    23:26:30–23:27:34, `slot-insert` 23:40:26–23:41:15, the unload at the end of `print-ams` 22:43:29–22:43:46),
+    261 → 262 → 263 → 768 for a load (`filament-change` 23:28:55–23:31:28; the same at the start of every print,
+    `print-ams` 22:30:18–22:32:15, 2 min; the external spool 261 → 262 → 263 → 768, 4.5 min as it waits for the
+    person, `print-external` 00:07:08–00:11:35), with 258 and 262 alternating in between; **0 and 768 (high byte 0 and 3) are rest**: 768 stays after a load, and the reads of a
+    pushed-in spool (`slot-insert`) run at 0/768 – a read is no change. Sometimes the value falls to 0 for a
+    second between two changes (`print-ams` 22:43:28, before the unload's 259), so a change counts as over only
+    when no report has shown one for **3 s** (`LOAD_CHANGE_REST_MS`).
+    **The rule:** while a change is under way **the window's own time stands still** – the 60 s of waiting (a
+    window scanned during a change starts them when it is over), the 75 s hold limit, the fill-level measurement's
+    45 s, the settle time of a slot that showed no read – and each has what it had left when the change is over,
+    so a change never makes a window fail by its length alone. A pulled-out spool or a slot chosen by hand is seen
+    as before, but no set-up starts: the window stays `reading` (and can be cancelled) until the AMS is at rest.
+    Before every write – also one that waited for a busy control – the set-up looks again, and a write the control
+    refused for a change that began in the same moment (409) is waited for like a busy control. **Never a write
+    while the AMS changes filament.** **The limit while waiting:** the changes of one window together may take
+    `LOAD_CHANGE_WAIT_MAX_MS` (10 min – the longest recorded change took 4.5 min; the time of the 3 s rest counts),
+    so a change that never ends, or a printer that falls silent in one, ends the window cleanly: `expired` while it
+    still waits for an insertion, otherwise `failed` with `filament_change` (`printer_unreachable` or
+    `awaiting_slots` when the slot source has no fresh report by then); nothing is written. The runner's hold of
+    100 s at the very most now counts the window's own time: during a change it may be held longer, but the
+    control refuses every start for the change anyway, so the runner waits (or its job goes back on hold) as it
+    does without a window. No panel text for the waiting state yet (the window reads `reading` or `waiting`
+    as before; its `expires_in_seconds` stands still).
   - **Set-up** (`decideLoad`, then the slot assignment's `assign`): a third-party spool's slot is written and its K
     profile selected exactly as `PUT /api/slots/…` does (`ams_filament_setting`, `extrusion_cali_get`,
     `extrusion_cali_sel`, each confirmed by a report), with the assignment kept as `scan` only once the write was
@@ -1779,8 +1814,8 @@ when they need it. Read the section of the area you change; keep it current in t
     (`bambu_mismatch`). A busy control (a re-read of another slot, a plate scan, a start) is waited for, looking
     again every second for what is left of the hold limit, then `control_busy`; a
     refusal `commandInProgress` that came in between is waited for the same way. Every other refusal of the slot
-    assignment ends the window with `write_failed` and that refusal's own code and text (a spool without colour, a
-    filament change under way, 504); a slot that the printer began to feed from while the window waited for the
+    assignment ends the window with `write_failed` and that refusal's own code and text (a spool without colour, 504;
+    a filament change is waited for, see above); a slot that the printer began to feed from while the window waited for the
     control fails the same way at once (`slotInUse`). The spool of the window assigned to a slot by hand meanwhile
     (`PUT /api/slots/…`) ends it as `assigned` too; the slot assignment recognising the scanned Bambu spool does not
     end it – the window goes on with that slot until the AMS is done (see "Read").
@@ -1890,7 +1925,7 @@ when they need it. Read the section of the area you change; keep it current in t
     slots again, as `PUT /api/slots/…` answers then). Failure codes: `not_read`, `bambu_mismatch`,
     `bambu_not_recognised`, `read_timeout`, `printer_unreachable`, `awaiting_slots` (connected, the slots not
     reported again since: the same text only for the reason, nothing was written either way), `control_busy`,
-    `write_failed` (with `error_code`), `internal`. **Texts of a window
+    `filament_change` (the AMS stayed busy with a filament change for 10 min in all), `write_failed` (with `error_code`), `internal`. **Texts of a window
     (`failure.message`, `teach.message`, `cancel_message`) carry both languages** – `{ en, de }` from the catalog
     (`spoolLoad`) –
     because the WebSocket has no language of a request; the errors of the routes follow `Accept-Language` as usual.

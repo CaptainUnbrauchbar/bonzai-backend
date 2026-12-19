@@ -29,6 +29,11 @@ export type SlotObservation = {
   staleReason?: SlotStaleReason | null;
   /** With `fresh` `false`: the time of the last report that showed the slots as the printer's, if known. */
   staleSince?: string | null;
+  /**
+   * The AMS loads, unloads or purges filament (`ams_status` high byte 1, `filament_changing` of the printer's
+   * status): it moves and no slot may be written. Left out by a source that does not know; counts as `false` then.
+   */
+  filamentChanging?: boolean;
 };
 
 /** Why the slot values of the store are not the printer's now; `null`: they are. */
@@ -65,6 +70,7 @@ export function slotSourceFromStore(
         fresh: staleReason === null,
         staleReason,
         staleSince: staleReason === null ? null : state.slots_as_of,
+        filamentChanging: state.status.filament_changing,
       };
     },
     subscribe(listener) {
@@ -72,7 +78,11 @@ export function slotSourceFromStore(
         if (!update.isStatusReport || !update.state.status || !update.state.connection.reachable) return;
         // Slot values of before the connection was made are no observation (see the header).
         if (slotPartsMissing(update.state).length > 0) return;
-        listener({ slots: update.state.status.slots, fresh: true });
+        listener({
+          slots: update.state.status.slots,
+          fresh: true,
+          filamentChanging: update.state.status.filament_changing,
+        });
       });
     },
   };
