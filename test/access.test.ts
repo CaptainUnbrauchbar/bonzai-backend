@@ -462,6 +462,8 @@ describe('slot routes', () => {
 
     expect(doc.paths['/api/slots/mock/{ams_id}/{tray_id}/insert']?.post?.['x-roles']).toEqual(['admin']);
     expect(doc.paths['/api/slots/mock/{ams_id}/{tray_id}/remove']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/ams/mock/{ams_id}/drying/start']?.post?.['x-roles']).toEqual(['admin']);
+    expect(doc.paths['/api/ams/mock/{ams_id}/drying/stop']?.post?.['x-roles']).toEqual(['admin']);
   });
 });
 

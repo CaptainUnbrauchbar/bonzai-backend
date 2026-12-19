@@ -211,6 +211,15 @@ export function simulatedReading(startMs: number, elapsedMs: number): PrinterRea
       {
         id: 0,
         humidity_percent: 18,
+        humidity_level: 4,
+        drying: {
+          active: false,
+          filament: null,
+          temperature_c: null,
+          duration_hours: null,
+          remaining_minutes: 0,
+          reason_codes: [],
+        },
         temperature: 24,
         firmware: '00.00.07.00',
         trays: trays(progress, working),

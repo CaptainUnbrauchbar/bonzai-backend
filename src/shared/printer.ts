@@ -318,6 +318,46 @@ export type AmsTray = z.infer<typeof AmsTraySchema>;
 export const ExternalSpoolSchema = z.object(filamentFields);
 export type ExternalSpool = z.infer<typeof ExternalSpoolSchema>;
 
+/**
+ * What an AMS unit reports about drying (`dry_setting`, `dry_time` and `dry_sf_reason` of its report; the AMS 2 Pro
+ * dries its filament, also while the printer prints). Idle the unit reports `dry_time` 0 and a setting of -1 (all
+ * `null` here); while drying it reports the run it was given and the minutes left.
+ */
+export const AmsDryingSchema = z
+  .object({
+    active: z.boolean().meta({
+      description:
+        'The unit is drying: its countdown (`remaining_minutes`) is above 0. Read `filament`, `temperature_c` and ' +
+        '`duration_hours` as the current run only while this is true.',
+    }),
+    filament: z
+      .string()
+      .nullable()
+      .meta({ description: `The filament the run was started for, e.g. "PETG". ${unknownNote}` }),
+    temperature_c: z
+      .number()
+      .nullable()
+      .meta({ description: `The drying temperature in degrees Celsius. ${unknownNote}` }),
+    duration_hours: z
+      .number()
+      .nullable()
+      .meta({ description: `How long the run was set for, in hours (\`dry_duration\`). ${unknownNote}` }),
+    remaining_minutes: z
+      .number()
+      .int()
+      .min(0)
+      .nullable()
+      .meta({ description: `Minutes left of the run (\`dry_time\`); 0 when not drying. ${unknownNote}` }),
+    reason_codes: z.array(z.number().int()).meta({
+      description:
+        'The numbers of `dry_sf_reason`: empty most of the time, [6] while the unit dries, [2] or [3] now and then ' +
+        'while it is idle after a print. What they mean is not decoded: carry them, show none. Empty when the unit ' +
+        'reports none.',
+    }),
+  })
+  .meta({ id: 'AmsDrying' });
+export type AmsDrying = z.infer<typeof AmsDryingSchema>;
+
 export const AmsUnitSchema = z
   .object({
     id: z
@@ -331,6 +371,18 @@ export const AmsUnitSchema = z
       .max(100)
       .nullable()
       .meta({ description: `Relative humidity inside the unit. ${unknownNote}` }),
+    humidity_level: z
+      .number()
+      .int()
+      .min(1)
+      .max(5)
+      .nullable()
+      .optional()
+      .meta({
+        description:
+          'The humidity level the unit itself reports (`humidity`), 1 to 5, 5 the driest. It follows the percent ' +
+          `with a lag, not by a fixed table, and reads low while the unit dries. Added after schema_version 1. ${unknownNote}`,
+      }),
     temperature: z
       .number()
       .nullable()
@@ -339,6 +391,13 @@ export const AmsUnitSchema = z
       .string()
       .nullable()
       .meta({ description: `Firmware version of the unit. ${unknownNote}` }),
+    drying: AmsDryingSchema.nullable()
+      .optional()
+      .meta({
+        description:
+          'Whether the unit dries its filament, and the run it was given. `null` when the unit reports nothing ' +
+          'about drying. Added after schema_version 1.',
+      }),
     trays: z.array(AmsTraySchema),
   })
   .meta({ id: 'AmsUnit' });

@@ -275,6 +275,20 @@ when they need it. Read the section of the area you change; keep it current in t
   change in the middle of a multi-colour print (stage 4 was seen only at a start), the cooling after a print, a
   paused plate check beyond stage 11. Add the number to `STAGES`, `STAGE_PHASES`, `PRINTER_STAGES` and both catalogs
   when a recording shows it.
+- **AMS drying and humidity** (AP-46 step 1, read only; `decodeDrying` in `model.ts`): every AMS unit of the snapshot
+  carries, additively, `humidity_level` (1 to 5, the unit's own level from `humidity`, 5 the driest; `null` outside 1
+  to 5) next to `humidity_percent`, and `drying`: `{ active, filament, temperature_c, duration_hours,
+  remaining_minutes, reason_codes }`, `null` for a unit that reports none of `dry_time`, `dry_setting` and
+  `dry_sf_reason`. `active` is `dry_time > 0` (the countdown, in minutes); the setting (`dry_filament`,
+  `dry_temperature`, `dry_duration` in hours) is the run, `null` where the unit says -1 or an empty string, and meant
+  only while `active`; `reason_codes` are the numbers of `dry_sf_reason`, carried but not decoded ([6] while drying,
+  [2] and [3] now and then while idle after a print) – show none of them. An AMS unit's report replaces whole at a
+  merge (arrays), so the fields are always those of one report. The simulation reports an idle unit (level 4);
+  with mock hardware a fake run starts with `POST /api/ams/mock/{ams_id}/drying/start` (admin; `filament`,
+  `temperature_c`, `duration_hours`) and ends with `…/stop` or when its time is up: the unit shows the setting,
+  the minutes counting down, level 2 and the temperature 6 degrees below the setting (as the real one did). The
+  routes send nothing to a printer; drying commands wait for a recording of a start and a stop (to-do
+  `ams-drying-ap46`, step 2). Tests: `test/printer/ams-drying.test.ts` (the idle recordings and a drying unit).
 - Printer sources: `src/services/printer/snapshot.ts` puts the snapshot together from a `PrinterStateSource`
   (`src/services/printer/source.ts`) and the plate of the queue – the plate never comes from the source. The source
   names itself in `source`, so the app can mark a simulation or a replay. With `MOCK_HARDWARE=true` `MOCK_PRINTER`
