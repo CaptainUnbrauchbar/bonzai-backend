@@ -25,7 +25,9 @@
 //
 // Settings come from the environment (the systemd unit sets them), the token from the systemd credential
 // `panel-token` ($CREDENTIALS_DIRECTORY/panel-token). Nothing is logged but start, stop and error codes: never the
-// token, headers, paths or query strings (a ticket stands in the query).
+// token, headers, paths or query strings (a ticket stands in the query). While the bridge is down the waiting page
+// retries every 3 s, so its failures are rate-limited (proxy-down-log.mjs): a line at the first failure, a summary
+// at most once a minute, a line when the bridge answers again.
 //
 //   KIOSK_PROXY_HOST     address to listen on, default 127.0.0.1 (loopback only: this proxy holds a token)
 //   KIOSK_PROXY_PORT     port to listen on, default 8788
@@ -37,6 +39,7 @@
 import { readFile, readFileSync, watch } from 'node:fs';
 import http from 'node:http';
 import { basename, dirname, join } from 'node:path';
+import { createBridgeDownLog } from './proxy-down-log.mjs';
 
 const listenHost = process.env.KIOSK_PROXY_HOST ?? '127.0.0.1';
 const listenPort = Number(process.env.KIOSK_PROXY_PORT ?? 8788);
@@ -72,6 +75,8 @@ if (token === '') {
   console.error('kiosk-proxy: the panel token is empty');
   process.exit(1);
 }
+
+const bridgeDownLog = createBridgeDownLog();
 
 const ownOrigin = `http://127.0.0.1:${listenPort}`;
 const bridgeOrigin = `http://127.0.0.1:${bridgePort}`;
@@ -369,6 +374,7 @@ const server = http.createServer((request, response) => {
   const pageLoad = isPageLoad(request);
 
   upstream.on('response', (answer) => {
+    bridgeDownLog.answered();
     // A bridge that answers a page load with a gateway error is not there yet either.
     if (pageLoad && [502, 503, 504].includes(answer.statusCode ?? 0)) {
       answer.resume();
@@ -384,7 +390,8 @@ const server = http.createServer((request, response) => {
     answer.on('error', () => response.destroy());
   });
   upstream.on('error', (error) => {
-    console.error(`kiosk-proxy: bridge request failed (${error.code ?? 'error'})`);
+    // Not the bridge's fault when the browser went away first (the destroy below ends the request).
+    if (!response.destroyed) bridgeDownLog.failed(error.code);
     if (response.headersSent) {
       response.destroy();
     } else if (pageLoad) {
@@ -404,6 +411,7 @@ server.on('upgrade', (request, socket, head) => {
   const upstream = bridgeRequest(request, { headers: bridgeHeaders(request, { addToken: false }) });
 
   upstream.on('upgrade', (answer, upstreamSocket, upstreamHead) => {
+    bridgeDownLog.answered();
     const lines = [`HTTP/1.1 ${answer.statusCode} ${answer.statusMessage}`];
     for (let i = 0; i < answer.rawHeaders.length; i += 2) {
       lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
@@ -419,6 +427,7 @@ server.on('upgrade', (request, socket, head) => {
   });
   // The bridge refused the handshake (no ticket, origin, a full feed): pass its answer on as it is.
   upstream.on('response', (answer) => {
+    bridgeDownLog.answered();
     const lines = [`HTTP/1.1 ${answer.statusCode} ${answer.statusMessage}`];
     for (let i = 0; i < answer.rawHeaders.length; i += 2) {
       if (!hopByHop.has(answer.rawHeaders[i].toLowerCase())) {
@@ -430,7 +439,7 @@ server.on('upgrade', (request, socket, head) => {
     answer.pipe(socket);
   });
   upstream.on('error', (error) => {
-    console.error(`kiosk-proxy: bridge upgrade failed (${error.code ?? 'error'})`);
+    if (!socket.destroyed) bridgeDownLog.failed(error.code);
     socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
   });
   socket.on('error', () => upstream.destroy());
