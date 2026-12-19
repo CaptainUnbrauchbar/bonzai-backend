@@ -65,6 +65,22 @@ export const LOAD_SETTLE_MS = 3_000;
  * bridge goes on with the slot as last read; never beyond the hold limit.
  */
 export const LOAD_LEVEL_TIMEOUT_MS = 45_000;
+/**
+ * How long the AMS must have been at rest – no report of a filament change (`ams_status` high byte 1) – before a
+ * window counts the change as over. A change is not one run of reports: `ams_status` fell to 0 for a second between
+ * an unload and the load that followed it (recording `print-ams`, 22:43:28), and the control refuses a slot write for
+ * as long as the change shows.
+ */
+export const LOAD_CHANGE_REST_MS = 3_000;
+/**
+ * How long a window waits for filament changes in all: while the AMS changes filament the window's own limits stand
+ * still (the 60 s of waiting, the 75 s hold, the fill level) and nothing is written. The longest change recorded took
+ * 4.5 min (loading the external spool from the screen, which waits for the person: `print-external`, `ams_status`
+ * 261 from 00:07:08 to 768 at 00:11:35; a load into an AMS slot took 2.5 min in `filament-change`, 23:28:55–23:31:28,
+ * and 2 min at the start of a print), so 10 min leave room for two after one another. A change that goes on longer, or
+ * never ends, ends the window.
+ */
+export const LOAD_CHANGE_WAIT_MAX_MS = 600_000;
 /** How often the wait looks at the busy control again. */
 export const LOAD_BUSY_POLL_MS = 1_000;
 /**
