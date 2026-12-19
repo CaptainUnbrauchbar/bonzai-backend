@@ -6,9 +6,10 @@
 // queue at the printer may send a snapshot:
 //   - at once when its `state` changes (`preparing`, `printing`, `paused`), and the end state once when the job
 //     ends (`finished`, `failed`, `cancelled`);
-//   - otherwise at most every 30 s (the contract's limit), and only when a value changed;
+//   - otherwise at most every 30 s (the contract's limit; the app's own from its `hello`, when valid), and only when a
+//     value changed;
 //   - with values unchanged once every 90 s while the printer reports, so that a paused print does not go stale in
-//     the app, which calls a snapshot older than 120 s stale.
+//     the app, which calls a snapshot older than 120 s stale (30 s ahead of the app's own time from its `hello`).
 // A snapshot is never queued and never sent again: it is a direct call, not an outbox entry, and one that failed is
 // dropped – the next one goes at its time, so only the newest ever travels. Nothing is sent before the outbox's gate
 // is open (the app's `hello` lists contract 1), and only what was sent counts as sent: while the gate is closed (and
@@ -23,6 +24,7 @@ import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
 import {
   CHANNEL_LIMITS,
+  type ChannelLimits,
   PROGRESS_END_STATES,
   type ProgressBody,
   type ProgressState,
@@ -39,14 +41,20 @@ export type ProgressReporterDeps = {
   delivery: Pick<AppDelivery, 'putProgress'>;
   /**
    * The outbox's gate: whether the app speaks contract 1, a way to have its `hello` asked, and a way to hear when it
-   * opens (a snapshot held back then goes at once).
+   * opens (a snapshot held back then goes at once), and the limits of the connection: the app's from its `hello`,
+   * the contract's without one (read at every look, as the app may change them with a new `hello`).
    */
-  gate: { open(): boolean; ask(): void; onOpen?(listener: () => void): () => void };
+  gate: {
+    open(): boolean;
+    ask(): void;
+    onOpen?(listener: () => void): () => void;
+    limits?(): Pick<ChannelLimits, 'progressIntervalSeconds' | 'progressStaleSeconds'>;
+  };
   log: Logger;
   now?: () => Date;
-  /** At most one snapshot per request this often, besides a change of state. Default the contract's 30 s. */
+  /** At most one snapshot per request this often, besides a change of state. Default the gate's limit, else 30 s. */
   intervalMs?: number;
-  /** Unchanged values go again after this long while the printer reports. Default 90 s, below the app's 120 s. */
+  /** Unchanged values go again after this long while the printer reports. Default 30 s below the app's stale time (90 s). */
   keepAliveMs?: number;
   /** No snapshot for this long after a `401` or `403`. Default 15 min, as the outbox. */
   pauseMs?: number;
@@ -121,8 +129,12 @@ const sameValues = (a: ProgressBody, b: ProgressBody) =>
 export function createProgressReporter(deps: ProgressReporterDeps): ProgressReporter {
   const { queue, delivery, gate, log } = deps;
   const now = deps.now ?? (() => new Date());
-  const intervalMs = deps.intervalMs ?? CHANNEL_LIMITS.progressIntervalSeconds * 1000;
-  const keepAliveMs = deps.keepAliveMs ?? (CHANNEL_LIMITS.progressStaleSeconds - 30) * 1000;
+  const limits = () => gate.limits?.() ?? CHANNEL_LIMITS;
+  /** The pace: the app's interval from its `hello` (the contract's without one) unless a test sets its own. */
+  const interval = () => deps.intervalMs ?? limits().progressIntervalSeconds * 1000;
+  /** Unchanged values go 30 s ahead of the app's stale time, and never faster than its interval allows. */
+  const keepAlive = () =>
+    deps.keepAliveMs ?? Math.max(interval(), (limits().progressStaleSeconds - 30) * 1000);
   const pauseMs = deps.pauseMs ?? 900_000;
   const freshMs = deps.freshMs ?? 60_000;
   const endedRetryMs = deps.endedRetryMs ?? 60_000;
@@ -218,8 +230,8 @@ export function createProgressReporter(deps: ProgressReporterDeps): ProgressRepo
     const due =
       last === null ||
       last.state !== body.state ||
-      (live && !sameValues(last, body) && since >= intervalMs) ||
-      (live && since >= keepAliveMs);
+      (live && !sameValues(last, body) && since >= interval()) ||
+      (live && since >= keepAlive());
     if (due) send(followed, body, at);
   }
 
@@ -227,7 +239,7 @@ export function createProgressReporter(deps: ProgressReporterDeps): ProgressRepo
     if (!canSend(at)) {
       // Not sent, so not counted as sent: the snapshot stays due, and the next look (or the gate opening) sends a
       // fresh one. An end state is kept, as no later look makes it again.
-      if (at >= pausedUntil && at - askedAt >= intervalMs) {
+      if (at >= pausedUntil && at - askedAt >= interval()) {
         askedAt = at;
         gate.ask();
       }

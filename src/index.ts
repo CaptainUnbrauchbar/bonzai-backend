@@ -438,6 +438,7 @@ const progress = appAccess.delivery
         open: () => outbox.status().gate.state === 'open',
         ask: () => outbox.askGate(),
         onOpen: (listener) => outbox.onGateOpened(listener),
+        limits: () => outbox.limits(),
       },
       log,
     })

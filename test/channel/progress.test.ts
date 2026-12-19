@@ -1,5 +1,5 @@
-// The progress of a request's running job for the app (AP-47, contract 1, section 6): the pace – at once on a change
-// of state, at most every 30 s while values change, unchanged values once every 90 s while the printer reports – the
+﻿// The progress of a request's running job for the app (AP-47, contract 1, section 6): the pace â€“ at once on a change
+// of state, at most every 30 s while values change, unchanged values once every 90 s while the printer reports â€“ the
 // end state once, nothing without a request or before the gate is open, no further snapshot after a 404, a pause
 // after a 401, a failed snapshot dropped and never repeated, and the stop.
 
@@ -26,6 +26,8 @@ let reading: PrinterReading;
 let clock: number;
 let gateOpen: boolean;
 let gateAsks: number;
+/** The limits of the connection, as the outbox has them from the app's hello. */
+let gateLimits: { progressIntervalSeconds: number; progressStaleSeconds: number };
 const gateListeners = new Set<() => void>();
 
 /** The outbox's gate opens: the reporter hears of it, as from `outbox.onGateOpened`. */
@@ -50,6 +52,7 @@ function open(log: Logger = silentLogger): void {
         gateListeners.add(listener);
         return () => void gateListeners.delete(listener);
       },
+      limits: () => gateLimits,
     },
     log,
   });
@@ -65,6 +68,7 @@ beforeEach(() => {
   clock = 0;
   gateOpen = true;
   gateAsks = 0;
+  gateLimits = { progressIntervalSeconds: 30, progressStaleSeconds: 120 };
   gateListeners.clear();
   open();
 });
@@ -181,6 +185,50 @@ describe('the pace', () => {
     );
   });
 
+  it("follows the interval and the stale time of the app's hello, and the contract's again when they change back", async () => {
+    gateLimits = { progressIntervalSeconds: 10, progressStaleSeconds: 60 };
+    await readyAndStart();
+    await report('RUNNING', {
+      progress_percent: 0,
+      remaining_minutes: 100,
+      layer_current: 1,
+      layer_total: 300,
+    });
+    await printFor(25, 1);
+    // One at once on the change of state, then every 10 s while values change: 10 s and 20 s after the last.
+    expect(states()).toEqual(['preparing', 'printing', 'printing', 'printing']);
+    const [, first, second] = snapshots();
+    expect(Date.parse(second?.captured_at ?? '') - Date.parse(first?.captured_at ?? '')).toBe(10_000);
+
+    // A connection that was lost falls back to the contract's 30 s until a new hello says otherwise.
+    gateLimits = { progressIntervalSeconds: 30, progressStaleSeconds: 120 };
+    const before = snapshots().length;
+    await printFor(20, 30);
+    expect(snapshots().length).toBe(before);
+  });
+
+  it("sends unchanged values 30 s ahead of the app's stale time, and never faster than its interval", async () => {
+    gateLimits = { progressIntervalSeconds: 20, progressStaleSeconds: 60 };
+    await readyAndStart();
+    await report('PAUSE');
+    expect(states()).toEqual(['preparing', 'paused']);
+    for (let i = 0; i < 35; i += 1) {
+      vi.advanceTimersByTime(1000);
+      await report('PAUSE');
+    }
+    // Stale after 60 s: unchanged values go after 30 s, not after the contract's 90 s.
+    expect(states()).toEqual(['preparing', 'paused', 'paused']);
+
+    gateLimits = { progressIntervalSeconds: 60, progressStaleSeconds: 60 };
+    const before = snapshots().length;
+    for (let i = 0; i < 40; i += 1) {
+      vi.advanceTimersByTime(1000);
+      await report('PAUSE');
+    }
+    // The interval is the floor: no unchanged snapshot 45 s after the last, though 30 s would do for the stale time.
+    expect(snapshots().length).toBe(before);
+  });
+
   it('sends a pause at once, and unchanged values only every 90 s while the printer reports', async () => {
     await readyAndStart();
     await report('RUNNING', { progress_percent: 40, remaining_minutes: 60 });
@@ -232,7 +280,7 @@ describe('the pace', () => {
     expect(states()).toEqual(['preparing', 'printing', 'finished']);
   });
 
-  it('sends a cancelled job’s end with its last values and no time left', async () => {
+  it('sends a cancelled jobâ€™s end with its last values and no time left', async () => {
     const id = await readyAndStart();
     await report('RUNNING', { progress_percent: 12, remaining_minutes: 80 });
     queue.cancel(id);
@@ -296,7 +344,7 @@ describe('what is never sent', () => {
     expect(snapshots().at(-1)).toMatchObject({ job_id: first, state: 'printing' });
   });
 
-  it('after ended – the app has not taken the job_started yet – the job tries again after a minute', async () => {
+  it('after ended â€“ the app has not taken the job_started yet â€“ the job tries again after a minute', async () => {
     fake.controls.queueProgressOutcomes('stored');
     const id = await readyAndStart();
     const ended = fake.controls.progress().length;
@@ -346,7 +394,7 @@ describe('what is never sent', () => {
 });
 
 describe('the body', () => {
-  it('fits contract 1 and names nothing of the printer; the contract’s example fits too', async () => {
+  it('fits contract 1 and names nothing of the printer; the contractâ€™s example fits too', async () => {
     await readyAndStart();
     await report('RUNNING', {
       progress_percent: 42,
