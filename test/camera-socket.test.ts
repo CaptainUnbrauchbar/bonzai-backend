@@ -90,7 +90,10 @@ async function start(
   const camera = options.noCamera
     ? null
     : createCameraRelay({
-        connect: createGo2rtcConnector({ url: options.go2rtcUrl ?? go2rtc.url, stream: 'printer' }),
+        connect: createGo2rtcConnector({
+          url: options.go2rtcUrl ?? go2rtc.url,
+          streams: { '1080p': 'printer', '720p': 'printer_720p' },
+        }),
         log,
         maxClients: options.maxClients,
       });
@@ -254,6 +257,35 @@ describe('the camera WebSocket', () => {
     expect(request?.origin).toBeUndefined();
     viewer.socket.close();
   });
+
+  it('maps the chosen quality to its configured stream, and keeps 1080p the default', async () => {
+    const { base, go2rtc } = await start();
+
+    for (const query of ['', '&quality=1080p', '&quality=720p']) {
+      const viewer = await connect(base, { ticket: await fetchTicket(base), query });
+      send(viewer, { type: 'mse', value: '' });
+      await expect.poll(() => viewer.binaries.length).toBe(1);
+      viewer.socket.close();
+    }
+
+    expect(go2rtc.requests.map((request) => [...request.query.entries()])).toEqual([
+      [['src', 'printer']],
+      [['src', 'printer']],
+      [['src', 'printer_720p']],
+    ]);
+  });
+
+  it.each(['480p', '720P', 'printer_720p', 'rtsp://evil.example/x', '__proto__', 'toString'])(
+    'refuses the quality %s in the handshake (400) and never asks go2rtc',
+    async (quality) => {
+      const { base, go2rtc } = await start();
+
+      await expect(
+        connect(base, { ticket: await fetchTicket(base), query: `&quality=${encodeURIComponent(quality)}` }),
+      ).rejects.toThrow('HTTP 400');
+      expect(go2rtc.requests).toEqual([]);
+    },
+  );
 
   it('answers types go2rtc has but the bridge does not pass with an error, and passes nothing else along', async () => {
     const { base, go2rtc } = await start();

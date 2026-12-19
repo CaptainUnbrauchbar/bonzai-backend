@@ -1,6 +1,6 @@
 // The printer's camera through the bridge (step 1.12): whether there is one, a ticket, and the WebSocket that
-// relays go2rtc's protocol for the one configured stream (src/services/camera/relay.ts). go2rtc's API itself is
-// never published.
+// relays go2rtc's protocol for one of two configured streams, chosen by a fixed name (`?quality=1080p|720p`,
+// src/services/camera/relay.ts). go2rtc's API itself is never published.
 
 import { upgradeWebSocket } from '@hono/node-server';
 import { createRoute, z } from '@hono/zod-openapi';
@@ -13,7 +13,13 @@ import type { TicketStore } from '../lib/tickets.ts';
 import { isoNow } from '../lib/time.ts';
 import { messageBytes } from '../lib/websocket.ts';
 import { CAMERA_CLOSE, type CameraRelay, type CameraSession } from '../services/camera/relay.ts';
-import { CAMERA_LIVE_PATH, CameraMessageSchema, CameraStatusSchema } from '../shared/camera.ts';
+import {
+  CAMERA_LIVE_PATH,
+  CameraMessageSchema,
+  CameraQualitySchema,
+  CameraStatusSchema,
+  DEFAULT_CAMERA_QUALITY,
+} from '../shared/camera.ts';
 import { LiveTicketSchema } from '../shared/live.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 
@@ -82,8 +88,11 @@ export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
       summary: 'The camera (WebSocket, go2rtc protocol)',
       description:
         "A WebSocket (`wss://…/api/camera/live`) that speaks go2rtc's own protocol for the printer's camera, " +
-        "so go2rtc's player `video-rtc.js` can point at it; the bridge relays it to go2rtc for the one stream " +
-        'it is set up for. Opened from a browser with `?ticket=…` from `POST /api/camera/live/ticket`; a client ' +
+        "so go2rtc's player `video-rtc.js` can point at it; the bridge relays it to go2rtc for the stream of the " +
+        "chosen `quality`: `1080p` (the default) the camera's own, `720p` a smaller picture for phones that the " +
+        "server re-encodes on its graphics while someone watches – the bridge maps the name to go2rtc's stream, " +
+        'a viewer never names a stream. Opened from a browser with `?ticket=…` from ' +
+        '`POST /api/camera/live/ticket`; a client ' +
         'that can send headers may use a header token instead (`Authorization: Bearer` or `X-API-Key`). The ' +
         'page must be one of the origins the ' +
         'bridge accepts. Messages are JSON texts `{"type","value"}` (`CameraMessage`) and, from the bridge, ' +
@@ -96,12 +105,14 @@ export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
         'once, a viewer more than 2 MiB behind is cut off; the bridge pings every 30 s. Close codes: 1001 the ' +
         'bridge stops, 1003 a binary message from the viewer, 1007 a text that is not such a message, 1008 too ' +
         'many messages before the camera answered, 1013 too many viewers, 1014 the camera is not reachable or ' +
-        'closed its side (the reason says which). A refused handshake (401, 403, 503 without a camera or when ' +
+        "closed its side (the reason says which; also when the 720p stream cannot be encoded, after go2rtc's " +
+        '`error`). A refused handshake (400 for an unknown `quality`, 401, 403, 503 without a camera or when ' +
         'full) carries no body; a browser sees a close with 1006. Reconnect with a new ticket and a growing ' +
         'delay.',
       request: {
         query: z.object({
           ticket: z.string().optional().meta({ description: 'From `POST /api/camera/live/ticket`, once' }),
+          quality: CameraQualitySchema.default(DEFAULT_CAMERA_QUALITY),
         }),
       },
       responses: {
@@ -123,6 +134,8 @@ export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
       if (!isWebSocketHandshake(c)) throw upgradeRequired((m) => m.errors.upgradeRequired);
       if (!camera) throw unavailable((m) => m.errors.cameraOff);
       if (!camera.accepting()) throw unavailable((m) => m.errors.cameraUnavailable);
+      // One of the fixed names, checked by the schema; the relay's adapter maps it to a configured stream.
+      const { quality } = c.req.valid('query');
 
       let session: CameraSession | null = null;
       const upgrade = upgradeWebSocket(
@@ -131,14 +144,17 @@ export function cameraRoutes({ camera, tickets, log }: CameraRouteDeps) {
           onOpen: (_event, ws) => {
             // `ws` of the package `ws`: @hono/node-server hands it in as `raw`.
             const socket = ws.raw as WebSocket;
-            session = camera.open({
-              sendText: (text) => socket.send(text),
-              sendBinary: (data) => socket.send(data, { binary: true }),
-              ping: () => socket.ping(),
-              close: (code, reason) => socket.close(code, reason),
-              terminate: () => socket.terminate(),
-              buffered: () => socket.bufferedAmount,
-            });
+            session = camera.open(
+              {
+                sendText: (text) => socket.send(text),
+                sendBinary: (data) => socket.send(data, { binary: true }),
+                ping: () => socket.ping(),
+                close: (code, reason) => socket.close(code, reason),
+                terminate: () => socket.terminate(),
+                buffered: () => socket.bufferedAmount,
+              },
+              { quality },
+            );
             // Full since the check above (another handshake was faster), or stopping.
             if (!session) return socket.close(CAMERA_CLOSE.tryAgainLater, 'Too many viewers');
             socket.on('message', (data, isBinary) => session?.message(messageBytes(data), isBinary));

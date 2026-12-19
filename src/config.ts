@@ -1,6 +1,7 @@
 // Configuration of the bridge. Everything comes from the environment (a `.env` file on the server), is checked
 // once at the start and handed on as a plain object. No other module reads `process.env`.
 import { z } from 'zod';
+import type { CameraQuality } from './shared/camera.ts';
 import { LANGUAGES, type Language } from './shared/i18n/core.ts';
 import { LOG_LEVELS, type LogLevel } from './lib/log.ts';
 import { ROLES, type Role } from './shared/roles.ts';
@@ -19,12 +20,15 @@ export type MockPrinterConfig =
   /** A recording of the real printer played back, at `speed` times the recorded pace, over and over. */
   | { kind: 'replay'; recording: string; speed: number };
 
-/** go2rtc, which holds the printer's camera stream; the bridge relays its WebSocket for this one stream. */
+/** go2rtc, which holds the printer's camera stream; the bridge relays its WebSocket for these streams only. */
 export type CameraConfig = {
   /** Origin of go2rtc's HTTP API, `http://` or `https://`, without a path. Never published. */
   url: string;
-  /** Name of the stream in go2rtc. Only this stream is reachable through the bridge. */
-  stream: string;
+  /**
+   * Name of the stream in go2rtc for each quality a viewer may choose: `1080p` the camera's own, `720p` the one
+   * go2rtc re-encodes on the graphics. Only these streams are reachable through the bridge.
+   */
+  streams: Record<CameraQuality, string>;
 };
 
 /** The NFC reader (AP-30). With `MOCK_HARDWARE=true` the mock reader stands in for it. */
@@ -261,6 +265,10 @@ const EnvSchema = z.object({
     .string()
     .regex(/^[A-Za-z0-9_-]+$/, { error: STREAM_FORM })
     .default('printer'),
+  GO2RTC_STREAM_720P: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]+$/, { error: STREAM_FORM })
+    .default('printer_720p'),
   NFC_ENABLED: z.enum(['true', 'false'], { error: 'must be true or false' }).default('true'),
   NFC_READER_MATCH: z
     .string()
@@ -387,7 +395,10 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     defaultLanguage: data.DEFAULT_LANGUAGE,
     tokens: { admin: data.ADMIN_TOKEN, panel: data.PANEL_TOKEN, slicer: data.SLICER_TOKEN },
     appOrigins: data.APP_ORIGINS,
-    camera: go2rtc === null ? null : { url: go2rtc, stream: data.GO2RTC_STREAM },
+    camera:
+      go2rtc === null
+        ? null
+        : { url: go2rtc, streams: { '1080p': data.GO2RTC_STREAM, '720p': data.GO2RTC_STREAM_720P } },
     nfc: data.NFC_ENABLED === 'true' ? { readerMatch: data.NFC_READER_MATCH } : null,
     queueAutostart: data.QUEUE_AUTOSTART === 'true',
     app: data.APP_URL && data.APP_API_TOKEN ? { url: data.APP_URL, token: data.APP_API_TOKEN } : null,

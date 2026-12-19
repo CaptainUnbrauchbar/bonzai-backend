@@ -449,12 +449,25 @@ when they need it. Read the section of the area you change; keep it current in t
   only and are **never published** – not through Tailscale Serve, not in the home network. **The app reaches the
   camera through the bridge.** Rejected: Tailscale Serve on a path straight to go2rtc (anyone in the tailnet could
   add streams or restart go2rtc), and go2rtc's own basic authentication (a second secret in the app, no token
-  kinds). The playbook sets go2rtc up this way (`deploy/ansible/README.md`, role `go2rtc`).
+  kinds). The playbook sets go2rtc up this way (`deploy/ansible/README.md`, role `go2rtc`). Beside the passed-through
+  1080p stream go2rtc holds a second one for the phone layout of the app (owner, 2026-12-18, to-do
+  `camera-phone-stream-720p`): `printer_720p`, 1280 × 720 H.264 at the camera's 30 frames a second and about
+  1.1 Mbit/s, which go2rtc re-encodes itself with an `ffmpeg` it starts with the first viewer and stops after the
+  last. ffmpeg reads the 1080p stream from go2rtc's loopback RTSP re-stream (the printer keeps its one connection)
+  and decodes, scales and encodes on the graphics through VAAPI (`h264_vaapi`, low-power entrypoint); the command
+  is written out so that it cannot fall back to software – no software encoder is named, and frames decoded in
+  software are refused by `scale_vaapi` – so a server without working graphics gives an error, never a picture
+  made on the processor (the measurements: `../docs/HARDWARE.md`, Server, "Video encoding").
 - Camera relay (to-do `camera-relay-route`): `GET /api/camera/live` (admin, panel, slicer) is a WebSocket that speaks
   go2rtc's own protocol, so go2rtc's player `video-rtc.js` points at it; each viewer gets a WebSocket of its own to
-  go2rtc's `/api/ws?src=<GO2RTC_STREAM>` (`src/adapters/camera/go2rtc.ts`), and `src/services/camera/relay.ts`
-  (no Hono, no `ws`) joins the two. The viewer never names the stream or a path: the bridge sets `src` itself and
-  drops the viewer's query. Over the WebSocket go the WebRTC signalling and, as the fallback, MSE video; with WebRTC
+  go2rtc's `/api/ws?src=<stream>` (`src/adapters/camera/go2rtc.ts`), and `src/services/camera/relay.ts`
+  (no Hono, no `ws`) joins the two. The viewer chooses the picture by a fixed name, `?quality=1080p` (the default,
+  so every client from before the choice is unchanged: the panel and the device page) or `?quality=720p`; the
+  route checks it against `CameraQualitySchema` (`src/shared/camera.ts`; anything else is a 400 in the handshake)
+  and the adapter maps it to `GO2RTC_STREAM` or `GO2RTC_STREAM_720P` (own keys only). The viewer never names the
+  stream or a path: the bridge sets `src` itself and drops the rest of the viewer's query. When the 720p stream
+  cannot be encoded go2rtc answers with its `error` and closes, which the viewer sees as `error` and 1014. Both
+  qualities count against the same cap of viewers. Over the WebSocket go the WebRTC signalling and, as the fallback, MSE video; with WebRTC
   the video itself flows directly between the browser and go2rtc's port 8555 (TCP and UDP, all interfaces; go2rtc
   offers its addresses in the home network and in the tailnet, no public STUN server), and go2rtc's player closes
   the WebSocket once the video plays – the WebRTC session goes on without it. Where that port cannot be reached,
@@ -481,8 +494,9 @@ when they need it. Read the section of the area you change; keep it current in t
   camera is set up – a route of its own rather than a snapshot field, because the camera is no printer state and
   its access may differ (the slicer); the snapshot stays as it is. `GO2RTC_URL` (default `http://127.0.0.1:1984`
   with real hardware; with `MOCK_HARDWARE=true` no camera unless it is set; `off`: no camera – an empty value means
-  the default, as for every variable) and `GO2RTC_STREAM` (default `printer`; a plain name, because go2rtc would
-  take a URL in `src` as a new source). The address for the app is the bridge's own (B6) plus the route:
+  the default, as for every variable), `GO2RTC_STREAM` (default `printer`; a plain name, because go2rtc would
+  take a URL in `src` as a new source) and `GO2RTC_STREAM_720P` (default `printer_720p`, the name the playbook
+  gives the re-encoded stream; a plain name as well). The address for the app is the bridge's own (B6) plus the route:
   `wss://<server>.<tailnet>.ts.net/api/camera/live`.
 - Camera in the app (for its task): fetch `GET /api/camera`; if `available`, fetch a ticket with
   `POST /api/camera/live/ticket` and open `wss://<bridge>/api/camera/live?ticket=…`. The simplest player is

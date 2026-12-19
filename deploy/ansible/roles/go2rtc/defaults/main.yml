@@ -26,4 +26,33 @@ go2rtc_stream_name: printer
 # self-signed). Needs "LAN Only Liveview" on the printer.
 go2rtc_stream_source: 'rtspx://bblp:${PRINTER_ACCESS_CODE}@${PRINTER_HOST}:322/streaming/live/1'
 
-go2rtc_memory_max: 256M
+# The phone layout's camera (to-do camera-phone-stream-720p, owner 2026-12-18): a second stream that go2rtc
+# re-encodes itself on the graphics – 1280 × 720, H.264, VBR around 1.1 Mbit/s, the camera's 30 frames a second
+# kept. go2rtc starts the ffmpeg for it with its first viewer and stops it after the last; it reads the stream above
+# from go2rtc's own RTSP re-stream, so the printer still sees one connection.
+#
+# Hardware only, never software: an `exec:` source with ffmpeg's arguments written out rather than go2rtc's
+# `ffmpeg:…#hardware=vaapi` template, which uploads software-decoded frames when hardware decoding fails
+# (`format=vaapi|nv12,hwupload`), and whose `#hardware` without a value probes and falls back to libx264. Here the
+# encoder is `h264_vaapi` (no software encoder is named anywhere), decoding is `-hwaccel vaapi` with VAAPI frames
+# as output, and the filter chain has no `hwupload`: frames that were decoded in software reach `scale_vaapi`,
+# which refuses them, so ffmpeg ends and the viewer gets go2rtc's error instead of a picture made on the processor.
+# `-low_power 1`: the N150 offers H.264 encoding only as VAEntrypointEncSliceLP (`vainfo`, ../docs/HARDWARE.md).
+# `{output}` is go2rtc's own: the RTSP address it lets ffmpeg publish to.
+go2rtc_stream_720p_name: printer_720p
+go2rtc_render_device: /dev/dri/renderD128
+go2rtc_stream_720p_source: >-
+  exec:ffmpeg -hide_banner -nostdin -v error
+  -hwaccel vaapi -hwaccel_device {{ go2rtc_render_device }} -hwaccel_output_format vaapi
+  -fflags nobuffer -flags low_delay -timeout 5000000 -rtsp_transport tcp
+  -i rtsp://{{ go2rtc_rtsp_listen }}/{{ go2rtc_stream_name }}?video
+  -an -vf scale_vaapi=w=1280:h=720:format=nv12
+  -c:v h264_vaapi -low_power 1 -rc_mode VBR -b:v 1100k -maxrate 1600k -bufsize 2200k -g 60 -bf 0
+  -profile:v high -sei 0
+  -user_agent ffmpeg/go2rtc -rtsp_transport tcp -f rtsp {output}
+
+# What the 720p stream needs: the VAAPI driver of Intel's graphics, vainfo to check it, and ffmpeg (Debian 13 main).
+go2rtc_packages: [vainfo, intel-media-va-driver, ffmpeg]
+
+# go2rtc itself and the ffmpeg of the 720p stream (one cgroup).
+go2rtc_memory_max: 512M

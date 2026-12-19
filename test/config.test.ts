@@ -40,7 +40,7 @@ describe('loadConfig', () => {
         slicer: TOKENS.SLICER_TOKEN,
       },
       appOrigins: [],
-      camera: { url: 'http://127.0.0.1:1984', stream: 'printer' },
+      camera: { url: 'http://127.0.0.1:1984', streams: { '1080p': 'printer', '720p': 'printer_720p' } },
       nfc: { readerMatch: 'PICC' },
       queueAutostart: true,
       app: null,
@@ -353,13 +353,14 @@ describe('loadConfig: NFC', () => {
 
 describe('loadConfig: camera', () => {
   const mock = { ...TOKENS, MOCK_HARDWARE: 'true' };
+  const STREAMS = { '1080p': 'printer', '720p': 'printer_720p' };
 
   it('relays go2rtc on its server address with real hardware, and none with mock hardware, unless told', () => {
-    expect(loadConfig(PRINTER).camera).toEqual({ url: 'http://127.0.0.1:1984', stream: 'printer' });
+    expect(loadConfig(PRINTER).camera).toEqual({ url: 'http://127.0.0.1:1984', streams: STREAMS });
     expect(loadConfig(mock).camera).toBeNull();
     expect(loadConfig({ ...mock, GO2RTC_URL: 'http://localhost:1984' }).camera).toEqual({
       url: 'http://localhost:1984',
-      stream: 'printer',
+      streams: STREAMS,
     });
   });
 
@@ -372,11 +373,22 @@ describe('loadConfig: camera', () => {
     expect(loadConfig({ ...PRINTER, GO2RTC_URL: '' }).camera).toMatchObject({ url: 'http://127.0.0.1:1984' });
   });
 
-  it('reads the address and the stream name', () => {
+  it('reads the address and the names of both streams', () => {
     expect(
-      loadConfig({ ...PRINTER, GO2RTC_URL: 'https://Camera.example:8443/', GO2RTC_STREAM: 'printer_2' })
-        .camera,
-    ).toEqual({ url: 'https://camera.example:8443', stream: 'printer_2' });
+      loadConfig({
+        ...PRINTER,
+        GO2RTC_URL: 'https://Camera.example:8443/',
+        GO2RTC_STREAM: 'printer_2',
+        GO2RTC_STREAM_720P: 'printer-2-small',
+      }).camera,
+    ).toEqual({
+      url: 'https://camera.example:8443',
+      streams: { '1080p': 'printer_2', '720p': 'printer-2-small' },
+    });
+  });
+
+  it('takes an empty GO2RTC_STREAM_720P as not set', () => {
+    expect(loadConfig({ ...PRINTER, GO2RTC_STREAM_720P: '' }).camera?.streams['720p']).toBe('printer_720p');
   });
 
   it.each([
@@ -395,6 +407,9 @@ describe('loadConfig: camera', () => {
     (value) => {
       expect(problemsOf({ ...PRINTER, GO2RTC_STREAM: value })).toEqual([
         'GO2RTC_STREAM: must consist of letters, digits, - and _ only',
+      ]);
+      expect(problemsOf({ ...PRINTER, GO2RTC_STREAM_720P: value })).toEqual([
+        'GO2RTC_STREAM_720P: must consist of letters, digits, - and _ only',
       ]);
     },
   );
