@@ -34,6 +34,7 @@ export const SPOOL_LOAD_FAILURES = [
   'printer_unreachable',
   'awaiting_slots',
   'control_busy',
+  'filament_change',
   'write_failed',
   'internal',
 ] as const;
@@ -129,7 +130,8 @@ export const SpoolLoadFailureSchema = z
         'Bambu spool where one was expected. `read_timeout`: the AMS did not finish reading the slot in time. ' +
         '`printer_unreachable`: no fresh report of the printer. `awaiting_slots`: the printer is connected but ' +
         'has not reported the slots again since the connection was made. `control_busy`: another printer ' +
-        'command stayed under way. `write_failed`: writing or assigning the slot failed – `error_code` and ' +
+        'command stayed under way. `filament_change`: the AMS was busy with a filament change for too long ' +
+        '(the window waits for a change to end – its own time stands still – but not for ever). `write_failed`: writing or assigning the slot failed – `error_code` and ' +
         '`message` are those of `PUT /api/slots/{ams_id}/{tray_id}`. `internal`: an unexpected error',
     }),
     error_code: z.string().nullable().meta({
