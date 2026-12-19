@@ -16,15 +16,58 @@ export const BOOKINGS_PATH = '/api/bridge/bookings';
 /** The path of a request's progress snapshot. */
 export const progressPath = (requestId: number) => `/api/bridge/requests/${requestId}/progress`;
 
-/** The limits of contract 1 (section 2); `hello` names the app's own, the same today. */
+/** The limits of contract 1 (section 2): what the bridge assumes until the app's `hello` names its own. */
 export const CHANNEL_LIMITS = {
   eventsPerCall: 5,
   bookingsPerCall: 10,
+  /** The largest body of a call, in bytes. */
+  bodyBytes: 65_536,
   /** One snapshot per request every this many seconds at most; one more at once when `state` changes. */
   progressIntervalSeconds: 30,
   /** A snapshot that is not an end state goes stale in the app this long after it arrived. */
   progressStaleSeconds: 120,
 } as const;
+
+/** The limits in force for a connection: the app's (from its `hello`) where valid, else the contract's. */
+export type ChannelLimits = { -readonly [K in keyof typeof CHANNEL_LIMITS]: number };
+
+/**
+ * The field of `hello.limits` for each limit and the range the bridge accepts for it; anything outside is not
+ * believed (a broken or hostile app must not make the bridge flood it or go silent) and the contract's constant
+ * stays. The bridge itself sends one entry per call and small bodies, so it keeps within the first three whatever
+ * they say; the progress pace follows the last two.
+ */
+export const HELLO_LIMIT_FIELDS = {
+  eventsPerCall: { field: 'events_per_call', min: 1, max: 50 },
+  bookingsPerCall: { field: 'bookings_per_call', min: 1, max: 50 },
+  bodyBytes: { field: 'body_bytes', min: 1024, max: 1_048_576 },
+  progressIntervalSeconds: { field: 'progress_interval_seconds', min: 5, max: 300 },
+  progressStaleSeconds: { field: 'progress_stale_seconds', min: 30, max: 3600 },
+} as const satisfies Record<keyof ChannelLimits, { field: string; min: number; max: number }>;
+
+const helloLimitSchemas = Object.fromEntries(
+  Object.entries(HELLO_LIMIT_FIELDS).map(([key, { min, max }]) => [key, z.number().int().min(min).max(max)]),
+) as Record<keyof ChannelLimits, z.ZodNumber>;
+
+/**
+ * The limits for a connection from the `limits` of a `hello` (any value: an older app sends none). Each limit is
+ * taken on its own when it is an integer in its range, else the contract's constant is used; `invalid` names the
+ * fields (never their values) of a `limits` object that were missing or out of range, and is empty when the app
+ * sent no `limits` at all.
+ */
+export function resolveChannelLimits(raw: unknown): { limits: ChannelLimits; invalid: string[] } {
+  const limits: ChannelLimits = { ...CHANNEL_LIMITS };
+  if (raw === undefined || raw === null) return { limits, invalid: [] };
+  const source = typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const invalid: string[] = [];
+  for (const key of Object.keys(HELLO_LIMIT_FIELDS) as (keyof ChannelLimits)[]) {
+    const { field } = HELLO_LIMIT_FIELDS[key];
+    const parsed = helloLimitSchemas[key].safeParse(source[field]);
+    if (parsed.success) limits[key] = parsed.data;
+    else invalid.push(field);
+  }
+  return { limits, invalid };
+}
 
 /** ISO 8601 in UTC with `Z`, to the second: what the bridge sends (the app also takes fractions). */
 const timestamp = () =>

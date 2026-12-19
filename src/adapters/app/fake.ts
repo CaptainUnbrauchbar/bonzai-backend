@@ -152,6 +152,11 @@ export type FakeAppControls = {
   setFailure(failure: AppFailure | null): void;
   /** How the fake answers `hello` (and, for `no_endpoints`, every delivery) from now on. Default `ok`. */
   setHello(mode: FakeHelloMode): void;
+  /**
+   * What `limits` of the fake's `hello` holds from now on, as the app would send it: any value, `undefined` leaves the
+   * field out (an app from before the limits). Default the contract's own.
+   */
+  setHelloLimits(limits: unknown): void;
   /** How often `hello` was asked. */
   helloCalls(): number;
   /** `false`: plays an app older than v1.8.1, without the key-only route for spool fields (404). Default `true`. */
@@ -251,6 +256,13 @@ export function createFakeApp(
   let maxInFlight = 0;
   let helloMode: FakeHelloMode = 'ok';
   let helloCount = 0;
+  let helloLimits: unknown = {
+    events_per_call: 5,
+    bookings_per_call: 10,
+    body_bytes: 65536,
+    progress_interval_seconds: 30,
+    progress_stale_seconds: 120,
+  };
   let spoolFieldsRoute = true;
   let slicerPresetField = true;
   /** The OrcaSlicer preset per item, as the app derives it from the category. */
@@ -456,13 +468,7 @@ export function createFakeApp(
         app_version: '1.9.0',
         now: isoNow(now()),
         token: 'bridge',
-        limits: {
-          events_per_call: 5,
-          bookings_per_call: 10,
-          body_bytes: 65536,
-          progress_interval_seconds: 30,
-          progress_stale_seconds: 120,
-        },
+        ...(helloLimits === undefined ? {} : { limits: structuredClone(helloLimits) }),
         event_types: ['job_started', 'job_completed', 'job_failed', 'job_cancelled', 'job_outcome'],
       };
     },
@@ -565,6 +571,9 @@ export function createFakeApp(
     },
     setHello(mode) {
       helloMode = mode;
+    },
+    setHelloLimits(limits) {
+      helloLimits = limits;
     },
     helloCalls: () => helloCount,
     setSpoolFieldsRoute(available) {

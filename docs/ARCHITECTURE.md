@@ -2118,7 +2118,16 @@ when they need it. Read the section of the area you change; keep it current in t
     or else by the next delivery's `404`. **A successful spool request never opens the gate** – it proves that the app
     is there and takes the token for its spools, not that it has the channel; for `unreachable`, `unauthorized` and
     `forbidden` it lets `hello` be asked at once, which decides. A `hello` whose `now` is more than 5 minutes off the
-    bridge's clock is logged as a warning. Its `limits` are not used yet: the outbox sends one item per call.
+    bridge's clock is logged as a warning.
+    **The `limits` of `hello`** (`resolveChannelLimits` in `src/shared/channel.ts`; `Outbox.limits()`): each of the five
+    is taken on its own when it is an integer in the bridge's sane range – `events_per_call` and `bookings_per_call`
+    1 to 50, `body_bytes` 1 KiB to 1 MiB, `progress_interval_seconds` 5 to 300, `progress_stale_seconds` 30 to 3600 – and
+    the contract's constant (`CHANNEL_LIMITS`) stands for one that is missing or outside it. The fields of a `limits`
+    object with such a limit are logged once at warn (names, never values; a repeat of the same fields is not logged
+    again); an app that sends no `limits` (from before them) gets the constants without a warning, and a bad `limits`
+    never fails the `hello` itself. They hold for the connection: the gate closing for any reason (`401`, `403`,
+    `404`, a `hello` that fails) and a restart put the constants back until the next `hello` opens the gate. The
+    outbox itself sends one item per call and bodies far below any range, so only the progress pace uses them today.
     `askGate()` lets a sender outside the outbox – the progress snapshots, never queued – have `hello` asked while
     nothing waits: once at once while the gate is unchecked or its next ask is due, never while it is open, and
     without a timer of its own, so a closed gate is asked no more often than with entries waiting.
@@ -2188,7 +2197,8 @@ when they need it. Read the section of the area you change; keep it current in t
     `deliveryAttempts()` and `maxConcurrentDeliveries()` for the tests. It answers `hello` by contract 1;
     `controls.setHello('no_endpoints' | 'other_contract' | 'invalid' | 'ok')` plays an app without the channel (404
     on `hello` and on every delivery), one of another contract, or an unreadable answer, and `helloCalls()` counts
-    the asks. `test/app/fake-app-server.ts` serves it over HTTP under `/api/bridge/`. With mock hardware and no
+    the asks, and `controls.setHelloLimits(value)` sets what its `hello` says in `limits` (any value; `undefined` leaves
+    the field out, as an app from before the limits). `test/app/fake-app-server.ts` serves it over HTTP under `/api/bridge/`. With mock hardware and no
     `APP_URL` the outbox delivers to it.
 - Job events and progress (AP-27, AP-47, to-do `bridge-events-progress-wiring`; built 2026-12-18 against the fake
   app): what the app hears of a job that points to one of its requests, by contract 1 of the bridge → app channel
@@ -2247,8 +2257,9 @@ when they need it. Read the section of the area you change; keep it current in t
     request, or an app that lost the channel – its outbox then closes the gate) the job waits until the gate opens
     again; after `stored: false, reason: ended` (the app has not taken the job's `job_started` yet, as after a new
     database, or the job is over there) it tries again after a minute. One log line per failure class, never the
-    body. The snapshot names nothing of the printer. The interval is the contract's 30 s, not
-    yet the `limits` of the app's `hello` (the outbox does not keep them).
+    body. The snapshot names nothing of the printer. The interval is the app's `progress_interval_seconds` from its
+    `hello` (`Outbox.limits()`, read at every look), the contract's 30 s without a valid one; the unchanged-values
+    snapshot goes 30 s before the app's `progress_stale_seconds` (90 s for 120 s), never faster than the interval.
   - **Fake app:** `createFakeApp({ checkChannel: true })` (mock hardware and these tests) refuses an events body that
     does not fit `src/shared/channel.ts` with 400, as the app does, and keeps the progress snapshots
     (`controls.progress()`, answered `stored`, `older` for an older `captured_at`, or as `queueProgressOutcomes`

@@ -148,7 +148,8 @@ export const AppHelloSchema = z.looseObject({
   app_version: z.string().optional(),
   now: z.string().optional(),
   token: z.string().optional(),
-  limits: z.record(z.string(), z.number()).optional(),
+  /** Read by `resolveChannelLimits`, which takes each limit on its own: a bad one must not fail the whole hello. */
+  limits: z.unknown().optional(),
   event_types: z.array(z.string()).optional(),
 });
 export type AppHello = z.infer<typeof AppHelloSchema>;

@@ -26,6 +26,8 @@ let reading: PrinterReading;
 let clock: number;
 let gateOpen: boolean;
 let gateAsks: number;
+/** The limits of the connection, as the outbox has them from the app's hello. */
+let gateLimits: { progressIntervalSeconds: number; progressStaleSeconds: number };
 const gateListeners = new Set<() => void>();
 
 /** The outbox's gate opens: the reporter hears of it, as from `outbox.onGateOpened`. */
@@ -50,6 +52,7 @@ function open(log: Logger = silentLogger): void {
         gateListeners.add(listener);
         return () => void gateListeners.delete(listener);
       },
+      limits: () => gateLimits,
     },
     log,
   });
@@ -65,6 +68,7 @@ beforeEach(() => {
   clock = 0;
   gateOpen = true;
   gateAsks = 0;
+  gateLimits = { progressIntervalSeconds: 30, progressStaleSeconds: 120 };
   gateListeners.clear();
   open();
 });
@@ -179,6 +183,50 @@ describe('the pace', () => {
     expect(second?.expected_end_at).toBe(
       isoNow(new Date(Date.parse(second?.captured_at ?? '') + 70 * 60_000)),
     );
+  });
+
+  it("follows the interval and the stale time of the app's hello, and the contract's again when they change back", async () => {
+    gateLimits = { progressIntervalSeconds: 10, progressStaleSeconds: 60 };
+    await readyAndStart();
+    await report('RUNNING', {
+      progress_percent: 0,
+      remaining_minutes: 100,
+      layer_current: 1,
+      layer_total: 300,
+    });
+    await printFor(25, 1);
+    // One at once on the change of state, then every 10 s while values change: 10 s and 20 s after the last.
+    expect(states()).toEqual(['preparing', 'printing', 'printing', 'printing']);
+    const [, first, second] = snapshots();
+    expect(Date.parse(second?.captured_at ?? '') - Date.parse(first?.captured_at ?? '')).toBe(10_000);
+
+    // A connection that was lost falls back to the contract's 30 s until a new hello says otherwise.
+    gateLimits = { progressIntervalSeconds: 30, progressStaleSeconds: 120 };
+    const before = snapshots().length;
+    await printFor(20, 30);
+    expect(snapshots().length).toBe(before);
+  });
+
+  it("sends unchanged values 30 s ahead of the app's stale time, and never faster than its interval", async () => {
+    gateLimits = { progressIntervalSeconds: 20, progressStaleSeconds: 60 };
+    await readyAndStart();
+    await report('PAUSE');
+    expect(states()).toEqual(['preparing', 'paused']);
+    for (let i = 0; i < 35; i += 1) {
+      vi.advanceTimersByTime(1000);
+      await report('PAUSE');
+    }
+    // Stale after 60 s: unchanged values go after 30 s, not after the contract's 90 s.
+    expect(states()).toEqual(['preparing', 'paused', 'paused']);
+
+    gateLimits = { progressIntervalSeconds: 60, progressStaleSeconds: 60 };
+    const before = snapshots().length;
+    for (let i = 0; i < 40; i += 1) {
+      vi.advanceTimersByTime(1000);
+      await report('PAUSE');
+    }
+    // The interval is the floor: no unchanged snapshot 45 s after the last, though 30 s would do for the stale time.
+    expect(snapshots().length).toBe(before);
   });
 
   it('sends a pause at once, and unchanged values only every 90 s while the printer reports', async () => {

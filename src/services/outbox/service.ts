@@ -44,6 +44,7 @@ import type { Database } from '../../db/database.ts';
 import { conflict, notFound } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
 import { isoNow } from '../../lib/time.ts';
+import { CHANNEL_LIMITS, resolveChannelLimits, type ChannelLimits } from '../../shared/channel.ts';
 import type {
   OutboxGateReason,
   OutboxGateState,
@@ -149,6 +150,11 @@ export interface Outbox {
   lost(kind: string): void;
   /** Tells `listener` whenever the gate opens after it was unchecked or closed; returns the unsubscribe. */
   onGateOpened(listener: () => void): () => void;
+  /**
+   * The limits in force for the app now: its `hello`'s where valid, the contract's constants after a closed gate and
+   * until the next `hello` (and for an app that sends none).
+   */
+  limits(): ChannelLimits;
   status(): OutboxStatus;
   /**
    * Sends a parked entry again: it waits at its old place in the order, due at once, with its same id as the
@@ -325,6 +331,10 @@ export function createOutbox(options: OutboxOptions): Outbox {
     appVersion: null as string | null,
     contracts: null as number[] | null,
   };
+  /** The limits in force: the contract's until a `hello` opens the gate, the app's from then until the gate closes. */
+  let limits: ChannelLimits = { ...CHANNEL_LIMITS };
+  /** The invalid fields of the last `hello` that was logged, so that a repeat is not logged again. */
+  let warnedLimits = '';
   /** The failure code of the current row of failures, so that it is logged once. */
   let failingWith: AppFailure | null = null;
   /**
@@ -388,6 +398,8 @@ export function createOutbox(options: OutboxOptions): Outbox {
   function closeGate(reason: OutboxGateReason, status: number | null, at: number, nextCheckAt: number): void {
     const changed = gate.state !== 'closed' || gate.reason !== reason;
     gate = { ...gate, state: 'closed', reason, status, since: changed ? at : gate.since, nextCheckAt };
+    // A connection that is gone takes its limits with it: the contract's stand until the next hello.
+    limits = { ...CHANNEL_LIMITS };
     if (changed) {
       log.warn('The outbox holds its entries back until the app’s hello says otherwise', {
         reason,
@@ -409,6 +421,19 @@ export function createOutbox(options: OutboxOptions): Outbox {
       appVersion: hello.app_version ?? null,
       contracts: hello.contracts,
     };
+    const resolved = resolveChannelLimits(hello.limits);
+    limits = resolved.limits;
+    const invalid = resolved.invalid.join(',');
+    if (invalid !== warnedLimits) {
+      warnedLimits = invalid;
+      if (invalid !== '')
+        log.warn(
+          'The app’s hello has limits that are missing or out of range; the contract’s stand for them',
+          {
+            fields: resolved.invalid,
+          },
+        );
+    }
     if (changed) {
       log.info('The app speaks the bridge’s contract; the outbox delivers', {
         contract: APP_CHANNEL_CONTRACT,
@@ -659,6 +684,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
       lost = { count: lost.count + 1, lastAt: isoNow(now()), lastKind: kind };
     },
 
+    limits: () => limits,
     onGateOpened(listener) {
       gateListeners.add(listener);
       return () => {
