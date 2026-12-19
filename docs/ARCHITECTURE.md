@@ -300,7 +300,10 @@ when they need it. Read the section of the area you change; keep it current in t
   `source` with name, URL, commit, date and a notice whose texts these are; `hms` code → `[en, de]`, 16 hex digits;
   `print_error` the same with 8; `null` where a language has none; the codes in a fixed order – sorted, except
   that JavaScript lists all-digit codes below 2^32 such as `18008003` first – so a commit gives the same file byte
-  for byte). The Ansible role runs it at every deploy (`bridge_hms_texts`); not Bambu Lab's own endpoint,
+  for byte). The Ansible role runs it at every deploy (`bridge_hms_texts`; three tries, and a run that leaves the
+  data folder without the file ends with an ignored failure the recap counts – three deploys of 2026-12-18/19 went by
+  without texts, unseen); `GET /api/health` says whether the running bridge read them (`hms_texts`: `loaded`, the
+  source's `ref`, the counts; added after 0.6.1); not Bambu Lab's own endpoint,
   because the scope rules out Bambu Lab's cloud APIs. Measured 2026-12-18: 6267 HMS and 1663 `print_error` codes
   (every model's, the packed lists do not say which a P2S has), 2.1 MB on disk, about 4.7 MB of heap, read in about
   40 ms; for about a quarter of the HMS codes Bambu Lab's current P2S list words it otherwise (older wording, or the

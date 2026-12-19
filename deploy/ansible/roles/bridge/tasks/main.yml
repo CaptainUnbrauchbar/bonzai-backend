@@ -271,7 +271,9 @@
 # Bambu Lab's texts of the printer's codes may not be committed (src/services/hms/build.ts), so the release's script
 # fetches them here, as the build account, and the file goes into the data folder. The same pinned source gives the
 # same file, so the copy changes (and restarts the bridge) only when the texts do. A failed fetch keeps the texts
-# there were; without any the bridge shows the codes alone.
+# there were; without any the bridge shows the codes alone. A fetch is tried three times (GitHub or the network may
+# be away for a moment), and a run that leaves the bridge without any texts ends with a failure it ignores, so that
+# the recap shows `ignored=1` (to-do hms-texts-fetch-fails-at-deploy: three deploys went by without texts, unseen).
 
 - name: Fetch the HMS texts
   when: bridge_hms_texts | bool and not ansible_check_mode
@@ -289,14 +291,19 @@
       environment:
         HOME: '{{ bridge_build_home }}'
       register: bridge_hms_fetch
+      until: bridge_hms_fetch.rc == 0
+      retries: 2
+      delay: 10
       changed_when: false
       failed_when: false
 
     - name: Say that the HMS texts could not be fetched
       ansible.builtin.debug:
         msg: >-
-          {{ bridge_hms_fetch.stderr | default('', true) | trim }} The bridge keeps the HMS texts it had; without any
-          it shows the printer's codes alone.
+          The fetch ended with exit code {{ bridge_hms_fetch.rc }} after {{ bridge_hms_fetch.attempts | default(1) }}
+          tries: {{ (bridge_hms_fetch.stderr | default('', true) | trim)[-600:] }}
+          {{ (bridge_hms_fetch.stdout | default('', true) | trim)[-300:] }} The bridge keeps the HMS texts it had;
+          without any it shows the printer's codes alone.
       when: bridge_hms_fetch.rc != 0
 
     - name: Put the HMS texts into the data folder
@@ -368,3 +375,23 @@
         | sort(attribute='mtime', reverse=true))[bridge_keep_releases | int:] }}
   loop_control:
     label: '{{ item.path | basename }}'
+
+# The HMS texts once more, last: a run whose fetch failed with no file in the data folder must not pass unseen. ----
+
+- name: Look for the HMS texts in the data folder
+  ansible.builtin.stat:
+    path: '{{ bridge_data_dir }}/hms-catalogue.json'
+  register: bridge_hms_file
+  when: bridge_hms_texts | bool and not ansible_check_mode
+
+- name: Report a bridge without HMS texts
+  ansible.builtin.fail:
+    msg: >-
+      The bridge has no HMS texts: the fetch failed (see "Say that the HMS texts could not be fetched" above) and
+      {{ bridge_data_dir }}/hms-catalogue.json does not exist, so the panel and the app show the printer's codes
+      without text. The deploy itself went through. Run the playbook again, or fetch by hand as described in
+      deploy/ansible/README.md ("bridge"); GET /api/health says `hms_texts.loaded`.
+  ignore_errors: true
+  when:
+    - bridge_hms_texts | bool and not ansible_check_mode
+    - not bridge_hms_file.stat.exists
