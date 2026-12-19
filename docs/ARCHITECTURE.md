@@ -1255,9 +1255,12 @@ when they need it. Read the section of the area you change; keep it current in t
     page by page (`limit=100&offset=…` until a short page; an app from before AP-32 ignores the two and answers
     everything at once – more than a page, or the same items again, ends the reading) and replaces all rows in one
     transaction – at the start, every `APP_SYNC_MINUTES`, after every slot assignment (see "AMS slots and spool
-    assignment"), and on demand; a refresh under way is joined, never started twice, unless the caller knows of a
-    change its list may predate (`refresh({ after: true })`: one more follows it, shared by every such caller) – and (2) by the app's answer to a create or a link, written at once
-    (a row that still holds the same tag UID loses it). A create or link that ends while a refresh runs is kept if
+    assignment"), and on demand (`POST /api/app-access/refresh`: the app after it changed a spool, see "The spool
+    shown follows the app"); a refresh under way is joined, never started twice, unless the caller knows of a
+    change its list may predate (`refresh({ after: true })`: one more follows it, shared by every such caller) – (2)
+    by the app's answer to a create or a link, written at once (a row that still holds the same tag UID loses it) –
+    and (3) by what the app says is left on a spool after a usage booking (`SpoolService.setQuantity`, called by the
+    bookings' `answered`). A create or link that ends while a refresh runs is kept if
     it is newer than the refresh's list, and so is what a booking's answer left in a spool while a refresh runs
     (`beginRefresh` marks the start; `setQuantity` notes the spool, and `replaceAll` keeps its row from the list's
     older value until the next refresh). **A failed refresh keeps the copy** and records its time and failure code in
@@ -1292,8 +1295,8 @@ when they need it. Read the section of the area you change; keep it current in t
   - **API** (`src/routes/spools.ts`, `allow('admin', 'panel')`, not the slicer; schemas in `src/shared/spools.ts`):
     `GET /api/app-access` – `{ configured, source: app|fake|null, missing_variable, reachable, refreshing,
     last_attempt_at, last_success_at, spool_count, sync_interval_minutes, last_error: { code, message, at } | null }`
-    (the message in the language of the request); `POST /api/app-access/refresh` – the same after a refresh, or the
-    failure; `GET /api/spools?q=&limit=` – `{ spools, synced_at }`, every word of `q` in name, material, colour,
+    (the message in the language of the request); `POST /api/app-access/refresh` – the same after a refresh (with
+    `after`: one more follows a refresh under way), or the failure; `GET /api/spools?q=&limit=` – `{ spools, synced_at }`, every word of `q` in name, material, colour,
     colour code or maker, by name (default 50, at most 200); `GET /api/spools/by-nfc-uid/{uid}` and
     `GET /api/spools/by-tray-uuid/{uuid}` – a `Spool` or 404; `POST /api/spools` – 201 with the `Spool`;
     `POST /api/spools/{id}/link` with `{ nfc_uid?, bambu_tray_uuid?, tray_info_idx?, replace? }` – 200 with the
@@ -1397,10 +1400,18 @@ when they need it. Read the section of the area you change; keep it current in t
     its old weight for up to `APP_SYNC_MINUTES` (seen on the server on 2026-12-19). Now every assignment (`put` of
     the slot service: by hand, after a scan, an original Bambu spool by its spool ID) refreshes the copy in the
     background, with `after` – a refresh under way may have read its list before the weighing – and every change of
-    the copy (a refresh that succeeded, a create, a link; `SpoolService.subscribe`) sends the list again with
-    `event` `null` while a slot holds a spool. The assignment never waits for the app: without the internet it
-    stands, and the copy stays as it was. A booking's answer (`setQuantity` of the outbox) does not send the list;
-    the next refresh does.
+    the copy (a refresh that succeeded, a create, a link, a booking's answer; `SpoolService.subscribe`) sends the
+    list again with `event` `null` while a slot holds a spool. The assignment never waits for the app: without the
+    internet it stands, and the copy stays as it was. **The app says when a spool changed:** after a weighing, an
+    adjustment, an edit, a delete, a booking it assigns afterwards or an import of filament, the admin's browser
+    calls `POST /api/app-access/refresh` of the bridge it has set up (the same admin token as for the printer view;
+    a second change within a moment is one call), so the copy and the slots list follow within a second. Nothing
+    new opens towards the bridge: it is the browser that already reads the printer, and the app's Worker never
+    calls the bridge. It is a hint, not a promise – a change made where no bridge is set up (another device, a
+    script with an API token, a phone away from home) reaches the copy with the next periodic refresh, as before,
+    and so does every change for a bridge or an app from before this (the route is from v0.3; before it joined a
+    refresh under way instead of following it). The app's printer tab also takes a slot's grams from its own
+    inventory, not from the copy (app v1.16.0).
   - **The refusal while the slots are awaited** (`slotsAwaitedError` in `control.ts`): `PUT /api/slots/…`,
     `…/check` and `…/reread` answer 503 `unavailable`, as for a printer out of reach, but with a text of their own
     in English and German ("The printer is connected, but since the connection was made it has not yet reported

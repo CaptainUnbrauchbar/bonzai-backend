@@ -108,11 +108,14 @@ export function spoolRoutes({ spools, outbox = null, defaultLanguage }: SpoolRou
       summary: 'Refresh the spool copy now',
       description:
         'Reads all filament spools from the app and replaces the copy with them, and answers the state ' +
-        'afterwards. A refresh under way is joined. When it fails the copy stays as it was.',
+        'afterwards. A refresh under way may have read its list before the change the caller knows of, so one ' +
+        'more follows it (shared by every caller that asks meanwhile). When it fails the copy stays as it was. ' +
+        'A copy that changed sends the slots list again on the live feed. The app calls it after it changed a ' +
+        "filament spool (a weighing, an edit, a booking, a delete); the panel's AMS view has it as its refresh.",
       responses: { 200: jsonContent(AppAccessStatusSchema, 'Refreshed; the state'), ...appErrors },
     }),
     async (c) => {
-      await spools.refresh();
+      await spools.refresh({ after: true });
       return c.json(status(c), 200);
     },
   );

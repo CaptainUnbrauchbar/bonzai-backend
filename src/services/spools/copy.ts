@@ -43,8 +43,8 @@ export type SyncRecord = {
 export type SpoolCopyStore = ReturnType<typeof createSpoolCopyStore>;
 
 /**
- * Per database, while a refresh runs: the spools whose quantity a booking's answer wrote since it began. The copy
- * stores of the spool service and of the bookings are two objects over one database, so this lives with the module.
+ * Per database, while a refresh runs: the spools whose quantity a booking's answer wrote since it began. Several copy
+ * stores may be open over one database (the print history reads through one), so this lives with the module.
  */
 const writtenDuringRefresh = new WeakMap<Database, Set<number>>();
 
@@ -107,16 +107,17 @@ export function createSpoolCopyStore(db: Database) {
 
     /**
      * What the app says is left on a spool after a booking (AP-34): the copy follows at once, without waiting for the
-     * next refresh. A spool the copy does not have stays out of it.
+     * next refresh. A spool the copy does not have stays out of it. Whether a row was written.
      */
-    setQuantity(appId: number, quantityG: number, syncedAt: string): void {
-      db.run(
+    setQuantity(appId: number, quantityG: number, syncedAt: string): boolean {
+      const { changes } = db.run(
         'UPDATE spool_copy SET quantity_g = ?, synced_at = ? WHERE app_id = ?',
         quantityG,
         syncedAt,
         appId,
       );
       writtenDuringRefresh.get(db)?.add(appId);
+      return changes > 0;
     },
 
     recordFailure(attemptAt: string, failure: AppFailure): void {
