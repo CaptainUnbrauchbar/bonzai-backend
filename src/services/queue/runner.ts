@@ -113,7 +113,8 @@ export type QueueRunner = {
   /** Look again soon. */
   poke(): void;
   /**
-   * A person cancels a job. One that is printing or paused – or starting, once the printer shows it – gets the
+   * A person cancels a job. One that is printing or paused – or starting, once the printer shows it, or at once
+   * while no report since a reconnect has named the print state – gets the
    * `stop` command, report-confirmed; it ends CANCELLED when the printer has stopped. Errors of the stop reach
    * the caller; the cancel stays noted, and cancelling again sends the stop again.
    */
@@ -169,8 +170,8 @@ export function createQueueRunner({
   /** Until when the start of the job may go unseen; set at the send (or, after a restart, when the printer is seen). */
   let deadline: { jobId: number; at: number } | null = null;
   let deadlineTimer: unknown = null;
-  /** A stop is under way (the runner's or a person's). */
-  let stopping = false;
+  /** The stop that is under way (the runner's or a person's): another call joins it, it sends no second one. */
+  let stopInFlight: Promise<PrinterControlResult> | null = null;
   /** The job the runner sent a stop for by itself: once per job. */
   let autoStopped: number | null = null;
   let waiters: (() => void)[] = [];
@@ -401,7 +402,7 @@ export function createQueueRunner({
       clearDeadline();
     }
 
-    if (job.cancelRequested && inSight && SHOWS_PRINT.has(reading.state) && !stopping) {
+    if (job.cancelRequested && inSight && SHOWS_PRINT.has(reading.state) && stopInFlight === null) {
       if (autoStopped === job.id) return;
       autoStopped = job.id;
       void sendStop(job.id).then(
@@ -412,14 +413,30 @@ export function createQueueRunner({
     }
   }
 
-  async function sendStop(jobId: number | null): Promise<PrinterControlResult> {
-    stopping = true;
+  function sendStop(jobId: number | null): Promise<PrinterControlResult> {
+    if (stopInFlight !== null) return stopInFlight;
+    let attempt: Promise<PrinterControlResult>;
     try {
-      return await control.stop();
-    } finally {
-      stopping = false;
-      if (jobId !== null) poke();
+      attempt = control.stop();
+    } catch (error) {
+      attempt = Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
+    const sent = attempt.finally(() => {
+      stopInFlight = null;
+      if (jobId !== null) poke();
+    });
+    stopInFlight = sent;
+    return sent;
+  }
+
+  /**
+   * Whether a stop for the cancelled job is due now: the printer shows a print – or no report of this connection has
+   * named the print state yet, so that the state of the merged report may be that of before a reconnect and the print
+   * may have begun meanwhile. A stop to an idle printer does nothing; skipping it could leave a print running. Once
+   * this connection's `gcode_state` is known, only a shown print counts.
+   */
+  function stopIsDue(reading: PrinterReading): boolean {
+    return SHOWS_PRINT.has(reading.state) || control.awaitsPrintState();
   }
 
   function stickOf(look: PrinterLook): StickSpaceInfo {
@@ -515,7 +532,7 @@ export function createQueueRunner({
         stick: stickOf(current),
         printer: activity(current),
         protectedNames: queue
-          .jobs()
+          .openJobs()
           .filter((other) => other.status === 'QUEUED' && other.remoteName !== null)
           .map((other) => other.remoteName as string),
       });
@@ -598,10 +615,16 @@ export function createQueueRunner({
 
     async cancel(id) {
       const job = queue.cancel(id);
-      // An upload ends at once; a job that is starting waits for the printer to show it.
-      if (!job.cancelRequested || stopping || !SHOWS_PRINT.has(printer().reading.state)) {
+      // An upload ends at once (no `cancelRequested`: nothing was sent). A job that is starting waits for the printer
+      // to show it, unless the state is not known since the reconnect. A stop under way is not repeated.
+      if (!job.cancelRequested || stopInFlight !== null || !stopIsDue(printer().reading)) {
         poke();
         return job;
+      }
+      if (!SHOWS_PRINT.has(printer().reading.state)) {
+        log.info('A cancel sends the stop before a report of this connection named the print state', {
+          job: id,
+        });
       }
       await sendStop(id);
       return queue.job(id);

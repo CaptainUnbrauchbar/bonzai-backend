@@ -262,6 +262,7 @@ newest by their end (`?ended=0` … `1000` for another number; empty is the defa
 its rank, and `ended_total`, the count of all ended jobs.
 The panel shows the latest 20 of them, the app all it gets. **Ended job rows are not deleted:** a row is a few KB,
 the lists no longer grow with them, and the print records (`GET /api/history`) keep the long-term history anyway.
+The decision whether a job may start reads only the jobs that have not ended, so what it costs does not grow with them.
 
 ## The plate
 
@@ -403,7 +404,15 @@ the rules of the queue and of the control in order; it has none of its own about
 - **Cancel and stop:** `POST /api/jobs/{id}/cancel` of a printing or paused job – or of a starting one once the
   printer shows its print – sends `stop` and waits for a report to confirm it; the job ends `CANCELLED`. A cancelled
   upload sends nothing. `POST /api/printer/stop` of a queue job ends it `CANCELLED` too. When the stop fails (503,
-  504), the cancel stays noted and cancelling again sends the stop again.
+  504), the cancel stays noted and cancelling again sends the stop again. **After a reconnect:** until a report of
+  the current connection has named `gcode_state` (`control.awaitsPrintState()`), the merged state may be that of
+  before the outage, and a print may have begun meanwhile; a cancel of a starting, printing or paused job then sends
+  the stop at once, whatever that state says – as `POST /api/printer/stop` does: to an idle printer a stop does
+  nothing, while skipping it could leave a print running. Once this connection's `gcode_state` is known the rule is
+  as above (a starting job waits for the printer to show its print). Nothing is sent for a job that cannot be
+  printing: an upload (it ends at once; the start is recorded before it is sent) or an ended job. One stop under way
+  is shared: a person's stop of the printer, or a cancel, while one is waiting for its report sends no second one.
+  The job ends `CANCELLED` by the usual rule and the plate never becomes clear by it.
 - **`QUEUE_AUTOSTART=false`:** the runner starts nothing (the queue still shows what it would start); a cancel
   still stops the printer. Default `true`.
 - **Modes:** with `MOCK_HARDWARE=true` it runs against the simulation, the control mock and the FTPS mock, so the
@@ -416,7 +425,8 @@ the rules of the queue and of the control in order; it has none of its own about
 Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql` and
 `migrations/0003_job_print_mapping.sql`, `migrations/0004_job_preflight_result.sql`, `0005_job_start.sql` and
 `0014_job_edit.sql` – the slots chosen by hand and the print options, `0017_job_print_error.sql` – the printer's code of a
-failed job): `jobs`, and `plate`
+failed job, `0019_job_queue_indexes.sql` – two partial indexes, for the jobs that have not ended and for the ended
+ones in list order): `jobs`, and `plate`
 with its one row. The service changes them in transactions: a step that fails half-way leaves nothing behind.
 
 - **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate

@@ -125,7 +125,7 @@ export function createPreflightRechecker({
   }
 
   function hasPendingQueuedJob(): boolean {
-    return queue.jobs().some((job) => job.status === 'QUEUED' && job.preflight === 'pending');
+    return queue.openJobs().some((job) => job.status === 'QUEUED' && job.preflight === 'pending');
   }
 
   function schedule(mode: RecheckMode, fingerprint: string): void {
@@ -173,7 +173,7 @@ export function createPreflightRechecker({
     try {
       const before = new Map(
         queue
-          .jobs()
+          .openJobs()
           .filter((job) => job.status === 'QUEUED')
           .map((job) => [job.id, { preflight: job.preflight, onHold: job.onHold }]),
       );

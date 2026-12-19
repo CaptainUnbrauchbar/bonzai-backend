@@ -346,33 +346,45 @@ export function listQueuedJobs(db: Database, corrupt?: CorruptColumn): JobRecord
 }
 
 /**
+ * The jobs that have not ended: the active one, then the queue in its order. No ended row is read (there are
+ * thousands in time): the partial index `jobs_open` holds exactly these. The same order as the front of `listJobs`.
+ */
+export function listOpenJobs(db: Database, corrupt?: CorruptColumn): JobRecord[] {
+  return db
+    .all<JobRow>(
+      `SELECT * FROM jobs WHERE status NOT IN ${ENDED}
+       ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 ELSE 1 END, queue_position`,
+    )
+    .map((row) => toRecord(row, corrupt));
+}
+
+/**
  * All jobs: the active one, then the queue in its order, then the ended ones, the latest first. With `endedLimit`
  * only that many of the ended ones, the latest – and always the job whose print is on the plate (`last_job_id`),
  * which a clock set back could otherwise rank among the old ones.
  */
 export function listJobs(db: Database, corrupt?: CorruptColumn, endedLimit?: number): JobRecord[] {
-  const rows =
-    endedLimit === undefined
-      ? db.all<JobRow>(
-          `SELECT * FROM jobs
-           ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 WHEN status = 'QUEUED' THEN 1 ELSE 2 END,
-                    queue_position, finished_at DESC, id DESC`,
-        )
-      : [
-          ...db.all<JobRow>(
-            `SELECT * FROM jobs WHERE status NOT IN ${ENDED}
-             ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 ELSE 1 END, queue_position`,
-          ),
-          ...db.all<JobRow>(
-            `SELECT * FROM jobs
-             WHERE status IN ${ENDED}
-               AND (id IN (SELECT id FROM jobs WHERE status IN ${ENDED} ORDER BY finished_at DESC, id DESC LIMIT ?)
-                    OR id = (SELECT last_job_id FROM plate WHERE id = 1))
-             ORDER BY finished_at DESC, id DESC`,
-            endedLimit,
-          ),
-        ];
-  return rows.map((row) => toRecord(row, corrupt));
+  if (endedLimit === undefined) {
+    return db
+      .all<JobRow>(
+        `SELECT * FROM jobs
+         ORDER BY CASE WHEN status IN ${ACTIVE} THEN 0 WHEN status = 'QUEUED' THEN 1 ELSE 2 END,
+                  queue_position, finished_at DESC, id DESC`,
+      )
+      .map((row) => toRecord(row, corrupt));
+  }
+  // The partial index `jobs_ended_latest` serves the inner query: the latest ended ones without a sort of them all.
+  const ended = db
+    .all<JobRow>(
+      `SELECT * FROM jobs
+       WHERE status IN ${ENDED}
+         AND (id IN (SELECT id FROM jobs WHERE status IN ${ENDED} ORDER BY finished_at DESC, id DESC LIMIT ?)
+              OR id = (SELECT last_job_id FROM plate WHERE id = 1))
+       ORDER BY finished_at DESC, id DESC`,
+      endedLimit,
+    )
+    .map((row) => toRecord(row, corrupt));
+  return [...listOpenJobs(db, corrupt), ...ended];
 }
 
 /** How many jobs have ended. */

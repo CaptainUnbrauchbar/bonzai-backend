@@ -297,7 +297,11 @@ when they need it. Read the section of the area you change; keep it current in t
   go into the fingerprint only by aggregates: their count, highest id, latest `updated_at` (every write of a job sets
   it) with how many share it, and how many carry each outcome (the only field that changes on an ended job). A read
   stays below a millisecond with thousands of ended jobs (the test: 3,000 under 5 ms); the queue's decision reads
-  only the jobs that have not ended as well. A
+  only the jobs that have not ended as well (`listOpenJobs`, `queue.openJobs()`, which the runner uses for the file
+  names it protects on the stick; to-do `queue-decision-reads-all-rows`): migration `0019_job_queue_indexes.sql`
+  adds a partial index for the open jobs and one for the ended ones in the order of the lists, so neither the decision
+  nor `?ended=` scans or sorts the ended rows (the test `test/queue/open-jobs.test.ts` holds the same decision with
+  and without 1,000 ended jobs, and the rows a decision fetches). A
   removed file of an ended job (`has_file`) is no change of a row: the retention calls `touch()` after a run that
   removed one. The feed reads the revision at most once per second for all clients and only while a client of the
   queue is connected; the client's poll stays as the fallback while the feed is down. The feed
@@ -959,7 +963,7 @@ when they need it. Read the section of the area you change; keep it current in t
     outage would let any new one pass for its result. **Pause, resume, ignore and the speed** need `gcode_state`
     carried by this connection, else 503 `printStateAwaited` (English and German, `details[0].path`
     `printer.awaiting_print_state`). **The stop** does not wait for it: without a print state of this connection it
-    is sent anyway (logged) – a stop to a printer that turns out idle does nothing, while a refusal by a state of
+    is sent anyway (logged; the queue runner's cancel of a job that may be printing does the same, `docs/QUEUE.md`) – a stop to a printer that turns out idle does nothing, while a refusal by a state of
     before the outage (idle) could leave a print running that began meanwhile; with the state of this connection
     the rule is as before (409 when nothing prints). It still needs the connection and a fresh report like every
     command. **The light** reads no state. The extended control has its own rule of the same kind ("Extended
