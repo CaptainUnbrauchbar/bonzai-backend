@@ -88,6 +88,10 @@ export const FilamentMappingEntrySchema = z
       description:
         'The colour the mapped slot reported, `#RRGGBB` or `#RRGGBBAA` as given. Only with a `target`.',
     }),
+    decided_by_weight: z.literal(true).optional().meta({
+      description:
+        "Present when two slots were about equally near in colour and the spools' remaining weight settled the choice: only this slot has enough for the filament.",
+    }),
   })
   .meta({ id: 'FilamentMappingEntry' });
 
