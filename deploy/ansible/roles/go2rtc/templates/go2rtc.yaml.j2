@@ -23,7 +23,11 @@ webrtc:
 
 {% if go2rtc_printer_configured %}
 streams:
+  # The camera's own 1080p stream, passed through.
   {{ go2rtc_stream_name }}: '{{ go2rtc_stream_source }}'
+  # 720p for the phone layout: re-encoded on the graphics, only while someone watches, never in software
+  # (role defaults: go2rtc_stream_720p_source).
+  {{ go2rtc_stream_720p_name }}: '{{ go2rtc_stream_720p_source }}'
 {% else %}
 # The printer's PRINTER_HOST and PRINTER_ACCESS_CODE are not set in {{ bridge_env_file }} yet: no stream.
 streams: {}

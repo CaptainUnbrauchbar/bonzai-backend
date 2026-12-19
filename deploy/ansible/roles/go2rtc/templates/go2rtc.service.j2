@@ -30,7 +30,12 @@ AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-PrivateDevices=yes
+# The 720p stream's ffmpeg needs the graphics' render node, which PrivateDevices=yes would hide. Instead the
+# device policy: the usual pseudo devices (/dev/null, /dev/urandom …) and DRM devices only, which the group
+# `render` opens.
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=char-drm rw
 ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

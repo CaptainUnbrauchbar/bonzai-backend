@@ -279,9 +279,11 @@ sudo systemctl start bruno-bridge
 
 ### go2rtc
 
-Step 1.12: go2rtc passes the printer's camera through without transcoding.
+Step 1.12: go2rtc passes the printer's camera through without transcoding. Since to-do `camera-phone-stream-720p`
+it also holds a 720p stream for the phone layout, re-encoded on the graphics.
 
-- Account `go2rtc` (system, no login).
+- The packages `vainfo`, `intel-media-va-driver` (VAAPI for Intel's graphics, Debian `main`) and `ffmpeg`.
+- Account `go2rtc` (system, no login), in the group `render` (the render node `/dev/dri/renderD128`).
 - `/usr/local/lib/go2rtc/go2rtc-1.10.0`: the release binary `go2rtc_linux_amd64`, checked against the SHA-256 in
   `defaults/main.yml` (the digest GitHub lists for the asset). A new version: change `go2rtc_version` and
   `go2rtc_sha256` together.
@@ -289,13 +291,24 @@ Step 1.12: go2rtc passes the printer's camera through without transcoding.
   have no authentication), the RTSP re-stream on `127.0.0.1:8554`, WebRTC on port 8555 TCP and UDP on all
   interfaces (home network and tailnet), no public STUN servers, HomeKit's SRTP off. The stream `printer` is
   `rtspx://bblp:${PRINTER_ACCESS_CODE}@${PRINTER_HOST}:322/streaming/live/1`; while the two values are empty the
-  file has no stream and the play says so.
+  file has no stream and the play says so. The stream `printer_720p` is an `exec:` source
+  (`go2rtc_stream_720p_source` in `defaults/main.yml`): an `ffmpeg` that go2rtc starts with the first viewer and
+  stops after the last, reading `printer` from the RTSP re-stream on loopback and decoding, scaling
+  (`scale_vaapi`, 1280 × 720) and encoding (`h264_vaapi -low_power 1`, VBR 1.1 Mbit/s, at most 1.6, a keyframe
+  every 60 frames, the camera's 30 frames a second) on the graphics. It cannot fall back to software: no software
+  encoder is named, and the filter chain has no `hwupload`, so frames decoded in software are refused by
+  `scale_vaapi` and ffmpeg ends; go2rtc's `ffmpeg:…#hardware=vaapi` template is not used because it uploads
+  software-decoded frames, and `#hardware` without a value falls back to `libx264`.
 - `/etc/go2rtc/credentials/PRINTER_HOST` and `PRINTER_ACCESS_CODE` (root, 0600): copied from the bridge's env file
   at every run, so the owner enters them in one place. systemd hands them to go2rtc as credentials
   (`LoadCredential=`), and go2rtc fills in `${…}` from them; it masks both values in its logs and API answers.
 - `/etc/systemd/system/go2rtc.service`, enabled and started, with the bridge's hardening (no write access at all;
-  `systemd-analyze security go2rtc`: 1.4). `MemoryDenyWriteExecute` is off: the release binary is packed with UPX
-  and dies with it at once.
+  `systemd-analyze security go2rtc`: 1.4 before the 720p stream). `MemoryDenyWriteExecute` is off: the release
+  binary is packed with UPX and dies with it at once. `PrivateDevices` is off since the 720p stream, because it
+  would hide the render node; instead `DevicePolicy=closed` with `DeviceAllow=char-drm rw` (the usual pseudo
+  devices and the DRM devices only). `MemoryMax` 512M for go2rtc and its ffmpeg together.
+- At every run the play runs `vainfo` as `go2rtc` on the render node and says so when it lists no H.264 encoder
+  (a hint, not a failure: a server without the graphics still gets the 1080p stream).
 
 Never publish port 1984, and never put it behind Tailscale Serve. How the app reaches the camera:
 `docs/ARCHITECTURE.md`, "Camera".
@@ -304,6 +317,23 @@ Check on the server: `curl -s http://127.0.0.1:1984/api/streams` lists `printer`
 development machine without opening the API: `ssh -L 1984:127.0.0.1:1984 <user>@<server>`, then open
 `http://localhost:1984/stream.html?src=printer` there; the video comes over WebRTC on port 8555 of the server.
 The printer needs "LAN Only Liveview"; it allows one camera connection, which go2rtc holds.
+
+Check the 720p stream on the server (it runs only while someone watches it):
+
+1. The graphics for go2rtc's account: `sudo runuser -u go2rtc -- vainfo --display drm --device /dev/dri/renderD128`
+   lists `VAProfileH264High : VAEntrypointEncSliceLP` (also Main and ConstrainedBaseline);
+   `id go2rtc` shows the group `render`.
+2. Watch it: through the bridge with `?quality=720p` (the app or a WebSocket client), or over the SSH tunnel above at
+   `http://localhost:1984/stream.html?src=printer_720p`. `curl -s http://127.0.0.1:1984/api/streams` then shows
+   `printer_720p` with a producer and a consumer, and `printer` with one consumer more (the ffmpeg).
+3. That it runs on the graphics: `ps -o pid,pcpu,args -C ffmpeg` shows `h264_vaapi` and `scale_vaapi` at some
+   8 % of one core (software would be over 100 %); `sudo intel_gpu_top` (package `intel-gpu-tools`, not installed
+   by the role) shows the Video engine busy; `ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate
+   -rtsp_transport tcp rtsp://127.0.0.1:8554/printer_720p` answers `h264`, `1280`, `720`, `30/1`.
+4. That it fails rather than falls back: `journalctl -u go2rtc` shows go2rtc's `exec/rtsp` error with ffmpeg's
+   message when the encoder cannot work (for a test: `sudo systemctl edit go2rtc` with `[Service]` and an empty
+   `DeviceAllow=`, which takes the graphics away, restart, watch 720p, then `sudo systemctl revert go2rtc` and
+   restart): no picture, and no ffmpeg busy on the processor; the 1080p stream plays on.
 
 To undo: `systemctl disable --now go2rtc`, remove the unit, `/etc/go2rtc`, `/usr/local/lib/go2rtc` and the account.
 

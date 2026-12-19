@@ -11,13 +11,16 @@ import { sendLikeABrowser } from './raw-http.ts';
 const LIMIT = 1024;
 const DRAIN_BYTES = 256 * 1024;
 const DRAIN_MS = 400;
+/** A time bound no loaded machine passes while the cases that must not hit it run. */
+const DRAIN_MS_UNREACHED = 60_000;
 
 let server: ServerType;
 let port: number;
 /** What the handler behind the limit saw: the length of each body it got. */
 let handled: number[];
 
-beforeEach(async () => {
+/** Starts the server with a limit that drains for `drainMs` at most. */
+async function start(drainMs: number): Promise<void> {
   handled = [];
   const app = new Hono();
   app.post(
@@ -25,7 +28,7 @@ beforeEach(async () => {
     drainingBodyLimit({
       maxSize: LIMIT,
       drainBytes: DRAIN_BYTES,
-      drainMs: DRAIN_MS,
+      drainMs,
       onError: (c) => c.json({ error: 'too large' }, 413),
     }),
     async (c) => {
@@ -37,7 +40,9 @@ beforeEach(async () => {
   server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   port = (server.address() as AddressInfo).port;
-});
+}
+
+beforeEach(() => start(DRAIN_MS));
 
 afterEach(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -75,6 +80,11 @@ describe('drainingBodyLimit', () => {
   ])(
     'reads a body over the limit to its end, then answers 413 and keeps the connection (%s)',
     async (_n, chunked) => {
+      // The body takes about 160 ms to send, but a loaded machine stretches every pause between the chunks, and
+      // the time bound counts wall-clock time: it would close the connection under the test. This case is about
+      // reading to the end, so the time bound is out of reach here; the case below tests it.
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await start(DRAIN_MS_UNREACHED);
       const result = await send({ chunked, chunks: 8, chunkBytes: 16 * 1024, intervalMs: 20 });
 
       expect(result.sendError).toBeNull();

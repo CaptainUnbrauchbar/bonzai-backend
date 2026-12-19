@@ -275,6 +275,32 @@ when they need it. Read the section of the area you change; keep it current in t
   change in the middle of a multi-colour print (stage 4 was seen only at a start), the cooling after a print, a
   paused plate check beyond stage 11. Add the number to `STAGES`, `STAGE_PHASES`, `PRINTER_STAGES` and both catalogs
   when a recording shows it.
+- **AMS drying and humidity** (AP-46 step 1, read only; `decodeDrying` in `model.ts`): every AMS unit of the snapshot
+  carries, additively, `humidity_level` (1 to 5, the unit's own level from `humidity`, 5 the driest; `null` outside 1
+  to 5) next to `humidity_percent`, and `drying`: `{ active, filament, temperature_c, duration_hours,
+  remaining_minutes, reason_codes }`, `null` for a unit that reports none of `dry_time`, `dry_setting` and
+  `dry_sf_reason`. `active` is `dry_time > 0` (the countdown, in minutes); the setting (`dry_filament`,
+  `dry_temperature`, `dry_duration` in hours) is the run, `null` where the unit says -1 or an empty string, and meant
+  only while `active`. An AMS unit's report replaces whole at a merge (arrays), so the fields are always those of one
+  report. **Evidence** (the recording of 2026-12-19, UTC; `test/fixtures/ams-drying` holds 17 of its reports, the
+  24 recordings of spike B are idle): a PETG run of 12 h at 65 degrees seen from 00:44:45 (685 min left, so it started
+  about 00:10) to 01:11:11 (659 left): `dry_time` counts down one per minute, the setting stays, `dry_sf_reason` is
+  [6] in all 1403 reports, `info` `10402023` in 1402 of them, the unit's temperature climbs 59.2 to 63.2; `info` `10002003` with
+  `dry_time` 0, the setting -1 / "" / -1 and `dry_sf_reason` [] in every idle report (13284). The last report of the
+  run (01:11:11) only changed `info` to `10401023` (the bit 0x2000 gone), and then the recording has a gap to 01:24:11,
+  where the unit is idle at 42 degrees: **the end of the run itself was not recorded** (a stop by hand, or the unit
+  ended it; a start was not recorded either). Idle after the run: `dry_time` 0 and the setting back at -1, never kept.
+  `info` has bits 0x400000 and 0x20 set exactly while `dry_time` is above 0 (a test checks it) – likely a drying flag,
+  but `active` stays on the countdown. A first report after a gap has `info` `20002003` for a moment (also 01:24:11 and
+  09:02:01), unrelated to drying. `reason_codes`: [6] while drying; [2] and [3] flicker for a second or two in an idle
+  unit (after the run 01:30:30 to 01:31:15 and after prints), not decoded: carry them, show none. `humidity_level` is
+  not a function of `humidity_percent`: 1 or 2 at 18 to 19 percent and 55 to 63 degrees, 3 at 40, 4 at 30 to 38, 5
+  at 25 and below at 20 percent (it follows the temperature, probably an absolute humidity), so it is shown as the
+  unit shows it and never taken for a limit. The simulation reports an idle unit (level 4); with mock hardware a fake
+  run starts with `POST /api/ams/mock/{ams_id}/drying/start` (admin; `filament`, `temperature_c`, `duration_hours`)
+  and ends with `…/stop` or when its time is up: the unit shows the setting, the minutes counting down, level 2 and the
+  temperature 6 degrees below the setting. The routes send nothing to a printer; drying commands wait for a recording of
+  a start and a stop (to-do `ams-drying-ap46`, step 2). Tests: `test/printer/ams-drying.test.ts`.
 - Printer sources: `src/services/printer/snapshot.ts` puts the snapshot together from a `PrinterStateSource`
   (`src/services/printer/source.ts`) and the plate of the queue – the plate never comes from the source. The source
   names itself in `source`, so the app can mark a simulation or a replay. With `MOCK_HARDWARE=true` `MOCK_PRINTER`
@@ -423,12 +449,25 @@ when they need it. Read the section of the area you change; keep it current in t
   only and are **never published** – not through Tailscale Serve, not in the home network. **The app reaches the
   camera through the bridge.** Rejected: Tailscale Serve on a path straight to go2rtc (anyone in the tailnet could
   add streams or restart go2rtc), and go2rtc's own basic authentication (a second secret in the app, no token
-  kinds). The playbook sets go2rtc up this way (`deploy/ansible/README.md`, role `go2rtc`).
+  kinds). The playbook sets go2rtc up this way (`deploy/ansible/README.md`, role `go2rtc`). Beside the passed-through
+  1080p stream go2rtc holds a second one for the phone layout of the app (owner, 2026-12-18, to-do
+  `camera-phone-stream-720p`): `printer_720p`, 1280 × 720 H.264 at the camera's 30 frames a second and about
+  1.1 Mbit/s, which go2rtc re-encodes itself with an `ffmpeg` it starts with the first viewer and stops after the
+  last. ffmpeg reads the 1080p stream from go2rtc's loopback RTSP re-stream (the printer keeps its one connection)
+  and decodes, scales and encodes on the graphics through VAAPI (`h264_vaapi`, low-power entrypoint); the command
+  is written out so that it cannot fall back to software – no software encoder is named, and frames decoded in
+  software are refused by `scale_vaapi` – so a server without working graphics gives an error, never a picture
+  made on the processor (the measurements: `../docs/HARDWARE.md`, Server, "Video encoding").
 - Camera relay (to-do `camera-relay-route`): `GET /api/camera/live` (admin, panel, slicer) is a WebSocket that speaks
   go2rtc's own protocol, so go2rtc's player `video-rtc.js` points at it; each viewer gets a WebSocket of its own to
-  go2rtc's `/api/ws?src=<GO2RTC_STREAM>` (`src/adapters/camera/go2rtc.ts`), and `src/services/camera/relay.ts`
-  (no Hono, no `ws`) joins the two. The viewer never names the stream or a path: the bridge sets `src` itself and
-  drops the viewer's query. Over the WebSocket go the WebRTC signalling and, as the fallback, MSE video; with WebRTC
+  go2rtc's `/api/ws?src=<stream>` (`src/adapters/camera/go2rtc.ts`), and `src/services/camera/relay.ts`
+  (no Hono, no `ws`) joins the two. The viewer chooses the picture by a fixed name, `?quality=1080p` (the default,
+  so every client from before the choice is unchanged: the panel and the device page) or `?quality=720p`; the
+  route checks it against `CameraQualitySchema` (`src/shared/camera.ts`; anything else is a 400 in the handshake)
+  and the adapter maps it to `GO2RTC_STREAM` or `GO2RTC_STREAM_720P` (own keys only). The viewer never names the
+  stream or a path: the bridge sets `src` itself and drops the rest of the viewer's query. When the 720p stream
+  cannot be encoded go2rtc answers with its `error` and closes, which the viewer sees as `error` and 1014. Both
+  qualities count against the same cap of viewers. Over the WebSocket go the WebRTC signalling and, as the fallback, MSE video; with WebRTC
   the video itself flows directly between the browser and go2rtc's port 8555 (TCP and UDP, all interfaces; go2rtc
   offers its addresses in the home network and in the tailnet, no public STUN server), and go2rtc's player closes
   the WebSocket once the video plays – the WebRTC session goes on without it. Where that port cannot be reached,
@@ -455,8 +494,9 @@ when they need it. Read the section of the area you change; keep it current in t
   camera is set up – a route of its own rather than a snapshot field, because the camera is no printer state and
   its access may differ (the slicer); the snapshot stays as it is. `GO2RTC_URL` (default `http://127.0.0.1:1984`
   with real hardware; with `MOCK_HARDWARE=true` no camera unless it is set; `off`: no camera – an empty value means
-  the default, as for every variable) and `GO2RTC_STREAM` (default `printer`; a plain name, because go2rtc would
-  take a URL in `src` as a new source). The address for the app is the bridge's own (B6) plus the route:
+  the default, as for every variable), `GO2RTC_STREAM` (default `printer`; a plain name, because go2rtc would
+  take a URL in `src` as a new source) and `GO2RTC_STREAM_720P` (default `printer_720p`, the name the playbook
+  gives the re-encoded stream; a plain name as well). The address for the app is the bridge's own (B6) plus the route:
   `wss://<server>.<tailnet>.ts.net/api/camera/live`.
 - Camera in the app (for its task): fetch `GET /api/camera`; if `available`, fetch a ticket with
   `POST /api/camera/live/ticket` and open `wss://<bridge>/api/camera/live?ticket=…`. The simplest player is

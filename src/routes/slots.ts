@@ -13,6 +13,9 @@ import type { MockSlotControls } from '../adapters/printer/control-mock.ts';
 import type { SlotService } from '../services/slots/service.ts';
 import { ErrorResponseSchema } from '../shared/schemas.ts';
 import {
+  AmsMockDryingResultSchema,
+  AmsMockDryingSchema,
+  AmsMockParamSchema,
   SlotAssignBodySchema,
   SlotAssignResultSchema,
   SlotFeedCheckResultSchema,
@@ -271,6 +274,52 @@ export function slotRoutes({ slots, mock = null }: SlotRouteDeps) {
       service();
       mock.remove({ amsId: slot.ams_id, trayId: slot.tray_id });
       return c.json(viewOf(slot), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/ams/mock/{ams_id}/drying/start',
+      ...allow('admin'),
+      tags: ['Slots'],
+      summary: 'Simulated AMS: start a fake drying run',
+      description:
+        'Only with mock hardware. The unit of the simulated AMS reports a drying run as the real one does ' +
+        '(`drying` on the unit of `GET /api/printer`: the setting, the minutes counting down, its own humidity level ' +
+        'low), until it ends or is stopped. No command to a printer. A run in progress is replaced.',
+      request: { params: AmsMockParamSchema, body: jsonBody(AmsMockDryingSchema) },
+      responses: {
+        200: jsonContent(AmsMockDryingResultSchema, 'The unit now dries'),
+        400: errorResponses[400],
+        404: { description: 'The simulated AMS has no such unit (`not_found`)', content: errorContent },
+      },
+    }),
+    (c) => {
+      const { ams_id: amsId } = c.req.valid('param');
+      mock.drying.start(amsId, c.req.valid('json'));
+      return c.json({ ams_id: amsId, drying: true }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/ams/mock/{ams_id}/drying/stop',
+      ...allow('admin'),
+      tags: ['Slots'],
+      summary: 'Simulated AMS: stop the fake drying run',
+      description: 'Only with mock hardware. A unit that does not dry stays as it is.',
+      request: { params: AmsMockParamSchema },
+      responses: {
+        200: jsonContent(AmsMockDryingResultSchema, 'The unit does not dry'),
+        400: errorResponses[400],
+      },
+    }),
+    (c) => {
+      const { ams_id: amsId } = c.req.valid('param');
+      mock.drying.stop(amsId);
+      return c.json({ ams_id: amsId, drying: false }, 200);
     },
   );
 
