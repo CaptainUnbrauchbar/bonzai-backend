@@ -18,7 +18,8 @@
 //     material is `same` or `similar` and every other slot of it (also one an override took) is `different`, that
 //     slot wins (`auto_color` or `auto_similar`, no warning: a green for a green is what the person wants); with
 //     several `same` or `similar` slots the nearest `same` one wins when it is clearly nearer than every other of
-//     them (`auto_color`); with none of them, the only loaded slot with the material is taken (`auto_material`)
+//     them (`auto_color`; when about equally near `same` slots remain, the one whose spool has enough for the
+//     filament's grams wins if every other is known to be short, flagged `decided_by_weight`); with none of them, the only loaded slot with the material is taken (`auto_material`)
 //     with a `color_mismatch` warning when its colour is `different`.
 //   - A tray chosen by a manual override is taken out of the automatic pool.
 //   - Anything ambiguous (multiple equal-RGB matches, a `same` slot not clearly nearer than the next `same` or
@@ -257,24 +258,68 @@ function colorSlots(
   return { same, related };
 }
 
+/** Whether a slot's spool has enough for the job's grams of a filament: `unknown` when its weight is not known. */
+type SpoolSufficiency = 'enough' | 'short' | 'unknown';
+
+/** The nearest `same` slot, and whether the spools' remaining weight (not the colour) settled the choice. */
+type NearestChoice = { slot: LoadedSlot; by_weight: boolean };
+
+/**
+ * What is left on the spool in a slot, as far as it is known: the copy's weight (`spools`, exact as far as the app
+ * knows) when there is one, else a Bambu spool's own estimate (the AMS's fill level times the filament on a full
+ * spool as its tag says). `null` when nothing is known (a third-party spool, a tag still being read).
+ */
+function knownRemainingGrams(
+  target: FilamentTarget,
+  ams: readonly AmsUnit[],
+  spools: readonly SpoolRemainingInfo[],
+): { grams: number; estimated: boolean } | null {
+  const key = targetKey(target);
+  const copy = spools.filter((spool) => targetKey(spool.target) === key).at(-1);
+  if (copy !== undefined) return { grams: copy.remaining_grams, estimated: false };
+  if (target.kind !== 'ams') return null;
+  const tray = findAmsTray(ams, target.unit, target.slot);
+  const nominal = tray?.nominal_weight_g ?? null;
+  if (tray?.bambu_spool === true && tray.remain_percent !== null && nominal !== null) {
+    return { grams: (tray.remain_percent / 100) * nominal, estimated: true };
+  }
+  return null;
+}
+
 /**
  * The nearest `same` slot when it is clearly nearer than every other `same` or `similar` slot
  * (`CLEARLY_NEARER_RATIO` times as far and `CLEARLY_NEARER_GAP` farther), otherwise `null`: about equally near
  * slots, or a `similar` one nearer than the `same` one, are a choice for a person.
+ *
+ * Exception (to-do `preflight-slot-choice-by-weight`): when the slots about equally near – the nearest and every
+ * other that is not clearly farther – are all `same`, the spools' remaining weight settles it: the one slot whose
+ * spool has enough for the filament's grams (`sufficiency`) wins when every other of them is known to be short.
+ * A weight that is unknown never decides; with several slots enough or none, the choice stays a person's.
  */
-function clearlyNearest(same: readonly ColorSlot[], related: readonly ColorSlot[]): LoadedSlot | null {
+function clearlyNearest(
+  same: readonly ColorSlot[],
+  related: readonly ColorSlot[],
+  sufficiency: (slot: LoadedSlot) => SpoolSufficiency,
+): NearestChoice | null {
   const nearest = [...same].sort((x, y) => x.distance - y.distance)[0];
   if (nearest === undefined) return null;
   const next = related
     .filter((other) => other.slot !== nearest.slot)
     .sort((x, y) => x.distance - y.distance)[0];
-  if (next === undefined) return nearest.slot;
-  const clearly =
-    next.distance >= CLEARLY_NEARER_RATIO * nearest.distance &&
-    next.distance - nearest.distance >= CLEARLY_NEARER_GAP;
-  // To-do `preflight-slot-choice-by-weight`: this is where the spools' remaining weight is to settle two about equally
-  // near slots (the one with enough filament for the print). Until then they stay ambiguous.
-  return clearly ? nearest.slot : null;
+  if (next === undefined) return { slot: nearest.slot, by_weight: false };
+  const isClearlyNearer = (other: ColorSlot): boolean =>
+    other.distance >= CLEARLY_NEARER_RATIO * nearest.distance &&
+    other.distance - nearest.distance >= CLEARLY_NEARER_GAP;
+  if (isClearlyNearer(next)) return { slot: nearest.slot, by_weight: false };
+
+  // About equally near: only `same` slots may be settled by weight, the colour rules stay above it.
+  const contenders = related.filter((other) => other.slot === nearest.slot || !isClearlyNearer(other));
+  if (contenders.length < 2 || contenders.some((other) => !same.some((s) => s.slot === other.slot)))
+    return null;
+  const states = contenders.map((other) => ({ slot: other.slot, state: sufficiency(other.slot) }));
+  const enough = states.filter((entry) => entry.state === 'enough');
+  if (enough.length !== 1 || states.some((entry) => entry.state === 'unknown')) return null;
+  return { slot: (enough[0] as { slot: LoadedSlot }).slot, by_weight: true };
 }
 
 /**
@@ -335,43 +380,16 @@ function checkRemainingWarnings(
     });
   }
 
-  const inventoryByTarget = new Map<string, number>();
-  for (const spool of spools) {
-    inventoryByTarget.set(targetKey(spool.target), spool.remaining_grams);
-  }
-
-  for (const [key, { target, grams }] of requiredByTarget) {
-    const exact = inventoryByTarget.get(key);
-    if (exact !== undefined) {
-      if (grams > exact) {
-        warnings.push({
-          code: 'low_filament',
-          target,
-          required_grams: Math.round(grams * 100) / 100,
-          remaining_grams: Math.round(exact * 100) / 100,
-          estimated: false,
-        });
-      }
-      continue;
-    }
-
-    // No weight in the copy: a Bambu spool's own estimate, the AMS's fill level times the filament on a full spool as
-    // its tag says. Without either (a third-party spool, a tag still being read) nothing is known: no warning.
-    if (target.kind === 'ams') {
-      const tray = findAmsTray(ams, target.unit, target.slot);
-      const nominal = tray?.nominal_weight_g ?? null;
-      if (tray?.bambu_spool === true && tray.remain_percent !== null && nominal !== null) {
-        const estimatedRemaining = (tray.remain_percent / 100) * nominal;
-        if (grams > estimatedRemaining) {
-          warnings.push({
-            code: 'low_filament',
-            target,
-            required_grams: Math.round(grams * 100) / 100,
-            remaining_grams: Math.round(estimatedRemaining * 100) / 100,
-            estimated: true,
-          });
-        }
-      }
+  for (const [, { target, grams }] of requiredByTarget) {
+    const known = knownRemainingGrams(target, ams, spools);
+    if (known !== null && grams > known.grams) {
+      warnings.push({
+        code: 'low_filament',
+        target,
+        required_grams: Math.round(grams * 100) / 100,
+        remaining_grams: Math.round(known.grams * 100) / 100,
+        estimated: known.estimated,
+      });
     }
   }
 }
@@ -725,7 +743,12 @@ export function mapFilaments({
     // Several near: the slots whose colour a person calls the same are the candidates (a slot without a colour never
     // is one), and the nearest wins when it is clearly nearer than every other `same` or `similar` slot.
     if (sameColor.length > 0) {
-      const winner = clearlyNearest(sameColor, related);
+      const winner = clearlyNearest(sameColor, related, (slot) => {
+        const grams = filament.used_grams;
+        const known = knownRemainingGrams(slot.target, ams, spools);
+        if (grams === null || grams <= 0 || known === null) return 'unknown';
+        return grams <= known.grams ? 'enough' : 'short';
+      });
       if (winner !== null) {
         entries.push({
           filament_id: filament.id,
@@ -734,8 +757,9 @@ export function mapFilaments({
           used_grams: filament.used_grams,
           status: 'mapped',
           match_kind: 'auto_color',
-          target: winner.target,
+          target: winner.slot.target,
           candidates: candidateTargets,
+          ...(winner.by_weight ? { decided_by_weight: true as const } : {}),
         });
         continue;
       }
