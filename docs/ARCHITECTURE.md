@@ -288,6 +288,14 @@ when they need it. Read the section of the area you change; keep it current in t
   that did not answer the previous ping or has over 1 MiB waiting to be sent; at most 16 connections (close 1013
   for one that slips past the check of the handshake). At the stop it closes every connection with 1001, waits up
   to 1 s for the answers and cuts off the rest.
+- The printer's reason on a failed job (to-do `job-print-error-code`, migration `0017_job_print_error.sql`): a job's
+  `print_error` answer – `{ code, hex, message, hms: [{ code, message }] }` or `null`, additive to `failure_reason`,
+  on every job answer (`GET /api/queue`, `/api/jobs`, `/api/jobs/{id}` and the actions) – is the last non-zero
+  `print_error` of the job's print with the HMS codes active then, kept by the queue service (rules in
+  `docs/QUEUE.md`, "Jobs"; `wiring.ts` hands the looks' `print_error` and HMS codes to `printerObserved`), because
+  the printer clears both seconds after a failure. Only a `FAILED` job serves it. The texts (`message`) come from
+  the HMS catalogue below in the language of the request (`Accept-Language`, else `DEFAULT_LANGUAGE`), `null` without
+  a text; the codes are stored, never the texts, so a catalogue fetched later still explains an old failure.
 - HMS texts (AP-43): the printer reports codes only – HMS entries and `print_error`. `src/services/hms/catalogue.ts`
   says what they mean in English and German, and the snapshot service adds the text in the reader's language
   (`hms[].message`, `print_error_message`). The texts are Bambu Lab's HMS lists, and Bambu Lab claims copyright in
@@ -300,7 +308,10 @@ when they need it. Read the section of the area you change; keep it current in t
   `source` with name, URL, commit, date and a notice whose texts these are; `hms` code → `[en, de]`, 16 hex digits;
   `print_error` the same with 8; `null` where a language has none; the codes in a fixed order – sorted, except
   that JavaScript lists all-digit codes below 2^32 such as `18008003` first – so a commit gives the same file byte
-  for byte). The Ansible role runs it at every deploy (`bridge_hms_texts`); not Bambu Lab's own endpoint,
+  for byte). The Ansible role runs it at every deploy (`bridge_hms_texts`; three tries, and a run that leaves the
+  data folder without the file ends with an ignored failure the recap counts – three deploys of 2026-12-18/19 went by
+  without texts, unseen); `GET /api/health` says whether the running bridge read them (`hms_texts`: `loaded`, the
+  source's `ref`, the counts; added after 0.6.1); not Bambu Lab's own endpoint,
   because the scope rules out Bambu Lab's cloud APIs. Measured 2026-12-18: 6267 HMS and 1663 `print_error` codes
   (every model's, the packed lists do not say which a P2S has), 2.1 MB on disk, about 4.7 MB of heap, read in about
   40 ms; for about a quarter of the HMS codes Bambu Lab's current P2S list words it otherwise (older wording, or the
@@ -900,7 +911,9 @@ when they need it. Read the section of the area you change; keep it current in t
     sequence is under way – also a feed check or a re-read of a slot, see "AMS slots and spool assignment" (the
     refusal `commandInProgress` of `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed` and `rereadSlot`): the
     runner takes no job while it is true and, with the file on the stick, waits for it (up to 2 minutes) instead
-    of putting the job on hold. `QUEUE_AUTOSTART=false` keeps it from starting
+    of putting the job on hold. When the hold of a failed start cannot be written (`startAborted`, a database
+    error), the runner tries it again with backoff and then once a minute, so the job does not stay `UPLOADING`
+    and block the queue (`docs/QUEUE.md`, "The queue runner"). `QUEUE_AUTOSTART=false` keeps it from starting
     anything.
 
   HTTP routes in `src/routes/printer.ts`: `POST /api/printer/pause`, `resume`, `ignore`, `stop`, `light`
@@ -1021,7 +1034,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `Content-Length`) are hard-capped with `413 payload_too_large`; every failure deletes partial or saved files.
   `queueSlicerUpload` (`src/services/queue/intake.ts`) parses the file (AP-20) using `plateindex` when given
   (never assuming plate 1), extracts the plate thumbnail, queues the job **on hold** (`QUEUED`, `on_hold: true`),
-  and runs `phase: 'release'` pre-flight (AP-23) against the live printer snapshot to store `passed` or `blocked`.
+  and runs `phase: 'release'` pre-flight (AP-23) against the live printer snapshot to store `passed` or `blocked`;
+  when that pre-flight throws after the job was added, the answer is 201 with the job (pre-flight `pending`, left
+  to the automatic re-check) rather than a 500 that would make the slicer upload a duplicate.
   Invariant #5: even when OrcaSlicer sends `print=true` ("Upload and Print") and pre-flight passes and the plate
   is `clear`, the upload never releases or starts the job (`effectiveSelect: false`, `effectivePrint: false`).
 - NFC reader (AP-30, AP-31, B8): the ACR1552U-M1 over PC/SC (`pcscd`, role `nfc`), NTAG215/216 stickers with

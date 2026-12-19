@@ -74,6 +74,7 @@ import {
   type PlateRecord,
   type PrintOutcome,
 } from './store.ts';
+import { keepsPrintError, printErrorAfterLook, type PrintErrorLook } from './print-error.ts';
 import { jobFingerprintSource, serializeJob } from './serialize.ts';
 
 export const MOVES = ['top', 'up', 'down', 'bottom'] as const;
@@ -182,7 +183,7 @@ export type QueueService = {
    */
   setPreflight(id: number, preflight: Preflight, printMapping?: PrintAmsMapping | null): JobRecord;
   /** One look at the printer. */
-  printerObserved(observation: PrinterObservation): void;
+  printerObserved(observation: PrinterObservation & PrintErrorLook): void;
   /** Takes the job that may start, if any, and marks it as being uploaded. */
   beginStart(): { started: JobRecord } | { waiting: Decision<number> & { action: 'wait' } };
   /**
@@ -420,6 +421,8 @@ export function createQueueService({
         ...before,
         ...after,
         queuePosition: leavesQueue ? null : entersQueue ? nextQueuePosition(db) : before.queuePosition,
+        printError: keepsPrintError(after.status) ? before.printError : null,
+        printErrorHms: keepsPrintError(after.status) ? before.printErrorHms : [],
         startedAt: before.startedAt ?? (after.status === 'PRINTING' || after.status === 'PAUSED' ? at : null),
         finishedAt: before.finishedAt ?? (isFinal(after.status) ? at : null),
       },
@@ -779,7 +782,12 @@ export function createQueueService({
         const foreign = printing && (!active || active.status === 'UPLOADING');
         setPlate(observed.plate, foreign ? null : undefined);
 
-        if (active && observed.jobEvent) apply(active, observed.jobEvent);
+        if (active && observed.jobEvent) {
+          // The printer's code of the print is kept with the job (print-error.ts): it may be gone from the printer by
+          // the time anyone asks why the job failed.
+          const kept = printErrorAfterLook(active, observed.jobEvent, observation);
+          apply({ ...active, ...kept }, observed.jobEvent);
+        }
       }),
 
     beginStart: () =>

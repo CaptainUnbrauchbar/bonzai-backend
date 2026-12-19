@@ -1,13 +1,16 @@
 // Maps internal queue records to public snake_case API shapes (never exposing internal file paths). Texts for
 // people (the pre-flight's blockers and warnings) are built here, in the language of the request.
 
+import type { Language } from '../../shared/i18n/core.ts';
 import type { ApiMessages } from '../../shared/i18n/api/index.ts';
 import {
   isStartWarning,
   type JobPreflightResult,
   type StoredPreflightResult,
 } from '../../shared/preflight.ts';
-import type { Job, PlateStatus, QueueDecision } from '../../shared/queue.ts';
+import { printErrorHex } from '../../shared/printer.ts';
+import type { Job, JobPrintError, PlateStatus, QueueDecision } from '../../shared/queue.ts';
+import type { HmsCatalogue } from '../hms/catalogue.ts';
 import { formatPreflightBlocker, formatPreflightWarning } from '../preflight/check.ts';
 import { preflightFingerprint, type FingerprintSource } from '../preflight/fingerprint.ts';
 import { formatStartWarning } from '../printer/kprofile.ts';
@@ -55,11 +58,39 @@ export function serializePreflightResult(result: StoredPreflightResult, m: ApiMe
   };
 }
 
+/** What the HMS catalogue says of the codes of a failed job, in the reader's language; the texts of the codes only. */
+export type PrintErrorTexts = {
+  catalogue: Pick<HmsCatalogue, 'hms' | 'printError'>;
+  language: Language;
+};
+
+/**
+ * The printer's reason a job failed, for the API: only a `FAILED` job has one. Without `texts` (a job that cannot
+ * have one, such as the queued job of a release conflict) the messages are `null`.
+ */
+export function serializePrintError(job: JobRecord, texts?: PrintErrorTexts): JobPrintError | null {
+  if (job.status !== 'FAILED' || job.printError === null) return null;
+  return {
+    code: job.printError,
+    hex: printErrorHex(job.printError),
+    message: texts?.catalogue.printError(job.printError, texts.language) ?? null,
+    hms: job.printErrorHms.map((code) => ({
+      code,
+      message: texts?.catalogue.hms(code, texts.language) ?? null,
+    })),
+  };
+}
+
 /**
  * A job for the API; `m` is the catalog of the request's language, `hasFile` whether the job's file is still stored
  * (the retention of the files of ended jobs removes old ones).
  */
-export function serializeJob(job: JobRecord, m: ApiMessages, hasFile: boolean): Job {
+export function serializeJob(
+  job: JobRecord,
+  m: ApiMessages,
+  hasFile: boolean,
+  printErrorTexts?: PrintErrorTexts,
+): Job {
   return {
     id: job.id,
     request_id: job.requestId,
@@ -77,6 +108,7 @@ export function serializeJob(job: JobRecord, m: ApiMessages, hasFile: boolean): 
     hold_reason: job.holdReason,
     cancel_requested: job.cancelRequested,
     failure_reason: job.failureReason,
+    print_error: serializePrintError(job, printErrorTexts),
     outcome: job.outcome,
     requeued_from: job.requeuedFrom,
     has_thumbnail: job.thumbnailPath !== null,

@@ -16,6 +16,12 @@
 // job back on hold (`start_refused`). `control.startPrint` is called in the same tick as the last look at `busy()`,
 // so the busy refusal cannot come in between.
 //
+// A start that failed before the send puts the job back on hold (`startAborted`). When that write fails too (the
+// database), the job would stay UPLOADING and block the queue: the runner tries it again – `RUNNER_ABORT_TRIES`
+// times within the run, the waits doubling from `RUNNER_ABORT_RETRY_MS` – and after that once per
+// `RUNNER_ABORT_RETRY_MAX_MS` until it goes through, the job ends otherwise (a cancel) or the bridge restarts (the
+// job then ends FAILED `bridge_restarted`, as before). Only the hold is tried again, never the start.
+//
 // What it never does: start a job the queue did not name, start from a stale look at the printer, try a failed
 // start again by itself, or consider the plate clear again. It logs codes only (no host, access code or message).
 
@@ -51,6 +57,12 @@ export const RUNNER_DEBOUNCE_MS = 200;
 export const RUNNER_BUSY_POLL_MS = 1_000;
 /** How long a job whose file is on the stick waits for a busy control before it goes back on hold. */
 export const RUNNER_BUSY_LIMIT_MS = 120_000;
+/** How often the runner tries to put a job back on hold within the run of its failed start (`startAborted`). */
+export const RUNNER_ABORT_TRIES = 6;
+/** The first wait before such a try again; each further wait is twice as long (0.5 + 1 + 2 + 4 + 8 s). */
+export const RUNNER_ABORT_RETRY_MS = 500;
+/** After the tries of the run: how often a job left UPLOADING is tried again, until its hold goes through. */
+export const RUNNER_ABORT_RETRY_MAX_MS = 60_000;
 
 /** What the runner sees of the printer. */
 export type PrinterLook = {
@@ -78,6 +90,12 @@ export type QueueRunnerOptions = {
   busyPollMs?: number;
   /** How long an uploaded job waits for a busy control before it goes back on hold. */
   busyLimitMs?: number;
+  /** How often `startAborted` is tried within the run of the failed start. */
+  abortTries?: number;
+  /** The first wait before `startAborted` is tried again; the waits double. */
+  abortRetryMs?: number;
+  /** After the tries of the run: the wait between two more tries. */
+  abortRetryMaxMs?: number;
   taskId?: () => string;
 };
 
@@ -100,6 +118,9 @@ export type QueueRunner = {
 
 const SHOWS_PRINT = new Set(['preparing', 'printing', 'paused']);
 
+/** What a failed start keeps on the job when it goes back on hold. */
+type AbortDetails = { remoteName?: string | null; preflight?: PreflightResult };
+
 /** What the log may say about an error: its code, never its message (it may name the printer's address). */
 function errorFields(error: unknown): Record<string, string | number> {
   if (error instanceof AppError) return { code: error.code, status: error.status };
@@ -121,6 +142,9 @@ export function createQueueRunner({
   startTimeoutMs = DEFAULT_START_TIMEOUT_MS,
   busyPollMs = RUNNER_BUSY_POLL_MS,
   busyLimitMs = RUNNER_BUSY_LIMIT_MS,
+  abortTries = RUNNER_ABORT_TRIES,
+  abortRetryMs = RUNNER_ABORT_RETRY_MS,
+  abortRetryMaxMs = RUNNER_ABORT_RETRY_MAX_MS,
   taskId = newTaskId,
 }: QueueRunnerOptions): QueueRunner {
   let closed = false;
@@ -140,6 +164,16 @@ export function createQueueRunner({
   let busyTimer: unknown = null;
   /** Ends the wait of an uploaded job for a busy control early (a change of the queue, the close). */
   let wakeWait: (() => void) | null = null;
+  /** Ends the wait before `startAborted` is tried again early: only the close. */
+  let wakeRetry: (() => void) | null = null;
+  /** A job whose start failed before the send and whose hold could not be written: it is tried again later. */
+  let stranded: {
+    jobId: number;
+    reason: HoldReason;
+    details: AbortDetails;
+    nextAt: number;
+  } | null = null;
+  let strandedTimer: unknown = null;
 
   const idle = () => !running && debounce === null;
   const flushWaiters = () => {
@@ -206,6 +240,8 @@ export function createQueueRunner({
 
   async function look(): Promise<void> {
     const active = queue.activeJob();
+    if (stranded !== null && active?.id !== stranded.jobId) clearStranded();
+    if (active?.status === 'UPLOADING') return retryStranded(active);
     if (active) return watchActive(active);
     clearDeadline();
     if (!autostart) return;
@@ -248,6 +284,58 @@ export function createQueueRunner({
         resolve();
       };
     });
+  }
+
+  /** A wait that only the close ends early: a change of the queue does not shorten the waits between the tries. */
+  function retryPause(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = timers.setTimeout(() => {
+        wakeRetry = null;
+        resolve();
+      }, ms);
+      wakeRetry = () => {
+        wakeRetry = null;
+        timers.clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+
+  function clearStranded(): void {
+    stranded = null;
+    if (strandedTimer !== null) timers.clearTimeout(strandedTimer);
+    strandedTimer = null;
+  }
+
+  function lookAgainAt(at: number): void {
+    if (strandedTimer !== null) timers.clearTimeout(strandedTimer);
+    strandedTimer = timers.setTimeout(
+      () => {
+        strandedTimer = null;
+        poke();
+      },
+      Math.max(0, at - nowMs()) + 1,
+    );
+  }
+
+  /**
+   * An UPLOADING job at a look is never one the runner is starting (a start runs inside its run): it is one whose
+   * hold could not be written. It is tried again once its time has come, quietly; when the runner knows nothing of
+   * it, it is left alone (the bridge's start already ended such a job, so this does not happen).
+   */
+  function retryStranded(job: JobRecord): void {
+    clearDeadline();
+    if (stranded === null || stranded.jobId !== job.id || nowMs() < stranded.nextAt) return;
+    const { reason, details } = stranded;
+    try {
+      queue.startAborted(job.id, reason, details);
+    } catch {
+      stranded.nextAt = nowMs() + abortRetryMaxMs;
+      lookAgainAt(stranded.nextAt);
+      return;
+    }
+    clearStranded();
+    log.info('The job whose start failed is back on hold at last', { job: job.id, reason });
   }
 
   /**
@@ -319,28 +407,65 @@ export function createQueueRunner({
     return { state: look.reading.state, activeFile: printing };
   }
 
-  /** The start failed before anything was sent: the job goes back on hold with the reason, the plate stays clear. */
-  function abort(
+  /**
+   * The start failed before anything was sent: the job goes back on hold with the reason, the plate stays clear.
+   * When the hold cannot be written (the database), it is tried again (see the head of this file); each kind of
+   * failure is logged once, not at every try.
+   */
+  async function abort(
     job: JobRecord,
     reason: HoldReason,
     error: unknown,
-    details: { remoteName?: string | null; preflight?: PreflightResult } = {},
-  ): void {
-    const current = queue.job(job.id);
-    if (current.status !== 'UPLOADING') {
-      // Cancelled meanwhile: the queue refused the send, and the job has ended as the person wanted.
-      log.info('The start of a cancelled job was dropped before the send', {
-        job: job.id,
-        status: current.status,
-      });
-      return;
+    details: AbortDetails = {},
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const current = queue.job(job.id);
+        if (current.status !== 'UPLOADING') {
+          // Cancelled meanwhile: the queue refused the send, and the job has ended as the person wanted.
+          log.info('The start of a cancelled job was dropped before the send', {
+            job: job.id,
+            status: current.status,
+          });
+          return;
+        }
+        if (attempt === 1) {
+          log.warn('The start of a job failed before the send; it is back on hold', {
+            job: job.id,
+            reason,
+            ...errorFields(error),
+          });
+        }
+        queue.startAborted(job.id, reason, details);
+        if (attempt > 1)
+          log.info('The job is back on hold after another try', { job: job.id, tries: attempt });
+        return;
+      } catch (failure) {
+        if (attempt === 1) {
+          log.warn('The job could not be put back on hold; the runner tries again', {
+            job: job.id,
+            reason,
+            ...errorFields(failure),
+          });
+        }
+        if (closed) return;
+        if (attempt >= abortTries) {
+          // The run ends, so that a cancel and the close are not held up; a later look tries again.
+          stranded = { jobId: job.id, reason, details, nextAt: nowMs() + abortRetryMaxMs };
+          lookAgainAt(stranded.nextAt);
+          log.error('The job stays UPLOADING: its hold could not be written; the runner tries again later', {
+            job: job.id,
+            reason,
+            tries: attempt,
+            retry_ms: abortRetryMaxMs,
+            ...errorFields(failure),
+          });
+          return;
+        }
+        await retryPause(abortRetryMs * 2 ** (attempt - 1));
+        if (closed) return;
+      }
     }
-    log.warn('The start of a job failed before the send; it is back on hold', {
-      job: job.id,
-      reason,
-      ...errorFields(error),
-    });
-    queue.startAborted(job.id, reason, details);
   }
 
   async function start(job: JobRecord): Promise<void> {
@@ -454,6 +579,8 @@ export function createQueueRunner({
       if (busyTimer !== null) timers.clearTimeout(busyTimer);
       busyTimer = null;
       wakeWait?.();
+      wakeRetry?.();
+      clearStranded();
       clearDeadline();
       if (!running) flushWaiters();
       return new Promise<void>((resolve) => {

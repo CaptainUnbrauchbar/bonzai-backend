@@ -52,6 +52,25 @@ export const HealthSchema = z
         'loaded with. Added after 0.3.3',
       example: '3f9a1c0e5b7d2a64',
     }),
+    hms_texts: z
+      .object({
+        loaded: z.boolean().meta({
+          description:
+            "Whether the texts of the printer's HMS and print_error codes were read from the data folder at the " +
+            'start; `false`: the codes are shown without text (`npm run hms:fetch`, or the deploy, puts the file there)',
+        }),
+        ref: z
+          .string()
+          .nullable()
+          .meta({ description: 'The commit of the source the texts were taken from; `null` without texts' }),
+        hms: z.number().int().nonnegative().meta({ description: 'HMS codes with a text' }),
+        print_error: z.number().int().nonnegative().meta({ description: 'print_error codes with a text' }),
+      })
+      .meta({
+        description:
+          'The HMS texts the bridge read at its start (AP-43). Added after 0.6.1, so that a deploy that could not ' +
+          'fetch them is seen',
+      }),
   })
   .meta({ id: 'Health' });
 export type Health = z.infer<typeof HealthSchema>;

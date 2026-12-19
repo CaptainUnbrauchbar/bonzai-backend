@@ -59,6 +59,20 @@ A queued job also has:
   re-check and `POST /api/jobs/{id}/preflight` alike). A job that was on hold already keeps its reason, or none:
   such a pre-flight took no release back. Only a release clears it (and the start of the job).
 
+A job that failed also has:
+
+- **the printer's own reason** (`printError` with `printErrorHms`, served as `print_error`; since 2026-12-19, to-do
+  `job-print-error-code`, migration `0017_job_print_error.sql`): the last non-zero `print_error` of the job's print
+  with the HMS codes active at that look, or `null`. The printer clears its code a few seconds after a failure, so
+  the job keeps it. It is no input of any transition – the machine's rules are unchanged; the service keeps it
+  (`src/services/queue/print-error.ts`) at every look that the table below reads as the print's own (printing,
+  paused or failed – never a look that is no event, such as the old print's end shown while the job is `STARTING`,
+  or another print). A look without a code keeps what the job has (the failure report may already have cleared it);
+  a paused print that runs again without a code drops it, so that a later failure for another reason does not name a
+  stale one; `COMPLETED`, `CANCELLED` and a job back in the queue hold none. Only a `FAILED` job serves it, and
+  only when the printer reported a code during its print: a failure of the bridge's side (`start_timeout`,
+  `bridge_restarted`) has none, `printer_lost_print` the last one seen.
+
 **When the release pre-flight runs:** at the slicer upload (`POST /api/files/local`), automatically by the bridge
 (`src/services/queue/preflight-recheck.ts`) whenever a release input changes while the printer is in sight, on
 `POST /api/jobs/{id}/preflight` (a person asks for it again explicitly), and on every `POST /api/jobs/{id}/release`.
@@ -346,6 +360,14 @@ the rules of the queue and of the control in order; it has none of its own about
   run into the 2 minutes; the rules of the start are untouched.
 - **Before the send** anything else that fails puts the job back on hold with its reason (table above); a refused
   start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
+- **When the hold cannot be written** (`startAborted` fails – a database error, typically right after `startSent`
+  failed the same way, so nothing was sent): the job would stay `UPLOADING`, its file on the stick, the plate
+  `clear`, and block the queue. The runner tries the hold again – 6 tries within the run, the waits doubling from
+  0.5 s (about 15 s together) – and then, so that a cancel or the close is not held up, once a minute at its later
+  looks until it goes through, the job ends otherwise (a cancel ends an `UPLOADING` job at once) or the bridge
+  restarts (the job then ends `FAILED` `bridge_restarted` and the plate is `unknown`, as before). Only the hold is
+  tried again, never the start; the first failure and the giving up of the fast tries are logged once each, not
+  every try.
 - **After the send** the reports decide: one that shows `preparing`/`printing` with the `task_id` makes the job
   `STARTING` → `PRINTING`; when none does within the time limit (20 s, counted from the send, after a restart of
   the bridge from the first fresh look at the printer) the job ends `FAILED` (`start_timeout`). A `FAIL` reply to
@@ -365,7 +387,8 @@ the rules of the queue and of the control in order; it has none of its own about
 
 Two tables (`migrations/0001_queue.sql`, extended by `migrations/0002_queue_metadata.sql` and
 `migrations/0003_job_print_mapping.sql`, `migrations/0004_job_preflight_result.sql`, `0005_job_start.sql` and
-`0014_job_edit.sql` – the slots chosen by hand and the print options): `jobs`, and `plate`
+`0014_job_edit.sql` – the slots chosen by hand and the print options, `0017_job_print_error.sql` – the printer's code of a
+failed job): `jobs`, and `plate`
 with its one row. The service changes them in transactions: a step that fails half-way leaves nothing behind.
 
 - **A start of the bridge is the opening of the queue.** There is no way to the queue without it: the plate
@@ -433,8 +456,10 @@ with its one row. The service changes them in transactions: a step that fails ha
 - **OrcaSlicer upload (`src/routes/slicer.ts`, AP-25):** `GET /api/version` and `POST /api/files/local`
   (`slicer` and `admin`; never `panel`). Streams `.gcode.3mf` uploads straight to disk via `busboy` up to 256 MiB
   (413 on overflow, also chunked), parses with AP-20 using `plateindex`, queues on hold and runs initial
-  `phase: 'release'` pre-flight (`passed`/`blocked`, with its filament mapping). Never starts or releases a job
-  even when `print=true`.
+  `phase: 'release'` pre-flight (`passed`/`blocked`, with its filament mapping). When that pre-flight fails after
+  the job was added (it cannot read the printer, a database error), the answer is still 201 with the job, its
+  pre-flight `pending` (the automatic re-check runs it later) and a warning in the log, so the slicer does not send
+  the file again as a duplicate. Never starts or releases a job even when `print=true`.
 - **Printer wiring (`src/services/queue/wiring.ts`):** every MQTT or replay status event updates the printer
   state store and calls `queue.printerObserved(...)`. After every (re)connect the queue hears of the printer only
   once a status report of this connection has named `gcode_state` itself (in practice the answer to `pushall`):

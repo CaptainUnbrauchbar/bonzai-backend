@@ -88,6 +88,10 @@ async function harness(
     busyLimitMs?: number;
     /** The slots with a spool the bridge wrote, for the start's K-profile re-selection (AP-33 step 3). */
     assignedSlots?: () => AssignedSlotProfile[];
+    /** The tries of a failed `startAborted` (see the runner's options). */
+    abortTries?: number;
+    abortRetryMs?: number;
+    abortRetryMaxMs?: number;
   } = {},
 ) {
   const fake: FakePrinter = await startFakePrinter();
@@ -154,9 +158,38 @@ async function harness(
     },
   };
 
+  // Database errors where the test wants them: SQLite triggers make the real transaction of `startSent` or
+  // `startAborted` fail and roll back, as a full disk or a broken database would.
+  const failTrigger = {
+    startSent: `CREATE TRIGGER IF NOT EXISTS fail_start_sent BEFORE UPDATE OF status ON jobs
+      WHEN OLD.status = 'UPLOADING' AND NEW.status = 'STARTING' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`,
+    startAborted: `CREATE TRIGGER IF NOT EXISTS fail_start_aborted BEFORE UPDATE OF status ON jobs
+      WHEN OLD.status = 'UPLOADING' AND NEW.status = 'QUEUED' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`,
+  };
+  /** Every call of `startAborted` by the runner, failed or not. */
+  let abortCalls = 0;
+  /** How many of the next calls of `startAborted` fail; `Infinity`: every one until the test says otherwise. */
+  let abortFailures = 0;
+  const runnerQueue = (): QueueService => {
+    const real = queue;
+    return {
+      ...real,
+      startAborted: (...args) => {
+        abortCalls += 1;
+        if (abortFailures > 0) {
+          abortFailures -= 1;
+          db.exec(failTrigger.startAborted);
+        } else {
+          db.exec('DROP TRIGGER IF EXISTS fail_start_aborted');
+        }
+        return real.startAborted(...args);
+      },
+    };
+  };
+
   const newRunner = () =>
     createQueueRunner({
-      queue,
+      queue: runnerQueue(),
       control: runnerControl,
       uploader,
       files,
@@ -168,6 +201,9 @@ async function harness(
       startTimeoutMs: START_TIMEOUT_MS,
       busyPollMs: 20,
       busyLimitMs: options.busyLimitMs ?? 5000,
+      abortTries: options.abortTries,
+      abortRetryMs: options.abortRetryMs,
+      abortRetryMaxMs: options.abortRetryMaxMs,
     });
   let runner: QueueRunner = newRunner();
 
@@ -244,6 +280,15 @@ async function harness(
     setBusy: (busy: boolean) => {
       forcedBusy = busy;
     },
+    /** Lets the transaction of `startSent` fail (a database error) or work again. */
+    failStartSent: (fail: boolean) => {
+      db.exec(fail ? failTrigger.startSent : 'DROP TRIGGER IF EXISTS fail_start_sent');
+    },
+    /** Lets the next `count` calls of `startAborted` fail (a database error). */
+    failStartAborted: (count: number) => {
+      abortFailures = count;
+    },
+    abortCalls: () => abortCalls,
     projectFiles,
     stops,
     stors,
@@ -689,6 +734,115 @@ describe('a busy printer control (a slot write, a plate scan)', () => {
     await pause(100);
     expect(h.projectFiles()).toEqual([]);
     expect(h.uploads).toHaveLength(1);
+  });
+});
+
+describe('a database error at the start (startSent, then startAborted)', () => {
+  const countLines = (h: Harness, msg: string) => h.lines.filter((line) => line.msg.startsWith(msg)).length;
+
+  it('tries the hold again with backoff: the queue becomes free, nothing is sent, and the job starts once', async () => {
+    const h = await harness({ abortTries: 6, abortRetryMs: 20 });
+    h.failStartSent(true);
+    h.failStartAborted(3);
+    const job = h.releasedJob();
+    h.confirmPlate();
+
+    await waitFor(() => expect(h.queue.job(job.id).holdReason).toBe('start_refused'));
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'QUEUED', onHold: true, queuePosition: 1 });
+    expect(h.queue.plate().state).toBe('clear');
+    expect(h.queue.activeJob()).toBeNull();
+    expect(h.abortCalls()).toBe(4);
+    expect(h.starts).toHaveLength(1);
+    expect(h.projectFiles()).toEqual([]);
+    // Logged once, not at every try.
+    expect(countLines(h, 'The job could not be put back on hold')).toBe(1);
+    expect(h.lines).toContainEqual(expect.objectContaining({ job: job.id, tries: 4 }));
+    expect(countLines(h, 'The job stays UPLOADING')).toBe(0);
+
+    // On hold means on hold: nothing more happens until a person releases it again; then it starts once.
+    h.fake.report(readyReport());
+    await h.quiet();
+    expect(h.starts).toHaveLength(1);
+    h.failStartSent(false);
+    h.queue.release(job.id);
+    await waitFor(() => expect(h.projectFiles()).toHaveLength(1));
+    await h.quiet();
+    expect(h.starts).toHaveLength(2);
+    expect(h.projectFiles()).toHaveLength(1);
+    expect(String(h.projectFiles()[0]?.task_id)).toBe(h.queue.job(job.id).printRef);
+  });
+
+  it('after the tries of the run keeps trying quietly, and frees the queue once the database works again', async () => {
+    const h = await harness({ abortTries: 3, abortRetryMs: 10, abortRetryMaxMs: 100 });
+    h.failStartSent(true);
+    h.failStartAborted(Infinity);
+    const job = h.releasedJob();
+    h.confirmPlate();
+
+    await waitFor(() => expect(countLines(h, 'The job stays UPLOADING')).toBe(1));
+    expect(h.queue.job(job.id).status).toBe('UPLOADING');
+    expect(h.abortCalls()).toBe(3);
+    // The runner is not held up meanwhile, and the later tries log nothing more.
+    await h.runner.settled();
+    await waitFor(() => expect(h.abortCalls()).toBeGreaterThanOrEqual(5));
+    expect(countLines(h, 'The job could not be put back on hold')).toBe(1);
+    expect(countLines(h, 'The job stays UPLOADING')).toBe(1);
+    expect(h.queue.decision().action).toBe('wait');
+
+    h.failStartAborted(0);
+    await waitFor(() => expect(h.queue.job(job.id).holdReason).toBe('start_refused'));
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'QUEUED', onHold: true });
+    expect(h.queue.plate().state).toBe('clear');
+    expect(countLines(h, 'The job whose start failed is back on hold at last')).toBe(1);
+    const calls = h.abortCalls();
+    await pause(250);
+    expect(h.abortCalls()).toBe(calls);
+    expect(h.starts).toHaveLength(1);
+    expect(h.projectFiles()).toEqual([]);
+  });
+
+  it('lets a person cancel a job left UPLOADING; the next job starts and the cancelled one never does', async () => {
+    const h = await harness({ abortTries: 2, abortRetryMs: 10, abortRetryMaxMs: 100 });
+    h.failStartSent(true);
+    h.failStartAborted(Infinity);
+    const job = h.releasedJob();
+    h.confirmPlate();
+    await waitFor(() => expect(countLines(h, 'The job stays UPLOADING')).toBe(1));
+
+    expect(await h.runner.cancel(job.id)).toMatchObject({ status: 'CANCELLED' });
+    const calls = h.abortCalls();
+    h.failStartSent(false);
+    h.failStartAborted(0);
+    const next = h.releasedJob('next');
+    await waitFor(() => expect(h.projectFiles()).toHaveLength(1));
+    await pause(250);
+    expect(h.abortCalls()).toBe(calls);
+    expect(h.queue.job(job.id).status).toBe('CANCELLED');
+    expect(String(h.projectFiles()[0]?.task_id)).toBe(h.queue.job(next.id).printRef);
+    expect(h.projectFiles()).toHaveLength(1);
+  });
+
+  it('when the bridge restarts meanwhile, the job ends FAILED bridge_restarted and nothing starts by itself', async () => {
+    const h = await harness({ abortTries: 6, abortRetryMs: 10_000 });
+    h.failStartSent(true);
+    h.failStartAborted(Infinity);
+    const job = h.releasedJob();
+    const other = h.releasedJob('other');
+    h.confirmPlate();
+    await waitFor(() => expect(countLines(h, 'The job could not be put back on hold')).toBe(1));
+    expect(h.queue.job(job.id).status).toBe('UPLOADING');
+
+    // The close ends the wait between the tries at once; the restart ends the job as before this change.
+    h.failStartSent(false);
+    h.failStartAborted(0);
+    await h.restart();
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'FAILED', failureReason: 'bridge_restarted' });
+    expect(h.queue.plate().state).toBe('unknown');
+    h.fake.report(readyReport());
+    await h.quiet();
+    expect(h.queue.job(other.id).status).toBe('QUEUED');
+    expect(h.starts).toHaveLength(1);
+    expect(h.projectFiles()).toEqual([]);
   });
 });
 

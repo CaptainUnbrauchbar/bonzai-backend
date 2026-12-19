@@ -773,3 +773,34 @@ describe('automatic build plate type sync from printer detections', () => {
     expect(queue.plate().type).toBe('supertack_plate');
   });
 });
+
+describe('the printer code of a failing print reaches the job', () => {
+  it('keeps print_error and the HMS entries of a pause on the job that fails afterwards', () => {
+    const printer = wiredPrinter();
+    printer.connect();
+    printer.report({ print: { command: 'push_status', gcode_state: 'IDLE' } });
+    queue.confirmPlate();
+    const job = readyJob('clog');
+    queue.beginStart();
+    queue.startSent(job.id, '777');
+    const running = { command: 'push_status', task_id: '777', subtask_name: 'clog' };
+    printer.report({ print: { ...running, gcode_state: 'RUNNING' } });
+    printer.report({
+      print: {
+        ...running,
+        gcode_state: 'PAUSE',
+        print_error: 50_364_446,
+        hms: [{ attr: 50_370_048, code: 196_609 }],
+      },
+    });
+    // The failure report no longer carries either.
+    printer.report({
+      print: { ...running, gcode_state: 'FAILED', print_error: 0, hms: [] },
+    });
+    expect(queue.job(job.id)).toMatchObject({
+      status: 'FAILED',
+      printError: 50_364_446,
+      printErrorHms: ['0300-9600-0003-0001'],
+    });
+  });
+});
