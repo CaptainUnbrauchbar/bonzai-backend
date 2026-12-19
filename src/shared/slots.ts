@@ -316,3 +316,31 @@ export const SlotMockInsertSchema = z
   })
   .meta({ id: 'SlotMockInsertRequest' });
 export type SlotMockInsert = z.infer<typeof SlotMockInsertSchema>;
+
+export const AmsMockParamSchema = z.object({
+  ams_id: z.coerce.number().int().min(0).max(3).meta({ description: 'The simulated AMS unit', example: 0 }),
+});
+
+export const AmsMockDryingSchema = z
+  .object({
+    filament: z.string().min(1).max(32).meta({ description: 'The filament the run is for', example: 'PETG' }),
+    temperature_c: z
+      .number()
+      .min(30)
+      .max(100)
+      .meta({ description: 'Drying temperature in degrees', example: 65 }),
+    duration_hours: z
+      .number()
+      .min(0.5)
+      .max(24)
+      .meta({ description: 'Length of the run in hours', example: 12 }),
+  })
+  .meta({ id: 'AmsMockDrying' });
+export type AmsMockDrying = z.infer<typeof AmsMockDryingSchema>;
+
+export const AmsMockDryingResultSchema = z
+  .object({
+    ams_id: z.number().int().min(0),
+    drying: z.boolean().meta({ description: 'Whether the simulated unit has a fake drying run now' }),
+  })
+  .meta({ id: 'AmsMockDryingResult' });
