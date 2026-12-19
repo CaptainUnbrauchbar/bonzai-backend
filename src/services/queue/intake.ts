@@ -173,7 +173,19 @@ export async function queueSlicerUpload({
   const added = await queueSavedThreeMf({ queue, files, saved, plate, requestId: null });
   // `checkPreflight` records `passed` or `blocked` while keeping `onHold: true` (machine.ts invariant), the
   // mapping of this release pre-flight, which the start compares with its own (AP-24), and the whole result.
-  const job = queue.checkPreflight(added.id, releasePreflightCheck(printer));
+  // The job exists once it was added: when its pre-flight fails, the answer is the job with its pre-flight
+  // `pending` (the re-check runs it later, or a person does), not an error that makes the slicer send it again.
+  let job: JobRecord;
+  try {
+    job = queue.checkPreflight(added.id, releasePreflightCheck(printer));
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    log.warn('The pre-flight of a slicer upload failed; the job stays on hold with its pre-flight pending', {
+      job_id: added.id,
+      err_code: typeof code === 'string' ? code : 'UNKNOWN',
+    });
+    job = added;
+  }
 
   log.info(
     printRequested

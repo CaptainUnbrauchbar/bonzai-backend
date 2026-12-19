@@ -911,7 +911,9 @@ when they need it. Read the section of the area you change; keep it current in t
     sequence is under way – also a feed check or a re-read of a slot, see "AMS slots and spool assignment" (the
     refusal `commandInProgress` of `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed` and `rereadSlot`): the
     runner takes no job while it is true and, with the file on the stick, waits for it (up to 2 minutes) instead
-    of putting the job on hold. `QUEUE_AUTOSTART=false` keeps it from starting
+    of putting the job on hold. When the hold of a failed start cannot be written (`startAborted`, a database
+    error), the runner tries it again with backoff and then once a minute, so the job does not stay `UPLOADING`
+    and block the queue (`docs/QUEUE.md`, "The queue runner"). `QUEUE_AUTOSTART=false` keeps it from starting
     anything.
 
   HTTP routes in `src/routes/printer.ts`: `POST /api/printer/pause`, `resume`, `ignore`, `stop`, `light`
@@ -1032,7 +1034,9 @@ when they need it. Read the section of the area you change; keep it current in t
   `Content-Length`) are hard-capped with `413 payload_too_large`; every failure deletes partial or saved files.
   `queueSlicerUpload` (`src/services/queue/intake.ts`) parses the file (AP-20) using `plateindex` when given
   (never assuming plate 1), extracts the plate thumbnail, queues the job **on hold** (`QUEUED`, `on_hold: true`),
-  and runs `phase: 'release'` pre-flight (AP-23) against the live printer snapshot to store `passed` or `blocked`.
+  and runs `phase: 'release'` pre-flight (AP-23) against the live printer snapshot to store `passed` or `blocked`;
+  when that pre-flight throws after the job was added, the answer is 201 with the job (pre-flight `pending`, left
+  to the automatic re-check) rather than a 500 that would make the slicer upload a duplicate.
   Invariant #5: even when OrcaSlicer sends `print=true` ("Upload and Print") and pre-flight passes and the plate
   is `clear`, the upload never releases or starts the job (`effectiveSelect: false`, `effectivePrint: false`).
 - NFC reader (AP-30, AP-31, B8): the ACR1552U-M1 over PC/SC (`pcscd`, role `nfc`), NTAG215/216 stickers with

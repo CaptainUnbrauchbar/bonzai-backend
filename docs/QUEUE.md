@@ -360,6 +360,14 @@ the rules of the queue and of the control in order; it has none of its own about
   run into the 2 minutes; the rules of the start are untouched.
 - **Before the send** anything else that fails puts the job back on hold with its reason (table above); a refused
   start pre-flight is kept as the job's `preflight_result`, so a person sees why. Nothing is tried again by itself.
+- **When the hold cannot be written** (`startAborted` fails – a database error, typically right after `startSent`
+  failed the same way, so nothing was sent): the job would stay `UPLOADING`, its file on the stick, the plate
+  `clear`, and block the queue. The runner tries the hold again – 6 tries within the run, the waits doubling from
+  0.5 s (about 15 s together) – and then, so that a cancel or the close is not held up, once a minute at its later
+  looks until it goes through, the job ends otherwise (a cancel ends an `UPLOADING` job at once) or the bridge
+  restarts (the job then ends `FAILED` `bridge_restarted` and the plate is `unknown`, as before). Only the hold is
+  tried again, never the start; the first failure and the giving up of the fast tries are logged once each, not
+  every try.
 - **After the send** the reports decide: one that shows `preparing`/`printing` with the `task_id` makes the job
   `STARTING` → `PRINTING`; when none does within the time limit (20 s, counted from the send, after a restart of
   the bridge from the first fresh look at the printer) the job ends `FAILED` (`start_timeout`). A `FAIL` reply to
@@ -448,8 +456,10 @@ with its one row. The service changes them in transactions: a step that fails ha
 - **OrcaSlicer upload (`src/routes/slicer.ts`, AP-25):** `GET /api/version` and `POST /api/files/local`
   (`slicer` and `admin`; never `panel`). Streams `.gcode.3mf` uploads straight to disk via `busboy` up to 256 MiB
   (413 on overflow, also chunked), parses with AP-20 using `plateindex`, queues on hold and runs initial
-  `phase: 'release'` pre-flight (`passed`/`blocked`, with its filament mapping). Never starts or releases a job
-  even when `print=true`.
+  `phase: 'release'` pre-flight (`passed`/`blocked`, with its filament mapping). When that pre-flight fails after
+  the job was added (it cannot read the printer, a database error), the answer is still 201 with the job, its
+  pre-flight `pending` (the automatic re-check runs it later) and a warning in the log, so the slicer does not send
+  the file again as a duplicate. Never starts or releases a job even when `print=true`.
 - **Printer wiring (`src/services/queue/wiring.ts`):** every MQTT or replay status event updates the printer
   state store and calls `queue.printerObserved(...)`. After every (re)connect the queue hears of the printer only
   once a status report of this connection has named `gcode_state` itself (in practice the answer to `pushall`):
