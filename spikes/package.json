@@ -9,9 +9,10 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test \"orca-upload/*.test.ts\" \"orca-plugin/*.test.ts\" \"printer/*.test.ts\" \"nfc/*.test.ts\""
+    "test": "node --test \"orca-upload/*.test.ts\" \"orca-plugin/*.test.ts\" \"printer/*.test.ts\" \"nfc/*.test.ts\" \"plug/*.test.ts\""
   },
   "dependencies": {
+    "@homebridge/dbus-native": "^0.7.9",
     "basic-ftp": "^6.2.6",
     "mqtt": "^5.17.0",
     "yauzl": "^3.4.0"
