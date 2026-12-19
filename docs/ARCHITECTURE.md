@@ -113,7 +113,11 @@ when they need it. Read the section of the area you change; keep it current in t
   whether its file is still there (`has_file`, checked on disk per request); `queue.requeue` refuses a job whose
   file is gone (409, `QueueDeps.fileAvailable`), and `GET /api/queue` and `GET /api/jobs` hold only the newest 50
   ended jobs (`?ended=`, `ended_total`; the SQL limit is in `listJobs`) – the rules in `docs/QUEUE.md`, "The files
-  of ended jobs". `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
+  of ended jobs". The same hourly round sweeps files that no job references (to-do `orphan-job-files`, a crash
+  between saving an upload and queueing it): a `files/<uuid>.gcode.3mf` or `thumbnails/<uuid>.png` that no job row
+  names and that was last written more than a day ago is removed (never a younger one – an upload under way has no row
+  yet –, never another name, a link or a folder; re-checked under the write lock); logged with the file name, its size
+  and a line with the counts. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
   `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
   not fatal; a printer without a status report for `REPORT_STALE_MS`, 10 s, is out of sight for the queue as after
