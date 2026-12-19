@@ -23,6 +23,10 @@
 //   - Keeps the Wayland output scale at KIOSK_OUTPUT_SCALE: checks `wlr-randr` every 15 s and on every wake to active and
 //     re-applies the scale when an enabled output lost it (cage recreates the output at scale 1 after an HDMI
 //     hotplug); never touches an output that is disabled.
+//   - Keeps an `off` display off (wlr-randr mode): a restart of cage (a deploy, `systemctl restart bruno-kiosk`) or
+//     an HDMI hotplug brings the output back enabled and the display lit while the daemon still counts it as off
+//     (found 2026-12-19). So while settled `off` it checks `wlr-randr` every 15 s as well and runs the off sequence
+//     once more when the output is enabled again – inside the controller's single flight, so a touch or a wake wins.
 //   - Publishes its current state (`active` | `dimmed` | `standby` | `off`) to KIOSK_STATE_FILE (tmpfs) so the
 //     kiosk proxy can push SSE updates to /panel (standby lockscreen + low-power mode while sleeping): a step down at
 //     once, a wake out of `standby` or `off` only once the display has been switched on (`createIdleController`), so
@@ -48,14 +52,18 @@
 //   KIOSK_HDMI_SETTLE_MS      after a switch out of `off`, ms until /panel hears of it (HDMI sync; default 1500)
 
 import { execFile, spawn } from 'node:child_process';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import {
+  comebackReason,
   createIdleController,
+  createOccurrenceLog,
   createWakeEventDetector,
   dispatchLiveMessage,
+  findReenabledOutput,
   findScaleCorrection,
   findTouchEventDevices,
+  offRecheckDue,
   parseDdcBus,
   parseWakeSwitches,
 } from './display-idle-lib.mjs';
@@ -120,6 +128,13 @@ let waylandOutput = null;
 let stateWriteErrorLogged = false;
 let scaleCheckRunning = false;
 let scaleErrorLogged = false;
+let offCheckRunning = false;
+// The Wayland socket as the display went off: a new one later means cage was restarted meanwhile.
+let socketAtOff = null;
+// "Output came back while off": once per occurrence, then at most every 10 minutes while it keeps coming back.
+const offComeback = createOccurrenceLog({ quietMs: 600_000 });
+// The off sequence's DDC steps that failed and were logged: each once, until it succeeds again.
+const ddcOffWarned = new Set();
 
 function writeStateFile(state) {
   if (!stateFile) return;
@@ -183,6 +198,17 @@ async function waylandEnv() {
     XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? `/run/user/${uid}`,
     WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY ?? 'wayland-0',
   };
+}
+
+// cage's Wayland socket (`{ ino, ctimeMs }`), or `null` when it is not there (cage down or restarting).
+async function waylandSocket() {
+  const env = await waylandEnv();
+  try {
+    const stat = statSync(`${env.XDG_RUNTIME_DIR}/${env.WAYLAND_DISPLAY}`);
+    return { ino: stat.ino, ctimeMs: stat.ctimeMs };
+  } catch {
+    return null;
+  }
 }
 
 async function detectWaylandOutput() {
@@ -288,6 +314,72 @@ async function wakeToBrightness(brightness, previous) {
   }
 }
 
+// A DDC step of the off sequence, best-effort: cutting HDMI is what darkens the display (the Waveshare sleeps on the
+// lost signal and ignores VCP 0xD6 = 4, reading back `On`). A failure is logged once at warn, until the step succeeds.
+async function offSequenceDdc(code, value, what) {
+  try {
+    await setVcp(code, value);
+    ddcOffWarned.delete(code);
+  } catch (error) {
+    if (!ddcOffWarned.has(code)) {
+      ddcOffWarned.add(code);
+      console.warn(
+        `kiosk-idle: ${what} failed in the off sequence (${error.code ?? error.message ?? 'error'}); the display still sleeps on the lost HDMI signal`,
+      );
+    }
+  }
+}
+
+// The off sequence of wlr-randr mode: the backlight down first (no bright flash as HDMI goes), the Wayland output off
+// (the scaler loses the sync signal and sleeps), then DDC/CI DPM Off.
+async function switchOutputOff() {
+  await offSequenceDdc('10', 0, 'brightness 0 (VCP 0x10)');
+  await setWaylandPower(false);
+  socketAtOff = await waylandSocket();
+  await offSequenceDdc('D6', 4, 'DPM off (VCP 0xD6 = 4)');
+}
+
+// While the display is settled `off` (wlr-randr mode): when the output is enabled again – cage restarted, an HDMI
+// hotplug –, the off sequence once more, inside the controller's single flight (a touch or a wake always wins).
+async function ensureOutputStaysOff() {
+  if (offCheckRunning) return;
+  offCheckRunning = true;
+  try {
+    let stdout;
+    try {
+      ({ stdout } = await execFileAsync('wlr-randr', [], { timeout: 4_000, env: await waylandEnv() }));
+    } catch {
+      // cage down or restarting: nothing is lit without it; the next check looks again.
+      return;
+    }
+    const name = findReenabledOutput(stdout, waylandOutput);
+    if (name === null) {
+      offComeback.cleared();
+      return;
+    }
+    const reason = comebackReason(socketAtOff, await waylandSocket());
+    const run = controller.reassertOff(async () => {
+      waylandOutput = name;
+      await switchOutputOff();
+    });
+    if (run === null) return; // a wake came first
+    const why = reason ? ` (${reason})` : '';
+    try {
+      await run;
+      if (offComeback.occurred())
+        console.log(`kiosk-idle: output came back while off – switched off again${why}`);
+    } catch (error) {
+      if (offComeback.occurred()) {
+        console.error(
+          `kiosk-idle: output came back while off – switching it off again failed${why} (${error.code ?? error.message ?? 'error'})`,
+        );
+      }
+    }
+  } finally {
+    offCheckRunning = false;
+  }
+}
+
 function offReason() {
   return controller.standbyExpired ? `, standby limit of ${standbyMaxSeconds}s reached` : '';
 }
@@ -314,19 +406,7 @@ async function applyHardwareState(target, previous) {
 
   if (target === 'off') {
     if (offMode === 'wlr-randr') {
-      // Lower backlight first (best-effort) so cutting HDMI causes no bright flash, disable the Wayland HDMI output
-      // so the scaler sees no live sync signal, then request DDC/CI DPM Off immediately (best-effort).
-      try {
-        await setVcp('10', 0);
-      } catch {
-        // Cutting HDMI via wlr-randr is authoritative; ignore transient DDC errors.
-      }
-      await setWaylandPower(false);
-      try {
-        await setVcp('D6', 4);
-      } catch {
-        // Display still enters standby on loss of HDMI signal.
-      }
+      await switchOutputOff();
       console.log(`kiosk-idle: display off (wlr-randr${offReason()})`);
       return;
     }
@@ -595,10 +675,21 @@ scanInputDevices();
 const rescanTimer = setInterval(() => {
   if (openReaders.size === 0) scanInputDevices();
 }, RESCAN_MS);
-// Only while the display is settled in a state with the output on: never races a wake or an `off` in flight.
+// Only while the display is settled: the scale while the output is on, and that it stays off while `off` (a cage
+// restart or a hotplug enables it again); never races a wake or an `off` in flight.
 const scaleTimer = setInterval(() => {
-  if (controller.state !== 'off' && controller.appliedState === controller.state)
+  const settled = {
+    offMode,
+    state: controller.state,
+    appliedState: controller.appliedState,
+    busy: controller.busy,
+  };
+  if (controller.state !== 'off') offComeback.cleared();
+  if (controller.state !== 'off' && controller.appliedState === controller.state) {
     void ensureOutputScale('check');
+  } else if (offRecheckDue(settled)) {
+    void ensureOutputStaysOff();
+  }
 }, SCALE_CHECK_MS);
 scaleTimer.unref();
 

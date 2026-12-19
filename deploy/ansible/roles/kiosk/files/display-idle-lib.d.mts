@@ -27,6 +27,10 @@ export interface IdleController {
   /** A wake event of `kind`; false when an event of that kind woke the display less than `eventWindowMs` ago. */
   wake(kind?: string): boolean;
   setPrinterReachable(reachable: boolean): void;
+  /** True while a hardware transition (or `reassertOff`'s task) is in flight. */
+  readonly busy: boolean;
+  /** Runs `task` as a transition of its own while settled `off`; `null` when it does not run. */
+  reassertOff(task: () => Promise<void> | void): Promise<void> | null;
   flush(): Promise<void>;
   stop(): Promise<void>;
 }
@@ -46,6 +50,28 @@ export function findScaleCorrection(
   preferredOutput?: string | null,
 ): { name: string; current: number } | null;
 export function createIdleController(options: IdleControllerOptions): IdleController;
+export function findReenabledOutput(
+  stdout: string | null | undefined,
+  preferredOutput?: string | null,
+): string | null;
+export function offRecheckDue(input: {
+  offMode: string;
+  state: DisplayPowerState;
+  appliedState: DisplayPowerState | null;
+  busy: boolean;
+}): boolean;
+export interface SocketIdentity {
+  ino: number;
+  ctimeMs: number;
+}
+export function comebackReason(
+  socketAtOff: SocketIdentity | null | undefined,
+  socketNow: SocketIdentity | null | undefined,
+): string | null;
+export function createOccurrenceLog(options?: { quietMs?: number; nowMs?: () => number }): {
+  occurred(): boolean;
+  cleared(): void;
+};
 
 export type WakeEventKind = 'print_finished' | 'print_failed' | 'print_paused' | 'nfc_tag' | 'new_job';
 export const WAKE_EVENT_SWITCHES: Readonly<Record<WakeEventKind, string>>;
