@@ -202,6 +202,20 @@ describe('refresh', () => {
     expect(changes).toBe(2);
   });
 
+  it('sets what a booking left on a spool of the copy and tells the listeners; a spool it lacks stays out', async () => {
+    const { spools } = setup();
+    await spools.refresh();
+    let changes = 0;
+    spools.subscribe(() => (changes += 1));
+    spools.setQuantity(2, 123.4);
+    expect(spools.find(2)?.quantity_g).toBe(123.4);
+    expect(changes).toBe(1);
+    spools.setQuantity(999, 50);
+    expect(spools.find(999)).toBeNull();
+    expect(changes).toBe(1);
+    await spools.close();
+  });
+
   it('keeps a spool created while a refresh was under way', async () => {
     const { fake } = setup();
     let release: () => void = () => undefined;

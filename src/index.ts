@@ -167,12 +167,31 @@ const outbox = createOutbox({
   held: config.appSendBookings ? [] : ['booking'],
 });
 outbox.start();
+/**
+ * The spool copy, before the usage bookings (a booking's answer writes it): every request of it that reaches the app
+ * also lets the waiting outbox entries go at once.
+ */
+function openSpools(): SpoolService {
+  const spools = createSpoolService({
+    db,
+    app: appAccess.inventory ? signalReachable(appAccess.inventory, () => outbox.appReachable(), log) : null,
+    source: appAccess.source,
+    missingVariable: config.appMissing,
+    syncIntervalMinutes: config.appSyncMinutes,
+    log,
+  });
+  // Never throws: a failed refresh is recorded and logged, and the copy stays.
+  spools.start();
+  return spools;
+}
+const spools = openSpools();
 // What a print took per spool (AP-34): computed when its record ends and kept on it; sent as bookings only with
 // APP_SEND_BOOKINGS=true and app access (off by default: contract 1, section 5.1).
 usageBookings = createUsageBookings({
   db,
   log,
   outbox,
+  spools,
   send: config.appSendBookings && appAccess.delivery !== null,
 });
 const bookings = usageBookings;
@@ -367,21 +386,6 @@ const { nfc, nfcMock } = openNfc();
 const camera = config.camera
   ? createCameraRelay({ connect: createGo2rtcConnector(config.camera), log })
   : null;
-/** The spool copy: every request of it that reaches the app also lets the waiting outbox entries go at once. */
-function openSpools(): SpoolService {
-  const spools = createSpoolService({
-    db,
-    app: appAccess.inventory ? signalReachable(appAccess.inventory, () => outbox.appReachable(), log) : null,
-    source: appAccess.source,
-    missingVariable: config.appMissing,
-    syncIntervalMinutes: config.appSyncMinutes,
-    log,
-  });
-  // Never throws: a failed refresh is recorded and logged, and the copy stays.
-  spools.start();
-  return spools;
-}
-const spools = openSpools();
 // The spools in the slots (AP-33): kept in the database, watching the printer's reports from the start. Read-only in
 // the replay: the watcher would release assignments for slots of a recording, and nothing may change them there.
 const slots = createSlotService({

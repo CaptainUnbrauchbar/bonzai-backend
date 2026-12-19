@@ -85,6 +85,17 @@ describe('with the fake app', () => {
     expect(SpoolListSchema.parse(await found.json()).spools.map((s) => s.id)).toEqual([1, 3]);
   });
 
+  it('refreshes once more after a refresh under way, so that a change the caller knows of is in the copy', async () => {
+    const { app, fake, spools } = appWithFake();
+    // The periodic refresh read its list before a weighing in the app; the app asks for a refresh after it.
+    const running = spools.refresh();
+    fake.controls.edit(2, { quantity: 427 });
+    const res = await app.request('/api/app-access/refresh', { method: 'POST', headers: as() });
+    await running;
+    expect(res.status).toBe(200);
+    expect(spools.find(2)?.quantity_g).toBe(427);
+  });
+
   it('answers 404 in the language of the request, and 400 for a malformed UID', async () => {
     const { app, spools } = appWithFake();
     await spools.refresh();

@@ -29,7 +29,8 @@
 // (contract 5.1). Off – or without app access – the usage is computed and kept on the record all the same, marked
 // `sent: false`, and never sent later: a person deducted those prints by hand. The app's answer to a booking sent
 // (the outbox's `onDelivered`) is kept with it: `booked` sets the spool's copy to what the app says is left at once,
-// `unassigned` and `spool_missing` stay as a note on the record. Nothing is ever sent again because of an answer.
+// through the spool service, so that its listeners (the slots list) hear of it; `unassigned` and `spool_missing` stay
+// as a note on the record. Nothing is ever sent again because of an answer.
 
 import { randomUUID } from 'node:crypto';
 import type { Database } from '../../db/database.ts';
@@ -47,7 +48,7 @@ import {
 import type { PrintRecord, PrintResult, RecordBooking, RecordUsage } from '../../shared/history.ts';
 import { createRecordStore, recordOf } from '../history/store.ts';
 import type { Outbox } from '../outbox/service.ts';
-import { createSpoolCopyStore } from '../spools/copy.ts';
+import type { SpoolService } from '../spools/service.ts';
 
 /** What a print took, before ids and answers: one entry per filament used. */
 export type UsagePlan = {
@@ -121,6 +122,8 @@ export type UsageBookingsDeps = {
   db: Database;
   log: Logger;
   outbox: Pick<Outbox, 'enqueue'>;
+  /** The copy of the app's spools: a `booked` answer sets what is left on its spool. */
+  spools: Pick<SpoolService, 'setQuantity'>;
   /** Whether the bookings go to the app: `APP_SEND_BOOKINGS` and app access. Off: only kept on the record. */
   send: boolean;
   now?: () => string;
@@ -140,11 +143,11 @@ export function createUsageBookings({
   db,
   log,
   outbox,
+  spools,
   send,
   now = isoNow,
 }: UsageBookingsDeps): UsageBookings {
   const records = createRecordStore(db);
-  const copy = createSpoolCopyStore(db);
 
   return {
     recordEnded(record) {
@@ -214,7 +217,7 @@ export function createUsageBookings({
           records.setUsage(row.id, { ...usage, bookings }, at);
           // A repeat's answer is the first one's: what was left then may be older than the copy.
           if (result.result === 'booked' && result.spool && !result.duplicate)
-            copy.setQuantity(result.spool.id, result.spool.remaining_g, at);
+            spools.setQuantity(result.spool.id, result.spool.remaining_g);
           if (result.result !== 'booked')
             log.info('A booking was stored by the app without a deduction', {
               record: row.id,

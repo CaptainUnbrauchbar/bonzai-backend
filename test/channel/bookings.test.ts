@@ -285,6 +285,7 @@ function open(
     db,
     log,
     outbox: enqueue ? { enqueue: (input) => (enqueue(input), outbox.enqueue(input)) } : outbox,
+    spools,
     send: options.send ?? true,
   });
   bookings = usage;
@@ -656,6 +657,26 @@ describe('the app’s answers', () => {
       remaining_g: null,
     });
     expect(spools.find(1)?.quantity_g).toBe(800);
+  });
+
+  it('a booked answer sets the copy through the spool service, whose listeners (the slots list) hear of it', () => {
+    const { bookingId } = printOne();
+    let changes = 0;
+    spools.subscribe(() => (changes += 1));
+    bookings.answered(
+      { id: bookingId, path: BOOKINGS_PATH },
+      {
+        results: [{ id: bookingId, result: 'booked', duplicate: false, spool: { id: 1, remaining_g: 640 } }],
+      },
+    );
+    expect(spools.find(1)?.quantity_g).toBe(640);
+    expect(changes).toBe(1);
+    // A repeat's answer leaves the copy, and nobody is told.
+    bookings.answered(
+      { id: bookingId, path: BOOKINGS_PATH },
+      { results: [{ id: bookingId, result: 'booked', duplicate: true, spool: { id: 1, remaining_g: 500 } }] },
+    );
+    expect(changes).toBe(1);
   });
 
   it('a repeat’s answer is kept on the record but leaves the copy as it is', () => {
