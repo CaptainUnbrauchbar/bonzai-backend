@@ -14,7 +14,10 @@
 // a job the runner looks again every `RUNNER_BUSY_POLL_MS` while the control is busy; after the upload it waits for
 // the control (the file stays on the stick, nothing is uploaded twice) up to `RUNNER_BUSY_LIMIT_MS`, then puts the
 // job back on hold (`start_refused`). `control.startPrint` is called in the same tick as the last look at `busy()`,
-// so the busy refusal cannot come in between.
+// so the busy refusal cannot come in between. Reports since a reconnect that have not yet carried what a start reads
+// (`control.startAwaitsReports()`: the slots, the stick, the state – the merged report would still show those of
+// before the outage) count the same way: no job is taken, an uploaded one waits within the same limit, and a start
+// the control refuses for them (`ReportsAwaitedError`, nothing sent) is waited out and tried again, never held.
 //
 // A start that failed before the send puts the job back on hold (`startAborted`). When that write fails too (the
 // database), the job would stay UPLOADING and block the queue: the runner tries it again – `RUNNER_ABORT_TRIES`
@@ -42,6 +45,7 @@ import { newTaskId } from '../printer/commands.ts';
 import {
   DEFAULT_START_TIMEOUT_MS,
   reportIsFresh,
+  ReportsAwaitedError,
   startInputForJob,
   StartRefusedError,
   type PrinterControlService,
@@ -117,6 +121,9 @@ export type QueueRunner = {
 };
 
 const SHOWS_PRINT = new Set(['preparing', 'printing', 'paused']);
+
+/** Why a start waits: another command sequence of the control, or the reports since a reconnect. */
+type HoldCause = 'control_busy' | 'reports_awaited';
 
 /** What a failed start keeps on the job when it goes back on hold. */
 type AbortDetails = { remoteName?: string | null; preflight?: PreflightResult };
@@ -215,6 +222,16 @@ export function createQueueRunner({
     }
   }
 
+  /** Why the control holds a start back now: a command sequence under way, or reports still awaited; else `null`. */
+  function holdCause(): HoldCause | null {
+    if (control.busy()) return 'control_busy';
+    if (control.startAwaitsReports()) return 'reports_awaited';
+    return null;
+  }
+
+  /** The control would refuse a start now, though not for good: the runner waits. */
+  const controlHolds = (): boolean => holdCause() !== null;
+
   /** The printer is in sight: the queue has seen it connected, and its last report is fresh. */
   function printerInSight(reading: PrinterReading): boolean {
     return queue.printerView()?.connected === true && reportIsFresh(reading.connection, nowMs());
@@ -256,6 +273,12 @@ export function createQueueRunner({
     if (control.busy()) {
       // A slot write or a plate scan is under way: the job stays as it is, and the runner looks again soon.
       log.debug('The queue runner waits: the printer control is busy');
+      lookAgainSoon();
+      return;
+    }
+    if (control.startAwaitsReports()) {
+      // Just (re)connected: the reports of this connection have not yet carried the slots, the stick or the state.
+      log.debug('The queue runner waits: no report since the connect has carried what a start reads');
       lookAgainSoon();
       return;
     }
@@ -345,7 +368,7 @@ export function createQueueRunner({
   async function waitForControl(jobId: number, until: number): Promise<'idle' | 'ended' | 'timeout'> {
     for (;;) {
       if (closed || queue.job(jobId).status !== 'UPLOADING') return 'ended';
-      if (!control.busy()) return 'idle';
+      if (!controlHolds()) return 'idle';
       const left = until - nowMs();
       if (left <= 0) return 'timeout';
       await sleep(Math.min(busyPollMs, left));
@@ -493,50 +516,68 @@ export function createQueueRunner({
       return abort(job, 'upload_failed', error);
     }
 
-    // The file is on the stick: a busy control delays the start, it does not refuse it. The last look at `busy()`
-    // is in the same tick as the call of `startPrint` (no `await` in between), so its busy refusal cannot come.
+    // The file is on the stick: a busy control – or reports since a reconnect that have not yet carried what the
+    // start reads – delays the start, it does not refuse it. The last look at `controlHolds()` is in the same tick as
+    // the call of `startPrint` (no `await` in between), so neither refusal can come at its first check.
     let until: number | null = null;
-    while (control.busy()) {
+    /** The end of the wait: set at its first need (once for the whole start), when it also says why it waits. */
+    const waitLimit = (): number => {
       if (until === null) {
         until = nowMs() + busyLimitMs;
-        log.info('The start waits for the printer control: another command is under way', { job: job.id });
+        log.info('The start waits for the printer control', { job: job.id, cause: holdCause() });
       }
-      const wait = await waitForControl(job.id, until);
-      if (wait === 'idle') continue;
-      if (wait === 'timeout') {
-        log.warn('The printer control stayed busy; the start is given up', {
-          job: job.id,
-          cause: 'control_busy',
-        });
-      }
+      return until;
+    };
+    const giveUp = (cause: HoldCause | null) => {
+      if (cause !== null)
+        log.warn('The printer control stayed busy; the start is given up', { job: job.id, cause });
       return abort(
         job,
         'start_refused',
-        conflict((m) => m.control.commandInProgress),
+        cause === 'reports_awaited'
+          ? new ReportsAwaitedError()
+          : conflict((m) => m.control.commandInProgress),
         { remoteName },
       );
-    }
+    };
 
     const id = taskId();
-    let sent = false;
-    try {
-      await control.startPrint(startInputForJob(job, remoteName, id), (notes) => {
-        // Throws when the job was cancelled during the upload: then nothing is sent.
-        queue.startSent(job.id, id, remoteName, notes.warnings);
-        sent = true;
-        armDeadline(nowMs() + startTimeoutMs, job.id);
-      });
-      log.info('The printer confirmed the start', { job: job.id });
-    } catch (error) {
-      if (!sent) {
-        const refused = error instanceof StartRefusedError ? error : null;
-        return abort(job, refused?.reason ?? 'start_refused', error, {
-          remoteName,
-          preflight: refused?.preflight,
-        });
+    for (;;) {
+      while (controlHolds()) {
+        const wait = await waitForControl(job.id, waitLimit());
+        if (wait === 'idle') continue;
+        return giveUp(wait === 'timeout' ? (holdCause() ?? 'control_busy') : null);
       }
-      // The command is out: the printer may print it. A report showing it decides, else the time limit.
-      log.warn('The printer did not confirm the start', { job: job.id, ...errorFields(error) });
+
+      let sent = false;
+      try {
+        await control.startPrint(startInputForJob(job, remoteName, id), (notes) => {
+          // Throws when the job was cancelled during the upload: then nothing is sent.
+          queue.startSent(job.id, id, remoteName, notes.warnings);
+          sent = true;
+          armDeadline(nowMs() + startTimeoutMs, job.id);
+        });
+        log.info('The printer confirmed the start', { job: job.id });
+      } catch (error) {
+        if (!sent && error instanceof ReportsAwaitedError) {
+          // A reconnect while the start chose K profiles again: nothing was sent, and the start waits for this
+          // connection's reports as for a busy control, then runs its whole gate again.
+          if (nowMs() >= waitLimit()) return giveUp('reports_awaited');
+          await sleep(busyPollMs);
+          if (closed || queue.job(job.id).status !== 'UPLOADING') return giveUp(null);
+          continue;
+        }
+        if (!sent) {
+          const refused = error instanceof StartRefusedError ? error : null;
+          return abort(job, refused?.reason ?? 'start_refused', error, {
+            remoteName,
+            preflight: refused?.preflight,
+          });
+        }
+        // The command is out: the printer may print it. A report showing it decides, else the time limit.
+        log.warn('The printer did not confirm the start', { job: job.id, ...errorFields(error) });
+      }
+      return;
     }
   }
 

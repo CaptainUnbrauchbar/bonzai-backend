@@ -17,17 +17,22 @@
 //     slot details are decoded from (`SLOT_PARTS` of ./model.ts) a report since the connect has carried whole;
 //     `slotPartsMissing` names those the merged report still has only from before. Nobody acts on slot values
 //     while one is missing: the slot source (../slots/source.ts) reports them as not fresh and the control refuses
-//     its slot commands. The queue has the same rule for `gcode_state` (../queue/wiring.ts)
+//     its slot commands. The queue has the same rule for `gcode_state` (../queue/wiring.ts). The same is noted for
+//     the other pieces a command decides on (`REPORT_PARTS`: the USB stick, the plate marker): `reportPartsMissing`
+//     names those of a given list, for the start, the print controls and the plate scan (./control.ts)
 
 import type { FirmwareModule, PrinterReading, PrinterSourceKind } from '../../shared/printer.ts';
 import { firmwareCheck } from './firmware.ts';
 import {
   decodeStatus,
+  isSlotPart,
   namedAirductMode,
   namedStage,
-  slotPartsCarried,
+  reportPartsCarried,
+  reportPartsHeld,
   slotPartsHeld,
   type PrinterStatus,
+  type ReportPart,
   type SlotPart,
 } from './model.ts';
 import {
@@ -61,6 +66,8 @@ export type PrinterState = {
    * what `report` holds of them is the printer's of this connection. Emptied at every connect and disconnect.
    */
   slot_parts: SlotPart[];
+  /** Every report part (`REPORT_PARTS`, the slot parts included) carried whole since the last connect or disconnect. */
+  report_parts: ReportPart[];
   /**
    * The time of the last status report after which no slot part was missing: what `status.slots` shows is the
    * printer's as of then. `null` before the first such report.
@@ -80,6 +87,7 @@ export function initialPrinterState(at: string | null): PrinterState {
     firmware: null,
     job_started_at: null,
     slot_parts: [],
+    report_parts: [],
     slots_as_of: null,
   };
 }
@@ -98,7 +106,10 @@ function jobStart(before: PrinterStatus | null, after: PrinterStatus, startedAt:
 
 function connectionChange(state: PrinterState, reachable: boolean, at: string): PrinterState {
   // Every connect is a new connection, also one that follows no disconnect: what was carried before proves nothing.
-  const next = state.slot_parts.length === 0 ? state : { ...state, slot_parts: [] };
+  const next =
+    state.report_parts.length === 0 && state.slot_parts.length === 0
+      ? state
+      : { ...state, slot_parts: [], report_parts: [] };
   if (next.connection.reachable === reachable && next.connection.since !== null) return next;
   return { ...next, connection: { ...next.connection, reachable, since: at } };
 }
@@ -118,6 +129,21 @@ export function slotPartsMissing(state: PrinterState): SlotPart[] {
   return slotPartsHeld(state.report).filter((part) => !state.slot_parts.includes(part));
 }
 
+/**
+ * `slotPartsMissing` for the given report parts: those the merged report holds that no status report of the current
+ * connection has carried whole.
+ */
+export function reportPartsMissing(state: PrinterState, parts: readonly ReportPart[]): ReportPart[] {
+  return reportPartsHeld(state.report).filter(
+    (part) => parts.includes(part) && !state.report_parts.includes(part),
+  );
+}
+
+/** Whether a status report of the current connection has carried the part whole (held or not, before). */
+export function reportPartSeen(state: PrinterState, part: ReportPart): boolean {
+  return state.report_parts.includes(part);
+}
+
 export function reducePrinterState(state: PrinterState, event: PrinterEvent): PrinterState {
   switch (event.type) {
     case 'connected':
@@ -132,10 +158,12 @@ export function reducePrinterState(state: PrinterState, event: PrinterEvent): Pr
       if (message.kind !== 'status') return state;
       const report = mergeReport(state.report, message.report);
       const status = decodeStatus(report);
-      const carried = slotPartsCarried(message.report, report).filter(
-        (part) => !state.slot_parts.includes(part),
+      const carried = reportPartsCarried(message.report, report).filter(
+        (part) => !state.report_parts.includes(part),
       );
-      const slotParts = carried.length === 0 ? state.slot_parts : [...state.slot_parts, ...carried];
+      const reportParts = carried.length === 0 ? state.report_parts : [...state.report_parts, ...carried];
+      const carriedSlots = carried.filter(isSlotPart);
+      const slotParts = carriedSlots.length === 0 ? state.slot_parts : [...state.slot_parts, ...carriedSlots];
       const current = slotPartsHeld(report).every((part) => slotParts.includes(part));
       return {
         ...state,
@@ -144,6 +172,7 @@ export function reducePrinterState(state: PrinterState, event: PrinterEvent): Pr
         status,
         job_started_at: jobStart(state.status, status, state.job_started_at, event.at),
         slot_parts: slotParts,
+        report_parts: reportParts,
         slots_as_of: current && state.connection.reachable ? event.at : state.slots_as_of,
       };
     }

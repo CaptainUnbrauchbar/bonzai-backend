@@ -901,6 +901,27 @@ when they need it. Read the section of the area you change; keep it current in t
     printer as out of sight too (`wiring.ts`, `docs/QUEUE.md`). The slot commands (`writeSlot`, `checkSlotFeed`,
     `rereadSlot`) need more: slot values of this connection (see "AMS slots and spool assignment", fresh slot
     values).
+  - **Fresh after a reconnect** (to-do `commands-stale-status-after-reconnect`): the merged report keeps the values
+    of before an outage, so every command that decides on the printer's state needs what it reads from a status
+    report of the current connection; the tracker notes per connection which report parts were carried whole
+    (`REPORT_PARTS` in `model.ts`: the slot parts and the USB stick `sdcard` and the plate marker `device.plate`;
+    `reportPartsMissing`, `reportPartSeen` in `state.ts`). **`startPrint`** needs `START_PARTS` – the slot parts
+    (trays, presence bits, feed, external holder, `gcode_state`, `ams_status`, the nozzle) and the stick: until a
+    report of this connection carried each of them that the merged report holds, it is refused with
+    `ReportsAwaitedError` (503, `details[0].path` `printer.awaiting_reports`) before anything is sent, also when it
+    re-gates after choosing K profiles again. `startAwaitsReports()` tells the queue runner, which waits on it as on
+    a busy control (`docs/QUEUE.md`). Not needed: the printer model (from `get_version`, kept), the plate state and
+    type (the queue's). **`detectPlate`** needs `gcode_state`, `ams_status` and the plate marker
+    (`DETECT_PLATE_PARTS`): it waits for a `cur_id` other than the one it saw first, and a marker of before the
+    outage would let any new one pass for its result. **Pause, resume, ignore and the speed** need `gcode_state`
+    carried by this connection, else 503 `printStateAwaited` (English and German, `details[0].path`
+    `printer.awaiting_print_state`). **The stop** does not wait for it: without a print state of this connection it
+    is sent anyway (logged) – a stop to a printer that turns out idle does nothing, while a refusal by a state of
+    before the outage (idle) could leave a print running that began meanwhile; with the state of this connection
+    the rule is as before (409 when nothing prints). It still needs the connection and a fresh report like every
+    command. **The light** reads no state. The extended control has its own rule of the same kind ("Extended
+    control"). In practice the answer to `pushall` at every connect carries all of it: the first status report of
+    each of the 25 recordings carries every one of these parts (`test/printer/slot-parts.test.ts`).
   - **Invariant #8:** every command subscribes before publishing, fails fast on a `result: "FAIL"` reply to its own
     command and `sequence_id` (`ERROR STATE` → 409, anything else → 503) or on a disconnect (503), and resolves
     only when a later status report shows the new state: `paused`; `printing`/`preparing` after a resume;
@@ -926,7 +947,8 @@ when they need it. Read the section of the area you change; keep it current in t
     sequence is under way – also a feed check or a re-read of a slot, see "AMS slots and spool assignment" (the
     refusal `commandInProgress` of `startPrint`, `detectPlate`, `writeSlot`, `checkSlotFeed` and `rereadSlot`): the
     runner takes no job while it is true and, with the file on the stick, waits for it (up to 2 minutes) instead
-    of putting the job on hold. When the hold of a failed start cannot be written (`startAborted`, a database
+    of putting the job on hold; the same for `startAwaitsReports()` (reports since a reconnect that have not yet
+    carried what a start reads, "Fresh after a reconnect" above). When the hold of a failed start cannot be written (`startAborted`, a database
     error), the runner tries it again with backoff and then once a minute, so the job does not stay `UPLOADING`
     and block the queue (`docs/QUEUE.md`, "The queue runner"). `QUEUE_AUTOSTART=false` keeps it from starting
     anything.
@@ -1375,9 +1397,9 @@ when they need it. Read the section of the area you change; keep it current in t
     `pushall`, which the bridge asks for at every connect: **every one of the 5512 status reports in the 25
     recordings carries all pieces, the first one after each recorded connect included** (the test says so), so on
     firmware 01.03 nothing changes. The queue has the same rule for `gcode_state` (`namesGcodeState` in
-    `src/services/queue/wiring.ts`). **Not covered here:** the other commands and the start's pre-flight read the
-    merged status with the 10 s rule only (to-do `commands-stale-status-after-reconnect`); the extended control
-    waits for this connection's state ("Extended control").
+    `src/services/queue/wiring.ts`). The start, the plate scan and the print controls have the same kind of rule
+    for what they read ("Fresh after a reconnect" in the printer control above); the extended control waits for
+    this connection's state ("Extended control").
   - **When the slot values do not come** (to-do `slots-not-fresh-visible`; `src/services/printer/slot-resync.ts`,
     wired for the real printer in `src/index.ts`): a piece the merged report holds and the printer never sends
     again – a firmware that drops a field while the bridge runs, an answer to `pushall` that got lost – would

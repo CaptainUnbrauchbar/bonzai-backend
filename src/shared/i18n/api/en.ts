@@ -89,6 +89,10 @@ export const en = {
       'The printer refused the command in its current state, for example during a filament change.',
     commandInProgress:
       'Another printer command is still waiting for its confirmation. Try again in a moment.',
+    reportsAwaited:
+      'The printer is connected again, but it has not yet reported everything this command depends on since the connection was made (slots, USB stick, print state, plate marker). Try again in a moment.',
+    printStateAwaited:
+      'The printer is connected again, but it has not yet reported its print state since the connection was made. Try again in a moment.',
     preflightBlocked: 'The pre-flight check blocks the start right now.',
     mappingChanged:
       'The filaments would come from other slots than when the job was released. Check the job and release it again.',
