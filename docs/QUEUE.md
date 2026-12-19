@@ -249,6 +249,14 @@ It logs each removed file with its jobs, name and size and a line with the count
 contents. A file it cannot delete is logged and tried again next round; a round that fails is logged, and the
 queue goes on. A second round right after the first removes nothing.
 
+**Files that no job references** (to-do `orphan-job-files`): the same round also removes what no job row names – the
+bridge saves an upload (and extracts its thumbnail) before its job exists, so a crash in between leaves files that no
+row will ever name. A `files/<uuid>.gcode.3mf` or `thumbnails/<uuid>.png` (the bridge's own names, nothing else) that
+no job of any status names – by file or by thumbnail, also through an alias path – and that was last written **more than
+a day ago** is removed; a younger one never is, because an upload under way has no row yet. Regular files only (never a
+link), each deletion again under the database's write lock, a file that cannot be deleted logged and tried again next
+round. It logs each removed file by its name (a UUID) and size, and a line with the counts, never a path.
+
 **The lists** (`GET /api/queue`, `GET /api/jobs`) hold the active job, every queued job, the newest 50 ended jobs,
 newest by their end (`?ended=0` … `1000` for another number; empty is the default), the job on the plate whatever
 its rank, and `ended_total`, the count of all ended jobs.

@@ -228,3 +228,46 @@ describe('the outbox in GET /api/app-access', () => {
     expect(status.outbox).toBeNull();
   });
 });
+
+describe('DELETE /api/outbox/{id}', () => {
+  const drop = async (app: ReturnType<typeof testApp>, id: string, headers = as()) =>
+    app.request(`/api/outbox/${id}`, { method: 'DELETE', headers });
+
+  it('drops a parked entry for the admin and answers 204', async () => {
+    const { app, fake, outbox } = appWithOutbox();
+    fake.controls.queueDeliveryOutcomes('rejected');
+    const id = outbox.enqueue({ kind: 'booking', path: '/api/bridge/bookings', payload: {} });
+    await settle();
+    expect(outbox.status().parked).toBe(1);
+
+    const res = await drop(app, id);
+
+    expect(res.status).toBe(204);
+    expect(outbox.status()).toMatchObject({ parked: 0, pending: 0 });
+    const list = OutboxListSchema.parse(await (await app.request('/api/outbox', { headers: as() })).json());
+    expect(list.entries).toEqual([]);
+    expect((await drop(app, id)).status).toBe(404);
+  });
+
+  it('refuses the panel and the slicer (403), an entry that is not parked (409), an unknown one (404), a bad id (400)', async () => {
+    const { app, outbox } = appWithOutbox();
+    const id = outbox.enqueue({ kind: 'job_event', path: '/api/bridge/events', payload: {} });
+    await settle();
+
+    expect((await drop(app, id, as('panel'))).status).toBe(403);
+    expect((await drop(app, id, as('slicer'))).status).toBe(403);
+    const delivered = await drop(app, id, as('admin', { 'Accept-Language': 'de' }));
+    expect(delivered.status).toBe(409);
+    expect(((await delivered.json()) as ErrorResponse).error).toEqual({
+      code: 'conflict',
+      message: 'Die App hat diesen Eintrag schon angenommen; es gibt nichts zu verwerfen.',
+    });
+    expect((await drop(app, '0f8fad5b-d9cb-469f-a165-70867728950e')).status).toBe(404);
+    expect((await drop(app, 'not-an-id')).status).toBe(400);
+    expect(outbox.list({ limit: 10 })).toHaveLength(1);
+  });
+
+  it('answers 503 on a bridge without an outbox', async () => {
+    expect((await drop(testApp(), '0f8fad5b-d9cb-469f-a165-70867728950e')).status).toBe(503);
+  });
+});

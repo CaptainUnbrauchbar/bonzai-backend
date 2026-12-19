@@ -105,6 +105,10 @@ when they need it. Read the section of the area you change; keep it current in t
   the connection half a second after an answer, so a client still sending met a reset instead of the 413 (Chrome
   sent the upload again). Bounded: at most 1 GiB beyond the limit and 60 s; past that, or when `Content-Length`
   announces more, the 413 goes at once with `Connection: close` (to-do `upload-413-drain-body`);
+  `POST /api/files/local` (the slicer upload, streamed with busboy in `src/lib/multipart.ts`) does the same
+  with the same bounds (`UPLOAD_DRAIN_BYTES`, `UPLOAD_DRAIN_MS`, to-do `slicer-413-drain-body`): after a 413 for the
+  body or the file, its partial file removed, the rest of the body is read and dropped before the answer, and past a
+  bound the answer carries `Connection: close`;
   `files.ts` and `intake.ts` write the file to `DATA_DIR/files/` (held to the file limit), parse it with AP-20,
   extract plate thumbnails to `DATA_DIR/thumbnails/` and clean up unreferenced files when jobs are deleted;
   internal paths never leave the bridge. `src/services/retention/service.ts` removes the files of old ended jobs at
@@ -115,7 +119,11 @@ when they need it. Read the section of the area you change; keep it current in t
   whether its file is still there (`has_file`, checked on disk per request); `queue.requeue` refuses a job whose
   file is gone (409, `QueueDeps.fileAvailable`), and `GET /api/queue` and `GET /api/jobs` hold only the newest 50
   ended jobs (`?ended=`, `ended_total`; the SQL limit is in `listJobs`) – the rules in `docs/QUEUE.md`, "The files
-  of ended jobs". `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
+  of ended jobs". The same hourly round sweeps files that no job references (to-do `orphan-job-files`, a crash
+  between saving an upload and queueing it): a `files/<uuid>.gcode.3mf` or `thumbnails/<uuid>.png` that no job row
+  names and that was last written more than a day ago is removed (never a younger one – an upload under way has no row
+  yet –, never another name, a link or a folder; re-checked under the write lock); logged with the file name, its size
+  and a line with the counts. `wiring.ts` connects MQTT/replay `PrinterStateStore` events (using a real
   `task_id` as `printRef`, none without one; after every connect only once a report of that connection names
   `gcode_state` itself, since the store keeps the values of before an outage; an error of the queue is logged,
   not fatal; a printer without a status report for `REPORT_STALE_MS`, 10 s, is out of sight for the queue as after
@@ -2072,7 +2080,8 @@ when they need it. Read the section of the area you change; keep it current in t
     delivery or `hello` under way is cut off (an entry stays waiting) and nothing is asked any more; after a restart
     `hello` is asked if entries wait, and what waited goes on, the first entry after the wait it had. Delivered
     entries are kept 7 days, parked and expired ones 30 after their last try (or their making, never tried), then
-    deleted.
+    deleted – except a **parked usage booking** (kind `booking`), which the prune never deletes by age: it is filament
+    never deducted, so it stays until an admin sends it again or drops it (see below).
   - **Sending a parked entry again** (to-do `outbox-retry-parked`): a parked usage booking would be filament never
     deducted, so the admin can send a parked entry again once the cause is fixed – `outbox.retry(id)`,
     `POST /api/outbox/{id}/retry` (admin only). It waits again **at its old place in the order** (its `seq` stays),
@@ -2080,12 +2089,20 @@ when they need it. Read the section of the area you change; keep it current in t
     try have reached it after all. The old place rather than the end: the order is the outbox's promise, and the
     entries made after it that still wait then follow it as they would have; the ones already delivered cannot be
     called back either way. Its attempts and the error of its refusal (`last_error`, `app_error`) stay until the next
-    try, which replaces them; a refusal again parks it again, and the next one goes. Only a parked entry: a waiting
+    try, which replaces them (a delivery clears them: a delivered entry shows no error of an earlier refusal); a refusal again parks it again, and the next one goes. Only a parked entry: a waiting
     or delivered one is `409` (`conflict`, `outbox.notParked` in `en` and `de`), an unknown id `404`, and a parked
-    one whose time to live has run out becomes `expired` and is `409` as well – it is never sent. With the app
+    one whose time to live has run out becomes `expired` and is `409` as well – it is never sent; only that entry is
+    marked, never a waiting one that may be under delivery. A parked entry past its time to live counts as `expired` at
+    once in `status()`, in the list and in `GET /api/app-access` (marked when asked, not only at the worker's next
+    round). With the app
     access off the entry waits like any other. The app's error code and message (`app_error_code`,
     `app_error_message`, migration `0010_outbox_app_error.sql`) come from the app's error body of the last failed
     try – never a header, the token or a payload; the message at most 500 characters, control characters replaced.
+  - **Dropping a parked entry** (to-do `outbox-parked-booking-prune`): `outbox.drop(id)`, `DELETE /api/outbox/{id}`
+    (admin only, never the panel or the slicer) deletes a parked entry for good – the way out for a booking nobody
+    will send again (its grams stay undeducted: the admin's decision). `204`; a waiting, delivered or expired entry
+    is `409` (`conflict`, `outbox.notDroppable` in `en` and `de`), an unknown id `404`, a bad id `400`. The log has
+    the id and the kind, never the payload.
   - **API:** `GET /api/app-access` (admin, panel) carries the summary as `outbox`: `{ worker, pending, parked,
     expired, oldest_pending_at, next_attempt_at, last_delivered_at, gate: { state, reason, message, status, since,
     checked_at, next_check_at, app_version, contracts }, last_error: … | null }` (`null` without an outbox), so the
@@ -2094,7 +2111,8 @@ when they need it. Read the section of the area you change; keep it current in t
     `GET /api/outbox?state=&limit=` (admin only) – `{ summary, entries }`, newest first: id, kind, method, path,
     state, created, time to live, attempts, the next try, the last error with the app's status (messages from the
     catalog's `spools.failures`) and `app_error: { code, message } | null`, the app's own error of the last failed
-    try as it sent it. `POST /api/outbox/{id}/retry` (admin only) – the entry, waiting again (see above).
+    try as it sent it. `POST /api/outbox/{id}/retry` (admin only) – the entry, waiting again (see above); `DELETE /api/outbox/{id}` (admin
+    only) – drops a parked entry (see above).
   - **Fake app:** `createFakeApp()` returns a `delivery` beside the inventory – a generic receiver for any path
     that takes an entry once per key and counts repeats (`controls.received()`: id, method, path, body, `receipts`),
     and can be told how to answer the next deliveries (`controls.queueDeliveryOutcomes(...)`: `accept`,
