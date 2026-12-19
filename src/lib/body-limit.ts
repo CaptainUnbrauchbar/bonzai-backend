@@ -11,6 +11,11 @@
 
 import type { Context, MiddlewareHandler } from 'hono';
 
+/** How much of an upload beyond the limit is read and thrown away at most, so that the client hears the 413. */
+export const UPLOAD_DRAIN_BYTES = 1024 * 1024 * 1024;
+/** How long the rest of an upload over the limit is read at most before the connection is closed. */
+export const UPLOAD_DRAIN_MS = 60_000;
+
 export type DrainingBodyLimitOptions = {
   /** The largest body passed on, in bytes. */
   maxSize: number;
@@ -26,7 +31,7 @@ export type DrainingBodyLimitOptions = {
  * Reads and drops what is left of a body, at most `budget` bytes and `ms` milliseconds. `true` when the body ended
  * within both; `false` when a bound was reached or the body broke off.
  */
-async function discardRest(
+export async function discardRest(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   budget: number,
   ms: number,
