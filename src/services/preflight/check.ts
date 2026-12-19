@@ -28,7 +28,7 @@ import type {
 import type { ParsedFilament } from '../../shared/threemf.ts';
 import type { PlateState } from '../queue/machine.ts';
 import { EXTERNAL_AMS_ID, type SlotDetail } from '../printer/model.ts';
-import { mapFilaments, spoolIdKey, type SpoolIds, type SpoolRemainingInfo } from './mapping.ts';
+import { mapFilaments, spoolIdKey, targetKey, type SpoolIds, type SpoolRemainingInfo } from './mapping.ts';
 import { canonicalPrinterModel } from './models.ts';
 import { countsIn, scopeBlocker, type UnscopedBlocker } from './scope.ts';
 
@@ -123,12 +123,18 @@ export function preflightKnowsPrinterModel(snapshot: PreflightSnapshot): boolean
 
 /**
  * Stable fingerprint of the inputs that affect release pre-flight (phase `release`): plate type, printer model,
- * nozzle diameter, AMS trays and external spool (present, material, colour, filament id), and the spools' tag ids
+ * nozzle diameter, AMS trays and external spool (present, material, colour, filament id), the spools' tag ids
  * (`spoolIds`: the result keeps them for the job's `preflight_fingerprint`, so a tag that arrives a report after
- * the contents must bring a re-check too). Unrelated fields (temperatures, progress, `in_use`, `remain_percent`,
- * `plate.state`, `usb_stick`, `gcode_state`) are excluded so routine status reports do not trigger re-checks.
+ * the contents must bring a re-check too) and what the copy says is left on them (`spools`: it changes with a
+ * booking, a weighing or an assignment, not with a status report, so the low-filament warning follows it). Unrelated
+ * fields (temperatures, progress, `in_use`, `remain_percent`, `plate.state`, `usb_stick`, `gcode_state`) are
+ * excluded so routine status reports do not trigger re-checks: a Bambu spool's estimate follows the next re-check.
  */
-export function preflightInputFingerprint(snapshot: PreflightSnapshot, spoolIds: SpoolIds): string {
+export function preflightInputFingerprint(
+  snapshot: PreflightSnapshot,
+  spoolIds: SpoolIds,
+  spools: readonly SpoolRemainingInfo[] = [],
+): string {
   const printerModel = snapshot.firmware.modules?.find((m) => m.name === 'ota')?.product ?? null;
   const ams = [...snapshot.ams]
     .sort((a, b) => a.id - b.id)
@@ -160,6 +166,9 @@ export function preflightInputFingerprint(snapshot: PreflightSnapshot, spoolIds:
     ams,
     external_spool: externalSpool,
     spool_ids: [...spoolIds].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    spools: spools
+      .map((spool): [string, number] => [targetKey(spool.target), spool.remaining_grams])
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   });
 }
 
