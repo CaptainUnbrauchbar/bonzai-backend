@@ -1010,6 +1010,7 @@ describe('colour by what a person sees, not by equal RGB (to-do preflight-colour
   });
 
   describe("two about equally near slots, settled by the spools' remaining weight (to-do preflight-slot-choice-by-weight)", () => {
+    const slot = (s: number) => ({ kind: 'ams' as const, unit: 0, slot: s });
     // Slots 0 and 1 are both a green a person calls the same, about equally near (see the test above); slot 2 is black.
     const tied = (
       grams: number,
