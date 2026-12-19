@@ -206,7 +206,13 @@ describe('the stage and the mode in words', () => {
     });
 
     const en = service.snapshot('en');
-    expect(en.stage).toEqual({ code: 7, name: 'heating_hotend', label: 'Heating the nozzle' });
+    expect(en.stage).toEqual({
+      code: 7,
+      name: 'heating_hotend',
+      phase: 'preparing',
+      phase_label: 'Preparing',
+      label: 'Heating the nozzle',
+    });
     expect(en.airduct_mode).toEqual({ code: 1, name: 'unknown', label: 'Unknown mode (1)' });
     expect(service.snapshot('de').airduct_mode?.label).toBe('Unbekannter Modus (1)');
     expect(service.snapshot('de').stage?.label).toBe('Düse aufheizen');

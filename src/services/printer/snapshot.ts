@@ -20,13 +20,14 @@ import {
   type AirductModeName,
   type PlateInfo,
   type PrinterSnapshot,
+  type PrinterPhase,
   type PrinterStage,
   type PrinterStageName,
 } from '../../shared/printer.ts';
 import { createHmsCatalogue, type HmsCatalogue } from '../hms/catalogue.ts';
 import { spoolIdsOfSlots, type SpoolIdSlot } from '../preflight/check.ts';
 import type { SpoolIds, SpoolRemainingInfo } from '../preflight/mapping.ts';
-import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID } from './model.ts';
+import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID, stagePhase } from './model.ts';
 import type { PrinterStateSource } from './source.ts';
 
 /** The OrcaSlicer preset name of the spool assigned to a slot, `null` for none. */
@@ -37,6 +38,11 @@ export function stageLabel(stage: PrinterStage, language: Language): string {
   const texts = API_MESSAGES[language].printer;
   const named: Record<Exclude<PrinterStageName, 'unknown'>, string> = texts.stages;
   return stage.name === 'unknown' ? texts.unknownStage(stage.code) : named[stage.name];
+}
+
+/** The phase in words. */
+export function phaseLabel(phase: PrinterPhase, language: Language): string {
+  return API_MESSAGES[language].printer.phases[phase];
 }
 
 /** The air duct's mode in words. */
@@ -118,7 +124,17 @@ export function createPrinterService({
         plate: plate(),
         hms: (reading.hms ?? []).map((entry) => ({ ...entry, message: hms.hms(entry.code, language) })),
         print_error_message: reading.print_error ? hms.printError(reading.print_error, language) : null,
-        stage: reading.stage ? { ...reading.stage, label: stageLabel(reading.stage, language) } : null,
+        stage: reading.stage
+          ? (() => {
+              const phase = stagePhase(reading.stage, reading.state);
+              return {
+                ...reading.stage,
+                phase,
+                phase_label: phaseLabel(phase, language),
+                label: stageLabel(reading.stage, language),
+              };
+            })()
+          : null,
         airduct_mode: reading.airduct_mode
           ? { ...reading.airduct_mode, label: airductModeLabel(reading.airduct_mode, language) }
           : null,

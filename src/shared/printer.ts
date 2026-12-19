@@ -102,6 +102,25 @@ export const PRINTER_STAGES = [
 export type PrinterStageName = (typeof PRINTER_STAGES)[number];
 
 /**
+ * The coarse phase of a print, derived from the stage and the state (`stagePhase` in
+ * `src/services/printer/model.ts`): `idle` no print is running, `preparing` everything before the first layer
+ * (homing, heating, levelling, plate check, calibration), `printing` the layers, `changing_filament` loading or
+ * unloading a spool, `paused` the printer is paused (whatever its stage), `finishing` after the last layer while
+ * the state still says it prints (the air purification), `unknown` the printer is unreachable, the state is
+ * unknown or the stage number has not been seen.
+ */
+export const PRINTER_PHASES = [
+  'idle',
+  'preparing',
+  'printing',
+  'changing_filament',
+  'paused',
+  'finishing',
+  'unknown',
+] as const;
+export type PrinterPhase = (typeof PRINTER_PHASES)[number];
+
+/**
  * The air duct's mode (`print.device.airduct.modeCur`). The names are ha-bambulab's (0 cooling, 1 heating) and stay
  * unused until someone compares them with the printer's screen: the P2S sent 1 in every recorded report, idle and
  * printing alike. Until then every mode is `unknown`, with its number.
@@ -638,6 +657,18 @@ export const PrinterSnapshotSchema = PrinterReadingSchema.extend({
       example: 'The build plate on the bed is not the one the file was sliced for.',
     }),
   stage: PrinterStageSchema.extend({
+    phase: z.enum(PRINTER_PHASES).meta({
+      description:
+        'The coarse phase of the print, from the stage and the state: `idle`, `preparing` (everything before the ' +
+        'first layer), `printing`, `changing_filament`, `paused`, `finishing` (after the last layer, the state ' +
+        'still says printing: the air purification) or `unknown`. Show the `label` for detail and this for a ' +
+        'summary or a colour. Added after schema_version 1.',
+      example: 'preparing',
+    }),
+    phase_label: z.string().meta({
+      description: 'The phase in words, in the language of the request',
+      example: 'Preparing',
+    }),
     label: z.string().meta({
       description:
         'The stage in words, in the language of the request (on the live WebSocket the language of the ticket ' +

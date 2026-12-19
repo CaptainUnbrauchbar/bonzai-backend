@@ -198,7 +198,7 @@ when they need it. Read the section of the area you change; keep it current in t
   severity `fatal`/`serious`/`common`/`info` from the upper half of `code`, `[]` when there are none) – and
   `print_error_message`, the text of `print_error`. The same holds for what the printer is doing and its fans
   (AP-11, decoded only from what the recordings show; the `model.ts` header names the recording behind each value):
-  `stage` – `{ code, name, label }` from `stg_cur`, finer than `state`: the 14 numbers the P2S sent in the
+  `stage` – `{ code, name, phase, phase_label, label }` from `stg_cur`, finer than `state` (`phase` is the coarse phase, see "Printer stages" below): the 14 numbers the P2S sent in the
   recordings named as ha-bambulab names them (`none` for -1 between prints, `printing`, `homing_toolhead`,
   `identifying_build_plate_type`, `changing_filament`, `cleaning_nozzle_tip`, `auto_bed_leveling`, `heating_hotend`,
   `print_calibration_lines`, `purifying_chamber_air` …, `PRINTER_STAGES`), any other number `unknown` with its
@@ -241,6 +241,40 @@ when they need it. Read the section of the area you change; keep it current in t
   decoded from a status report of the current connection has carried (`slot_parts`, emptied at every connect and
   disconnect; see "AMS slots and spool assignment", fresh slot values).
   `createPrinterStateStore` wraps the reducer as a `PrinterStateSource`, fed by an adapter.
+- **Printer stages** (`stage` of the snapshot, AP-11): `name` is the stable machine key of the printer's `stg_cur`
+  number (`code`, kept for every value; ha-bambulab's names, MIT), `phase` the coarse phase for a summary line or a
+  colour, `label` and `phase_label` their words in the language of the request (`printer.stages` and
+  `printer.phases` of the API catalogs, en and de; an unseen number is `unknown` with the label "Unknown stage
+  (n)"). All three are additive; `state`, `job` and the rest are unchanged, so the air purification at the end
+  still reads `state: printing` at 64 % – `phase: finishing` is what tells it apart. The phase is
+  `stagePhase(stage, state)` in `model.ts`: an `idle`, `finished` or `failed` state is `idle`, `unknown` is
+  `unknown`, `paused` is `paused` whatever the stage (the printer keeps the stage it paused in); otherwise the
+  stage decides: no stage (-1) while a print runs is `preparing` (it lasts about a second at a start or a stop), a
+  number never seen `unknown`. Every number below was seen in the recordings (`test/fixtures/printer`, times UTC; the
+  first sighting of each, the rest of the situation in the `model.ts` header); `test/printer/stage-phase.test.ts`
+  checks the table against them and that no other number occurs.
+
+  | `stg_cur` | `name` | Phase | Seen (recording, time) |
+  | --- | --- | --- | --- |
+  | -1 | `none` | `idle` | every report outside a print (`session`); about 1 s of `RUNNING` at a stop (`pause-resume-stop` 23:22:31) |
+  | 13 | `homing_toolhead` | `preparing` | first stage of a start, bed heating (`print-ams` 22:29:12); again after the levelling (22:36:41) |
+  | 2 | `heatbed_preheating` | `preparing` | 1 s at the start of a print, bed target just set (`pause-resume-stop` 23:13:14) |
+  | 11 | `identifying_build_plate_type` | `preparing` | plate marker check (`print-ams` 22:30:11); a mismatch pauses here (HARDWARE.md) |
+  | 4 | `changing_filament` | `changing_filament` | loading the slot at a start, `ams_status` 261–263 (`print-ams` 22:30:17, about 2 min) |
+  | 8 | `calibrating_extrusion` | `preparing` | only in a print whose plan has it (`print-ams` 22:32:14, 10 s) |
+  | 14 | `cleaning_nozzle_tip` | `preparing` | the nozzle cooling from 180 to 140 °C for about 200 s (`print-ams` 22:32:24) |
+  | 3 | `sweeping_xy_mech_mode` | `preparing` | `print-ams` 22:35:46, 8 s |
+  | 54 | `waiting_for_heatbed_temperature` | `preparing` | `print-ams` 22:35:53, 6 s |
+  | 1 | `auto_bed_leveling` | `preparing` | about 40 s, only in a print whose plan has it (`print-ams` 22:35:59) |
+  | 7 | `heating_hotend` | `preparing` | the nozzle heating to 255 °C (`print-ams` 22:37:11) |
+  | 51 | `print_calibration_lines` | `preparing` | at 255 °C, right before the first layer (`print-ams` 22:37:34) |
+  | 0 | `printing` | `printing` | the layers, also while paused (`print-ams` 22:37:51; paused `pause-resume-stop` 23:21:27) |
+  | 66 | `purifying_chamber_air` | `finishing` | after the last layer, heaters off, chamber fan 100 %, `RUNNING` at 64 % for about 3 min until `FINISH` (`print-external` 00:26:03–00:29:07) |
+
+  Not in the recordings, so `unknown` (and `phase: unknown` while a print runs): any other number, e.g. a filament
+  change in the middle of a multi-colour print (stage 4 was seen only at a start), the cooling after a print, a
+  paused plate check beyond stage 11. Add the number to `STAGES`, `STAGE_PHASES`, `PRINTER_STAGES` and both catalogs
+  when a recording shows it.
 - Printer sources: `src/services/printer/snapshot.ts` puts the snapshot together from a `PrinterStateSource`
   (`src/services/printer/source.ts`) and the plate of the queue – the plate never comes from the source. The source
   names itself in `source`, so the app can mark a simulation or a replay. With `MOCK_HARDWARE=true` `MOCK_PRINTER`
