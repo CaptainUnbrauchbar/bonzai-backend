@@ -1,5 +1,5 @@
-// The pure part of the device page (/device): texts, language, formatting, the messages of the live API and the
-// reconnect delay. No DOM and no network, so that Vitest can import it (test/device-logic.test.ts). Types for the
+// The pure part of the device page (/device): texts, language, formatting, the messages of the live API, the
+// reconnect delay and the decisions of the camera's recovery. No DOM and no network, so that Vitest can import it (test/device-logic.test.ts). Types for the
 // tests in logic.d.ts next to it; keep the two together.
 
 /** The major version of the printer snapshot this page reads (`schema_version` of `GET /api/printer`). */
@@ -7,6 +7,12 @@ export const SNAPSHOT_VERSION = 1;
 
 /** Without any message for this long, the live WebSocket counts as dead (the bridge sends a heartbeat every 30 s). */
 export const SILENCE_MS = 60_000;
+
+/** No new camera frame for this long while it plays: the stream is dead, whatever the socket says. */
+export const CAMERA_STALL_MS = 10_000;
+
+/** No first frame this long after a start (ticket, socket, negotiation, decoder): the start failed. */
+export const CAMERA_START_MS = 20_000;
 
 /**
  * Short texts: titles and labels in sentence case (design variant A, docs/DESIGN.md), states and facts as lowercase
@@ -276,4 +282,58 @@ export function slotLabel(unitId, slot) {
 /** A colour of the snapshot (`#RRGGBB` or `#RRGGBBAA`) as CSS, or `null`; nothing else reaches a style. */
 export function cssColor(hex) {
   return typeof hex === 'string' && /^#[0-9A-F]{6}([0-9A-F]{2})?$/i.test(hex) ? hex : null;
+}
+
+/**
+ * Wait before the next look at the camera after `failures` failed ones in a row (none since the last frame): 15 s,
+ * then 22.5 s, then 30 s at most, with up to 2 s of jitter either way so that several pages do not knock together;
+ * never below 15 s or above 30 s. `random` is a number in [0, 1).
+ */
+export function cameraRetryDelay(failures, random = Math.random) {
+  const steps = Math.max(0, Math.min(Math.floor(failures) || 0, 10));
+  const base = Math.min(15_000 * 1.5 ** steps, 30_000);
+  const jitter = (Math.min(1, Math.max(0, random())) * 2 - 1) * 2_000;
+  return Math.round(Math.min(30_000, Math.max(15_000, base + jitter)));
+}
+
+/** Whether the printer answers, from a snapshot's `connection`: `true`, `false`, or `null` when it does not say. */
+export function printerReachability(snapshot) {
+  const reachable = snapshot?.connection?.reachable;
+  return typeof reachable === 'boolean' ? reachable : null;
+}
+
+/**
+ * Whether the camera has stalled: `phase` `starting` (no frame yet) allows `CAMERA_START_MS` from `progressAt`,
+ * `playing` allows `CAMERA_STALL_MS` since the last new frame. Times in ms; any other phase never stalls.
+ */
+export function cameraStalled(phase, now, progressAt) {
+  if (phase === 'starting') return now - progressAt > CAMERA_START_MS;
+  if (phase === 'playing') return now - progressAt > CAMERA_STALL_MS;
+  return false;
+}
+
+/**
+ * What to do with the camera. `playing`: a player is meant to run; `available`: what `GET /api/camera` said last
+ * (`null` not asked yet); `printerReachable`: `true`, `false` or `null` (unknown, which never blocks); `stalled`:
+ * `cameraStalled()`.
+ * - `keep`: let it play.
+ * - `teardown`: close the player (socket, decoder) and look again later: the printer is gone or the stream stalled.
+ * - `start`: open the player now.
+ * - `wait`: nothing to open yet; look again later, or at once when the printer feed sees the printer come back.
+ */
+export function cameraAction({ playing, available, printerReachable, stalled }) {
+  if (playing) return printerReachable === false || stalled ? 'teardown' : 'keep';
+  if (available !== true || printerReachable === false) return 'wait';
+  return 'start';
+}
+
+/**
+ * The state word of a camera that is not playing, a key of `TEXTS[lang].cam`: `offline` when the bridge did not
+ * answer, `off` when there is no camera or the printer is off, otherwise `away` (the printer is there, the picture
+ * is not).
+ */
+export function cameraIdleWord({ requestFailed, available, printerReachable }) {
+  if (requestFailed) return 'offline';
+  if (available === false || printerReachable === false) return 'off';
+  return 'away';
 }

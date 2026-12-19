@@ -544,7 +544,20 @@ when they need it. Read the section of the area you change; keep it current in t
   camera, a subclass of go2rtc's `VideoRTC` with `mode = 'webrtc,mse'`, `media = 'video'` and no ICE servers,
   whose `onconnect()` fetches a ticket, opens through the original and clears the URL at once, so that no
   reconnect – the player's own after a close (at most one per 15 s), after a failed WebRTC connection or after the
-  tab was hidden – reuses a spent ticket. States: `live`, `connecting`, `camera off` (none set up), `camera
+  tab was hidden – reuses a spent ticket. The page owns the player's life (`device.js`, decisions in `logic.js`:
+  `cameraAction`, `cameraStalled`, `cameraRetryDelay`, `cameraIdleWord`, tested with fake time): one player
+  element, created at the first start and kept, one socket at a time. When `GET /api/camera` says no camera, the
+  ticket gets a 503, the bridge does not answer, or the printer feed reports the printer unreachable
+  (`connection.reachable` false), no player runs and the page looks again every 15 s, then 22.5 s, then 30 s
+  (±2 s of jitter; the wait grows with every look or start that ended without a frame), and at once when the feed
+  sees the printer reachable again. A started player has 20 s for its first frame; once it plays, a stall
+  watchdog (once a second, new frames counted through `getVideoPlaybackQuality()`) gives it 10 s without a new
+  frame. A stall, a printer the feed reports gone or a failed ticket tears the player down: its socket and peer
+  connection are closed, the video is emptied (`removeAttribute('src')` and `load()`, which frees the decoder and
+  drops the last frame) and its own timers are cleared; the state says `camera off` (printer off or no camera),
+  `camera unreachable` (printer there, no picture) or `offline` (bridge not answering) instead of `[live]`, and the
+  look-again loop takes over. A hidden tab (the player lets go by itself) and a video the person paused are no
+  stalls. The camera stays at the default 1080p. States: `live`, `connecting`, `camera off` (none set up), `camera
   unreachable` (1014), `too many viewers` (1013), `offline`, on an opaque dark chip at the top left of the frame in
   both themes, so that it reads over a bright picture: `[live]` in light red `#FF7B72` (7.3:1 on the chip), the
   brackets and the other states in the chip's light tones (owner, 2026-12-18, `device-camera-live-badge-red`; the

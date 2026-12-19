@@ -2,6 +2,8 @@
 
 export const SNAPSHOT_VERSION: number;
 export const SILENCE_MS: number;
+export const CAMERA_STALL_MS: number;
+export const CAMERA_START_MS: number;
 export const TEXTS: Record<'en' | 'de', Record<string, unknown>>;
 
 export function pickLanguage(search: string, languages: readonly string[] | undefined): 'en' | 'de';
@@ -36,3 +38,19 @@ export function formatClock(
 export function expectedEnd(generatedAt: string, remainingMinutes: number | null): Date | null;
 export function slotLabel(unitId: number, slot: number): string;
 export function cssColor(hex: unknown): string | null;
+
+export function cameraRetryDelay(failures: number, random?: () => number): number;
+export function printerReachability(snapshot: unknown): boolean | null;
+export function cameraStalled(phase: string, now: number, progressAt: number): boolean;
+export type CameraAction = 'keep' | 'teardown' | 'start' | 'wait';
+export function cameraAction(input: {
+  playing: boolean;
+  available: boolean | null;
+  printerReachable: boolean | null;
+  stalled: boolean;
+}): CameraAction;
+export function cameraIdleWord(input: {
+  requestFailed: boolean;
+  available: boolean | null;
+  printerReachable: boolean | null;
+}): 'offline' | 'off' | 'away';
