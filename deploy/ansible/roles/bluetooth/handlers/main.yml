@@ -1,0 +1,7 @@
+---
+# dbus-daemon re-reads its policy files on a reload; connections stay open.
+- name: Reload the D-Bus configuration
+  ansible.builtin.systemd_service:
+    name: dbus
+    state: reloaded
+  ignore_errors: '{{ ansible_check_mode }}'

@@ -1,0 +1,19 @@
+<!-- Managed by Ansible (role bluetooth).
+     Debian 13's BlueZ policy (/usr/share/dbus-1/system.d/bluetooth.conf) allows every local account to send
+     method calls to bluetoothd. This file is read after it, so its rule for the default context wins: only root
+     (Debian's policy for user root) and the members of the group below may talk to BlueZ. Replies that BlueZ asked
+     for and signals from BlueZ are not affected. -->
+
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+
+  <policy context="default">
+    <deny send_destination="org.bluez"/>
+  </policy>
+
+  <policy group="{{ bluetooth_access_group }}">
+    <allow send_destination="org.bluez"/>
+  </policy>
+
+</busconfig>

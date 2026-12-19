@@ -12,6 +12,9 @@
       tags: [node]
     - role: bridge
       tags: [bridge]
+    # After bridge: it adds the bridge's service account to the group that may talk to BlueZ.
+    - role: bluetooth
+      tags: [bluetooth]
     - role: tailscale_serve
       tags: [tailscale_serve]
     - role: backup

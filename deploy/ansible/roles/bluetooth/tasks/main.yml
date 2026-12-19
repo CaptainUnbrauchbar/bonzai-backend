@@ -1,0 +1,251 @@
+---
+# Packages, service, access -------------------------------------------------------------------------------------
+
+- name: Install BlueZ and the firmware of the Bluetooth chip
+  ansible.builtin.apt:
+    name: '{{ bluetooth_packages + bluetooth_firmware_packages }}'
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: '{{ bluetooth_apt_cache_valid_time }}'
+
+# In check mode on a fresh system the package is not really installed, so the unit is not there yet.
+- name: Enable and start the Bluetooth service
+  ansible.builtin.systemd_service:
+    name: bluetooth
+    enabled: true
+    state: started
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# Debian's bluez package creates the group in its postinst; created here as well so the role does not depend on it.
+- name: Create the group that may talk to BlueZ
+  ansible.builtin.group:
+    name: '{{ bluetooth_access_group }}'
+    system: true
+    state: present
+
+- name: Read the list of local accounts
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Check that every user in bluetooth_access_users exists
+  ansible.builtin.assert:
+    that:
+      - item in getent_passwd
+    fail_msg: "bluetooth_access_users lists '{{ item }}', but no such account exists on this machine."
+    quiet: true
+  loop: '{{ bluetooth_access_users }}'
+
+# In --check mode the group may not exist yet, which makes the user module fail.
+- name: Add the listed users to the BlueZ access group
+  ansible.builtin.user:
+    name: '{{ item }}'
+    groups: '{{ bluetooth_access_group }}'
+    append: true
+  loop: '{{ bluetooth_access_users }}'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# The bridge's later PowerService (AP-44) talks to the plug through BlueZ. No restart: the running bridge does not use
+# Bluetooth yet and gets the group with its next restart (a restart during a print would lock the queue).
+- name: Let the bridge's service account talk to BlueZ
+  ansible.builtin.user:
+    name: '{{ bridge_user }}'
+    groups: '{{ bluetooth_access_group }}'
+    append: true
+    create_home: false
+  when: bridge_user in getent_passwd
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Create the folder for local D-Bus policies
+  ansible.builtin.file:
+    path: /etc/dbus-1/system.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: bluetooth_restrict_dbus | bool
+
+# A file dbus-daemon cannot parse must never land there, so the template is checked as XML before it is moved.
+- name: Narrow BlueZ's D-Bus access to root and the access group
+  ansible.builtin.template:
+    src: bluetooth-access.conf.j2
+    dest: '/etc/dbus-1/system.d/{{ bluetooth_dbus_policy_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+    validate: python3 -c 'import sys, xml.dom.minidom; xml.dom.minidom.parse(sys.argv[1])' %s
+  when: bluetooth_restrict_dbus | bool
+  notify: Reload the D-Bus configuration
+
+- name: Leave BlueZ's D-Bus access as Debian ships it
+  ansible.builtin.file:
+    path: '/etc/dbus-1/system.d/{{ bluetooth_dbus_policy_file }}'
+    state: absent
+  when: not (bluetooth_restrict_dbus | bool)
+  notify: Reload the D-Bus configuration
+
+# BlueZ's configuration --------------------------------------------------------------------------------------------
+# /etc/bluetooth/main.conf is a conffile of the package: the role does not edit it (an edited conffile would make
+# unattended-upgrades hold back BlueZ updates). It relies on BlueZ 5.82's defaults and stops if the file overrides
+# one of them: AutoEnable=true powers the controller on at every start, AlwaysPairable=false refuses pairing while
+# no agent is registered (none is on this server), DiscoverableTimeout=180 ends a discoverable mode after 3 minutes.
+
+- name: Read BlueZ's main configuration
+  ansible.builtin.slurp:
+    src: /etc/bluetooth/main.conf
+  register: bluetooth_main_conf
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Check that BlueZ's configuration keeps the defaults this role relies on
+  ansible.builtin.assert:
+    that:
+      - bluetooth_main_conf_text is not search('(?mi)^\s*AutoEnable\s*=\s*(false|0)\s*$')
+      - bluetooth_main_conf_text is not search('(?mi)^\s*AlwaysPairable\s*=\s*(true|1)\s*$')
+      - bluetooth_main_conf_text is not search('(?mi)^\s*DiscoverableTimeout\s*=\s*0\s*$')
+    fail_msg: >-
+      /etc/bluetooth/main.conf sets AutoEnable=false, AlwaysPairable=true or DiscoverableTimeout=0. The controller
+      would stay off after a reboot or could be paired or found by anyone: put the line back to its default (comment
+      it out), then run the role again.
+    quiet: true
+  vars:
+    bluetooth_main_conf_text: "{{ bluetooth_main_conf.content | default('') | b64decode }}"
+  when: bluetooth_main_conf is succeeded
+
+# rfkill ----------------------------------------------------------------------------------------------------------
+# systemd-rfkill saves the block state on every change and restores it at boot, so an unblock made here holds across
+# reboots. Read from sysfs, so the rfkill tool is not needed.
+
+- name: Look for Bluetooth radios blocked by rfkill
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      for d in /sys/class/rfkill/rfkill*; do
+        [ -r "$d/type" ] || continue
+        [ "$(cat "$d/type")" = bluetooth ] || continue
+        if [ "$(cat "$d/hard")" = 1 ]; then echo "hard $d"; fi
+        if [ "$(cat "$d/soft")" = 1 ]; then echo "soft $d"; fi
+      done
+  register: bluetooth_rfkill
+  changed_when: false
+  check_mode: false
+
+- name: Stop when a Bluetooth radio is blocked in hardware
+  ansible.builtin.fail:
+    msg: >-
+      The Bluetooth radio is blocked in hardware (rfkill "hard"): a switch, a key or a firmware setting turned it off.
+      Software cannot undo that; check the firmware setup of the server.
+  when: bluetooth_rfkill.stdout_lines | select('match', '^hard ') | list | length > 0
+
+- name: Unblock the Bluetooth radios blocked in software
+  ansible.builtin.shell:
+    cmd: echo 0 > {{ (item.split(' ')[1] ~ '/soft') | quote }}
+  loop: "{{ bluetooth_rfkill.stdout_lines | select('match', '^soft ') | list }}"
+  changed_when: true
+
+# The controller --------------------------------------------------------------------------------------------------
+
+# Without a controller bluetooth.service does not start (ConditionPathIsDirectory=/sys/class/bluetooth), and every
+# question to BlueZ would wait for D-Bus activation to time out: stop early with a clear message instead.
+- name: Look for the Bluetooth controller in the kernel
+  ansible.builtin.stat:
+    path: /sys/class/bluetooth/{{ bluetooth_adapter }}
+  register: bluetooth_controller
+
+- name: Stop when the kernel has no Bluetooth controller
+  ansible.builtin.fail:
+    msg: >-
+      The kernel shows no Bluetooth controller {{ bluetooth_adapter }} (ls /sys/class/bluetooth). Look at
+      "sudo dmesg | grep -i -e bluetooth -e firmware": the chip needs btusb and its firmware from firmware-iwlwifi.
+      Another name: -e bluetooth_adapter=<name>.
+  when: not bluetooth_controller.stat.exists
+
+# busctl (systemd) asks BlueZ over D-Bus as root; unlike bluetoothctl it registers no pairing agent and prints no
+# address. Its answer for three properties is three lines such as "b true".
+
+- name: Read the controller's state
+  ansible.builtin.command:
+    argv:
+      - busctl
+      - get-property
+      - org.bluez
+      - /org/bluez/{{ bluetooth_adapter }}
+      - org.bluez.Adapter1
+      - Powered
+      - Discoverable
+      - Pairable
+  register: bluetooth_state
+  changed_when: false
+  check_mode: false
+  retries: '{{ bluetooth_adapter_wait_seconds }}'
+  delay: 1
+  until: bluetooth_state.rc == 0
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Switch the controller on
+  ansible.builtin.command:
+    argv:
+      - busctl
+      - set-property
+      - org.bluez
+      - /org/bluez/{{ bluetooth_adapter }}
+      - org.bluez.Adapter1
+      - Powered
+      - b
+      - 'true'
+  when: bluetooth_state is succeeded and bluetooth_state.stdout_lines[0] != 'b true'
+  changed_when: true
+
+- name: Make the controller not discoverable
+  ansible.builtin.command:
+    argv:
+      - busctl
+      - set-property
+      - org.bluez
+      - /org/bluez/{{ bluetooth_adapter }}
+      - org.bluez.Adapter1
+      - Discoverable
+      - b
+      - 'false'
+  when: bluetooth_state is succeeded and bluetooth_state.stdout_lines[1] != 'b false'
+  changed_when: true
+
+- name: Make the controller not pairable
+  ansible.builtin.command:
+    argv:
+      - busctl
+      - set-property
+      - org.bluez
+      - /org/bluez/{{ bluetooth_adapter }}
+      - org.bluez.Adapter1
+      - Pairable
+      - b
+      - 'false'
+  when: bluetooth_state is succeeded and bluetooth_state.stdout_lines[2] != 'b false'
+  changed_when: true
+
+- name: Read the controller's state again
+  ansible.builtin.command:
+    argv:
+      - busctl
+      - get-property
+      - org.bluez
+      - /org/bluez/{{ bluetooth_adapter }}
+      - org.bluez.Adapter1
+      - Powered
+      - Discoverable
+      - Pairable
+  register: bluetooth_state_after
+  changed_when: false
+  check_mode: false
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Check that the controller is on, not discoverable and not pairable
+  ansible.builtin.assert:
+    that:
+      - bluetooth_state_after.stdout_lines == ['b true', 'b false', 'b false']
+    fail_msg: >-
+      BlueZ reports the controller as Powered, Discoverable, Pairable =
+      {{ bluetooth_state_after.stdout_lines | join(', ') }} instead of true, false, false.
+      "journalctl -u bluetooth -b" says why.
+    success_msg: 'Bluetooth controller {{ bluetooth_adapter }}: on, not discoverable, not pairable.'
+  when: bluetooth_state_after is succeeded
