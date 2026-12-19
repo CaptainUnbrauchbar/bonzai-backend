@@ -121,13 +121,14 @@ export const PlugSwitchInfoSchema = z
       .meta({
         description:
           '`off_updating` while the printer or an AMS installs a firmware update (or did when last seen, less than ' +
-          '30 min ago, and has not come back): an off is refused for everyone, also as the emergency stop, and `can_off` ' +
-          'is false. `null` otherwise. Judged also while the plug cannot be switched',
+          "30 min ago, and has not come back): every off is refused but a person's emergency stop, and `off_hold` is " +
+          '`emergency`. `null` otherwise. Judged also while the plug cannot be switched',
       }),
     off_hold: z.enum(PLUG_OFF_HOLDS).meta({
       description:
         '`emergency` while the printer may be printing (it reports preparing, printing or paused; a queue job is ' +
-        'uploading, starting, printing or paused; or, out of sight, the plug drew more than 60 W in the last 3 min): ' +
+        'uploading, starting, printing or paused; a firmware update runs, see `off_blocked`; or, out of sight, the ' +
+        'plug drew more than 60 W in the last 3 min): ' +
         'hold the button 10 s and send `"emergency": true` – the off ends the print. `normal` otherwise (2 s), also ' +
         'when the printer is hot or not seen',
     }),

@@ -453,7 +453,7 @@ export const TEXTS = {
       // Why switching off is refused outright (`switch.off_blocked`): a firmware update must not lose its power.
       offBlocked: {
         off_updating:
-          'The printer is installing a firmware update – switching off now could damage it. Wait until it is finished.',
+          'The printer is installing a firmware update – switching off now could damage it. Wait until it is finished; only in an emergency, hold the emergency stop for 10 s.',
       },
       unavailable: {
         not_configured: "No plug is set up. Switching needs a plug in the bridge's settings.",
@@ -838,7 +838,7 @@ export const TEXTS = {
       },
       offBlocked: {
         off_updating:
-          'Der Drucker installiert gerade ein Firmware-Update – Ausschalten könnte ihn beschädigen. Warte, bis es fertig ist.',
+          'Der Drucker installiert gerade ein Firmware-Update – Ausschalten könnte ihn beschädigen. Warte, bis es fertig ist; nur im Notfall den Not-Aus 10 s halten.',
       },
       unavailable: {
         not_configured:

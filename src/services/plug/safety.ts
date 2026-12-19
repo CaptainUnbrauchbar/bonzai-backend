@@ -8,8 +8,9 @@
 // allowed.
 //
 // One thing is a refusal, not a hint (`offBlock`): a firmware update of the printer or an AMS. Cutting the power
-// mid-flash can leave the device unusable, so no off goes through then – a person's, the emergency stop, the
-// automatic one and the one after a print alike. An update restarts the printer, whose connection drops for minutes
+// mid-flash can leave the device unusable, so no off goes through then – a person's normal one, the automatic one and
+// the one after a print alike – except a person's emergency stop (held 10 s), which always stays: the update state is
+// read from reports and could be wrong or stuck, and a fire is worse than a bricked printer. An update restarts the printer, whose connection drops for minutes
 // while it flashes and reboots; so an update it last reported as running still blocks for `PLUG_UPDATE_HOLD_MS` after
 // its last report, and only the printer's own word (a report that says finished, failed or idle) lifts it sooner.
 // A printer whose update state is not known (no `upgrade_state` yet) leaves the rule as it was.

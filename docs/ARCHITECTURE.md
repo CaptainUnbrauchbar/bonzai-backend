@@ -2307,19 +2307,22 @@ when they need it. Read the section of the area you change; keep it current in t
     own rule (`printer_lost_print`); a switch never touches the plate's state: a printer switched on with a plate
     whose state is unknown stays unknown.
   - **No off during a firmware update** (the one refusal left; `offBlock` in `safety.ts`): while the printer or an AMS
-    installs an update (`update.running`, from `upgrade_state`, "Printer state" above) every off is refused with 409
-    `conflict`, `details[0].path` `plug.off_updating` (English and German text, logged at warn) – a person's off, **the
-    emergency stop included**, the automatic off and the per-job power off after the print alike (the `switchTo`
-    check sits before all of them; the after-print wait also drops itself, logged; the automatic off's own condition
-    `autoOffHolds` fails too), because a power cut in the middle of a flash can leave the device unusable.
-    `switch.off_blocked` is `off_updating` then and `can_off` false; the panel shows the text as a note under the
-    button. The rule judges the printer by its last report: in sight it speaks for itself; **out of sight** an update
-    it last reported as running still blocks for 30 minutes after that report (`PLUG_UPDATE_HOLD_MS`: an update
-    restarts the printer and the connection drops while it flashes and reboots; the P2S and an AMS take well under
-    half an hour), then the printer counts as lost, not updating. While the update state is **unknown** (`null`: no
-    `upgrade_state` seen, a bridge started in the middle of an update) the rule is as before – the hints and the
-    hold decide – since nothing says an update runs. It is no hint and changes neither `off_warnings` nor `off_hold`:
-    the 10 s emergency stop while printing is as it was (a printer does not update during a print). Switching on is
+    installs an update (`update.running`, from `upgrade_state`, "Printer state" above) an off is refused with 409
+    `conflict`, `details[0].path` `plug.off_updating` (English and German text, logged at warn) – a person's normal
+    off, the automatic off and the per-job power off after the print alike (the `switchTo` check sits before all of
+    them; the after-print wait also drops itself, logged; the automatic off's own condition `autoOffHolds` fails too),
+    because a power cut in the middle of a flash can leave the device unusable. **A person's emergency stop always
+    stays** (`"emergency": true`, the 10 s hold; logged at warn as an off during a firmware update): the update state
+    is read from the printer's reports and could be wrong or stuck in an unseen status, and a fire is worse than a
+    bricked printer (Smilla's review of PR 113, 2026-12-19). `switch.off_blocked` is `off_updating` then, `off_hold`
+    `emergency` and `can_off` stays as it was; the panel shows the text as a note under the button, whose hold is the
+    emergency stop's. The rule judges the printer by its last report: in sight it speaks for itself; **out of sight**
+    an update it last reported as running still blocks for 30 minutes after that report (`PLUG_UPDATE_HOLD_MS`: an
+    update restarts the printer and the connection drops while it flashes and reboots; the P2S and an AMS take well
+    under half an hour), then the printer counts as lost, not updating. While the update state is **unknown** (`null`:
+    no `upgrade_state` seen, a bridge started in the middle of an update) the rule is as before – the hints and the
+    hold decide – since nothing says an update runs. It adds no hint and changes no `off_warnings`; the 10 s emergency
+    stop while printing is as it was (a printer does not update during a print). Switching on is
     never refused. If the printer is stuck in a status the bridge reads as running, the off stays refused until the
     printer reports another one – a person then switches at the printer's own switch.
   - **After an `on`** the printer needs about a minute to boot; the queue treats it as out of sight until its first

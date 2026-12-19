@@ -71,8 +71,8 @@ export function plugAutoOffWarned(warnings: readonly PlugOffWarning[]): AppError
 }
 
 /**
- * 409: an off while the printer or an AMS installs a firmware update. Refused for every kind of off, the emergency stop
- * included: cutting the power mid-flash can leave the device unusable.
+ * 409: an off while the printer or an AMS installs a firmware update: cutting the power mid-flash can leave the device
+ * unusable. Refused for every kind of off but a person's emergency stop (`"emergency": true`), which always stays.
  */
 export function plugOffBlocked(block: PlugOffBlock): AppError {
   const text = BLOCK_TEXT[block];

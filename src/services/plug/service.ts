@@ -240,7 +240,9 @@ export function createPlugService({
   /** What an off would mean now: whether it is refused, how it is held, and every hint. */
   function offNow(): { block: PlugOffBlock | null; hold: PlugOffHold; warnings: PlugOffWarning[] } {
     const input = safetyInput();
-    return { block: offBlock(input), hold: offHold(input), warnings: offWarnings(input) };
+    const block = offBlock(input);
+    // During a firmware update only the emergency stop switches off (held 10 s, `"emergency": true`).
+    return { block, hold: block !== null ? 'emergency' : offHold(input), warnings: offWarnings(input) };
   }
 
   function pendingNow(): PlugState | null {
@@ -314,7 +316,7 @@ export function createPlugService({
       energy_stale: !fresh(energy, PLUG_ENERGY_STALE_MS),
       switch: {
         can_on: unavailable === null,
-        can_off: unavailable === null && off.block === null && state?.value.state !== 'off',
+        can_off: unavailable === null && state?.value.state !== 'off',
         unavailable,
         off_blocked: off.block,
         off_hold: off.hold,
@@ -335,11 +337,13 @@ export function createPlugService({
     let emergency = false;
     if (target === 'off') {
       const { block, hold, warnings } = offNow();
-      if (block !== null) {
-        // Refused for every kind of off, the emergency stop included: a firmware update must not lose its power.
+      if (block !== null && (by !== 'person' || options.emergency !== true)) {
+        // A firmware update must not lose its power: refused for every off but a person's emergency stop, which
+        // stays possible whatever the bridge believes about the printer (a fire is worse than a bricked printer).
         log.warn('An off of the plug was refused', { reason: block, by });
         throw plugOffBlocked(block);
       }
+      if (block !== null) log.warn('The plug is switched off during a firmware update', { by });
       if (by === 'auto' && warnings.length > 0) {
         // The automatic off stays strict: it found something to warn about after all.
         log.info('The automatic off of the plug was held back', { reason: warnings[0] });

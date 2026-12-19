@@ -416,18 +416,20 @@ describe('switching the plug', () => {
 describe('a firmware update of the printer or an AMS', () => {
   const running = () => reading({ updating: true });
 
-  it('refuses every off – a normal one, the emergency stop – with plug.off_updating, in both languages', async () => {
+  it('refuses a normal off, the automatic one and the one after a print with plug.off_updating, in both languages', async () => {
     const log = capturingLogger();
     const { service, transport } = plugService({ printer: running, log: log.log });
     transport.ready();
-    expect(service.status().switch).toMatchObject({ can_off: false, off_blocked: 'off_updating' });
+    expect(service.status().switch).toMatchObject({
+      can_off: true,
+      off_blocked: 'off_updating',
+      off_hold: 'emergency',
+    });
     expect(PlugStatusSchema.parse(service.status())).toEqual(service.status());
 
-    for (const options of [{}, { emergency: true }]) {
-      const refused = await refusal(service.switchTo('off', 'person', options));
-      expect(refused).toMatchObject({ status: 409, code: 'conflict', path: 'plug.off_updating' });
-      expect(refused.body.error.message).toMatch(/Firmware-Update/);
-    }
+    const refused = await refusal(service.switchTo('off', 'person'));
+    expect(refused).toMatchObject({ status: 409, code: 'conflict', path: 'plug.off_updating' });
+    expect(refused.body.error.message).toMatch(/Firmware-Update/);
     const english = await service.switchTo('off', 'person').catch((error: unknown) => error);
     expect((english as AppError).toBody(API_MESSAGES.en).error.message).toMatch(/firmware update/);
     await expect(service.switchTo('off', 'after_print')).rejects.toMatchObject({ status: 409 });
@@ -437,6 +439,21 @@ describe('a firmware update of the printer or an AMS', () => {
       level: 'warn',
       reason: 'off_updating',
     });
+  });
+
+  it('still lets a person switch off with the emergency stop: the update state could be wrong or stuck', async () => {
+    const log = capturingLogger();
+    const { service, transport } = plugService({ printer: running, log: log.log });
+    transport.ready();
+    transport.state('ON', 13.2);
+    const off = service.switchTo('off', 'person', { emergency: true });
+    await vi.advanceTimersByTimeAsync(10);
+    transport.state('OFF', 0);
+    expect((await off).followed).toBe(true);
+    expect(transport.published).toEqual(['OFF']);
+    expect(
+      log.lines.find((line) => line.msg === 'The plug is switched off during a firmware update'),
+    ).toMatchObject({ level: 'warn', by: 'person' });
   });
 
   it('still switches on, and allows the off again once the update is finished or not known', async () => {
@@ -464,7 +481,7 @@ describe('a firmware update of the printer or an AMS', () => {
     transport.ready();
     // The printer restarts: unreachable, its last report one minute old.
     current = reading({ updating: true, reachable: false, lastReportAgoMs: 60_000 });
-    expect(service.status().switch).toMatchObject({ can_off: false, off_blocked: 'off_updating' });
+    expect(service.status().switch).toMatchObject({ off_blocked: 'off_updating', off_hold: 'emergency' });
     current = reading({ updating: true, reachable: false, lastReportAgoMs: 31 * 60_000 });
     expect(service.status().switch).toMatchObject({ can_off: true, off_blocked: null });
   });
