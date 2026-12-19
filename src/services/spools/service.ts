@@ -69,8 +69,17 @@ export type AppAccessState = {
 
 export type SpoolService = {
   state(): AppAccessState;
-  /** Refreshes the copy now; a refresh under way is joined. Throws an `AppError` when it fails. */
-  refresh(): Promise<void>;
+  /**
+   * Refreshes the copy now; a refresh under way is joined. Throws an `AppError` when it fails. With `after`, a
+   * refresh under way – whose list may be older than what the caller knows changed – is not enough: one more follows
+   * it, shared by every caller that asks meanwhile.
+   */
+  refresh(options?: { after?: boolean }): Promise<void>;
+  /**
+   * Hears of every change of the copy: a refresh that succeeded, and the app's answer to a create or a link. The
+   * listener reads the copy itself; it is told nothing else.
+   */
+  subscribe(listener: () => void): () => void;
   /** The first refresh and the periodic ones. Never throws. */
   start(): void;
   /** Stops the periodic refresh and ends requests under way. */
@@ -142,6 +151,18 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
   let reachable: boolean | null = null;
   let failingSince: AppFailure | null = null;
   let refreshed = false;
+  const listeners = new Set<() => void>();
+
+  /** Tells the listeners that the copy changed. A listener that fails is logged, never the caller's problem. */
+  function notify(): void {
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch (err) {
+        log.error('A listener of the spool copy failed', { err });
+      }
+    }
+  }
 
   function client(): AppInventory {
     if (!app) throw unavailable((m) => m.spools.off);
@@ -175,6 +196,7 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       const syncedAt = isoNow(now());
       const { rows, duplicates } = rowsOf(mergeWrites(items, writesDuringRefresh), syncedAt);
       store.replaceAll(rows, attemptAt, syncedAt);
+      notify();
       if (failingSince) log.info('The app is reachable again', { after: failingSince });
       failingSince = null;
       // The first refresh of the process is worth a line: it shows that the access works.
@@ -202,7 +224,21 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
     }
   }
 
-  function refresh(): Promise<void> {
+  /** The refresh that follows the one under way (`refresh({ after: true })`); `null` when none is asked for. */
+  let following: Promise<void> | null = null;
+
+  function refresh({ after = false }: { after?: boolean } = {}): Promise<void> {
+    if (running && after) {
+      following ??= running
+        .catch(() => undefined)
+        .then(() => {
+          following = null;
+          // Closed meanwhile: nothing more is asked of the app.
+          if (stop.signal.aborted) return;
+          return refresh();
+        });
+      return following;
+    }
     if (!running) {
       running = runRefresh().finally(() => {
         running = null;
@@ -217,6 +253,7 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
     if (!row) throw unavailable((m) => m.spools.failures.invalid_response);
     store.upsert(row);
     writesDuringRefresh?.push(item);
+    notify();
     return spoolOf(row);
   }
 
@@ -316,6 +353,13 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
 
     refresh,
 
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
     start() {
       if (!app || timer) return;
       // Failures are recorded and logged by the refresh itself.
@@ -329,6 +373,7 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       timer = null;
       stop.abort();
       await running?.catch(() => undefined);
+      await following?.catch(() => undefined);
     },
 
     byNfcUid(uid) {
@@ -492,6 +537,7 @@ export function offSpoolService(
     refresh: async () => {
       throw off();
     },
+    subscribe: () => () => undefined,
     start: () => undefined,
     close: async () => undefined,
     byNfcUid: () => {

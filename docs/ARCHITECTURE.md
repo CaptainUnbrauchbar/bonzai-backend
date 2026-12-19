@@ -256,7 +256,7 @@ when they need it. Read the section of the area you change; keep it current in t
   message; for the admin and the panel (not the slicer) `{"type":"nfc","event":…,"state":{…}}` with the NFC state
   right after the first snapshot and at every NFC event, unthrottled (see "NFC reader"); for the admin and the
   panel also `{"type":"slots","event":…,"slots":[…]}` with the spools in the slots right after that and at every
-  change of an assignment (see "AMS slots and spool assignment"), `{"type":"spool_load","event":…,"state":{…}}`
+  change of an assignment or of the spool copy (see "AMS slots and spool assignment"), `{"type":"spool_load","event":…,"state":{…}}`
   with the load window after an NFC scan right after that and at every event of it (see "Load window after a
   scan"); for the token kinds that may read the queue (admin
   and panel, `QUEUE_ROLES` of `src/routes/jobs.ts`; never the slicer's key, whose device-page ticket keeps the role
@@ -1239,8 +1239,9 @@ when they need it. Read the section of the area you change; keep it current in t
     logged. The copy changes only (1) by a **refresh**, which reads `GET /api/admin/inventory/items?type=filament`
     page by page (`limit=100&offset=…` until a short page; an app from before AP-32 ignores the two and answers
     everything at once – more than a page, or the same items again, ends the reading) and replaces all rows in one
-    transaction – at the start, every `APP_SYNC_MINUTES`, and on demand; a refresh
-    under way is joined, never started twice – and (2) by the app's answer to a create or a link, written at once
+    transaction – at the start, every `APP_SYNC_MINUTES`, after every slot assignment (see "AMS slots and spool
+    assignment"), and on demand; a refresh under way is joined, never started twice, unless the caller knows of a
+    change its list may predate (`refresh({ after: true })`: one more follows it, shared by every such caller) – and (2) by the app's answer to a create or a link, written at once
     (a row that still holds the same tag UID loses it). A create or link that ends while a refresh runs is kept if
     it is newer than the refresh's list, and so is what a booking's answer left in a spool while a refresh runs
     (`beginRefresh` marks the start; `setQuantity` notes the spool, and `replaceAll` keeps its row from the list's
@@ -1376,6 +1377,15 @@ when they need it. Read the section of the area you change; keep it current in t
     so every check of the live feed (250 ms) compares it with what each client was last told and sends the list
     again with `event` `null` when it differs; a message of an assignment says it too. A change of what the
     printer reports of a slot still sends no `slots` message: the snapshot shows the AMS.
+  - **The spool shown follows the app** (to-do `spool-copy-stale-weight`): a slot's `spool` is the copy's, and the
+    copy used to change only by the periodic refresh, so a spool weighed in the app and then put into a slot showed
+    its old weight for up to `APP_SYNC_MINUTES` (seen on the server on 2026-12-19). Now every assignment (`put` of
+    the slot service: by hand, after a scan, an original Bambu spool by its spool ID) refreshes the copy in the
+    background, with `after` – a refresh under way may have read its list before the weighing – and every change of
+    the copy (a refresh that succeeded, a create, a link; `SpoolService.subscribe`) sends the list again with
+    `event` `null` while a slot holds a spool. The assignment never waits for the app: without the internet it
+    stands, and the copy stays as it was. A booking's answer (`setQuantity` of the outbox) does not send the list;
+    the next refresh does.
   - **The refusal while the slots are awaited** (`slotsAwaitedError` in `control.ts`): `PUT /api/slots/…`,
     `…/check` and `…/reread` answer 503 `unavailable`, as for a printer out of reach, but with a text of their own
     in English and German ("The printer is connected, but since the connection was made it has not yet reported

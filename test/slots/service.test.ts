@@ -1,11 +1,11 @@
 // The slot assignment over the fake app's spools, a slot source fed by hand and a fake control service: assigning
-// (third-party and Bambu slots), moving, releasing, the watcher's rules, the feed check and the re-read, and a
-// restart.
+// (third-party and Bambu slots), moving, releasing, the watcher's rules, the feed check and the re-read, a
+// restart, and the copy behind the slots (refreshed on an assignment, the list sent again when it changes).
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFakeApp } from '../../src/adapters/app/fake.ts';
 import { openDatabase, type Database } from '../../src/db/database.ts';
 import { migrate } from '../../src/db/migrate.ts';
@@ -22,7 +22,7 @@ import { createSlotService } from '../../src/services/slots/service.ts';
 import type { SlotObservation, SlotSource } from '../../src/services/slots/source.ts';
 import { createSpoolService } from '../../src/services/spools/service.ts';
 import { API_MESSAGES } from '../../src/shared/i18n/api/index.ts';
-import type { SlotEvent } from '../../src/shared/slots.ts';
+import type { SlotEvent, SlotList } from '../../src/shared/slots.ts';
 import { capturingLogger } from '../helpers.ts';
 import { slot } from './fixtures.ts';
 
@@ -98,6 +98,8 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+// An assignment refreshes the copy in the background: a test that changes the app afterwards and wants the copy to
+// follow asks for a refresh `after` the one under way, as the slot service itself does.
 async function setup(
   options: {
     db?: Database;
@@ -132,8 +134,13 @@ async function setup(
     readOnly: options.readOnly,
   });
   const events: SlotEvent[] = [];
-  service.subscribe((event) => events.push(event));
-  return { db, service, feed, calls, events, fake, spools, control };
+  /** The lists sent because only the copy changed (event `null`). */
+  const copyLists: SlotList[] = [];
+  service.subscribe((event, list) => {
+    if (event) events.push(event);
+    else copyLists.push(list);
+  });
+  return { db, service, feed, calls, events, copyLists, fake, spools, control };
 }
 
 async function rejection(promise: Promise<unknown> | (() => unknown)): Promise<AppError> {
@@ -717,7 +724,7 @@ describe('a restart', () => {
     const { service, fake, spools } = await setup();
     await service.assign(at(0, 0), PETG);
     fake.controls.remove(PETG);
-    await spools.refresh();
+    await spools.refresh({ after: true });
 
     expect(service.list().slots[0]).toMatchObject({ assignment: { spool_id: PETG }, spool: null });
   });
@@ -808,7 +815,7 @@ describe('the OrcaSlicer preset per slot', () => {
     // The spool's material unknown in the copy.
     feed.report(WRITTEN);
     fake.controls.edit(PETG, { attributes: { farbe_name: 'Black' } });
-    await spools.refresh();
+    await spools.refresh({ after: true });
     expect(spools.find(PETG)?.material).toBeNull();
     expect(presets(service)[0]).toBeNull();
   });
@@ -822,12 +829,75 @@ describe('the OrcaSlicer preset per slot', () => {
     fake.controls.setSlicerPreset(PETG, 'eSUN PETG+ @BBL P2S');
     expect(fake.controls.items().find((item) => item.id === PETG)?.updated_at).toBe(before);
     expect(presets(service)[0]).toBe('eSUN PETG @BBL P2S');
-    await spools.refresh();
+    await spools.refresh({ after: true });
     expect(presets(service)[0]).toBe('eSUN PETG+ @BBL P2S');
 
     fake.controls.setSlicerPresetField(false); // an app of v1.9.0
-    await spools.refresh();
+    await spools.refresh({ after: true });
     expect(presets(service)[0]).toBeNull();
     expect(spools.find(PETG)).toMatchObject({ name: 'PETG Black', slicer_preset: null });
+  });
+});
+
+describe('the copy behind the slots (to-do spool-copy-stale-weight)', () => {
+  const quantityIn = (service: Awaited<ReturnType<typeof setup>>['service'], trayId: number) =>
+    service.list().slots.find((s) => s.ams_id === 0 && s.tray_id === trayId)?.spool?.quantity_g;
+
+  it('refreshes the copy on an assignment, so a spool weighed in the app since shows its new weight', async () => {
+    const { service, fake, copyLists } = await setup();
+    service.start();
+    // Weighed in the app after the last refresh: the copy still has the old weight.
+    fake.controls.edit(PETG, { quantity: 427 });
+    await service.assign(at(0, 0), PETG);
+    await vi.waitFor(() => expect(quantityIn(service, 0)).toBe(427));
+    // The list went out again with the new weight, for the panel.
+    expect(copyLists.at(-1)?.slots.find((s) => s.tray_id === 0)?.spool?.quantity_g).toBe(427);
+    service.stop();
+  });
+
+  it('refreshes the copy when the watcher assigns an original Bambu spool by its spool ID', async () => {
+    const { service, fake } = await setup();
+    fake.controls.edit(WHITE, { quantity: 312 });
+    // The first report shows the White Bambu spool: the watcher assigns it.
+    service.start();
+    expect(service.list().slots[1]?.assignment).toMatchObject({ spool_id: WHITE, source: 'bambu' });
+    await vi.waitFor(() => expect(quantityIn(service, 1)).toBe(312));
+    service.stop();
+  });
+
+  it('sends the list again on every change of the copy while a slot holds a spool, and only while started', async () => {
+    const { service, spools, fake, copyLists } = await setup({ slots: SLOTS.filter((s) => s.tray_id !== 1) });
+    service.start();
+    // No assignment: a refresh says nothing.
+    await spools.refresh();
+    expect(copyLists).toEqual([]);
+
+    await service.assign(at(0, 0), PETG);
+    await vi.waitFor(() => expect(copyLists.length).toBeGreaterThan(0));
+    copyLists.length = 0;
+    // The periodic refresh brings a new weight: the list goes out with it.
+    fake.controls.edit(PETG, { quantity: 500 });
+    await spools.refresh({ after: true });
+    expect(copyLists.map((list) => list.slots.find((s) => s.tray_id === 0)?.spool?.quantity_g)).toEqual([
+      500,
+    ]);
+
+    service.stop();
+    copyLists.length = 0;
+    await spools.refresh();
+    expect(copyLists).toEqual([]);
+  });
+
+  it('keeps an assignment when the refresh after it fails, and keeps the copy', async () => {
+    const { service, fake, spools } = await setup();
+    service.start();
+    fake.controls.setFailure('network');
+    fake.controls.edit(PETG, { quantity: 427 });
+    const result = await service.assign(at(0, 0), PETG);
+    expect(result.slot.assignment).toMatchObject({ spool_id: PETG, source: 'manual' });
+    await vi.waitFor(() => expect(spools.state().lastError?.code).toBe('network'));
+    expect(service.list().slots[0]?.assignment?.spool_id).toBe(PETG);
+    expect(quantityIn(service, 0)).toBe(930);
+    service.stop();
   });
 });

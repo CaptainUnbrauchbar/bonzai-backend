@@ -106,7 +106,8 @@ export interface LiveNfcSource {
 /** What the feed needs of the slot assignment. */
 export interface LiveSlotSource {
   list(): SlotList;
-  subscribe(listener: (event: SlotEvent, list: SlotList) => void): () => void;
+  /** `event` is `null` when only the spools of the copy changed. */
+  subscribe(listener: (event: SlotEvent | null, list: SlotList) => void): () => void;
   /** Whether the list is the printer's now, read every tick; without it only the events send the list. */
   freshness?(): SlotFreshness;
 }

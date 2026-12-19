@@ -788,9 +788,9 @@ export function createSpoolLoadService(options: SpoolLoadServiceOptions): SpoolL
   }
 
   /** The spool of the window was assigned a slot by another way. */
-  function onSlotEvent(event: SlotEvent): void {
+  function onSlotEvent(event: SlotEvent | null): void {
     const w = current;
-    if (stopped || !isOpen(w) || event.kind !== 'assigned') return;
+    if (stopped || !isOpen(w) || event?.kind !== 'assigned') return;
     // While this window sets its slot up, the assignment is its own.
     if (w.view.status === 'writing' || w.view.spool === null || event.spool_id !== w.view.spool.id) return;
     const slot = { ams_id: event.ams_id, tray_id: event.tray_id };

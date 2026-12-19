@@ -311,7 +311,9 @@ describe('the slot assignment on the store’s source', () => {
       log: silentLogger,
     });
     const events: SlotEvent[] = [];
-    service.subscribe((event) => events.push(event));
+    service.subscribe((event) => {
+      if (event) events.push(event);
+    });
     service.start();
     stops.push(() => service.stop());
     /** The app learns that its grey spool is the original Bambu spool with `BAMBU_UUID`. */

@@ -22,6 +22,9 @@
 //   - Read-only (the replay of a recording): no watcher, and no assignment changes through the API (503).
 //   - Before a print starts, the control service selects the K profiles of the used slots again
 //     (`assignedProfiles`): every slot with a spool the bridge wrote, never one with an original Bambu spool.
+//   - The spool shown in a slot is the copy's: every assignment refreshes the copy (the spool may have been weighed
+//     or changed in the app since the last refresh), and every change of the copy sends the list again (event
+//     `null`), so that the panel shows the app's values without waiting for the next assignment.
 
 import { conflict, notFound, unavailable } from '../../lib/errors.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -51,7 +54,8 @@ import { slotSettingOfSpool } from './setting.ts';
 import type { SlotObservation, SlotSource } from './source.ts';
 import { createSlotAssignmentStore, type AssignmentRow } from './store.ts';
 
-export type SlotListener = (event: SlotEvent, list: SlotList) => void;
+/** `event` is `null` when only the spools of the copy changed, not an assignment. */
+export type SlotListener = (event: SlotEvent | null, list: SlotList) => void;
 
 export interface SlotService {
   /** Every slot the printer reports and the external holder, with its assignment and spool. */
@@ -86,7 +90,7 @@ export interface SlotService {
   /** Starts the watcher on the printer's reports. */
   start(): void;
   stop(): void;
-  /** Every change of an assignment, with the list afterwards. */
+  /** Every change of an assignment, with the list afterwards; while started, also every change of the copy. */
   subscribe(listener: SlotListener): () => void;
   /**
    * The OrcaSlicer preset names of the spools in the slots now, for the printer snapshot: per slot the
@@ -132,6 +136,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
   const store = createSlotAssignmentStore(db);
   const listeners = new Set<SlotListener>();
   let unsubscribe: (() => void) | null = null;
+  let unsubscribeSpools: (() => void) | null = null;
   /** The last watcher run failed: the next failure is not logged again. */
   let failing = false;
   /** Slots seen empty that have not shown a read state since: their values may be the spool's before. */
@@ -224,7 +229,7 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     };
   }
 
-  function emit(event: SlotEvent): void {
+  function emit(event: SlotEvent | null): void {
     if (listeners.size === 0) return;
     const after = list();
     for (const listener of [...listeners]) {
@@ -271,6 +276,18 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
       source: row.source,
       reason: null,
     });
+    refreshSpools();
+  }
+
+  /**
+   * Refreshes the copy after an assignment, in the background: the spool may have been weighed or changed in the app
+   * since the last refresh, and the slot would show its old values until the next one (to-do
+   * `spool-copy-stale-weight`). The copy's change sends the list again. A refresh under way may have read its list
+   * before the change, so one more follows it; a failed one keeps the copy and is logged by the spool service.
+   */
+  function refreshSpools(): void {
+    if (options.readOnly || !spools.state().configured) return;
+    spools.refresh({ after: true }).catch(() => undefined);
   }
 
   function currentView(amsId: number, trayId: number): Slot {
@@ -460,6 +477,10 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     start() {
       if (unsubscribe || options.readOnly) return;
       unsubscribe = source.subscribe(observe);
+      // Only the spools of the copy changed: worth the list only while a slot shows one.
+      unsubscribeSpools = spools.subscribe(() => {
+        if (store.all().length > 0) emit(null);
+      });
       const first = source.current();
       if (first) observe(first);
     },
@@ -467,6 +488,8 @@ export function createSlotService(options: SlotServiceOptions): SlotService {
     stop() {
       unsubscribe?.();
       unsubscribe = null;
+      unsubscribeSpools?.();
+      unsubscribeSpools = null;
     },
 
     subscribe(listener) {
