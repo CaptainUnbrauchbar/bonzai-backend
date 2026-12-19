@@ -23,7 +23,7 @@ import { createRoute, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { allow } from '../lib/auth.ts';
-import { drainingBodyLimit } from '../lib/body-limit.ts';
+import { drainingBodyLimit, UPLOAD_DRAIN_BYTES, UPLOAD_DRAIN_MS } from '../lib/body-limit.ts';
 import { AppError, notFound, payloadTooLarge, validationError } from '../lib/errors.ts';
 import { requestLanguage, requestMessages } from '../lib/language.ts';
 import { createRouter, errorResponses, jsonBody, jsonContent, zodToAppError } from '../lib/openapi.ts';
@@ -75,10 +75,6 @@ const errorContent = { 'application/json': { schema: ErrorResponseSchema } };
 
 /** Room in an upload's body for the multipart boundaries, part headers and the small fields beside the file. */
 const MULTIPART_ALLOWANCE_BYTES = 64 * 1024;
-/** How much of an upload beyond the limit is read and thrown away at most, so that the client hears the 413. */
-const UPLOAD_DRAIN_BYTES = 1024 * 1024 * 1024;
-/** How long the rest of an upload over the limit is read at most before the connection is closed. */
-const UPLOAD_DRAIN_MS = 60_000;
 
 /**
  * How many ended jobs a list holds: the validated `?ended=`, or the default when it is missing or empty (zod reads
