@@ -1,15 +1,16 @@
-// Health check: is the bridge running, in which version, with real hardware or with mocks, and which build of the
-// touch panel it serves.
+// Health check: is the bridge running, in which version, with real hardware or with mocks, which build of the touch
+// panel it serves, and whether it has the texts of the printer's codes.
 
 import { createRoute } from '@hono/zod-openapi';
 import type { Config } from '../config.ts';
 import { allow } from '../lib/auth.ts';
+import type { HmsCatalogue } from '../services/hms/catalogue.ts';
 import { createRouter, jsonContent } from '../lib/openapi.ts';
 import { HealthSchema } from '../shared/schemas.ts';
 import { VERSION } from '../version.ts';
 import { panelBuild } from './panel.ts';
 
-export function healthRoutes(config: Config) {
+export function healthRoutes(config: Config, hms: HmsCatalogue) {
   const app = createRouter();
 
   app.openapi(
@@ -29,6 +30,12 @@ export function healthRoutes(config: Config) {
           version: VERSION,
           mock_hardware: config.mockHardware,
           panel_build: panelBuild(),
+          hms_texts: {
+            loaded: hms.source !== null,
+            ref: hms.source?.ref ?? null,
+            hms: hms.size.hms,
+            print_error: hms.size.print_error,
+          },
         },
         200,
       ),

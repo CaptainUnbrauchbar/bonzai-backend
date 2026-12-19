@@ -575,6 +575,7 @@ const app = createApp(config, {
   history,
   outbox,
   plug,
+  hms,
 });
 
 const websocket = { server: createWebSocketServer() };

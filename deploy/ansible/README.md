@@ -203,8 +203,14 @@ Decision B11: the bridge is built on the server from the checkout the playbook r
   (root:`bruno`, 0640), the texts of the printer's HMS and error codes (AP-43). Bambu Lab's texts may not be
   committed, so every run fetches them with the release's `scripts/fetch-hms-catalogue.mjs` as `bruno-build` (from
   GitHub: ha-bambulab's copy at a pinned commit) and copies the file in; the same commit gives the same file, so the
-  bridge restarts only when the texts change. A failed fetch keeps the file there was and only says so;
-  `-e bridge_hms_texts=false` fetches nothing (the bridge then shows the codes alone).
+  bridge restarts only when the texts change. The fetch is tried three times; a failed one keeps the file there was
+  and says so with the script's output. A run that leaves the data folder without the file ends with an ignored
+  failure ("Report a bridge without HMS texts"; the recap shows `ignored=1`), so it is not missed – the deploy itself
+  went through. `GET /api/health` says whether the running bridge has the texts (`hms_texts.loaded`, the source's
+  commit and the counts). To fetch by hand: in the release folder as `bruno-build`, `HOME=/var/cache/bruno-build
+  node scripts/fetch-hms-catalogue.mjs --out /var/cache/bruno-build/hms-catalogue.json`, then install it into the
+  data folder as root:`bruno` 0640 and restart the bridge. `-e bridge_hms_texts=false` fetches nothing (the bridge
+  then shows the codes alone).
 - `/etc/bruno-bridge/` (root:`bruno`, 0750) with `bridge.env` (above). The role never writes `APP_URL` or
   `APP_API_TOKEN`; `set-app-access.sh` does, by hand on the server ("Connect the bridge to the app").
 - `/opt/bruno-bridge/releases/<commit>/`: the version `bridge_version` (default `HEAD`, the commit of the checkout;

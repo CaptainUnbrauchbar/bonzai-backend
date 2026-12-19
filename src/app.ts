@@ -39,6 +39,7 @@ import type { PrinterService } from './services/printer/snapshot.ts';
 import type { JobFileStore } from './services/queue/files.ts';
 import type { QueueRunner } from './services/queue/runner.ts';
 import type { QueueService } from './services/queue/service.ts';
+import { createHmsCatalogue, type HmsCatalogue } from './services/hms/catalogue.ts';
 import type { SlotService } from './services/slots/service.ts';
 import type { SpoolLoadService } from './services/spool-load/service.ts';
 import { offSpoolService, type SpoolService } from './services/spools/service.ts';
@@ -94,6 +95,8 @@ export type AppDeps = {
   outbox?: Outbox | null;
   /** The printer's smart plug (AP-44); `null` or not given: no plug. `src/index.ts` closes it at the stop. */
   plug?: PlugService | null;
+  /** The texts of the printer's codes read at the start (AP-43), for `GET /api/health`; none unless given. */
+  hms?: HmsCatalogue;
 };
 
 /** Builds the HTTP app without starting a server, so tests can call it directly. */
@@ -118,6 +121,7 @@ export function createApp(
     history = null,
     outbox = null,
     plug = null,
+    hms = createHmsCatalogue(),
   }: AppDeps,
 ) {
   const app = createRouter();
@@ -131,7 +135,7 @@ export function createApp(
   app.use('/api/*', origin.guard);
   app.use('/api/*', authenticate(config.tokens, tickets));
 
-  app.route('/', healthRoutes(config));
+  app.route('/', healthRoutes(config, hms));
   app.route(
     '/',
     printerRoutes({

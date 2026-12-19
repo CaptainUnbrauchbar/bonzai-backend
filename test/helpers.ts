@@ -128,6 +128,8 @@ export function testApp(
     outbox?: AppDeps['outbox'];
     /** The smart plug; none unless given. */
     plug?: AppDeps['plug'];
+    /** The HMS texts; none unless given. */
+    hms?: AppDeps['hms'];
     /** `null`: NFC off. Default: the mock reader (with its routes). */
     nfc?: { nfc: NfcService; mock: MockNfcControls | null } | null;
   } = {},
@@ -172,6 +174,7 @@ export function testApp(
     history: extra.history,
     outbox: extra.outbox,
     plug: extra.plug,
+    hms: extra.hms,
   });
 }
 
