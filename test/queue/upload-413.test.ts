@@ -95,3 +95,53 @@ describe('POST /api/jobs over a real connection, a body over the limit', () => {
     expect(result.closedAfterMs).not.toBeNull();
   });
 });
+
+// The same over `POST /api/files/local` (the slicer upload, streamed with busboy), to-do `slicer-413-drain-body`.
+describe('POST /api/files/local over a real connection, a body over the limit', () => {
+  const SLICER_HEADERS = [
+    `X-API-Key: ${TEST_TOKENS.slicer}`,
+    'Content-Type: multipart/form-data; boundary=----bonzai',
+  ];
+  const SLOW = { chunks: 16, chunkBytes: 64 * 1024, intervalMs: 80 };
+
+  it.each([
+    ['with Content-Length', false],
+    ['chunked, without Content-Length', true],
+  ])('%s: the client sends it all, then reads the 413; nothing is kept', async (_name, chunked) => {
+    const result = await sendLikeABrowser({
+      port,
+      path: '/api/files/local',
+      headers: SLICER_HEADERS,
+      chunked,
+      ...SLOW,
+    });
+
+    expect(result.sendError).toBeNull();
+    expect(result.sent).toBe(SLOW.chunks * SLOW.chunkBytes);
+    expect(result.status).toBe('HTTP/1.1 413 Payload Too Large');
+    expect(result.head).not.toMatch(/\r\nconnection: close/i);
+    expect((result.body as ErrorResponse).error).toMatchObject({
+      code: 'payload_too_large',
+      message: 'The uploaded file exceeds the limit of 1 MiB.',
+    });
+    expect(queue.jobs()).toEqual([]);
+    expect(readdirSync(dataDir)).toEqual([]);
+  });
+
+  it('answers at once and closes the connection when Content-Length announces more than it would read', async () => {
+    const result = await sendLikeABrowser({
+      port,
+      path: '/api/files/local',
+      headers: SLICER_HEADERS,
+      chunked: false,
+      contentLength: 2 * 1024 * 1024 * 1024,
+      chunks: 1,
+      chunkBytes: 1024,
+      intervalMs: 0,
+    });
+
+    expect(result.status).toBe('HTTP/1.1 413 Payload Too Large');
+    expect(result.head).toMatch(/\r\nconnection: close/i);
+    expect(result.closedAfterMs).not.toBeNull();
+  });
+});

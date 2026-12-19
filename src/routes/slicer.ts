@@ -7,6 +7,7 @@
 
 import { createRoute } from '@hono/zod-openapi';
 import { allow } from '../lib/auth.ts';
+import { UPLOAD_DRAIN_BYTES, UPLOAD_DRAIN_MS } from '../lib/body-limit.ts';
 import { validationError } from '../lib/errors.ts';
 import { requestMessages } from '../lib/language.ts';
 import type { Logger } from '../lib/log.ts';
@@ -155,6 +156,11 @@ export function slicerRoutes({ queue, files, printer, log, defaultLanguage }: Sl
         contentType: c.req.header('content-type') ?? '',
         contentLength: c.req.header('content-length'),
         files,
+        drain: {
+          bytes: UPLOAD_DRAIN_BYTES,
+          ms: UPLOAD_DRAIN_MS,
+          closeConnection: () => c.header('Connection', 'close'),
+        },
       });
 
       let plate: number | undefined;
