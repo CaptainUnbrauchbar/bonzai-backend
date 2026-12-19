@@ -705,6 +705,7 @@ export function createSimulatedPrinterControl({
     busy: () => amsWork !== null || extended.busy(),
     // The simulation's report is whole from the start: nothing of it is of before an outage.
     startAwaitsReports: () => false,
+    awaitsPrintState: () => false,
   };
 
   const slots = (): SlotObservation | null => {

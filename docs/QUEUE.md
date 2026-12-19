@@ -394,7 +394,15 @@ the rules of the queue and of the control in order; it has none of its own about
 - **Cancel and stop:** `POST /api/jobs/{id}/cancel` of a printing or paused job – or of a starting one once the
   printer shows its print – sends `stop` and waits for a report to confirm it; the job ends `CANCELLED`. A cancelled
   upload sends nothing. `POST /api/printer/stop` of a queue job ends it `CANCELLED` too. When the stop fails (503,
-  504), the cancel stays noted and cancelling again sends the stop again.
+  504), the cancel stays noted and cancelling again sends the stop again. **After a reconnect:** until a report of
+  the current connection has named `gcode_state` (`control.awaitsPrintState()`), the merged state may be that of
+  before the outage, and a print may have begun meanwhile; a cancel of a starting, printing or paused job then sends
+  the stop at once, whatever that state says – as `POST /api/printer/stop` does: to an idle printer a stop does
+  nothing, while skipping it could leave a print running. Once this connection's `gcode_state` is known the rule is
+  as above (a starting job waits for the printer to show its print). Nothing is sent for a job that cannot be
+  printing: an upload (it ends at once; the start is recorded before it is sent) or an ended job. One stop under way
+  is shared: a person's stop of the printer, or a cancel, while one is waiting for its report sends no second one.
+  The job ends `CANCELLED` by the usual rule and the plate never becomes clear by it.
 - **`QUEUE_AUTOSTART=false`:** the runner starts nothing (the queue still shows what it would start); a cancel
   still stops the printer. Default `true`.
 - **Modes:** with `MOCK_HARDWARE=true` it runs against the simulation, the control mock and the FTPS mock, so the
