@@ -2,10 +2,10 @@
 // items, refreshed at the start, every `APP_SYNC_MINUTES` and on demand; lookups by tag UID and AMS spool ID and a
 // search for the panel; creating a spool in the app and linking one to a tag. No Hono.
 //
-// The app owns the spools. The copy changes only by a refresh, which replaces it as a whole in one transaction, or
-// by the app's answer to a create or a link, which goes into the copy at once. A refresh that fails keeps the copy
-// and records why. A create or a link that ends while a refresh runs is not lost to it: the refresh keeps the newer
-// of the two.
+// The app owns the spools. The copy changes only by a refresh, which replaces it as a whole in one transaction, by
+// the app's answer to a create or a link, which goes into the copy at once, or by what the app says is left after a
+// usage booking (`setQuantity`). A refresh that fails keeps the copy and records why. A create, a link or a booking's
+// answer that ends while a refresh runs is not lost to it: the refresh keeps the newer of the two.
 //
 // Later work builds on the same client: the outbox of usage bookings and events (AP-27, AP-34) and the slot
 // assignment (AP-33), which reads spools of the copy through `find`/`findByTrayUuid`.
@@ -76,10 +76,16 @@ export type SpoolService = {
    */
   refresh(options?: { after?: boolean }): Promise<void>;
   /**
-   * Hears of every change of the copy: a refresh that succeeded, and the app's answer to a create or a link. The
-   * listener reads the copy itself; it is told nothing else.
+   * Hears of every change of the copy: a refresh that succeeded, the app's answer to a create or a link, and what a
+   * booking left (`setQuantity`). The listener reads the copy itself; it is told nothing else.
    */
   subscribe(listener: () => void): () => void;
+  /**
+   * What the app says is left on a spool after a usage booking (AP-34): the copy follows at once, without waiting for
+   * the next refresh, and the listeners hear of it. A spool the copy does not have stays out of it (and nobody is
+   * told). Answers from the copy also while the access is off.
+   */
+  setQuantity(id: number, quantityG: number): void;
   /** The first refresh and the periodic ones. Never throws. */
   start(): void;
   /** Stops the periodic refresh and ends requests under way. */
@@ -360,6 +366,10 @@ export function createSpoolService(options: SpoolServiceOptions): SpoolService {
       };
     },
 
+    setQuantity(id, quantityG) {
+      if (store.setQuantity(id, quantityG, isoNow(now()))) notify();
+    },
+
     start() {
       if (!app || timer) return;
       // Failures are recorded and logged by the refresh itself.
@@ -538,6 +548,7 @@ export function offSpoolService(
       throw off();
     },
     subscribe: () => () => undefined,
+    setQuantity: () => undefined,
     start: () => undefined,
     close: async () => undefined,
     byNfcUid: () => {
