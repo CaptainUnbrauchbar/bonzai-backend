@@ -351,20 +351,20 @@ svg.i {
   white-space: nowrap;
 }
 
-/* The printer's smart plug (AP-44), the last button at the very right of the top bar, in the plate button's pattern:
-   a label word, the power it draws and a chevron for the sheet it opens (with the switch-off). "Plug offline" is
-   muted, framed by a hairline only and takes no tap. */
+/* The printer's smart plug (AP-44), the last button at the very right of the top bar (the owner's variant A of
+   2026-12-19): a plug icon, the power it draws and a chevron for the sheet it opens (with the switch-off). "Plug
+   offline" is muted, framed by a hairline only, without the chevron, and takes no tap. */
 .plug-btn {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   min-height: 42px;
-  padding: 0 10px 0 12px;
+  padding: 0 10px 0 11px;
   border: 1px solid transparent;
   border-radius: var(--r-control);
   background: var(--btn);
   color: var(--ink);
-  font: 500 13px/1 var(--f-sans);
+  font: 500 14px/1 var(--f-sans);
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -381,7 +381,7 @@ svg.i {
   background: var(--btn-hover);
 }
 
-.plug-btn-lbl {
+.plug-btn-icon {
   color: var(--ink-2);
 }
 
@@ -397,7 +397,7 @@ svg.i {
 }
 
 .plug-btn.is-muted,
-.plug-btn.is-muted .plug-btn-lbl {
+.plug-btn.is-muted .plug-btn-icon {
   color: var(--muted);
 }
 

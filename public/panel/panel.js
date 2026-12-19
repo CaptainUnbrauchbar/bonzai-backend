@@ -804,8 +804,7 @@ function renderTopbar(snapshot, queue, mode = derivePanelMode(snapshot, queue, c
   const plugBtn = $('btn-plug');
   plugBtn.hidden = reading === null;
   $('plug-value').textContent = reading?.text ?? '';
-  // "Plug offline" names the plug itself: no label word before it.
-  $('plug-label').hidden = !reading?.tappable;
+  // The icon carries the meaning on screen; the label names the plug for a screen reader.
   plugBtn.setAttribute('aria-label', reading ? `${t.plug.title}: ${reading.text}` : t.plug.title);
   plugBtn.classList.toggle('is-muted', reading?.tone === 'muted');
   plugBtn.disabled = stopped || !reading?.tappable;

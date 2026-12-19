@@ -685,10 +685,10 @@ when they need it. Read the section of the area you change; keep it current in t
   warning that it could not be selected). The list is rebuilt only on opening, loading and a chip, so a live update
   keeps its scroll position. Creating a spool from the panel is the later to-do `panel-spool-dialogs`. Tried with
   `MOCK_HARDWARE=true` through the kiosk proxy in headless Chrome at 853 × 533. The smart plug (AP-44) has its own
-  routes and live message (below, "Smart plug"); the top bar's last button, at the very right, is the plug's: in the
-  plate button's pattern a label word, the power it draws and a chevron (`Steckdose 150 W ⌄`; `plugReading`;
-  `switching off` while a switch-off runs, `plug offline` alone, muted, with a hairline and no tap), and a tap
-  opens the plug sheet. The sheet offers
+  routes and live message (below, "Smart plug"); the top bar's last button, at the very right, is the plug's (the owner's
+  variant A of 2026-12-19): a grey button with a plug icon, the power it draws and a chevron (`plugReading`;
+  `switching off` while a switch-off runs; `plug offline` muted, with a hairline, without the chevron and no tap;
+  its `aria-label` names the plug, "Printer plug: 150 W", for the icon), and a tap opens the plug sheet. The sheet offers
   "Switch the printer off" whenever the plug is on – a hold of 2 s, of 10 s while the printer prints (`switch.off_hold`
   `emergency`, sent with `"emergency": true`) – and lists `switch.off_warnings` under it as hints, never as a lock
   (owner, 2026-12-19). The plate types keep their English original names in both languages (`PLATE_NAMES`), as the

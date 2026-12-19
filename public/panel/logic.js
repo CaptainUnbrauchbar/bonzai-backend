@@ -425,7 +425,6 @@ export const TEXTS = {
     },
     plug: {
       title: 'Printer plug',
-      buttonLabel: 'Plug',
       on: 'on',
       off: 'off',
       offline: 'plug offline',
@@ -813,7 +812,6 @@ export const TEXTS = {
     },
     plug: {
       title: 'Steckdose des Druckers',
-      buttonLabel: 'Steckdose',
       on: 'an',
       off: 'aus',
       offline: 'Steckdose offline',

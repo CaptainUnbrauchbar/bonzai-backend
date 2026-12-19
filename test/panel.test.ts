@@ -130,6 +130,15 @@ describe('the touch-panel page (/panel, AP-45)', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(actions.slice(order[2] as number)).not.toMatch(/<button\b[^>]*\bid="(?!btn-plug")/);
     expect(topbar.slice(0, topbar.indexOf('class="topbar-actions"'))).not.toContain('id="btn-plug"');
+    // Variant A (owner, 2026-12-19): a plug icon, the watts, a chevron; the label names the plug for screen readers.
+    const plug = actions.slice(order[2] as number, actions.indexOf('</button>', order[2] as number));
+    expect(plug).toContain('plug-btn-icon');
+    expect(plug).toContain('id="plug-value"');
+    expect(plug).toContain('plug-btn-more');
+    const script = readFileSync(new URL('../public/panel/panel.js', import.meta.url), 'utf8');
+    expect(script).toContain(
+      "plugBtn.setAttribute('aria-label', reading ? `${t.plug.title}: ${reading.text}` : t.plug.title);",
+    );
   });
 
   it('has a refresh button in the head of the AMS card that refreshes the spool copy', () => {
