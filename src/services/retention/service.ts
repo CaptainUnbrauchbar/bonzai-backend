@@ -22,8 +22,14 @@
 // between that check and the deletion (its requeue waits for the lock and then finds the file gone). A file that
 // cannot be deleted is logged and the run goes on; a run that fails is logged, and the queue never hears of it. A
 // second run right after the first changes nothing.
+//
+// The same round also sweeps what no job references (to-do `orphan-job-files`, `sweepOrphanFiles`): an upload is saved
+// (and its thumbnail extracted) before its job row exists, so a crash in between leaves files that no row will ever
+// name. A file in `files/` (`<uuid>.gcode.3mf`) or `thumbnails/` (`<uuid>.png`) that no job names – by any job, ended
+// or not – and that was last written more than a day ago is removed; never a younger one, as an upload under way has no
+// row yet. Only names of this form, only regular files (no links), each deletion again under the database's write lock.
 
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import type { Database } from '../../db/database.ts';
 import type { Logger } from '../../lib/log.ts';
@@ -37,6 +43,17 @@ export const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
 
 /** The folder of the uploaded files, relative to the data folder. */
 const FILES_FOLDER = 'files';
+/** The folder of the extracted plate thumbnails, relative to the data folder. */
+const THUMBNAILS_FOLDER = 'thumbnails';
+
+/** A file that no job references is left alone for this long after it was last written (an upload has no row yet). */
+export const ORPHAN_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** The names the bridge gives what it stores (`files.ts`): only such a file is ever swept as an orphan. */
+const ORPHAN_NAMES: Record<string, RegExp> = {
+  [FILES_FOLDER]: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.gcode\.3mf$/,
+  [THUMBNAILS_FOLDER]: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$/,
+};
 
 export type RetentionLimits = {
   /** How many of the newest ended jobs keep their files. */
@@ -173,6 +190,14 @@ export type RetentionRun = {
   keptBytes: number;
 };
 
+export type OrphanSweep = {
+  /** Files that no job references and that were last written more than a day ago, removed. */
+  removed: number;
+  removedBytes: number;
+  /** Files of that kind that could not be deleted; tried again at the next round. */
+  failed: number;
+};
+
 export type JobFileRetentionDeps = {
   queue: Pick<QueueService, 'jobs' | 'activeJob' | 'plate'>;
   /** The queue's database: each deletion asks it once more, under its write lock, whether a live job uses the file. */
@@ -182,6 +207,8 @@ export type JobFileRetentionDeps = {
   log: Logger;
   /** Default: every hour. */
   intervalMs?: number;
+  /** The clock for the age of a file without a job, in milliseconds (default `Date.now`). */
+  now?: () => number;
   /**
    * Told after a run that removed a file: the jobs show `has_file: false` from then on, which no change of the queue
    * tells (the live feed's queue revision, to-do `live-queue-message`).
@@ -192,6 +219,8 @@ export type JobFileRetentionDeps = {
 export type JobFileRetention = {
   /** One clean-up now; `null` when it waits because a job is being uploaded or started. */
   run(): RetentionRun | null;
+  /** Removes the files and thumbnails that no job references and that are older than a day. */
+  sweepOrphans(): OrphanSweep;
   /** Runs once now and then every `intervalMs`. Never throws. */
   start(): void;
   stop(): void;
@@ -204,6 +233,7 @@ export function createJobFileRetention({
   limits,
   log,
   intervalMs = RETENTION_INTERVAL_MS,
+  now = Date.now,
   onRemoved,
 }: JobFileRetentionDeps): JobFileRetention {
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -280,17 +310,100 @@ export function createJobFileRetention({
     return { removed, removedBytes, failed, keptFiles: plan.keptFiles, keptBytes: plan.keptBytes };
   };
 
-  /** A run whose failure goes to the log only: the clean-up never stands in the way of the bridge. */
+  /** Every file and thumbnail a job names (any job, ended or not), by its normalised path. */
+  const referenced = (): Set<string> => {
+    const paths = new Set<string>();
+    for (const row of db.all<{ file_path: string; thumbnail_path: string | null }>(
+      'SELECT file_path, thumbnail_path FROM jobs',
+    )) {
+      paths.add(normalisedJobPath(row.file_path));
+      if (row.thumbnail_path) paths.add(normalisedJobPath(row.thumbnail_path));
+    }
+    return paths;
+  };
+
+  /** The names in a folder of the data folder that a sweep may look at: plain, of the bridge's form, and old. */
+  const staleCandidates = (folder: string): { name: string; bytes: number }[] => {
+    const pattern = ORPHAN_NAMES[folder];
+    if (!pattern) return [];
+    let names: string[];
+    try {
+      names = readdirSync(files.resolvePath(folder));
+    } catch {
+      return []; // no folder yet: nothing was ever stored
+    }
+    const oldest = now() - ORPHAN_MIN_AGE_MS;
+    const found: { name: string; bytes: number }[] = [];
+    for (const name of names) {
+      if (!pattern.test(name)) continue;
+      const stat = lstatSync(join(files.resolvePath(folder), name), { throwIfNoEntry: false });
+      if (stat?.isFile() && stat.mtimeMs < oldest) found.push({ name, bytes: stat.size });
+    }
+    return found;
+  };
+
+  const sweepOrphans = (): OrphanSweep => {
+    let removed = 0;
+    let removedBytes = 0;
+    let failed = 0;
+    for (const folder of [FILES_FOLDER, THUMBNAILS_FOLDER]) {
+      const named = referenced();
+      for (const { name, bytes } of staleCandidates(folder)) {
+        const relative = `${folder}/${name}`;
+        if (named.has(relative)) continue;
+        try {
+          // Asked once more under the write lock, with the age: a job queued or an upload saved meanwhile counts.
+          const done = db.transaction(() => {
+            if (referenced().has(relative)) return false;
+            const stat = lstatSync(files.resolvePath(relative), { throwIfNoEntry: false });
+            if (!stat?.isFile() || stat.mtimeMs >= now() - ORPHAN_MIN_AGE_MS) return false;
+            files.removeFile(relative);
+            return true;
+          });
+          if (!done) continue;
+          removed += 1;
+          removedBytes += bytes;
+          log.info('Removed a stored file that no job references', { folder, file: name, bytes });
+        } catch (error) {
+          failed += 1;
+          log.warn(
+            'A stored file that no job references could not be removed; tried again at the next clean-up',
+            {
+              folder,
+              file: name,
+              code: (error as NodeJS.ErrnoException).code ?? null,
+            },
+          );
+        }
+      }
+    }
+    if (removed > 0 || failed > 0) {
+      log.info('Swept the files that no job references', {
+        removed,
+        removed_bytes: removedBytes,
+        failed,
+      });
+    }
+    return { removed, removedBytes, failed };
+  };
+
+  /** A round whose failure goes to the log only: the clean-up never stands in the way of the bridge. */
   const safeRun = (): void => {
     try {
       run();
     } catch (error) {
       log.error('The clean-up of the files of ended jobs failed; the bridge goes on', { err: error });
     }
+    try {
+      sweepOrphans();
+    } catch (error) {
+      log.error('The sweep of the files that no job references failed; the bridge goes on', { err: error });
+    }
   };
 
   return {
     run,
+    sweepOrphans,
     start: () => {
       if (timer) return;
       safeRun();

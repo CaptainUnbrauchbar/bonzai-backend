@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import { createQueueService, type QueueService } from '../../src/services/queue/
 import { EMPTY_JOB_METADATA, type JobRecord } from '../../src/services/queue/store.ts';
 import {
   createJobFileRetention,
+  ORPHAN_MIN_AGE_MS,
   hasStoredFile,
   inspectJobFile,
   planFileRetention,
@@ -563,5 +564,202 @@ describe('paths the clean-up never trusts, and races it must not lose', () => {
       second.close();
       first.close();
     }
+  });
+});
+
+describe('the sweep of files that no job references', () => {
+  const DAY = ORPHAN_MIN_AGE_MS;
+  const NOW = Date.parse('2026-12-19T12:00:00Z');
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  let dataDir: string;
+  let db: Database;
+  let queue: QueueService;
+  let files: JobFileStore;
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'bonzai-orphans-'));
+    db = openDatabase(':memory:');
+    migrate(db);
+    queue = createQueueService({ db, log: silentLogger, now: tickingClock() });
+    files = createJobFileStore(dataDir);
+  });
+
+  afterEach(() => {
+    db.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  /** Writes a stored file of the bridge's form, last written `ageMs` before `NOW`. */
+  const store = (folder: 'files' | 'thumbnails', name: string, ageMs: number, bytes = 10): string => {
+    mkdirSync(join(dataDir, folder), { recursive: true });
+    const path = join(dataDir, folder, name);
+    writeFileSync(path, Buffer.alloc(bytes, 1));
+    utimesSync(path, (NOW - ageMs) / 1000, (NOW - ageMs) / 1000);
+    return `${folder}/${name}`;
+  };
+  const there = (relative: string) => existsSync(join(dataDir, relative));
+  const retention = (log = silentLogger) =>
+    createJobFileRetention({
+      queue,
+      db,
+      files,
+      limits: { keep: 100, maxBytes: Number.MAX_SAFE_INTEGER },
+      log,
+      now: () => NOW,
+    });
+
+  it('removes old files and thumbnails no job names, keeps every other, and logs counts and file names only', () => {
+    const named = store('files', `${uuid(1)}.gcode.3mf`, 3 * DAY);
+    const namedThumb = store('thumbnails', `${uuid(2)}.png`, 3 * DAY);
+    queue.add({
+      filename: 'a.gcode.3mf',
+      filePath: named,
+      plate: 1,
+      metadata: { ...EMPTY_JOB_METADATA, thumbnailPath: namedThumb },
+    } as Parameters<QueueService['add']>[0]);
+    const orphanFile = store('files', `${uuid(3)}.gcode.3mf`, 2 * DAY, 100);
+    const orphanThumb = store('thumbnails', `${uuid(4)}.png`, 2 * DAY, 20);
+    const young = store('files', `${uuid(5)}.gcode.3mf`, DAY - 60_000);
+    const youngThumb = store('thumbnails', `${uuid(6)}.png`, 1000);
+    const stranger = store('files', 'notes.txt', 9 * DAY);
+    const { log, lines } = capturingLogger('info');
+
+    expect(retention(log).sweepOrphans()).toEqual({ removed: 2, removedBytes: 120, failed: 0 });
+
+    expect([orphanFile, orphanThumb].map(there)).toEqual([false, false]);
+    expect([named, namedThumb, young, youngThumb, stranger].map(there)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(lines.map((line) => line.msg)).toEqual([
+      'Removed a stored file that no job references',
+      'Removed a stored file that no job references',
+      'Swept the files that no job references',
+    ]);
+    expect(lines[0]).toMatchObject({ folder: 'files', file: `${uuid(3)}.gcode.3mf`, bytes: 100 });
+    expect(lines[2]).toMatchObject({ removed: 2, removed_bytes: 120, failed: 0 });
+    expect(JSON.stringify(lines)).not.toContain(dataDir);
+
+    // A second sweep finds nothing and says nothing.
+    lines.length = 0;
+    expect(retention(log).sweepOrphans()).toEqual({ removed: 0, removedBytes: 0, failed: 0 });
+    expect(lines).toEqual([]);
+  });
+
+  it('keeps the file and the thumbnail of a job of any status, also one with an alias path', () => {
+    const jobs = jobFiles(queue, dataDir);
+    const queued = store('files', `${uuid(1)}.gcode.3mf`, 5 * DAY);
+    jobs.add('x'); // a job with a non-matching name does not matter here
+    queue.add({ filename: 'q.gcode.3mf', filePath: queued, plate: 1 });
+    const aliased = store('files', `${uuid(2)}.gcode.3mf`, 5 * DAY);
+    const ended = queue.add({
+      filename: 'e.gcode.3mf',
+      filePath: `files/../${aliased}`,
+      plate: 1,
+    });
+    jobs.end(ended.id, 'COMPLETED');
+    jobs.clearPlate();
+
+    expect(retention().sweepOrphans()).toMatchObject({ removed: 0 });
+    expect(there(queued) && there(aliased)).toBe(true);
+  });
+
+  it('is part of the round: the start and every hour; a failing sweep is logged and does not stop the timer', () => {
+    vi.useFakeTimers({ now: NOW });
+    const orphan = store('files', `${uuid(1)}.gcode.3mf`, 2 * DAY);
+    const { log, lines } = capturingLogger('info');
+    const sweeper = createJobFileRetention({
+      queue,
+      db,
+      files,
+      limits: { keep: 100, maxBytes: 1 },
+      log,
+    });
+    try {
+      sweeper.start();
+      expect(there(orphan)).toBe(false);
+      expect(lines.map((line) => line.msg)).toContain('Swept the files that no job references');
+
+      // The next one is an hour later and finds a new orphan.
+      const next = store('files', `${uuid(2)}.gcode.3mf`, 2 * DAY);
+      vi.advanceTimersByTime(60 * 60 * 1000);
+      expect(there(next)).toBe(false);
+    } finally {
+      sweeper.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs a file it cannot delete and goes on; never touches a link', () => {
+    const stuck = store('files', `${uuid(1)}.gcode.3mf`, 2 * DAY);
+    const loose = store('files', `${uuid(2)}.gcode.3mf`, 2 * DAY);
+    const outside = mkdtempSync(join(tmpdir(), 'bonzai-orphans-outside-'));
+    try {
+      writeFileSync(join(outside, 'secret'), 'x');
+      try {
+        symlinkSync(join(outside, 'secret'), join(dataDir, 'files', `${uuid(3)}.gcode.3mf`));
+      } catch {
+        // No right to create links here: the other checks still stand.
+      }
+      const { log, lines } = capturingLogger('info');
+      const stubborn: JobFileStore = {
+        ...files,
+        removeFile: (path) => {
+          if (path === stuck) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+          files.removeFile(path);
+        },
+      };
+      const sweeper = createJobFileRetention({
+        queue,
+        db,
+        files: stubborn,
+        limits: { keep: 0, maxBytes: 1 },
+        log,
+        now: () => NOW,
+      });
+
+      expect(sweeper.sweepOrphans()).toMatchObject({ removed: 1, failed: 1 });
+      expect(there(loose)).toBe(false);
+      expect(there(stuck)).toBe(true);
+      expect(existsSync(join(outside, 'secret'))).toBe(true);
+      expect(lines.find((line) => line.level === 'warn')).toMatchObject({
+        file: `${uuid(1)}.gcode.3mf`,
+        code: 'EBUSY',
+      });
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('does not remove a file a job names that was added between the listing and the deletion', () => {
+    const orphan = store('files', `${uuid(1)}.gcode.3mf`, 2 * DAY);
+    let first = true;
+    const racing: Database = Object.create(db, {
+      all: {
+        value: (...args: Parameters<Database['all']>) => {
+          const rows = db.all(...args);
+          // After the first listing a job takes the file.
+          if (first) {
+            first = false;
+            queue.add({ filename: 'late.gcode.3mf', filePath: orphan, plate: 1 });
+          }
+          return rows;
+        },
+      },
+    });
+    const sweeper = createJobFileRetention({
+      queue,
+      db: racing,
+      files,
+      limits: { keep: 0, maxBytes: 1 },
+      log: silentLogger,
+      now: () => NOW,
+    });
+
+    expect(sweeper.sweepOrphans()).toMatchObject({ removed: 0 });
+    expect(there(orphan)).toBe(true);
   });
 });
