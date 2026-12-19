@@ -12,10 +12,12 @@ export type AssignmentRow = {
   tray_uuid: string | null;
   assigned_at: string;
   cali_idx: number | null;
+  /** The nozzle diameter (mm) `cali_idx` was chosen for; `null` when unknown (migration 0018). */
+  cali_nozzle: number | null;
 };
 
 const SELECT =
-  'SELECT ams_id, tray_id, spool_id, source, tray_uuid, assigned_at, cali_idx FROM slot_assignment';
+  'SELECT ams_id, tray_id, spool_id, source, tray_uuid, assigned_at, cali_idx, cali_nozzle FROM slot_assignment';
 
 export type SlotAssignmentStore = ReturnType<typeof createSlotAssignmentStore>;
 
@@ -53,7 +55,7 @@ export function createSlotAssignmentStore(db: Database) {
         db.run('DELETE FROM slot_assignment WHERE spool_id = ?', row.spool_id);
         db.run('DELETE FROM slot_assignment WHERE ams_id = ? AND tray_id = ?', row.ams_id, row.tray_id);
         db.run(
-          'INSERT INTO slot_assignment (ams_id, tray_id, spool_id, source, tray_uuid, assigned_at, cali_idx) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO slot_assignment (ams_id, tray_id, spool_id, source, tray_uuid, assigned_at, cali_idx, cali_nozzle) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
           row.ams_id,
           row.tray_id,
           row.spool_id,
@@ -61,20 +63,22 @@ export function createSlotAssignmentStore(db: Database) {
           row.tray_uuid,
           row.assigned_at,
           row.cali_idx,
+          row.cali_nozzle,
         );
         return { moved: elsewhere, replaced: previous };
       });
     },
 
     /**
-     * Keeps a new K-profile choice for a slot with a spool the bridge wrote (never a `bambu` row). Returns whether a
-     * row took it.
+     * Keeps a new K-profile choice for a slot with a spool the bridge wrote (never a `bambu` row), with the nozzle
+     * diameter it was chosen for. Returns whether a row took it.
      */
-    setCaliIdx(amsId: number, trayId: number, caliIdx: number): boolean {
+    setCaliIdx(amsId: number, trayId: number, caliIdx: number, caliNozzle: number | null): boolean {
       return (
         db.run(
-          "UPDATE slot_assignment SET cali_idx = ? WHERE ams_id = ? AND tray_id = ? AND source <> 'bambu'",
+          "UPDATE slot_assignment SET cali_idx = ?, cali_nozzle = ? WHERE ams_id = ? AND tray_id = ? AND source <> 'bambu'",
           caliIdx,
+          caliNozzle,
           amsId,
           trayId,
         ).changes > 0

@@ -46,7 +46,8 @@
 //     check and the lock (`busy()`) of this service, and loading and unloading the slot-values check above.
 //   - Before `project_file` (AP-33 step 3), `startPrint` checks the K profile of every slot the print uses that holds
 //     a spool the bridge wrote (`planKProfileReselection` in ./kprofile.ts; the slot assignment names the spools:
-//     option `assignedSlots`). Where the slot shows another profile than the bridge chose last, it chooses again by
+//     option `assignedSlots`). Where the slot shows another profile than the bridge chose last, or the bridge chose
+//     it for another nozzle than the printer has now (or for none known), it chooses again by
 //     the one rule from the printer's list for the nozzle it has now (`kProfileTarget`), selects only if that differs
 //     from what the slot shows, and the slot assignment keeps the new choice (option `keepKProfile`). Never for a slot
 //     that may hold an original Bambu spool or no longer shows the filament ID of its spool, only from slot values of
@@ -179,6 +180,8 @@ export type SlotWriteResult = {
   /** When a report showed the written values. */
   confirmed_at: string;
   k_profile: KProfileResult;
+  /** The nozzle diameter (mm) the K profile was chosen for; `null` when the printer reported none. */
+  nozzle_diameter: number | null;
 };
 
 /** The position of a report's slot details, if the printer reports it. */
@@ -436,7 +439,7 @@ export type PrinterControlOptions = {
    */
   assignedSlots?: () => readonly AssignedSlotProfile[];
   /** Keeps a slot's new K-profile choice made before a start (the slot assignment's `keepKProfile`). */
-  keepKProfile?: (address: SlotAddress, caliIdx: number) => void;
+  keepKProfile?: (address: SlotAddress, caliIdx: number, nozzleDiameter: number | null) => void;
   kProfileReselectBudgetMs?: number;
 };
 
@@ -958,16 +961,21 @@ export function createPrinterControlService({
    * The K profile of a slot just written: the printer's profiles for the nozzle, the one rule (`kProfileTarget`), and
    * `extrusion_cali_sel` when the slot has another one. Never throws: a failure is the result `failed`.
    */
-  async function selectKProfile(address: SlotAddress, filamentId: string): Promise<KProfileResult> {
-    const failed = (why: string): KProfileResult => {
+  async function selectKProfile(
+    address: SlotAddress,
+    filamentId: string,
+  ): Promise<{ k_profile: KProfileResult; nozzle_diameter: number | null }> {
+    // The nozzle the choice is made for, and kept with it: a later nozzle change is noticed by it.
+    const nozzle = store.state().status?.nozzle_diameter ?? null;
+    const failed = (why: string) => {
       log.warn('The K profile of a slot could not be selected', {
         ams_id: address.amsId,
         tray_id: address.trayId,
         why,
       });
-      return { status: 'failed', cali_idx: null, name: null, reason: null };
+      const k_profile: KProfileResult = { status: 'failed', cali_idx: null, name: null, reason: null };
+      return { k_profile, nozzle_diameter: nozzle };
     };
-    const nozzle = store.state().status?.nozzle_diameter ?? null;
     if (nozzle === null) return failed('nozzle_unknown');
 
     let profiles: KProfile[];
@@ -987,8 +995,13 @@ export function createPrinterControlService({
       reason: choice.reason,
     };
     // A profile a person selected at the printer, one of several that fit, stays: it is no default.
-    if (choice.kept) return { ...result, status: 'unchanged' };
-    if (currentIdx === choice.cali_idx) return { ...result, status: matched ? 'unchanged' : 'default' };
+    if (choice.kept) return { k_profile: { ...result, status: 'unchanged' }, nozzle_diameter: nozzle };
+    if (currentIdx === choice.cali_idx) {
+      return {
+        k_profile: { ...result, status: matched ? 'unchanged' : 'default' },
+        nozzle_diameter: nozzle,
+      };
+    }
 
     try {
       await sendKProfileSelection(address, choice.cali_idx, filamentId, nozzle, kProfileSelectTimeoutMs);
@@ -1001,7 +1014,7 @@ export function createPrinterControlService({
       cali_idx: choice.cali_idx,
       reason: choice.reason,
     });
-    return result;
+    return { k_profile: result, nozzle_diameter: nozzle };
   }
 
   /** Notes why a slot's K profile was not selected again, and the warning for the job. */
@@ -1028,7 +1041,7 @@ export function createPrinterControlService({
     const state = store.state();
     const nozzle = state.status?.nozzle_diameter ?? null;
     if (assigned.length === 0) return { warnings, todo: [], nozzle: nozzle ?? 0 };
-    const plan = planKProfileReselection(mapping, assigned, state.status?.slots ?? []);
+    const plan = planKProfileReselection(mapping, assigned, state.status?.slots ?? [], nozzle);
     // After a reconnect the merged report may still show the profiles of before a restart of the printer – exactly
     // the case this is for. Until this connection's reports carried the slots, nothing is known: warn, send nothing.
     const fresh = slotPartsMissing(state).length === 0;
@@ -1082,7 +1095,7 @@ export function createPrinterControlService({
       const reported = findSlot(store.state().status?.slots ?? [], address)?.cali_idx ?? null;
       const choice = kProfileTarget(profiles, step.filamentId, nozzle, reported);
       const keep = () => {
-        keepKProfile(address, choice.cali_idx);
+        keepKProfile(address, choice.cali_idx, nozzle);
         log.info('Chose the K profile of a slot again before the start', {
           ams_id: address.amsId,
           tray_id: address.trayId,
@@ -1343,8 +1356,8 @@ export function createPrinterControlService({
           (status, at) => (slotShowsSetting(findSlot(status.slots, address), setting) ? at : null),
         );
         log.info('Wrote a slot', { ams_id: amsId, tray_id: trayId, tray_type: setting.tray_type });
-        const kProfile = await selectKProfile(address, setting.tray_info_idx);
-        return { confirmed_at: confirmedAt, k_profile: kProfile };
+        const selected = await selectKProfile(address, setting.tray_info_idx);
+        return { confirmed_at: confirmedAt, ...selected };
       } finally {
         writingSlot = false;
       }
