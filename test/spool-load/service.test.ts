@@ -183,6 +183,7 @@ function fakeNfc() {
 const written: SlotWriteResult = {
   confirmed_at: '2026-12-18T12:00:01Z',
   k_profile: { status: 'set', cali_idx: 1, name: 'Generic PETG', reason: 'matched' },
+  nozzle_diameter: 0.4,
 };
 
 const dirs: string[] = [];

@@ -64,6 +64,7 @@ function putSpool(amsId: number, trayId: number, spoolId: number, name: string):
     tray_uuid: null,
     assigned_at: '2026-12-18T09:00:00Z',
     cali_idx: null,
+    cali_nozzle: null,
   });
 }
 

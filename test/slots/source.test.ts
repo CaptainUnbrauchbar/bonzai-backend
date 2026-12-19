@@ -304,6 +304,7 @@ describe('the slot assignment on the store’s source', () => {
           return {
             confirmed_at: '2026-12-18T10:00:30Z',
             k_profile: { status: 'set', cali_idx: 1, name: 'Generic PETG', reason: 'matched' },
+            nozzle_diameter: 0.4,
           };
         },
       },

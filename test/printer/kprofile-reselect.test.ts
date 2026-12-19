@@ -59,7 +59,8 @@ const assigned = (
   trayId: number,
   caliIdx: number | null,
   filamentId: string | null = 'GFL99',
-) => ({ amsId, trayId, caliIdx, filamentId }) satisfies AssignedSlotProfile;
+  caliNozzle: number | null = 0.4,
+) => ({ amsId, trayId, caliIdx, caliNozzle, filamentId }) satisfies AssignedSlotProfile;
 
 const AMS_0_2: PrintAmsMapping = {
   use_ams: true,
@@ -91,6 +92,20 @@ describe('the slots a mapping uses', () => {
 });
 
 describe('the step for one slot', () => {
+  it('compares the nozzle as the profile list does (a hair of difference is the same nozzle), and trusts the choice when the printer reports none', () => {
+    const slot = detail(0, 0, { cali_idx: 3 });
+    expect(kProfileStep(assigned(0, 0, 3, 'GFL99', 0.4), slot, 0.4004)).toEqual({
+      kind: 'leave',
+      why: 'same',
+    });
+    // No nozzle reported: nothing to compare and nothing to choose by, the choice stands (as before the nozzle was kept).
+    expect(kProfileStep(assigned(0, 0, 3, 'GFL99', 0.6), slot, null)).toEqual({ kind: 'leave', why: 'same' });
+    expect(kProfileStep(assigned(0, 0, 3, 'GFL99', null), slot, null)).toEqual({
+      kind: 'leave',
+      why: 'same',
+    });
+  });
+
   it.each<[string, AssignedSlotProfile, SlotDetail | undefined, ReturnType<typeof kProfileStep>]>([
     [
       'the printer shows the choice: nothing to send',
@@ -114,10 +129,35 @@ describe('the step for one slot', () => {
       detail(0, 0),
       { kind: 'choose', filamentId: 'gfl99' },
     ],
+    // The printer keeps a slot's cali_idx through a nozzle change: the same index alone proves nothing.
+    [
+      'the same index, chosen for another nozzle',
+      assigned(0, 0, 3, 'GFL99', 0.6),
+      detail(0, 0, { cali_idx: 3 }),
+      { kind: 'choose', filamentId: 'GFL99' },
+    ],
+    [
+      'the same index, the nozzle it was chosen for unknown (a row from before it was kept)',
+      assigned(0, 0, 3, 'GFL99', null),
+      detail(0, 0, { cali_idx: 3 }),
+      { kind: 'choose', filamentId: 'GFL99' },
+    ],
+    [
+      'the printer default chosen for another nozzle',
+      assigned(0, 0, -1, 'GFL99', 0.6),
+      detail(0, 0),
+      { kind: 'choose', filamentId: 'GFL99' },
+    ],
     [
       'an original Bambu spool, whatever is kept',
       assigned(0, 0, 3),
       detail(0, 0, { bambu: true, tray_uuid: '0123456789ABCDEF0123456789ABCDEF' }),
+      { kind: 'leave', why: 'bambu' },
+    ],
+    [
+      'an original Bambu spool, even when the kept choice is for another nozzle',
+      assigned(0, 0, 3, 'GFL99', 0.6),
+      detail(0, 0, { bambu: true, tray_uuid: '0123456789ABCDEF0123456789ABCDEF', cali_idx: 3 }),
       { kind: 'leave', why: 'bambu' },
     ],
     [
@@ -169,7 +209,7 @@ describe('the step for one slot', () => {
       { kind: 'unknown', why: 'filament_unknown' },
     ],
   ])('%s', (_name, spool, slot, step) => {
-    expect(kProfileStep(spool, slot)).toEqual(step);
+    expect(kProfileStep(spool, slot, 0.4)).toEqual(step);
   });
 });
 
@@ -251,6 +291,7 @@ describe('the plan of a start', () => {
       AMS_0_2,
       [assigned(0, 0, 3), assigned(0, 1, 3), assigned(255, 254, 2)],
       [detail(0, 0), detail(0, 1), detail(0, 2), detail(255, 254)],
+      0.4,
     );
     // Slot 2 is used but holds no spool of the bridge; slot 1 and the external holder are not used.
     expect(plan).toEqual([
@@ -259,7 +300,7 @@ describe('the plan of a start', () => {
   });
 
   it('takes the external holder for a print from it', () => {
-    expect(planKProfileReselection(EXTERNAL, [assigned(255, 254, 2)], [detail(255, 254)])).toEqual([
+    expect(planKProfileReselection(EXTERNAL, [assigned(255, 254, 2)], [detail(255, 254)], 0.4)).toEqual([
       { address: { amsId: 255, trayId: 254 }, step: { kind: 'choose', filamentId: 'GFL99' } },
     ]);
   });
@@ -431,14 +472,14 @@ function harness(spools: AssignedSlotProfile[] = [], options: { budgetMs?: numbe
   let plate: PlateView = { state: 'clear', type: 'textured_plate' };
   let assignedSpools = spools;
   /** The choices the slot assignment was asked to keep. */
-  const kept: { amsId: number; trayId: number; caliIdx: number }[] = [];
+  const kept: { amsId: number; trayId: number; caliIdx: number; nozzle: number | null }[] = [];
   const at = () => new Date(nowMs).toISOString();
   const control = createPrinterControlService({
     store,
     transport: { publish: async (payload) => void published.push(payload as never) },
     plate: () => plate,
     assignedSlots: () => assignedSpools,
-    keepKProfile: (address, caliIdx) => void kept.push({ ...address, caliIdx }),
+    keepKProfile: (address, caliIdx, nozzle) => void kept.push({ ...address, caliIdx, nozzle }),
     ...(options.budgetMs === undefined ? {} : { kProfileReselectBudgetMs: options.budgetMs }),
     log: silentLogger,
     timers: clock.timers,
@@ -564,7 +605,7 @@ describe('the start checks the K profiles of its slots', () => {
     h.report(ready({ 0: { cali_idx: 3 } }));
     await flush();
     expect(h.commands()).toEqual(['extrusion_cali_get', 'extrusion_cali_sel', 'project_file']);
-    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 3 }]);
+    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 3, nozzle: 0.4 }]);
     expect(h.notes).toEqual([{ warnings: [] }]);
     h.confirmStart();
     expect(await start).toMatchObject({ task_id: TASK_ID });
@@ -582,7 +623,7 @@ describe('the start checks the K profiles of its slots', () => {
     // The rule finds the person's profile: nothing to select, the choice kept, the start goes.
     expect(h.commands()).toEqual(['extrusion_cali_get', 'project_file']);
     expect(sel(h)).toEqual([]);
-    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 5 }]);
+    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 5, nozzle: 0.4 }]);
     expect(h.notes).toEqual([{ warnings: [] }]);
     h.confirmStart();
     await start;
@@ -603,7 +644,7 @@ describe('the start checks the K profiles of its slots', () => {
     h.answerProfiles([profile(5, 'GFL99'), profile(6, 'GFL99')]);
     await flush();
     expect(sel(h)).toEqual([]);
-    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 6 }]);
+    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 6, nozzle: 0.4 }]);
     h.confirmStart();
     await start;
   });
@@ -639,7 +680,82 @@ describe('the start checks the K profiles of its slots', () => {
     });
     h.report(ready({ 0: { cali_idx: 9 } }, { nozzle_diameter: 0.6 }));
     await flush();
-    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 9 }]);
+    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 9, nozzle: 0.6 }]);
+    h.confirmStart();
+    await start;
+  });
+
+  it('chooses again when the nozzle changed although the slot still reports the same cali_idx', async () => {
+    // Chosen 3 for 0.4 mm; the printer keeps the index through a nozzle change to 0.6 mm and the slot still shows 3.
+    const h = harness([assigned(0, 0, 3, 'GFL99', 0.4)]);
+    h.report(ready({ 0: { cali_idx: 3 } }, { nozzle_diameter: 0.6 }));
+    const start = h.control.startPrint({ ...START, file: { ...START.file, nozzle_diameter: 0.6 } }, h.hook);
+    await flush();
+    expect(h.published[0]?.print).toMatchObject({ command: 'extrusion_cali_get', nozzle_diameter: '0.6' });
+    h.answerProfiles([profile(3, 'GFL99', 0.4), profile(9, 'GFL99', 0.6)]);
+    await flush();
+    expect(sel(h)).toEqual([[0, 9]]);
+    h.report(ready({ 0: { cali_idx: 9 } }, { nozzle_diameter: 0.6 }));
+    await flush();
+    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 9, nozzle: 0.6 }]);
+    h.confirmStart();
+    await start;
+  });
+
+  it('keeps the default for the new nozzle when no profile fits it, and sends nothing if the slot shows it', async () => {
+    // Chosen 3 for 0.4 mm; at 0.6 mm no profile exists, the rule gives the default, and the slot already shows -1.
+    const h = harness([assigned(0, 0, -1, 'GFL99', 0.4)]);
+    h.report(ready({}, { nozzle_diameter: 0.6 }));
+    const start = h.control.startPrint({ ...START, file: { ...START.file, nozzle_diameter: 0.6 } }, h.hook);
+    await flush();
+    h.answerProfiles([profile(3, 'GFL99', 0.4)]);
+    await flush();
+    expect(sel(h)).toEqual([]);
+    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: -1, nozzle: 0.6 }]);
+    h.confirmStart();
+    await start;
+  });
+
+  it('chooses again once for a row without its nozzle, keeps the nozzle, and sends nothing when the slot is right', async () => {
+    const h = harness([assigned(0, 0, 3, 'GFL99', null)]);
+    h.report(ready({ 0: { cali_idx: 3 } }));
+    const start = h.control.startPrint(START, h.hook);
+    await flush();
+    expect(h.commands()).toEqual(['extrusion_cali_get']);
+    h.answerProfiles([profile(3, 'GFL99')]);
+    await flush();
+    // The rule finds the profile the slot shows: no extrusion_cali_sel, only the nozzle kept.
+    expect(h.commands()).toEqual(['extrusion_cali_get', 'project_file']);
+    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 3, nozzle: 0.4 }]);
+    h.confirmStart();
+    await start;
+  });
+
+  it('never selects a profile for a slot that may hold an original Bambu spool, whatever the nozzle', async () => {
+    const h = harness([assigned(0, 0, 3, 'GFL99', 0.4)]);
+    h.report(
+      ready(
+        { 0: { cali_idx: 3, tag_uid: 'AABBCCDD11223344', tray_uuid: '0123456789ABCDEF0123456789ABCDEF' } },
+        { nozzle_diameter: 0.6 },
+      ),
+    );
+    void h.control
+      .startPrint({ ...START, file: { ...START.file, nozzle_diameter: 0.6 } }, h.hook)
+      .catch(() => undefined);
+    await flush();
+    expect(h.commands()).not.toContain('extrusion_cali_get');
+    expect(h.commands()).not.toContain('extrusion_cali_sel');
+    expect(h.kept).toEqual([]);
+  });
+
+  it('sends nothing for a choice made for the nozzle the printer has now', async () => {
+    const h = harness([assigned(0, 0, 3, 'GFL99', 0.6)]);
+    h.report(ready({ 0: { cali_idx: 3 } }, { nozzle_diameter: 0.6 }));
+    const start = h.control.startPrint({ ...START, file: { ...START.file, nozzle_diameter: 0.6 } }, h.hook);
+    expect(h.notes).toEqual([{ warnings: [] }]);
+    await flush();
+    expect(h.commands()).toEqual(['project_file']);
+    expect(h.kept).toEqual([]);
     h.confirmStart();
     await start;
   });
@@ -652,7 +768,7 @@ describe('the start checks the K profiles of its slots', () => {
     h.answer({ result: 'fail', reason: 'Not find', filaments: [] });
     await flush();
     expect(h.commands()).toEqual(['extrusion_cali_get', 'project_file']);
-    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: -1 }]);
+    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: -1, nozzle: 0.4 }]);
     expect(h.notes).toEqual([{ warnings: [] }]);
     h.confirmStart();
     await start;
@@ -753,7 +869,7 @@ describe('the start checks the K profiles of its slots', () => {
       'project_file',
     ]);
     expect(h.notes[0]?.warnings.map((w) => w.target)).toEqual([{ kind: 'ams', unit: 0, slot: 2 }]);
-    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 3 }]);
+    expect(h.kept).toEqual([{ amsId: 0, trayId: 0, caliIdx: 3, nozzle: 0.4 }]);
     h.confirmStart();
     await start;
   });
