@@ -1009,6 +1009,149 @@ describe('colour by what a person sees, not by equal RGB (to-do preflight-colour
     expect(res.entries[0]).toMatchObject({ status: 'ambiguous', candidates: [slot(0), slot(1)] });
   });
 
+  describe("two about equally near slots, settled by the spools' remaining weight (to-do preflight-slot-choice-by-weight)", () => {
+    // Slots 0 and 1 are both a green a person calls the same, about equally near (see the test above); slot 2 is black.
+    const tied = (
+      grams: number,
+      spools: { slot: number; remaining_grams: number }[],
+      trayOverrides: Partial<AmsTray>[] = [{}, {}],
+    ) =>
+      mapFilaments({
+        filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42', used_grams: grams })],
+        ams: [
+          amsUnit(0, [
+            tray(0, { material: 'PLA', color_hex: '#228B22FF', ...trayOverrides[0] }),
+            tray(1, { material: 'PLA', color_hex: '#61C680FF', ...trayOverrides[1] }),
+            tray(2, { material: 'PLA', color_hex: '#000000FF' }),
+          ]),
+        ],
+        external_spool: null,
+        spools: spools.map((spool) => ({ target: slot(spool.slot), remaining_grams: spool.remaining_grams })),
+      });
+
+    it('takes the slot whose spool has enough when the other is known to be short, and says so', () => {
+      for (const [enoughSlot, shortSlot] of [
+        [0, 1],
+        [1, 0],
+      ] as const) {
+        const res = tied(40, [
+          { slot: enoughSlot, remaining_grams: 300 },
+          { slot: shortSlot, remaining_grams: 12 },
+        ]);
+        expect(res.blockers).toEqual([]);
+        expect(res.entries[0]).toMatchObject({
+          status: 'mapped',
+          match_kind: 'auto_color',
+          target: slot(enoughSlot),
+          decided_by_weight: true,
+        });
+        expect(res.print_mapping).not.toBeNull();
+        expect(res.warnings.filter((w) => w.code === 'low_filament')).toEqual([]);
+      }
+    });
+
+    it("also counts a Bambu spool's own estimate where the copy has no weight", () => {
+      const res = tied(
+        40,
+        [],
+        [
+          { remain_percent: 2, nominal_weight_g: 1000 },
+          { remain_percent: 90, nominal_weight_g: 1000 },
+        ],
+      );
+      expect(res.entries[0]).toMatchObject({ status: 'mapped', target: slot(1), decided_by_weight: true });
+    });
+
+    it('stays ambiguous when both have enough, or neither has', () => {
+      for (const [a, b] of [
+        [300, 500],
+        [5, 12],
+      ] as const) {
+        const res = tied(40, [
+          { slot: 0, remaining_grams: a },
+          { slot: 1, remaining_grams: b },
+        ]);
+        expect(res.blockers.map((blocker) => blocker.code)).toEqual(['filament_ambiguous']);
+        expect(res.entries[0]).toMatchObject({ status: 'ambiguous', candidates: [slot(0), slot(1)] });
+        expect(res.entries[0]).not.toHaveProperty('decided_by_weight');
+      }
+    });
+
+    it('stays ambiguous when a weight is unknown: unknown never wins or loses', () => {
+      const oneUnknown = tied(40, [{ slot: 0, remaining_grams: 300 }]);
+      expect(oneUnknown.entries[0]).toMatchObject({ status: 'ambiguous' });
+      const otherUnknown = tied(40, [{ slot: 1, remaining_grams: 5 }]);
+      expect(otherUnknown.entries[0]).toMatchObject({ status: 'ambiguous' });
+      const noneKnown = tied(40, []);
+      expect(noneKnown.entries[0]).toMatchObject({ status: 'ambiguous' });
+    });
+
+    it('does not decide without grams to compare', () => {
+      const res = mapFilaments({
+        filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42', used_grams: null })],
+        ams: [
+          amsUnit(0, [
+            tray(0, { material: 'PLA', color_hex: '#228B22FF' }),
+            tray(1, { material: 'PLA', color_hex: '#61C680FF' }),
+          ]),
+        ],
+        external_spool: null,
+        spools: [
+          { target: slot(0), remaining_grams: 300 },
+          { target: slot(1), remaining_grams: 5 },
+        ],
+      });
+      expect(res.entries[0]).toMatchObject({ status: 'ambiguous' });
+    });
+
+    it("never lets weight beat a similar slot that is as near: the choice stays a person's", () => {
+      // A `similar` slot as near as the `same` one: weight never beats the colour rules.
+      const res = mapFilaments({
+        filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42', used_grams: 40 })],
+        ams: [
+          amsUnit(0, [
+            tray(0, { material: 'PLA', color_hex: '#228B22FF' }),
+            tray(1, { material: 'PLA', color_hex: '#8FD3A4FF' }),
+          ]),
+        ],
+        external_spool: null,
+        spools: [
+          { target: slot(0), remaining_grams: 5 },
+          { target: slot(1), remaining_grams: 300 },
+        ],
+      });
+      expect(res.entries[0]).toMatchObject({ status: 'ambiguous' });
+      expect(res.entries[0]).not.toHaveProperty('decided_by_weight');
+    });
+
+    it('keeps a clear colour winner with little filament, and warns about it (low_filament)', () => {
+      const res = mapFilaments({
+        filaments: [filament(1, { type: 'PLA', color_hex: '#00AE42', used_grams: 40 })],
+        ams: [
+          amsUnit(0, [
+            tray(0, { material: 'PLA', color_hex: '#00A040FF' }),
+            tray(1, { material: 'PLA', color_hex: '#61C680FF' }),
+          ]),
+        ],
+        external_spool: null,
+        spools: [
+          { target: slot(0), remaining_grams: 10 },
+          { target: slot(1), remaining_grams: 500 },
+        ],
+      });
+      expect(res.entries[0]).toMatchObject({ status: 'mapped', match_kind: 'auto_color', target: slot(0) });
+      expect(res.entries[0]).not.toHaveProperty('decided_by_weight');
+      expect(res.warnings).toContainEqual({
+        code: 'low_filament',
+        scope: 'job',
+        target: slot(0),
+        required_grams: 40,
+        remaining_grams: 10,
+        estimated: false,
+      });
+    });
+  });
+
   it.each<[string, string, number | null, string]>([
     ['#3CB371', '#61C680', null, 'the next is less than twice as far'],
     ['#00A040', '#61C680', 0, 'the next is more than twice as far and far enough to see'],
