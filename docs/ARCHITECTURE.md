@@ -572,7 +572,15 @@ when they need it. Read the section of the area you change; keep it current in t
   reachable (backlight, image retention); only a touch wakes it from there, printer reachability changes keep it
   off. It keeps the output scale: every 15 s and on every wake it reads `wlr-randr` and re-applies
   `kiosk_output_scale` to an enabled output that lost it (cage recreates the output after an HDMI hotplug); a disabled
-  output is never touched. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
+  output is never touched. It keeps an `off` display off (to-do `kiosk-backlight-not-dark`, found 2026-12-19): a
+  restart of `bruno-kiosk` (a deploy) or an HDMI hotplug brings cage's output back enabled and lights the display
+  while the daemon still counts it as off; so while settled `off` (`offRecheckDue`: desired and applied `off`,
+  nothing in flight) it reads `wlr-randr` every 15 s as well and, when the output is enabled again
+  (`findReenabledOutput`), runs the off sequence once more through the controller's single flight
+  (`reassertOff`: a touch or a wake during it is applied right after). It logs that once per occurrence and at most
+  every 10 minutes while it keeps coming back (`createOccurrenceLog`), with the reason from cage's Wayland socket
+  (`comebackReason`: a new socket is a cage restart). The Waveshare darkens on the lost HDMI signal and ignores VCP
+  `0xD6 = 4` (it reads back `On`); the off sequence's DDC failures are logged once at warn. Power-state updates are pushed to `/panel` via SSE (`/kiosk/events`) from tmpfs so Chromium hides
   the panel DOM, stops CSS animations and pauses queue polling while sleeping; any touch wakes straight back to
   active brightness (a finger still down as the page appears clicks nothing). When that stream breaks, the panel
   runs its own idle timer until the stream is back (`streamLossView`): after `active` or `dimmed` it treats the

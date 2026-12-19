@@ -156,6 +156,61 @@ export function findScaleCorrection(stdout, wantedScale, preferredOutput = null)
 }
 
 /**
+ * The kiosk output enabled again while the daemon holds the display `off` (wlr-randr mode): a restart of cage
+ * (`systemctl restart bruno-kiosk`, a deploy) or an HDMI hotplug recreates the output enabled, and the display lights
+ * up although the daemon still counts it as off. Looks at the output named `preferredOutput` when `wlr-randr` lists
+ * it, else the first enabled output; returns its name when it is enabled, else `null`.
+ */
+export function findReenabledOutput(stdout, preferredOutput = null) {
+  const outputs = parseWlrRandrOutputs(stdout);
+  const target =
+    (preferredOutput ? outputs.find((o) => o.name === preferredOutput) : undefined) ??
+    outputs.find((o) => o.enabled);
+  return target?.enabled ? target.name : null;
+}
+
+/**
+ * Whether the daemon looks after a display it holds `off`: only in `wlr-randr` mode (the other modes keep the output
+ * on), only while the controller has settled in `off` – desired and applied – and no transition is in flight, so a
+ * touch or a wake event always wins.
+ */
+export function offRecheckDue({ offMode, state, appliedState, busy }) {
+  return offMode === 'wlr-randr' && state === 'off' && appliedState === 'off' && !busy;
+}
+
+/**
+ * Why the output came back while off, from the Wayland socket (`{ ino, ctimeMs }`) when the display went off and now:
+ * a new socket means cage was restarted (a deploy, `systemctl restart bruno-kiosk`); the same socket, that the output
+ * was enabled again under the running cage (an HDMI hotplug, or another client); `null` when either is unknown.
+ */
+export function comebackReason(socketAtOff, socketNow) {
+  if (!socketAtOff || !socketNow) return null;
+  return socketAtOff.ino !== socketNow.ino || socketAtOff.ctimeMs !== socketNow.ctimeMs
+    ? 'cage restarted'
+    : 'output enabled again under the running cage, e.g. an HDMI hotplug';
+}
+
+/**
+ * A condition that may recur, logged once per occurrence: `occurred()` says whether to log it now – at its first
+ * check, then while it keeps recurring at most every `quietMs` (10 min) –, `cleared()` ends the occurrence (the
+ * next one logs at once again).
+ */
+export function createOccurrenceLog({ quietMs = 600_000, nowMs = Date.now } = {}) {
+  let lastLogged = null;
+  return {
+    occurred() {
+      const at = nowMs();
+      if (lastLogged !== null && at - lastLogged < quietMs) return false;
+      lastLogged = at;
+      return true;
+    },
+    cleared() {
+      lastLogged = null;
+    },
+  };
+}
+
+/**
  * How much of /panel a power state shows: nothing (`off`, black), the standby shield (`standby`), the page
  * (`dimmed`, `active`). The controller tells the page of a state that shows more only once the display shows it.
  */
@@ -394,6 +449,31 @@ export function createIdleController({
       } else if (desired === 'off' && printerReachable && deepIdleState() === 'standby') {
         transitionTo('standby');
       }
+    },
+    /** True while a hardware transition (or `reassertOff`'s task) is in flight. */
+    get busy() {
+      return running;
+    },
+    /**
+     * Runs `task` (the off sequence once more) as a hardware transition of its own, while the display is settled
+     * `off` and nothing else is in flight; returns its promise, or `null` when it does not run (not settled off, or
+     * a transition under way – a touch or a wake always wins). A touch or a wake during the task waits for it and is
+     * applied right after it.
+     */
+    reassertOff(task) {
+      if (stopped || running || desired !== 'off' || applied !== 'off') return null;
+      running = true;
+      const run = (async () => {
+        try {
+          await task();
+        } finally {
+          running = false;
+        }
+      })();
+      // A touch, a wake or the stop that came in meanwhile found the single flight taken: applied right after, and
+      // `flush` waits for that too.
+      drainPromise = run.catch(() => {}).then(() => (applied !== desired && !stalled ? pump() : undefined));
+      return run;
     },
     /** Wait for any in-flight hardware transition to finish (useful for tests and clean shutdown). */
     flush() {

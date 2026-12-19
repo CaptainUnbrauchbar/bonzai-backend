@@ -342,7 +342,14 @@ the main repository.
   even while the printer is reachable (backlight, image retention); from there only a touch or a wake event
   (below) wakes it, a printer that comes and goes keeps it off. The daemon also checks the output scale (`wlr-randr`) every 15 s and on every
   wake and restores `kiosk_output_scale` when cage recreated the output after an HDMI hotplug (it logs each
-  correction; a disabled output is left alone). `proxy.mjs` pushes state
+  correction; a disabled output is left alone). **An `off` display stays off:** a restart of `bruno-kiosk` (a deploy)
+  or an HDMI hotplug brings cage's output back enabled, and the display lit up while the daemon still counted it as
+  off (found 2026-12-19: off at the standby limit, lit again by a deploy minutes later, dark only after a touch). So
+  while it holds the display `off` the daemon checks `wlr-randr` every 15 s too and runs the off sequence once more
+  when the output is enabled again, logging `output came back while off – switched off again (cage restarted)` (or
+  the hotplug case; once per occurrence, at most every 10 minutes while it keeps coming back); a touch or a wake
+  always wins over it. What darkens the Waveshare is the lost HDMI signal: it ignores VCP `0xD6 = 4` (reads back
+  `On`); a DDC step of the off sequence that fails is logged once at warn. `proxy.mjs` pushes state
   updates over SSE (`/kiosk/events`) from `/run/bruno-kiosk-idle/state.json` so `/panel` hides its DOM and pauses
   queue polling and CSS animations while sleeping. Any touch wakes immediately back to active brightness.
   **Wake on events** (`kiosk_wake_on_events`, on by default): when something needs a person at the machine, the

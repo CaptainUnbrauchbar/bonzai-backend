@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  comebackReason,
   createIdleController,
+  createOccurrenceLog,
   createWakeEventDetector,
   dispatchLiveMessage,
+  findReenabledOutput,
   findScaleCorrection,
   findTouchEventDevices,
+  offRecheckDue,
   parseDdcBus,
   parseSwitch,
   parseWakeSwitches,
@@ -1562,6 +1566,137 @@ describe('kiosk wake events: a display that sleeps at night although its sources
       expect(result.awake).toBeLessThanOrEqual(90 + result.wakes * 91);
       expect(result.standbyAfterLimit).toBe(false);
       expect(result.end).toBe('off');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('kiosk display-idle: an off display stays off (cage restart, HDMI hotplug)', () => {
+  const wlr = (name: string, enabled: boolean, scale: string | null) =>
+    `${name} "Waveshare 8DP-CAPLCD"\n  Enabled: ${enabled ? 'yes' : 'no'}\n${scale ? `  Scale: ${scale}\n` : ''}`;
+
+  it('finds the kiosk output enabled again, and nothing while it stays off', () => {
+    expect(findReenabledOutput(wlr('HDMI-A-1', true, '1.000000'), 'HDMI-A-1')).toBe('HDMI-A-1');
+    expect(findReenabledOutput(wlr('HDMI-A-1', false, null), 'HDMI-A-1')).toBeNull();
+    // A connector renamed by the restart: the first enabled output.
+    expect(findReenabledOutput(wlr('HDMI-A-2', true, '1.000000'), 'HDMI-A-1')).toBe('HDMI-A-2');
+    expect(findReenabledOutput(wlr('HDMI-A-1', true, '1.000000'), null)).toBe('HDMI-A-1');
+    expect(findReenabledOutput('', 'HDMI-A-1')).toBeNull();
+    expect(findReenabledOutput(null, null)).toBeNull();
+  });
+
+  it('looks only while settled off in wlr-randr mode, never during a transition', () => {
+    const settled = { offMode: 'wlr-randr', state: 'off', appliedState: 'off', busy: false } as const;
+    expect(offRecheckDue(settled)).toBe(true);
+    expect(offRecheckDue({ ...settled, busy: true })).toBe(false);
+    // A touch or a wake under way: desired active while off is still applied.
+    expect(offRecheckDue({ ...settled, state: 'active' })).toBe(false);
+    // The off itself in flight.
+    expect(offRecheckDue({ ...settled, appliedState: 'dimmed' })).toBe(false);
+    expect(offRecheckDue({ ...settled, offMode: 'ddc-dpms' })).toBe(false);
+    expect(offRecheckDue({ ...settled, offMode: 'ddc-zero' })).toBe(false);
+  });
+
+  it('names the reason from the Wayland socket: a new one is a cage restart', () => {
+    const atOff = { ino: 4711, ctimeMs: 1000 };
+    expect(comebackReason(atOff, { ino: 4712, ctimeMs: 2000 })).toBe('cage restarted');
+    expect(comebackReason(atOff, { ino: 4711, ctimeMs: 1000 })).toMatch(/hotplug/);
+    expect(comebackReason(null, atOff)).toBeNull();
+    expect(comebackReason(atOff, null)).toBeNull();
+  });
+
+  it('logs a comeback once per occurrence, and at most every 10 minutes while it keeps coming back', () => {
+    let now = 0;
+    const log = createOccurrenceLog({ quietMs: 600_000, nowMs: () => now });
+    expect(log.occurred()).toBe(true);
+    // Still enabled 15 s later (switching off failed): quiet.
+    now = 15_000;
+    expect(log.occurred()).toBe(false);
+    now = 599_000;
+    expect(log.occurred()).toBe(false);
+    now = 600_000;
+    expect(log.occurred()).toBe(true);
+    // Off again: the next comeback logs at once.
+    log.cleared();
+    now = 615_000;
+    expect(log.occurred()).toBe(true);
+  });
+
+  it('runs the off sequence again only while settled off, and a touch during it wakes right after', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const controller = createIdleController({
+        dimSeconds: 30,
+        offSeconds: 60,
+        applyState: async (target: string, prev: string | null) => {
+          calls.push(`${prev}->${target}`);
+        },
+      });
+      await controller.start();
+      const task = vi.fn(async () => {});
+      // Active: nothing to keep off.
+      expect(controller.reassertOff(task)).toBeNull();
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      expect(controller.state).toBe('off');
+      expect(controller.busy).toBe(false);
+
+      // Settled off: the task runs as a transition of its own.
+      let release: (() => void) | null = null;
+      const slow = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const run = controller.reassertOff(slow);
+      expect(run).not.toBeNull();
+      expect(controller.busy).toBe(true);
+      // A second one while it runs does not start.
+      expect(controller.reassertOff(task)).toBeNull();
+      // A touch during it: waits for it, then wakes.
+      controller.activity();
+      expect(calls.at(-1)).toBe('dimmed->off');
+      release!();
+      await run;
+      await controller.flush();
+      expect(controller.state).toBe('active');
+      expect(controller.appliedState).toBe('active');
+      expect(calls.at(-1)).toBe('off->active');
+      expect(controller.busy).toBe(false);
+      // Not settled off any more.
+      expect(controller.reassertOff(task)).toBeNull();
+      expect(task).not.toHaveBeenCalled();
+      await controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps working after a task that failed, and a wake during a transition prevents the task', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = createIdleController({ dimSeconds: 30, offSeconds: 60, applyState: async () => {} });
+      await controller.start();
+      vi.advanceTimersByTime(90_000);
+      await controller.flush();
+      const failing = controller.reassertOff(async () => {
+        throw new Error('wlr-randr failed');
+      });
+      await expect(failing).rejects.toThrow('wlr-randr failed');
+      await controller.flush();
+      expect(controller.busy).toBe(false);
+      expect(controller.state).toBe('off');
+      // A wake event: desired active, the task never runs on top of it.
+      controller.wake('nfc_tag');
+      const task = vi.fn(async () => {});
+      expect(controller.reassertOff(task)).toBeNull();
+      await controller.flush();
+      expect(controller.state).toBe('active');
+      expect(task).not.toHaveBeenCalled();
+      await controller.stop();
     } finally {
       vi.useRealTimers();
     }
