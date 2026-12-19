@@ -99,9 +99,36 @@ export function createOutboxStore(db: Database) {
       ).changes;
     },
 
+    /**
+     * Marks only the parked entries whose time to live has run out – never a waiting one, which may be under
+     * delivery; the worker's `expire` takes those. So a look at the outbox counts a parked entry as expired at once.
+     */
+    expireParked(now: string): number {
+      return db.run(
+        `UPDATE outbox SET state = 'expired'
+         WHERE state = 'parked' AND expires_at IS NOT NULL AND expires_at <= ?`,
+        now,
+      ).changes;
+    },
+
+    /** Marks the one parked entry `id` expired if its time to live has run out; `false` when it did not apply. */
+    expireEntry(id: string, now: string): boolean {
+      return (
+        db.run(
+          `UPDATE outbox SET state = 'expired'
+           WHERE id = ? AND state = 'parked' AND expires_at IS NOT NULL AND expires_at <= ?`,
+          id,
+          now,
+        ).changes === 1
+      );
+    },
+
+    /** A delivery ends the story of its refusals: the error of an earlier try is cleared with it. */
     delivered(id: string, at: string): void {
       db.run(
-        `UPDATE outbox SET state = 'delivered', delivered_at = ?, last_attempt_at = ?, attempts = attempts + 1
+        `UPDATE outbox
+         SET state = 'delivered', delivered_at = ?, last_attempt_at = ?, attempts = attempts + 1,
+             last_error = NULL, last_status = NULL, app_error_code = NULL, app_error_message = NULL
          WHERE id = ?`,
         at,
         at,
@@ -156,6 +183,11 @@ export function createOutboxStore(db: Database) {
       );
     },
 
+    /** Deletes the entry `id` if it is parked; `false` when none is (unknown, or in another state). */
+    dropParked(id: string): boolean {
+      return db.run("DELETE FROM outbox WHERE id = ? AND state = 'parked'", id).changes === 1;
+    },
+
     byId(id: string): OutboxRow | null {
       return db.get<OutboxRow>('SELECT * FROM outbox WHERE id = ?', id) ?? null;
     },
@@ -201,15 +233,21 @@ export function createOutboxStore(db: Database) {
 
     /**
      * Forgets delivered entries delivered before `deliveredBefore` and dropped ones whose last try (or, never tried,
-     * whose making) lies before `droppedBefore` – so an entry parked again after a retry gets its full time.
+     * whose making) lies before `droppedBefore` – so an entry parked again after a retry gets its full time. A
+     * parked entry of a kind in `keepParked` is never pruned by age: it waits for an admin to send it again or drop it.
      */
-    prune(deliveredBefore: string, droppedBefore: string): number {
+    prune(deliveredBefore: string, droppedBefore: string, keepParked: readonly string[] = []): number {
+      const kept =
+        keepParked.length === 0 ? '' : ` AND kind NOT IN (${keepParked.map(() => '?').join(', ')})`;
       return db.run(
         `DELETE FROM outbox
          WHERE (state = 'delivered' AND delivered_at < ?)
-            OR (state IN ('parked', 'expired') AND COALESCE(last_attempt_at, created_at) < ?)`,
+            OR (state = 'expired' AND COALESCE(last_attempt_at, created_at) < ?)
+            OR (state = 'parked' AND COALESCE(last_attempt_at, created_at) < ?${kept})`,
         deliveredBefore,
         droppedBefore,
+        droppedBefore,
+        ...keepParked,
       ).changes;
     },
   };
