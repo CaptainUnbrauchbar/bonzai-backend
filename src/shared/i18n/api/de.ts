@@ -436,6 +436,15 @@ export const de = {
       purifying_chamber_air: 'Kammerluft reinigen',
     },
     unknownStage: (code: number) => `Unbekannter Schritt (${code})`,
+    phases: {
+      idle: 'Bereit',
+      preparing: 'Vorbereitung',
+      printing: 'Druckt',
+      changing_filament: 'Filamentwechsel',
+      paused: 'Pausiert',
+      finishing: 'Abschluss',
+      unknown: 'Unbekannt',
+    },
     airductModes: {
       cooling: 'Kühlen',
       heating: 'Heizen',

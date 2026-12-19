@@ -421,6 +421,16 @@ export const en = {
       purifying_chamber_air: 'Purifying the chamber air',
     },
     unknownStage: (code: number) => `Unknown stage (${code})`,
+    /** One per phase (`PRINTER_PHASES`). */
+    phases: {
+      idle: 'Idle',
+      preparing: 'Preparing',
+      printing: 'Printing',
+      changing_filament: 'Changing filament',
+      paused: 'Paused',
+      finishing: 'Finishing',
+      unknown: 'Unknown',
+    },
     airductModes: {
       cooling: 'Cooling',
       heating: 'Heating',

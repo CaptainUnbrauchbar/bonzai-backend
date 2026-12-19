@@ -129,6 +129,7 @@ import {
   type HmsCode,
   type PrinterFans,
   type PrinterJob,
+  type PrinterPhase,
   type PrinterReading,
   type PrinterStage,
   type PrinterStageName,
@@ -294,6 +295,39 @@ const FAN_STEPS = 15;
 /** A stage number as the snapshot names it; every number stays, an unseen one as `unknown`. */
 export function namedStage(code: number | null): PrinterStage | null {
   return code === null ? null : { code, name: STAGES.get(code) ?? 'unknown' };
+}
+
+/** The phase of each named stage while a print runs (see `stagePhase`); `none` is no stage, so no phase of its own. */
+const STAGE_PHASES: Readonly<Record<Exclude<PrinterStageName, 'none' | 'unknown'>, PrinterPhase>> = {
+  printing: 'printing',
+  auto_bed_leveling: 'preparing',
+  heatbed_preheating: 'preparing',
+  sweeping_xy_mech_mode: 'preparing',
+  changing_filament: 'changing_filament',
+  heating_hotend: 'preparing',
+  calibrating_extrusion: 'preparing',
+  identifying_build_plate_type: 'preparing',
+  homing_toolhead: 'preparing',
+  cleaning_nozzle_tip: 'preparing',
+  print_calibration_lines: 'preparing',
+  waiting_for_heatbed_temperature: 'preparing',
+  purifying_chamber_air: 'finishing',
+};
+
+/**
+ * The coarse phase of a print from the stage and the state. Order: a state that says nothing runs is `idle` (also
+ * when a stale stage is left), an unknown state is `unknown`, a paused printer is `paused` whatever its stage
+ * (the stage stays the one it paused in); then the stage decides. No stage while the state says a print runs
+ * happens for a second at a start or a stop (`pause-resume-stop` 23:22:31, `mc_print_stage` 1) and counts as
+ * `preparing`; a stage number never seen is `unknown`.
+ */
+export function stagePhase(stage: PrinterStage, state: PrinterStateName): PrinterPhase {
+  if (state === 'idle' || state === 'finished' || state === 'failed') return 'idle';
+  if (state === 'unknown') return 'unknown';
+  if (state === 'paused') return 'paused';
+  if (stage.name === 'none') return 'preparing';
+  if (stage.name === 'unknown') return 'unknown';
+  return STAGE_PHASES[stage.name];
 }
 
 /** An air duct mode number as the snapshot names it: `unknown` with its number until the names are confirmed. */
