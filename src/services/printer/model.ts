@@ -534,10 +534,12 @@ export function decodeFeed(p: JsonObject): Feed {
 }
 
 /**
- * What a unit reports about drying (recordings: idle in all of them; one run, read at 2026-12-19 01:44, in the to-do
- * `ams-drying-ap46`). Idle: `dry_time` 0, `dry_setting` { dry_duration -1, dry_filament "", dry_temperature -1 }.
+ * What a unit reports about drying (fixture `test/fixtures/ams-drying`, cut from a 12 h recording of 2026-12-19 whose
+ * first 27 minutes are a PETG run; the 24 recordings of spike B are idle). Idle: `dry_time` 0, `dry_setting` { dry_duration -1, dry_filament "", dry_temperature -1 }.
  * Drying: `dry_time` the minutes left (685 of a 12 h run), the setting the run (12 h, "PETG", 65 degrees),
- * `dry_sf_reason` [6]. A run is active while its countdown is above 0. `null` when the unit reports none of the
+ * `dry_sf_reason` [6]; the unit's `info` word has bits 0x400000 and 0x20 set in every report of the run and in none of
+ * the 13000 idle ones (not used: the countdown is the signal). A run ends with `dry_time` 0, the setting back at -1 and
+ * "", `dry_sf_reason` []. A run is active while its countdown is above 0. `null` when the unit reports none of the
  * three fields; a field it reports wrongly typed is `null` or empty, never a guess.
  */
 export function decodeDrying(unit: JsonObject): AmsDrying | null {

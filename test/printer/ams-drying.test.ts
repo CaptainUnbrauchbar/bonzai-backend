@@ -1,12 +1,15 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createSimulatedPrinterControl } from '../../src/adapters/printer/control-mock.ts';
 import { createPrinterSimulation } from '../../src/adapters/printer/simulation.ts';
+import { readRecording } from '../../src/adapters/printer/recording.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { decodeDrying, decodeStatus } from '../../src/services/printer/model.ts';
 import type { JsonObject } from '../../src/services/printer/report.ts';
 import { createPrinterService } from '../../src/services/printer/snapshot.ts';
 import { AmsDryingSchema, AmsUnitSchema, PrinterSnapshotSchema } from '../../src/shared/printer.ts';
 import { as, testApp } from '../helpers.ts';
+import { initialPrinterState, readingOf, reducePrinterState } from '../../src/services/printer/state.ts';
 import { recordingFiles, replay } from './recordings.ts';
 
 // What an AMS unit reports about drying and its humidity level. Idle: every report of every recording (`replay`).
@@ -97,6 +100,78 @@ describe('the drying of an AMS unit', () => {
     expect(AmsDryingSchema.safeParse({ ...drying?.drying, remaining_minutes: -1 }).success).toBe(false);
     const { drying: _drying, humidity_level: _level, ...old } = drying!;
     expect(AmsUnitSchema.safeParse(old).success).toBe(true);
+  });
+});
+
+// The reports of the drying recording of 2026-12-19 (test/fixtures/ams-drying, trimmed to the AMS and what the parser
+// needs): the start of the recording, the run, its last reports, the idle unit after a gap in the recording.
+describe('the drying recording', () => {
+  const lines = readRecording(
+    join(import.meta.dirname, '..', 'fixtures', 'ams-drying', 'ams-drying.ndjson.gz'),
+  );
+  const steps = lines.map((line) => {
+    const state = reducePrinterState(initialPrinterState(null), {
+      type: 'message',
+      at: line.t,
+      payload: line.payload,
+    });
+    return { t: line.t, unit: readingOf(state).ams[0] };
+  });
+  const at = (time: string) => steps.find((step) => step.t.slice(11, 19) === time)?.unit;
+
+  it('shows the run counting down, with its setting, until its last report', () => {
+    expect(at('00:44:45')?.drying).toEqual({
+      active: true,
+      filament: 'PETG',
+      temperature_c: 65,
+      duration_hours: 12,
+      remaining_minutes: 685,
+      reason_codes: [6],
+    });
+    expect(at('00:54:00')).toMatchObject({
+      temperature: 60.7,
+      drying: { active: true, remaining_minutes: 676 },
+    });
+    expect(at('01:10:58')?.drying).toMatchObject({ active: true, remaining_minutes: 659 });
+    expect(at('01:11:11')).toMatchObject({
+      temperature: 63.2,
+      drying: { active: true, remaining_minutes: 659 },
+    });
+  });
+
+  it('shows the unit idle after the run: the countdown 0 and the setting gone, whatever flickers in the reasons', () => {
+    for (const time of ['01:24:11', '01:24:21', '01:24:34', '09:02:01', '10:17:57']) {
+      expect(at(time)?.drying).toMatchObject({
+        active: false,
+        filament: null,
+        temperature_c: null,
+        duration_hours: null,
+        remaining_minutes: 0,
+      });
+    }
+    expect(at('01:30:30')?.drying?.reason_codes).toEqual([3]);
+    expect(at('01:30:32')?.drying?.reason_codes).toEqual([2]);
+    expect(at('01:30:31')?.drying?.reason_codes).toEqual([]);
+  });
+
+  it('reads the level as the unit reports it: 1 or 2 in the hot unit at 18 percent, 5 in the cold one at 20', () => {
+    expect([at('00:54:00'), at('00:54:13')].map((unit) => unit?.humidity_level)).toEqual([1, 2]);
+    expect(at('00:54:00')?.humidity_percent).toBe(18);
+    expect(at('09:02:01')).toMatchObject({ humidity_level: 5, humidity_percent: 20 });
+    expect(at('01:24:11')).toMatchObject({ humidity_level: 3, humidity_percent: 21 });
+  });
+
+  it('has the info bits 0x400000 and 0x20 exactly while the unit dries (the other 13284 reports of the recording agree)', () => {
+    const drying = (info: string) => (Number.parseInt(info, 16) & 0x400020) === 0x400020;
+    const infos = (unitLines: typeof lines) =>
+      unitLines.map((line) => {
+        const print = (line.payload as { print: { ams: { ams: { info: string; dry_time: number }[] } } })
+          .print;
+        const unit = print.ams.ams[0];
+        return { info: unit?.info ?? '', dry: (unit?.dry_time ?? 0) > 0 };
+      });
+    for (const { info, dry } of infos(lines)) expect(drying(info)).toBe(dry);
+    expect(infos(lines).filter((x) => x.dry)).toHaveLength(8);
   });
 });
 

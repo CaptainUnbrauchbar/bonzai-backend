@@ -350,9 +350,9 @@ export const AmsDryingSchema = z
       .meta({ description: `Minutes left of the run (\`dry_time\`); 0 when not drying. ${unknownNote}` }),
     reason_codes: z.array(z.number().int()).meta({
       description:
-        'The numbers of `dry_sf_reason`: empty most of the time, [6] while the unit dries, [2] or [3] now and then ' +
-        'while it is idle after a print. What they mean is not decoded: carry them, show none. Empty when the unit ' +
-        'reports none.',
+        'The numbers of `dry_sf_reason`: [6] in every report while the unit dries, empty most of the time otherwise, ' +
+        'and [2] or [3] for a second or two now and then in an idle unit after a print or a drying run. What they ' +
+        'mean is not decoded: carry them, show none. Empty when the unit reports none.',
     }),
   })
   .meta({ id: 'AmsDrying' });
@@ -380,8 +380,9 @@ export const AmsUnitSchema = z
       .optional()
       .meta({
         description:
-          'The humidity level the unit itself reports (`humidity`), 1 to 5, 5 the driest. It follows the percent ' +
-          `with a lag, not by a fixed table, and reads low while the unit dries. Added after schema_version 1. ${unknownNote}`,
+          'The humidity level the unit itself reports (`humidity`), 1 to 5, 5 the driest. It is not a function of the ' +
+          'percent: it follows the temperature in the unit (a hot unit reads 1 or 2 at 18 percent, a cold one 5 at 20), ' +
+          `so it is no humidity limit. Added after schema_version 1. ${unknownNote}`,
       }),
     temperature: z
       .number()
