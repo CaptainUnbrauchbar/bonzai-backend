@@ -456,6 +456,8 @@ export const de = {
     offPowerHigh: 'Der Drucker zieht viel Strom – er heizt oder druckt vielleicht.',
     offUnverified:
       'Der Drucker ist nicht in Sicht und die Steckdose meldet keine aktuelle Leistung: Was er gerade tut, ist unbekannt.',
+    offUpdating:
+      'Der Drucker installiert gerade ein Firmware-Update – Ausschalten könnte ihn beschädigen. Warte, bis das Update fertig ist.',
     offNeedsEmergency:
       'Der Drucker druckt vielleicht: Ausschalten ist ein Not-Aus – halte den Knopf 10 Sekunden lang.',
   },

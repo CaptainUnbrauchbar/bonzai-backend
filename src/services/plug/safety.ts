@@ -7,6 +7,13 @@
 // The automatic off stays strict (`autoOffHolds`): never while anything is warned about. Switching on is always
 // allowed.
 //
+// One thing is a refusal, not a hint (`offBlock`): a firmware update of the printer or an AMS. Cutting the power
+// mid-flash can leave the device unusable, so no off goes through then – a person's, the emergency stop, the
+// automatic one and the one after a print alike. An update restarts the printer, whose connection drops for minutes
+// while it flashes and reboots; so an update it last reported as running still blocks for `PLUG_UPDATE_HOLD_MS` after
+// its last report, and only the printer's own word (a report that says finished, failed or idle) lifts it sooner.
+// A printer whose update state is not known (no `upgrade_state` yet) leaves the rule as it was.
+//
 // The printer counts as in sight while the bridge is connected to it and its last report is at most
 // `PRINTER_SIGHT_MS` old; then its own state and temperatures speak. Out of sight (switched off at its own switch,
 // booting, the network gone) the bridge has the plug only: the temperatures it last reported count for
@@ -17,9 +24,11 @@
 import {
   PLUG_LAST_SEEN_HOT_MS,
   PLUG_POWER_MIN_REPORTS,
+  PLUG_UPDATE_HOLD_MS,
   PLUG_OFF_MAX_BED_C,
   PLUG_OFF_MAX_NOZZLE_C,
   PLUG_OFF_MAX_POWER_W,
+  type PlugOffBlock,
   type PlugOffHold,
   type PlugOffWarning,
   type PlugState,
@@ -48,6 +57,11 @@ export type OffSafetyInput = {
     bedC: number | null;
     /** How long ago the last report came; `null` when none came since the start of the bridge. */
     lastReportAgoMs: number | null;
+    /**
+     * Whether a firmware update of the printer or an AMS was running in its last report (`upgrade_state`); `null` or
+     * absent when not known.
+     */
+    updating?: boolean | null;
   };
   plug: {
     /** The plug's state while it is fresh; `null` otherwise. */
@@ -61,6 +75,17 @@ export type OffSafetyInput = {
 
 const hot = (nozzleC: number | null, bedC: number | null): boolean =>
   (nozzleC !== null && nozzleC > PLUG_OFF_MAX_NOZZLE_C) || (bedC !== null && bedC > PLUG_OFF_MAX_BED_C);
+
+/**
+ * Why an off is refused outright now, or `null`: `off_updating` while the printer reports a firmware update – and
+ * while it is out of sight, if it last reported one less than `PLUG_UPDATE_HOLD_MS` ago (it restarts during an update).
+ */
+export function offBlock({ printer }: Pick<OffSafetyInput, 'printer'>): PlugOffBlock | null {
+  if (printer.updating !== true) return null;
+  if (printer.inSight) return 'off_updating';
+  const recent = printer.lastReportAgoMs !== null && printer.lastReportAgoMs <= PLUG_UPDATE_HOLD_MS;
+  return recent ? 'off_updating' : null;
+}
 
 /** Every hint about an off now, most important first (`PLUG_OFF_WARNINGS`); empty when there is none. */
 export function offWarnings({ activeJob, printer, plug }: OffSafetyInput): PlugOffWarning[] {
@@ -106,6 +131,7 @@ export function printerForSafety(reading: PrinterReading, nowMs: number): OffSaf
     nozzleC: reading.temperatures.nozzle.current,
     bedC: reading.temperatures.bed.current,
     lastReportAgoMs,
+    updating: reading.update?.running ?? null,
   };
 }
 
@@ -123,6 +149,7 @@ export type AutoOffInput = OffSafetyInput & {
 export function autoOffHolds(input: AutoOffInput): boolean {
   const { printer, plug } = input;
   if (plug.state !== 'on') return false;
+  if (offBlock(input) !== null) return false;
   if (input.activeJob !== null || input.releasedWaiting) return false;
   if (!printer.inSight || !RESTING.has(printer.state)) return false;
   if (printer.nozzleC === null || printer.bedC === null || hot(printer.nozzleC, printer.bedC)) return false;

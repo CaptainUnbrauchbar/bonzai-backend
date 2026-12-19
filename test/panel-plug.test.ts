@@ -31,6 +31,7 @@ import {
 } from '../public/panel/logic.js';
 import {
   offPlugStatus,
+  PLUG_OFF_BLOCKS,
   PLUG_OFF_WARNINGS,
   PLUG_UNAVAILABLE_REASONS,
   type PlugStatus,
@@ -40,6 +41,7 @@ const en = TEXTS.en as unknown as {
   power: Record<string, string>;
   plug: Record<string, string> & {
     offWarnings: Record<string, string>;
+    offBlocked: Record<string, string>;
     emergencyHold: (seconds: number) => string;
     unavailable: Record<string, string>;
   };
@@ -73,6 +75,7 @@ function plug(overrides: Partial<Omit<PlugStatus, 'switch'>> & { switch?: Switch
       can_on: true,
       can_off: true,
       unavailable: null,
+      off_blocked: null,
       off_hold: 'normal',
       off_warnings: [],
       pending: null,
@@ -95,6 +98,7 @@ describe('the panel and the smart plug', () => {
       const t = TEXTS[lang] as typeof en;
       expect(Object.keys(t.plug.offWarnings).sort()).toEqual([...PLUG_OFF_WARNINGS].sort());
       expect(Object.keys(t.plug.unavailable).sort()).toEqual([...PLUG_UNAVAILABLE_REASONS].sort());
+      expect(Object.keys(t.plug.offBlocked).sort()).toEqual([...PLUG_OFF_BLOCKS].sort());
     }
     expect(PLUG_HOLD_MS).toBe(2_000);
     expect(PRINTER_BOOT_MS).toBeGreaterThanOrEqual(120_000);
@@ -406,6 +410,19 @@ describe('the panel and the smart plug', () => {
         { text: 'Needs 10 s.', tone: 'bad' },
         { text: en.plug.offWarnings.off_printing, tone: 'warn' },
       ]);
+    });
+
+    it('says why an off is refused during a firmware update, and does not enable the button', () => {
+      const updating = plug({ switch: { can_off: false, off_blocked: 'off_updating' } });
+      for (const lang of ['en', 'de'] as const) {
+        const t = TEXTS[lang] as typeof en;
+        expect(plugSheet(updating, sheetCtx, t, lang)).toMatchObject({
+          offShown: true,
+          offEnabled: false,
+          notes: [{ text: t.plug.offBlocked.off_updating, tone: 'bad' }],
+        });
+      }
+      expect(plugOffBlock(ctx({ plug: updating }))).toBe('refused');
     });
 
     it('marks stale values with their time, names a switch under way and the automatic off', () => {

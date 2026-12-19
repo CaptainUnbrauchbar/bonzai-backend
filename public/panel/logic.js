@@ -450,6 +450,11 @@ export const TEXTS = {
         off_unverified:
           'The printer is out of sight and the plug reports no current power: what it does now is not known.',
       },
+      // Why switching off is refused outright (`switch.off_blocked`): a firmware update must not lose its power.
+      offBlocked: {
+        off_updating:
+          'The printer is installing a firmware update – switching off now could damage it. Wait until it is finished.',
+      },
       unavailable: {
         not_configured: "No plug is set up. Switching needs a plug in the bridge's settings.",
         broker_unreachable:
@@ -830,6 +835,10 @@ export const TEXTS = {
         off_power_high: 'Der Drucker zieht viel Strom – er heizt oder druckt vielleicht.',
         off_unverified:
           'Der Drucker ist nicht in Sicht und die Steckdose meldet keine aktuelle Leistung: Was er gerade tut, ist unbekannt.',
+      },
+      offBlocked: {
+        off_updating:
+          'Der Drucker installiert gerade ein Firmware-Update – Ausschalten könnte ihn beschädigen. Warte, bis es fertig ist.',
       },
       unavailable: {
         not_configured:
@@ -1865,7 +1874,7 @@ export function plugOnBlock(ctx, phase = 'start') {
  * `state` the head's word (`{ text, tone, live }`: on, off, or a switch under way), `stale` "as of …" when the values
  * are older than the bridge trusts, `facts` the readings (`{ label, value, mono }`: mono for figures), `notes` the
  * lines under the readings (`{ text, tone }`: the bridge's text of a switch that failed first, then why the plug
- * cannot be switched, then the hints of `plugOffWarnings`), whether the switch-off is shown (while the plug is on,
+ * cannot be switched, why an off is refused (`switch.off_blocked`), then the hints of `plugOffWarnings`), whether the switch-off is shown (while the plug is on,
  * also while the printer prints) and enabled, and its hold (`plugOffHold`: 2 s, or 10 s as the emergency stop).
  * `ctx`: `{ mode, stopped, busy, failure, now }` (`failure` a text or `null`, `now` a Date for the clocks).
  */
@@ -1916,6 +1925,10 @@ export function plugSheet(plug, ctx, t, lang) {
   if (typeof ctx?.failure === 'string' && ctx.failure) notes.push({ text: ctx.failure, tone: 'bad' });
   if (unavailable !== null && Object.hasOwn(tp.unavailable, unavailable)) {
     notes.push({ text: tp.unavailable[unavailable], tone: 'warn' });
+  }
+  const blocked = sw.off_blocked;
+  if (offShown && typeof blocked === 'string' && Object.hasOwn(tp.offBlocked, blocked)) {
+    notes.push({ text: tp.offBlocked[blocked], tone: 'bad' });
   }
   if (offShown) for (const text of plugOffWarnings(plug, t)) notes.push({ text, tone: 'warn' });
   return {

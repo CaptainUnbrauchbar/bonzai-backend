@@ -231,6 +231,16 @@ describe('power off after the print', () => {
     await expect(t.service.switchTo('off', 'after_print')).rejects.toMatchObject({ status: 409 });
   });
 
+  it('never during a firmware update: the wait is dropped, logged, and nothing is switched', async () => {
+    const t = setup({ printer: () => reading({ state: 'finished', nozzle: 30, updating: true }) });
+    t.change(7, { status: 'COMPLETED' });
+    await vi.advanceTimersByTimeAsync(AFTER_PRINT_MAX_WAIT_MS);
+    expect(t.transport.published).toEqual([]);
+    expect(t.messages()).toContain('Power off after the print skipped: the off is refused');
+    expect(t.offAfter.waiting()).toBeNull();
+    await expect(t.service.switchTo('off', 'after_print')).rejects.toMatchObject({ status: 409 });
+  });
+
   it('skips when the plug cannot be switched', async () => {
     const t = setup({ nozzle: () => 30 });
     t.transport.message('sem6000/printer/availability', 'offline');

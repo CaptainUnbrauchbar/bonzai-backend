@@ -211,6 +211,7 @@ export function readingOf(state: PrinterState): PrinterReading {
     stage: namedStage(status.stage),
     fans: status.fans ? { ...status.fans } : null,
     airduct_mode: namedAirductMode(status.airduct_mode),
+    update: { running: status.updating, module: status.update_module },
   };
 }
 

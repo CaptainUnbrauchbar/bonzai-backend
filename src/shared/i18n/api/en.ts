@@ -449,6 +449,9 @@ export const en = {
     offPowerHigh: 'The printer draws a lot of power – it may be heating or printing.',
     offUnverified:
       'The printer is out of sight and the plug reports no current power: what it does now is not known.',
+    /** 409 `plug.off_updating`: an off during a firmware update is refused for everyone, the emergency stop included. */
+    offUpdating:
+      'The printer is installing a firmware update – switching off now could damage it. Wait until the update is finished.',
     /** 409 `plug.off_needs_emergency`: an off while the printer may be printing needs the emergency stop. */
     offNeedsEmergency:
       'The printer may be printing: switching off is an emergency stop – hold the button for 10 s.',

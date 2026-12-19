@@ -27,6 +27,7 @@ import {
   PLUG_SWITCH_WAIT_MS,
   type PlugOffHold,
   type PlugOffWarning,
+  type PlugOffBlock,
   type PlugState,
   type PlugStatus,
   type PlugSwitchResult,
@@ -34,8 +35,15 @@ import {
 } from '../../shared/plug.ts';
 import type { PrinterReading } from '../../shared/printer.ts';
 import type { QueueService } from '../queue/service.ts';
-import { plugAutoOffWarned, plugOffNeedsEmergency, plugUnavailable } from './errors.ts';
-import { autoOffHolds, offHold, offWarnings, printerForSafety, type OffSafetyInput } from './safety.ts';
+import { plugAutoOffWarned, plugOffBlocked, plugOffNeedsEmergency, plugUnavailable } from './errors.ts';
+import {
+  autoOffHolds,
+  offBlock,
+  offHold,
+  offWarnings,
+  printerForSafety,
+  type OffSafetyInput,
+} from './safety.ts';
 import type { PlugEnergyReading, PlugService, PlugSwitchBy } from './types.ts';
 
 /** A published switch whose state has not followed is forgotten after this long. */
@@ -229,10 +237,10 @@ export function createPlugService({
     };
   }
 
-  /** What an off would mean now: how it is held, and every hint. */
-  function offNow(): { hold: PlugOffHold; warnings: PlugOffWarning[] } {
+  /** What an off would mean now: whether it is refused, how it is held, and every hint. */
+  function offNow(): { block: PlugOffBlock | null; hold: PlugOffHold; warnings: PlugOffWarning[] } {
     const input = safetyInput();
-    return { hold: offHold(input), warnings: offWarnings(input) };
+    return { block: offBlock(input), hold: offHold(input), warnings: offWarnings(input) };
   }
 
   function pendingNow(): PlugState | null {
@@ -306,8 +314,9 @@ export function createPlugService({
       energy_stale: !fresh(energy, PLUG_ENERGY_STALE_MS),
       switch: {
         can_on: unavailable === null,
-        can_off: unavailable === null && state?.value.state !== 'off',
+        can_off: unavailable === null && off.block === null && state?.value.state !== 'off',
         unavailable,
+        off_blocked: off.block,
         off_hold: off.hold,
         off_warnings: off.warnings,
         pending: pendingNow(),
@@ -325,7 +334,12 @@ export function createPlugService({
     if (unavailable) throw plugUnavailable(unavailable);
     let emergency = false;
     if (target === 'off') {
-      const { hold, warnings } = offNow();
+      const { block, hold, warnings } = offNow();
+      if (block !== null) {
+        // Refused for every kind of off, the emergency stop included: a firmware update must not lose its power.
+        log.warn('An off of the plug was refused', { reason: block, by });
+        throw plugOffBlocked(block);
+      }
       if (by === 'auto' && warnings.length > 0) {
         // The automatic off stays strict: it found something to warn about after all.
         log.info('The automatic off of the plug was held back', { reason: warnings[0] });
