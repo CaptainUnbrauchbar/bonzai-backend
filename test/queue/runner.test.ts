@@ -19,6 +19,7 @@ import { createQueueRunner, type QueueRunner } from '../../src/services/queue/ru
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { wirePrinterStoreToQueue } from '../../src/services/queue/wiring.ts';
 import type { AssignedSlotProfile } from '../../src/services/printer/kprofile.ts';
+import type { SpoolRemainingInfo } from '../../src/services/preflight/mapping.ts';
 import type { Job } from '../../src/shared/queue.ts';
 import type { PrintAmsMapping } from '../../src/shared/preflight.ts';
 import type { ParsedFilament } from '../../src/shared/threemf.ts';
@@ -93,6 +94,8 @@ async function harness(
     abortTries?: number;
     abortRetryMs?: number;
     abortRetryMaxMs?: number;
+    /** What is left on the spools in the slots (the runner's `spools`). */
+    spools?: () => readonly SpoolRemainingInfo[];
   } = {},
 ) {
   const fake: FakePrinter = await startFakePrinter();
@@ -139,6 +142,8 @@ async function harness(
   // under way), with the refusal the real control gives then.
   let forcedBusy = false;
   const starts: string[] = [];
+  /** The spools of every start input the runner built. */
+  const startSpools: (readonly SpoolRemainingInfo[] | undefined)[] = [];
   /** Refusals the next calls of `startPrint` give before the real control sees them. */
   const startRefusals: Error[] = [];
   const runnerControl: PrinterControlService = {
@@ -146,6 +151,7 @@ async function harness(
     busy: () => forcedBusy || control.busy(),
     startPrint: (input, beforeSend) => {
       starts.push(input.taskId);
+      startSpools.push(input.spools);
       if (forcedBusy) return Promise.reject(conflict((m) => m.control.commandInProgress));
       const refusal = startRefusals.shift();
       if (refusal) return Promise.reject(refusal);
@@ -199,6 +205,7 @@ async function harness(
       uploader,
       files,
       printer: () => ({ reading: store.current(), stickReportedAt: null }),
+      spools: options.spools,
       log,
       autostart: options.autostart ?? true,
       nowMs,
@@ -282,6 +289,7 @@ async function harness(
     uploads,
     /** Every call of `control.startPrint` by the runner, refused or not. */
     starts,
+    startSpools,
     setBusy: (busy: boolean) => {
       forcedBusy = busy;
     },
@@ -400,6 +408,18 @@ describe('the queue runner: the happy path', () => {
     expect(logged).not.toContain(ACCESS_CODE);
     expect(logged).not.toContain(FTPS_TEST_ACCESS_CODE);
     expect(logged).not.toContain('127.0.0.1');
+  });
+
+  it('gives the start what is left on the spools; a low-filament warning does not hold the start', async () => {
+    // The job takes 12 g of white PLA from slot 0, the copy says 5 g are left there.
+    const left: SpoolRemainingInfo[] = [{ target: { kind: 'ams', unit: 0, slot: 0 }, remaining_grams: 5 }];
+    const h = await harness({ spools: () => left });
+    const job = h.releasedJob();
+    h.confirmPlate();
+    const taskId = await sentTaskId(h);
+
+    expect(h.startSpools).toEqual([left]);
+    expect(h.queue.job(job.id)).toMatchObject({ status: 'STARTING', printRef: taskId });
   });
 
   it('starts a job for the external spool with the payload tested at the P2S', async () => {

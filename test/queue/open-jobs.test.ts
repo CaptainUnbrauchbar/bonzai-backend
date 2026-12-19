@@ -63,7 +63,7 @@ function scenario(ended: number): { trace: Trace; db: Database; queue: QueueServ
   };
 
   note('empty');
-  const a = add('a.gcode.3mf', true);
+  add('a.gcode.3mf', true);
   const b = add('b.gcode.3mf', true);
   add('c.gcode.3mf', false);
   note('queued, printer unknown');

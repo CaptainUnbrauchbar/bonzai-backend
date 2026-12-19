@@ -45,8 +45,6 @@ import type { ParsedFilament } from '../../shared/threemf.ts';
 import { CLEAR_ALPHA_MAX, colorLabel, compareColors, parseColor } from './color.ts';
 import { scopeBlocker, scopeWarning, type UnscopedBlocker, type UnscopedWarning } from './scope.ts';
 
-/** Standard Bambu spool capacity used to estimate remaining grams when only `remain_percent` is known. */
-const BAMBU_SPOOL_GRAMS = 1000;
 const AMS_HT_FIRST_ID = 128;
 
 /**
@@ -60,7 +58,10 @@ export const CLEARLY_NEARER_RATIO = 2;
  */
 export const CLEARLY_NEARER_GAP = 0.02;
 
-/** Optional inventory remaining weight for a specific tray or external spool (Phase 3 / AP-33). */
+/**
+ * What is left on the spool in a slot or the external holder, from the copy of the app's spools (AP-33: the spool
+ * assigned to the slot, its `quantity_g`); built by the slot assignment (`spoolRemaining`).
+ */
 export type SpoolRemainingInfo = {
   target: FilamentTarget;
   remaining_grams: number;
@@ -271,7 +272,7 @@ function clearlyNearest(same: readonly ColorSlot[], related: readonly ColorSlot[
   const clearly =
     next.distance >= CLEARLY_NEARER_RATIO * nearest.distance &&
     next.distance - nearest.distance >= CLEARLY_NEARER_GAP;
-  // To-do `preflight-spool-remaining`: this is where the spools' remaining weight is to settle two about equally
+  // To-do `preflight-slot-choice-by-weight`: this is where the spools' remaining weight is to settle two about equally
   // near slots (the one with enough filament for the print). Until then they stay ambiguous.
   return clearly ? nearest.slot : null;
 }
@@ -306,6 +307,11 @@ function checkColorWarning(
   }
 }
 
+/**
+ * Warns (`low_filament`, never a blocker) about a slot whose spool has less left than the job takes from it, all its
+ * filaments mapped there together: from the copy's weight (`spools`, exact as far as the app knows) when there is
+ * one, else from a Bambu spool's own estimate (`estimated: true`). An unknown weight gives no warning.
+ */
 function checkRemainingWarnings(
   entries: readonly FilamentMappingEntry[],
   ams: readonly AmsUnit[],
@@ -349,10 +355,13 @@ function checkRemainingWarnings(
       continue;
     }
 
+    // No weight in the copy: a Bambu spool's own estimate, the AMS's fill level times the filament on a full spool as
+    // its tag says. Without either (a third-party spool, a tag still being read) nothing is known: no warning.
     if (target.kind === 'ams') {
       const tray = findAmsTray(ams, target.unit, target.slot);
-      if (tray?.bambu_spool === true && tray.remain_percent !== null) {
-        const estimatedRemaining = (tray.remain_percent / 100) * BAMBU_SPOOL_GRAMS;
+      const nominal = tray?.nominal_weight_g ?? null;
+      if (tray?.bambu_spool === true && tray.remain_percent !== null && nominal !== null) {
+        const estimatedRemaining = (tray.remain_percent / 100) * nominal;
         if (grams > estimatedRemaining) {
           warnings.push({
             code: 'low_filament',

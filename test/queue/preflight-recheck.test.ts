@@ -13,6 +13,8 @@ import {
 } from '../../src/services/queue/preflight-recheck.ts';
 import { createQueueService, type QueueService } from '../../src/services/queue/service.ts';
 import { type PrinterWiring, wirePrinterStoreToQueue } from '../../src/services/queue/wiring.ts';
+import { preflightFingerprint } from '../../src/services/preflight/fingerprint.ts';
+import type { SpoolRemainingInfo } from '../../src/services/preflight/mapping.ts';
 import type { PrintAmsMapping } from '../../src/shared/preflight.ts';
 import type { ParsedFilament } from '../../src/shared/threemf.ts';
 import { capturingLogger } from '../helpers.ts';
@@ -84,7 +86,15 @@ let rechecker: PreflightRechecker | null;
 let nowMs: number;
 let monoMs: number;
 
-function setup(options: { debounceMs?: number; startRechecker?: boolean; inFlux?: () => boolean } = {}) {
+function setup(
+  options: {
+    debounceMs?: number;
+    startRechecker?: boolean;
+    inFlux?: () => boolean;
+    spools?: () => readonly SpoolRemainingInfo[];
+    spoolChanges?: (listener: () => void) => () => void;
+  } = {},
+) {
   const { log, lines } = capturingLogger();
   nowMs = Date.parse('2026-12-18T10:00:00Z');
   monoMs = 1_000;
@@ -100,6 +110,7 @@ function setup(options: { debounceMs?: number; startRechecker?: boolean; inFlux?
       return { state, since, type };
     },
     now: () => isoNow(new Date(nowMs)),
+    spoolRemaining: options.spools,
   });
   rechecker =
     options.startRechecker === false
@@ -112,6 +123,7 @@ function setup(options: { debounceMs?: number; startRechecker?: boolean; inFlux?
           nowMs: () => nowMs,
           debounceMs: options.debounceMs ?? 200,
           inFlux: options.inFlux,
+          spoolChanges: options.spoolChanges,
         });
   return { log, lines };
 }
@@ -733,5 +745,67 @@ describe('automatic release pre-flight re-check', () => {
     await wait;
     expect(done).toBe(true);
     expect(queue.job(job.id).preflight).toBe('passed');
+  });
+});
+
+describe("the spools' remaining weight in the re-check (to-do preflight-spool-remaining)", () => {
+  it('re-checks on a change of the copy, warns when a slot has less than the job takes, and keeps the release', () => {
+    let left: SpoolRemainingInfo[] = [];
+    const listeners = new Set<() => void>();
+    const changed = (grams: number | null) => {
+      left = grams === null ? [] : [{ target: { kind: 'ams', unit: 0, slot: 0 }, remaining_grams: grams }];
+      for (const listener of listeners) listener();
+    };
+    setup({
+      spools: () => left,
+      spoolChanges: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    queue.setPlateType('textured_plate');
+    const released = addJob('released'); // 12 g of white PLA
+    queue.setPreflight(released.id, 'passed', SLOT_0);
+    queue.release(released.id);
+    const held = addJob('held');
+    connect();
+    send(statusReport());
+    send(P2S_VERSION);
+    advance(200);
+    // A third-party spool without a weight in the copy: unknown, no warning.
+    expect(queue.job(held.id).preflightResult?.warnings).toEqual([]);
+
+    // A booking leaves 10 g on the spool: no printer report tells of it, the copy does.
+    changed(10);
+    advance(200);
+    const warned = queue.job(held.id).preflightResult;
+    expect(warned?.warnings).toEqual([
+      {
+        code: 'low_filament',
+        scope: 'job',
+        target: { kind: 'ams', unit: 0, slot: 0 },
+        required_grams: 12,
+        remaining_grams: 10,
+        estimated: false,
+      },
+    ]);
+    expect(queue.job(held.id)).toMatchObject({ onHold: true, preflight: 'passed' });
+    // A warning, never a blocker: the released job stays released (to-do released-job-new-warning is open).
+    expect(queue.job(released.id)).toMatchObject({ onHold: false, preflight: 'passed', holdReason: null });
+    expect(queue.job(released.id).preflightResult?.warnings.map((w) => w.code)).toEqual(['low_filament']);
+
+    // A few grams less: the result follows, what a release applies to does not change.
+    nowMs += 1_000;
+    changed(8);
+    advance(200);
+    const drifted = queue.job(held.id).preflightResult;
+    expect(drifted?.warnings[0]).toMatchObject({ code: 'low_filament', remaining_grams: 8 });
+    expect(drifted?.checked_at).not.toBe(warned?.checked_at);
+    expect(preflightFingerprint(drifted ?? null)).toBe(preflightFingerprint(warned ?? null));
+
+    // Weighed again with enough left: the warning goes.
+    changed(400);
+    advance(200);
+    expect(queue.job(held.id).preflightResult?.warnings).toEqual([]);
   });
 });

@@ -25,7 +25,7 @@ import {
 } from '../../shared/printer.ts';
 import { createHmsCatalogue, type HmsCatalogue } from '../hms/catalogue.ts';
 import { spoolIdsOfSlots, type SpoolIdSlot } from '../preflight/check.ts';
-import type { SpoolIds } from '../preflight/mapping.ts';
+import type { SpoolIds, SpoolRemainingInfo } from '../preflight/mapping.ts';
 import { EXTERNAL_AMS_ID, EXTERNAL_TRAY_ID } from './model.ts';
 import type { PrinterStateSource } from './source.ts';
 
@@ -54,6 +54,11 @@ export type PrinterService = {
    * snapshot (which the slicer's key reads).
    */
   spoolIds(): SpoolIds;
+  /**
+   * What is left on the spools in the slots (the slot assignment's `spoolRemaining`), for the pre-flight's
+   * low-filament warning; inside the bridge only.
+   */
+  spools(): readonly SpoolRemainingInfo[];
 };
 
 export type PrinterServiceDeps = {
@@ -69,6 +74,8 @@ export type PrinterServiceDeps = {
   slots?: () => readonly SpoolIdSlot[] | null | undefined;
   /** The preset names of the spools in the slots now (the slot assignment's `slicerPresets`); none unless given. */
   slicerPresets?: () => SlicerPresetLookup;
+  /** What is left on the spools in the slots now (the slot assignment's `spoolRemaining`); none unless given. */
+  spoolRemaining?: () => readonly SpoolRemainingInfo[];
 };
 
 export function createPrinterService({
@@ -79,9 +86,11 @@ export function createPrinterService({
   defaultLanguage = 'en',
   slots = () => null,
   slicerPresets = () => () => null,
+  spoolRemaining = () => [],
 }: PrinterServiceDeps): PrinterService {
   return {
     spoolIds: () => spoolIdsOfSlots(slots()),
+    spools: () => spoolRemaining(),
     snapshot: (language = defaultLanguage) => {
       const reading = source.current();
       const preset = slicerPresets();
