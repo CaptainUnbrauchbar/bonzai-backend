@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CAMERA_STALL_MS,
+  CAMERA_START_MS,
+  cameraAction,
+  cameraIdleWord,
+  cameraRetryDelay,
+  cameraStalled,
   checkVersion,
   cssColor,
   expectedEnd,
@@ -11,6 +17,7 @@ import {
   parseLiveMessage,
   pickLanguage,
   pickTheme,
+  printerReachability,
   reconnectDelay,
   SILENCE_MS,
   SNAPSHOT_VERSION,
@@ -169,5 +176,123 @@ describe('formatting', () => {
     expect(cssColor('#FFAA0080')).toBe('#FFAA0080');
     expect(cssColor('red; background: url(x)')).toBeNull();
     expect(cssColor(null)).toBeNull();
+  });
+});
+
+describe('the recovery of the camera', () => {
+  it('looks again every 15 to 30 s, slower after each failure, with a little jitter', () => {
+    const lows = [0, 1, 2, 3, 4, 8].map((n) => cameraRetryDelay(n, () => 0));
+    const highs = [0, 1, 2, 3, 4, 8].map((n) => cameraRetryDelay(n, () => 0.999));
+    for (const delay of [...lows, ...highs]) {
+      expect(delay).toBeGreaterThanOrEqual(15_000);
+      expect(delay).toBeLessThanOrEqual(30_000);
+    }
+    expect(cameraRetryDelay(0, () => 0.5)).toBe(15_000);
+    expect(cameraRetryDelay(1, () => 0.5)).toBe(22_500);
+    expect(cameraRetryDelay(2, () => 0.5)).toBe(30_000);
+    expect(cameraRetryDelay(50, () => 0.5)).toBe(30_000);
+    expect(lows[0]).toBeLessThan(highs[0]!);
+    expect(lows.at(-1)).toBeLessThanOrEqual(highs.at(-1)!);
+    // Nonsense in: still a sane delay.
+    expect(cameraRetryDelay(-3, () => 0.5)).toBe(15_000);
+    expect(cameraRetryDelay(Number.NaN, () => 0.5)).toBe(15_000);
+  });
+
+  it("reads the printer's reachability from the snapshot, and says unknown when it does not tell", () => {
+    expect(printerReachability({ connection: { reachable: true } })).toBe(true);
+    expect(printerReachability({ connection: { reachable: false } })).toBe(false);
+    expect(printerReachability({ connection: {} })).toBeNull();
+    expect(printerReachability({})).toBeNull();
+    expect(printerReachability(null)).toBeNull();
+    const snapshot = testPrinter().snapshot();
+    expect(printerReachability(snapshot)).toBe(snapshot.connection.reachable);
+  });
+
+  it('gives a start ten seconds of silence while it plays and twenty before the first frame', () => {
+    expect(cameraStalled('playing', 1_000 + CAMERA_STALL_MS, 1_000)).toBe(false);
+    expect(cameraStalled('playing', 1_001 + CAMERA_STALL_MS, 1_000)).toBe(true);
+    expect(cameraStalled('starting', 1_000 + CAMERA_START_MS, 1_000)).toBe(false);
+    expect(cameraStalled('starting', 1_001 + CAMERA_START_MS, 1_000)).toBe(true);
+    expect(cameraStalled('idle', 1_000_000, 0)).toBe(false);
+    expect(CAMERA_STALL_MS).toBe(10_000);
+  });
+
+  it('decides what to do with the camera', () => {
+    const base = { playing: false, available: true, printerReachable: true, stalled: false };
+    expect(cameraAction(base)).toBe('start');
+    expect(cameraAction({ ...base, printerReachable: null })).toBe('start');
+    expect(cameraAction({ ...base, available: null })).toBe('wait');
+    expect(cameraAction({ ...base, available: false })).toBe('wait');
+    expect(cameraAction({ ...base, printerReachable: false })).toBe('wait');
+    expect(cameraAction({ ...base, playing: true })).toBe('keep');
+    expect(cameraAction({ ...base, playing: true, printerReachable: null })).toBe('keep');
+    expect(cameraAction({ ...base, playing: true, stalled: true })).toBe('teardown');
+    expect(cameraAction({ ...base, playing: true, printerReachable: false })).toBe('teardown');
+  });
+
+  it('shows an existing state word for each reason the camera is not playing', () => {
+    const known = { requestFailed: false, available: true, printerReachable: true };
+    expect(cameraIdleWord({ ...known, requestFailed: true })).toBe('offline');
+    expect(cameraIdleWord({ ...known, available: false })).toBe('off');
+    expect(cameraIdleWord({ ...known, printerReachable: false })).toBe('off');
+    expect(cameraIdleWord(known)).toBe('away');
+    for (const lang of ['en', 'de'] as const) {
+      const words = TEXTS[lang].cam as Record<string, string>;
+      for (const key of ['offline', 'off', 'away']) expect(words[key]).toBeTruthy();
+    }
+  });
+
+  it('follows the printer off and on with fake time: waits, starts, stalls, stops, starts again', () => {
+    let now = 0;
+    let playing = false;
+    let progressAt = 0;
+    let phase = 'idle';
+    let reachable: boolean | null = false;
+    const step = () =>
+      cameraAction({
+        playing,
+        available: true,
+        printerReachable: reachable,
+        stalled: cameraStalled(phase, now, progressAt),
+      });
+
+    // The page opens while the printer is off: nothing starts, however long it takes.
+    for (now = 0; now < 120_000; now += 1_000) expect(step()).toBe('wait');
+    // The printer comes back: start; the first frame arrives after 3 s.
+    reachable = true;
+    expect(step()).toBe('start');
+    playing = true;
+    phase = 'starting';
+    progressAt = now;
+    now += 3_000;
+    expect(step()).toBe('keep');
+    phase = 'playing';
+    progressAt = now;
+    // A frame every second for a minute.
+    for (let i = 0; i < 60; i += 1) {
+      now += 1_000;
+      progressAt = now;
+      expect(step()).toBe('keep');
+    }
+    // The frames stop (a socket that stays open): ten seconds later it is torn down.
+    let waited = 0;
+    while (step() === 'keep') {
+      now += 1_000;
+      waited += 1_000;
+    }
+    expect(step()).toBe('teardown');
+    expect(waited).toBe(CAMERA_STALL_MS + 1_000);
+    playing = false;
+    phase = 'idle';
+    // The printer is still there, so it looks again and starts; then the feed reports the printer off at once.
+    expect(step()).toBe('start');
+    playing = true;
+    phase = 'starting';
+    progressAt = now;
+    reachable = false;
+    expect(step()).toBe('teardown');
+    playing = false;
+    phase = 'idle';
+    expect(step()).toBe('wait');
   });
 });

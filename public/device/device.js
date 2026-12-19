@@ -7,9 +7,16 @@
 // Printer: POST /api/printer/live/ticket, then the WebSocket /api/printer/live; 60 s without a message counts as
 // dead; reconnect after 1 s, 2 s, 4 s … 30 s with a fresh ticket, polling GET /api/printer every 5 s meanwhile.
 // Camera: GET /api/camera; if there is one, go2rtc's player (vendored, unchanged) on /api/camera/live with a fresh
-// ticket for every connection, its own reconnects included.
+// ticket for every connection, its own reconnects included. The page owns the player's life: no camera, a 503 for
+// the ticket or the printer off means looking again every 15 to 30 s (and at once when the printer feed sees the
+// printer come back); a player that shows no new frame for 10 s, or whose printer the feed reports gone, is torn
+// down (socket closed, decoder freed) and the state says why instead of [live]. One player, one socket at a time.
 
 import {
+  cameraAction,
+  cameraIdleWord,
+  cameraRetryDelay,
+  cameraStalled,
   checkVersion,
   cssColor,
   expectedEnd,
@@ -21,6 +28,7 @@ import {
   parseLiveMessage,
   pickLanguage,
   pickTheme,
+  printerReachability,
   reconnectDelay,
   SILENCE_MS,
   slotLabel,
@@ -149,6 +157,7 @@ function render(snapshot) {
     return;
   }
   setNotice('unsupported', null);
+  printerSeen(printerReachability(snapshot));
 
   const state = own(STATE_TONES, snapshot.state) ? snapshot.state : 'unknown';
   const active = state === 'printing' || state === 'preparing';
@@ -397,12 +406,195 @@ setInterval(() => {
 
 // --- the camera -----------------------------------------------------------------------------------------------
 
-const CAMERA_RETRY_MAX_MS = 60_000;
+const WATCH_MS = 1_000;
+
+// One camera for the page. `player` is created at the first start and kept: a stop closes its socket and frees its
+// decoder, a start opens it again (the player's own listeners are registered once, so nothing piles up).
+// `phase`: `idle` (no player meant to run), `starting` (no frame yet), `playing`. `failures` counts the looks and
+// starts in a row that did not end in a frame; it sets the wait before the next look.
+const cam = {
+  player: null,
+  phase: 'idle',
+  progressAt: 0,
+  frames: 0,
+  failures: 0,
+  available: null,
+  printerReachable: null,
+  checking: false,
+  timer: 0,
+};
+
+/** What the page's video has shown so far: a counter that grows with every frame. */
+function frameCount(video) {
+  const quality = video.getVideoPlaybackQuality?.();
+  return quality ? quality.totalVideoFrames : Math.round(video.currentTime * 1000);
+}
+
+function camWord(requestFailed) {
+  const key = cameraIdleWord({
+    requestFailed,
+    available: cam.available,
+    printerReachable: cam.printerReachable,
+  });
+  setLed($('camera-state'), t.cam[key], key === 'off' ? 's-done' : 's-bad');
+}
+
+/** Looks at the camera again after the wait for the failures so far, or after `delay`. One timer at most. */
+function scheduleCheck(delay = cameraRetryDelay(cam.failures)) {
+  clearTimeout(cam.timer);
+  if (stopped) return;
+  cam.timer = setTimeout(() => void checkCamera(), delay);
+}
+
+/** Looks at the camera now (the printer feed saw the printer come back), unless something is under way. */
+function checkNow() {
+  if (stopped || cam.phase !== 'idle' || cam.checking) return;
+  clearTimeout(cam.timer);
+  void checkCamera();
+}
+
+/** Asks whether there is a camera and starts the player if it is there to be had, else looks again later. */
+async function checkCamera() {
+  if (stopped || cam.phase !== 'idle' || cam.checking) return;
+  cam.checking = true;
+  let status;
+  try {
+    status = await request('/api/camera');
+  } catch (error) {
+    cam.checking = false;
+    if (refusal(error) && error.status === 401) return;
+    cam.failures += 1;
+    camWord(true);
+    scheduleCheck();
+    return;
+  }
+  cam.checking = false;
+  if (stopped || cam.phase !== 'idle') return;
+  cam.available = status.available === true;
+  const action = cameraAction({
+    playing: false,
+    available: cam.available,
+    printerReachable: cam.printerReachable,
+    stalled: false,
+  });
+  if (action === 'start') {
+    startPlayer();
+  } else {
+    cam.failures += 1;
+    camWord(false);
+    scheduleCheck();
+  }
+}
+
+function startPlayer() {
+  cam.phase = 'starting';
+  cam.progressAt = Date.now();
+  cam.frames = 0;
+  setLed($('camera-state'), t.cam.connecting, 's-wait');
+  if (cam.player) {
+    cam.player.armed = true;
+    cam.player.onconnect();
+    return;
+  }
+  const player = document.createElement('bridge-video');
+  player.armed = true;
+  cam.player = player;
+  $('camera').append(player);
+}
+
+/**
+ * Tears the player down: socket closed, peer connection closed, the video emptied (the decoder is freed, the last
+ * frame is gone), its timers cleared; then says why and looks again after the wait. Safe to call twice.
+ */
+function stopPlayer(requestFailed = false) {
+  const player = cam.player;
+  const was = cam.phase;
+  cam.phase = 'idle';
+  if (player) {
+    player.armed = false;
+    player.ticketPending = false;
+    clearTimeout(player.reconnectTID);
+    clearTimeout(player.disconnectTID);
+    player.reconnectTID = player.disconnectTID = 0;
+    if (player.video) {
+      player.ondisconnect();
+      player.video.pause();
+      player.video.removeAttribute('src');
+      player.video.load();
+    }
+  }
+  if (was === 'idle' || stopped) return;
+  cam.failures += 1;
+  camWord(requestFailed);
+  scheduleCheck();
+}
+
+/** A frame arrived: the camera plays. */
+function frameSeen() {
+  cam.progressAt = Date.now();
+  if (cam.phase === 'starting') {
+    cam.phase = 'playing';
+    cam.failures = 0;
+    setLed($('camera-state'), t.cam.live, 's-print', true);
+  }
+}
+
+/** The stall watchdog: once a second, is the picture moving? */
+function watchCamera() {
+  const video = cam.player?.video;
+  if (stopped || cam.phase === 'idle' || !video) return;
+  // A hidden tab lets the player go by itself and a paused video shows nothing new on purpose: not stalls.
+  if (document.hidden || (cam.phase === 'playing' && video.paused)) {
+    cam.progressAt = Date.now();
+    return;
+  }
+  const frames = frameCount(video);
+  if (frames !== cam.frames) {
+    cam.frames = frames;
+    if (video.readyState >= 2 && frames > 0) frameSeen();
+  }
+  const action = cameraAction({
+    playing: true,
+    available: cam.available,
+    printerReachable: cam.printerReachable,
+    stalled: cameraStalled(cam.phase, Date.now(), cam.progressAt),
+  });
+  if (action === 'teardown') stopPlayer();
+}
+
+setInterval(watchCamera, WATCH_MS);
+
+// Coming back to a hidden tab, the player starts over: the time away is no silence.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || cam.phase === 'idle') return;
+  cam.phase = 'starting';
+  cam.progressAt = Date.now();
+});
+
+/** What the printer feed says about the printer (`true`, `false`, `null` unknown), on every snapshot. */
+function printerSeen(reachable) {
+  const before = cam.printerReachable;
+  cam.printerReachable = reachable;
+  if (reachable === before) return;
+  if (reachable === false) {
+    const action = cameraAction({
+      playing: cam.phase !== 'idle',
+      available: cam.available,
+      printerReachable: false,
+      stalled: false,
+    });
+    if (action === 'teardown') stopPlayer();
+    else if (cam.phase === 'idle' && !cam.checking) camWord(false);
+  } else if (reachable === true) {
+    checkNow();
+  }
+}
 
 /**
  * go2rtc's player with a fresh ticket for every connection. The player reconnects by calling `onconnect()` with
  * the URL it has, and a ticket opens one connection only, so `onconnect()` fetches a ticket first, opens with it
- * through the original, and forgets the URL at once: no reconnect, the player's own included, reuses it.
+ * through the original, and forgets the URL at once: no reconnect, the player's own included, reuses it. It only
+ * runs while the page has armed it (`armed`); a failed ticket is the page's to handle (`stopPlayer()`).
  */
 class BridgeVideo extends VideoRTC {
   constructor() {
@@ -412,30 +604,27 @@ class BridgeVideo extends VideoRTC {
     this.mode = 'webrtc,mse';
     this.media = 'video';
     this.pcConfig = { ...this.pcConfig, iceServers: [] };
+    this.armed = false;
     this.ticketPending = false;
-    this.ticketFailures = 0;
-    this.retryTimer = 0;
   }
 
   oninit() {
     super.oninit();
     this.video.muted = true;
     this.video.addEventListener('playing', () => {
-      this.ticketFailures = 0;
-      setLed($('camera-state'), t.cam.live, 's-print', true);
+      if (this.armed) frameSeen();
     });
   }
 
   onconnect() {
-    if (stopped || !this.isConnected || this.ws || this.pc || this.ticketPending || this.retryTimer)
-      return false;
+    if (!this.armed || stopped || !this.isConnected || this.ws || this.pc || this.ticketPending) return false;
     if (this.visibilityCheck && document.hidden) return false;
     this.ticketPending = true;
     setLed($('camera-state'), t.cam.connecting, 's-wait');
     fetchTicket('/api/camera/live').then(
       (ticket) => {
         this.ticketPending = false;
-        if (stopped || (this.visibilityCheck && document.hidden)) return;
+        if (!this.armed || stopped || (this.visibilityCheck && document.hidden)) return;
         this.wsURL = socketUrl('/api/camera/live', ticket);
         const opened = super.onconnect();
         this.wsURL = '';
@@ -443,18 +632,15 @@ class BridgeVideo extends VideoRTC {
       },
       (error) => {
         this.ticketPending = false;
-        if (refusal(error) && error.status === 401) return;
-        if (error instanceof RequestError && error.status === 503) {
-          setLed($('camera-state'), t.cam.off, 's-done');
+        if (!this.armed) return;
+        if (refusal(error) && error.status === 401) {
+          cam.phase = 'idle';
+          this.armed = false;
           return;
         }
-        setLed($('camera-state'), t.cam.offline, 's-bad');
-        const delay = Math.min(reconnectDelay(this.ticketFailures + 1), CAMERA_RETRY_MAX_MS);
-        this.ticketFailures += 1;
-        this.retryTimer = setTimeout(() => {
-          this.retryTimer = 0;
-          this.onconnect();
-        }, delay);
+        // A 503 is the bridge without a camera; the rest is the bridge not answering.
+        cam.available = cam.available && !(error instanceof RequestError && error.status === 503);
+        stopPlayer(!(error instanceof RequestError && error.status === 503));
       },
     );
     return true;
@@ -462,7 +648,7 @@ class BridgeVideo extends VideoRTC {
 
   /** After the player's own close handling: says why, when the player is about to reconnect. */
   closed(event) {
-    if (this.wsState !== WebSocket.CONNECTING) return;
+    if (!this.armed || this.wsState !== WebSocket.CONNECTING) return;
     if (event.code === 1014) setLed($('camera-state'), t.cam.away, 's-bad');
     else if (event.code === 1013) setLed($('camera-state'), t.cam.busy, 's-warn');
     else setLed($('camera-state'), t.cam.connecting, 's-wait');
@@ -471,30 +657,9 @@ class BridgeVideo extends VideoRTC {
 
 customElements.define('bridge-video', BridgeVideo);
 
-async function startCamera(attempt = 0) {
-  if (stopped) return;
-  let status;
-  try {
-    status = await request('/api/camera');
-  } catch (error) {
-    if (refusal(error) && error.status === 401) return;
-    setLed($('camera-state'), t.cam.offline, 's-bad');
-    setTimeout(
-      () => void startCamera(attempt + 1),
-      Math.min(reconnectDelay(attempt + 1), CAMERA_RETRY_MAX_MS),
-    );
-    return;
-  }
-  if (!status.available) {
-    setLed($('camera-state'), t.cam.off, 's-done');
-    return;
-  }
-  $('camera').append(document.createElement('bridge-video'));
-}
-
 // --- start ----------------------------------------------------------------------------------------------------
 
 setLed($('feed-state'), t.feed.connecting, 's-wait');
 startPolling();
 void connectFeed();
-void startCamera();
+void checkCamera();
