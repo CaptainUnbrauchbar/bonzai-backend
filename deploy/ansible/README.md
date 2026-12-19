@@ -327,7 +327,10 @@ the main repository.
   listens on `127.0.0.1:8788` (`kiosk_proxy_port`) and forwards to the bridge (`bridge_host:bridge_port`). It adds
   `X-API-Key: <panel token>` to requests to `/api/*` (removing a key or `Authorization` header of the browser's),
   forwards WebSocket upgrades without a key (the page uses tickets), and rewrites `Origin` and `Host` to the
-  bridge's own loopback address, which the bridge's origin guard accepts. The page never holds the token.
+  bridge's own loopback address, which the bridge's origin guard accepts. The page never holds the token. While the
+  bridge is down its log is rate-limited by `proxy-down-log.mjs` (installed next to it): the first failure at once,
+  then one summary line a minute, and one line when the bridge answers again – never more than counts, seconds and
+  an error code.
 - `/opt/bruno-kiosk/session.sh`: runs in cage, sets the first output to `kiosk_output_scale` (`wlr-randr --scale`,
   1), writes `kiosk_scale` as Chromium's default page zoom into the kiosk profile, then starts Chromium
   with `--kiosk` and the page `kiosk_url` (`http://127.0.0.1:8788/panel?lang=de&dim=30&off=0` in `wlr-randr` mode,

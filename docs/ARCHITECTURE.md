@@ -366,7 +366,11 @@ when they need it. Read the section of the area you change; keep it current in t
   asset, no token. Chromium never retries a failed navigation and its plain error page has no script, so without it
   a kiosk that loaded `/panel` while the bridge was down (a reload at the wrong moment, or a boot: the kiosk waits
   for the proxy, not for the bridge) stayed dead until restarted; now it comes back by itself. Calls of the page's
-  script keep the plain 502 (`test/kiosk-proxy.test.ts`).
+  script keep the plain 502 (`test/kiosk-proxy.test.ts`). The waiting page retries every 3 s, so the proxy's log of
+  failed bridge requests is rate-limited (`proxy-down-log.mjs`, `test/kiosk-proxy-down-log.test.ts`): a line at the
+  first failure, then at most one summary per minute (how many requests failed since), and one line when the bridge
+  answers again (how long it was away). The lines hold counts, seconds and a Node error code only – no token, header,
+  path or query string.
 - Deployment (steps 1.11 and 1.12; details and commands in `deploy/ansible/README.md`): the server is provisioned
   with the Ansible playbook in `deploy/ansible/`, run on the server itself – Windows cannot be an Ansible control
   node – from a checkout brought over as a git bundle, because the server has no GitHub credentials. The bridge and

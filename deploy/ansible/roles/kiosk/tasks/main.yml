@@ -152,6 +152,15 @@
     group: root
     mode: '0755'
 
+- name: Install the proxy's log rate limit
+  ansible.builtin.copy:
+    src: proxy-down-log.mjs
+    dest: '{{ kiosk_install_dir }}/proxy-down-log.mjs'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart the kiosk proxy
+
 - name: Install the proxy
   ansible.builtin.copy:
     src: proxy.mjs
