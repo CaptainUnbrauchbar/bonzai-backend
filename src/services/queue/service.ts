@@ -24,11 +24,11 @@ import {
   type StartWarning,
   type StoredPreflightResult,
 } from '../../shared/preflight.ts';
-import type { Job } from '../../shared/queue.ts';
+import type { Job, RunoutForecast } from '../../shared/queue.ts';
 import type { ErrorResponse } from '../../shared/schemas.ts';
 import { formatPreflightBlocker } from '../preflight/check.ts';
 import { compareSeen, type SeenComparison } from '../preflight/fingerprint.ts';
-import { isFilamentUsed, samePrintMapping } from '../preflight/mapping.ts';
+import { isFilamentUsed, samePrintMapping, targetKey } from '../preflight/mapping.ts';
 import {
   canDelete,
   canMove,
@@ -94,10 +94,23 @@ export type JobEdit = {
   printOptions?: Partial<JobPrintOptions>;
 };
 
+/**
+ * The run-out forecast of a job about to be released (`forecastRunout`), given the job with its fresh pre-flight and
+ * the jobs that have not ended; read inside the release's transaction.
+ */
+export type RunoutForecaster = (job: JobRecord, open: readonly JobRecord[]) => RunoutForecast[];
+
 /** What a release sets beside releasing. */
 export type ReleaseOptions = {
   /** Power off after the print; left out: unchanged. Kept only with the release. */
   powerOffAfter?: boolean;
+  /**
+   * The run-out prompt (to-do `release-runout-prompt`): `forecast` runs once the fresh pre-flight passed and still
+   * stands for what was seen. With `acknowledged` `false` (a client that shows the prompt) a forecast refuses the
+   * release (409, `RunoutUnacknowledgedError`; the job keeps its fresh result and stays on hold); `true` (the
+   * person confirmed) or left out (a client before the prompt) releases it and logs the forecast. Never a blocker.
+   */
+  runout?: { acknowledged?: boolean; forecast: RunoutForecaster };
 };
 
 export type NewJob = {
@@ -136,6 +149,7 @@ export type QueueService = {
    * fresh result must still stand for it (`compareSeen`), else the release is refused (409, `ReleaseChangedError`);
    * without it only a mapping that changed with this very check is refused. `seen` comes only with `check`: what a
    * person saw is compared with a fresh result, never with none (the second form; an error at run time as well).
+   * `options.runout` then asks for the run-out prompt (`RunoutUnacknowledgedError`), last of all.
    */
   release: {
     (id: number, check?: PreflightCheck): JobRecord;
@@ -283,6 +297,26 @@ function preflightNotPassed(result: StoredPreflightResult | null): AppError {
       message: (m: ApiMessages) => formatPreflightBlocker(blocker, m),
     })),
   );
+}
+
+/**
+ * 409 for a release whose job is expected to empty a spool while the client asked to hear of it
+ * (`acknowledge_runout: false`): one detail `queue.runout_unacknowledged`, the forecast as `runout`. Nothing was
+ * released; the same release with `acknowledge_runout: true` goes through.
+ */
+export class RunoutUnacknowledgedError extends AppError {
+  readonly runout: RunoutForecast[];
+
+  constructor(runout: RunoutForecast[]) {
+    const text = (m: ApiMessages) => m.queue.runoutUnacknowledged;
+    super('conflict', 409, text, [{ path: 'queue.runout_unacknowledged', message: text }]);
+    this.name = 'RunoutUnacknowledgedError';
+    this.runout = runout;
+  }
+
+  override toBody(m: ApiMessages): ErrorResponse & { runout: RunoutForecast[] } {
+    return { ...super.toBody(m), runout: this.runout };
+  }
 }
 
 /** Why a release no longer stands for what the person saw: `compareSeen`, or a job they saw without any result. */
@@ -584,11 +618,12 @@ export function createQueueService({
       // comparison and release are one synchronous transaction: no re-check can come between them.
       const outcome = db.transaction(
         ():
-          | { released: JobRecord }
+          | { released: JobRecord; runout: RunoutForecast[] }
           | { blocked: JobRecord }
-          | { changed: ReleaseChangedReason; job: JobRecord } => {
+          | { changed: ReleaseChangedReason; job: JobRecord }
+          | { unacknowledged: RunoutForecast[] } => {
           const job = mustFind(id);
-          if (!check) return { released: store(job, allowed(releaseRule(core(job)))) };
+          if (!check) return { released: store(job, allowed(releaseRule(core(job)))), runout: [] };
           const checked = recheck(job, check);
           if (checked.preflight !== 'passed') return { blocked: checked };
           // The person releases what they saw. Named (`seen`), the fresh result must still stand for it – and a job
@@ -605,15 +640,34 @@ export function createQueueService({
             changed = 'mapping_changed';
           }
           if (changed !== 'current') return { changed, job: checked };
+          // The run-out prompt comes last, once everything else stands: what the person confirms is what is released.
+          // It reads the queue as it is inside this transaction and never changes the state machine's way.
+          const runout =
+            options.runout && checked.status === 'QUEUED'
+              ? options.runout.forecast(checked, listOpenJobs(db, corrupt))
+              : [];
+          if (runout.length > 0 && options.runout?.acknowledged === false) return { unacknowledged: runout };
           const releasing =
             options.powerOffAfter === undefined
               ? checked
               : { ...checked, powerOffAfter: options.powerOffAfter };
-          return { released: store(releasing, allowed(releaseRule(core(checked)))) };
+          return { released: store(releasing, allowed(releaseRule(core(checked)))), runout };
         },
       );
       if ('blocked' in outcome) throw preflightNotPassed(outcome.blocked.preflightResult);
       if ('changed' in outcome) throw new ReleaseChangedError(outcome.changed, outcome.job);
+      if ('unacknowledged' in outcome) throw new RunoutUnacknowledgedError(outcome.unacknowledged);
+      for (const forecast of outcome.runout) {
+        log.info('Released a job expected to empty a spool', {
+          job: id,
+          slot: targetKey(forecast.target),
+          needed_grams: forecast.needed_grams,
+          ahead_grams: forecast.ahead_grams,
+          remaining_grams: forecast.remaining_grams,
+          estimated: forecast.estimated,
+          acknowledged: options.runout?.acknowledged ?? null,
+        });
+      }
       return outcome.released;
     },
 

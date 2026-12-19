@@ -190,6 +190,14 @@ export const TEXTS = {
     deleteTitle: 'Delete job',
     deleteBody: (name) => `The bridge deletes “${name}” and its stored file.`,
     deleteConfirm: 'Delete job',
+    runoutTitle: 'A spool will likely run out',
+    runoutBody: 'The job can still start: the spool can be swapped during the print.',
+    runoutLine: (slot, material, left, needed, queue) =>
+      queue
+        ? `${slot} · ${material}: about ${left} left, the queue needs about ${needed}`
+        : `${slot} · ${material}: about ${left} left, the job needs about ${needed}`,
+    runoutEstimated: 'AMS estimate',
+    runoutConfirm: { release: 'Release anyway', start: 'Start anyway' },
     jobBusy: {
       start: 'Starting',
       release: 'Releasing',
@@ -577,6 +585,14 @@ export const TEXTS = {
     deleteTitle: 'Auftrag löschen',
     deleteBody: (name) => `Die Bridge löscht „${name}“ samt gespeicherter Datei.`,
     deleteConfirm: 'Auftrag löschen',
+    runoutTitle: 'Eine Spule geht wahrscheinlich aus',
+    runoutBody: 'Der Auftrag kann trotzdem starten: Die Spule lässt sich während des Drucks wechseln.',
+    runoutLine: (slot, material, left, needed, queue) =>
+      queue
+        ? `${slot} · ${material}: noch etwa ${left}, die Warteschlange braucht etwa ${needed}`
+        : `${slot} · ${material}: noch etwa ${left}, der Auftrag braucht etwa ${needed}`,
+    runoutEstimated: 'Schätzung des AMS',
+    runoutConfirm: { release: 'Trotzdem freigeben', start: 'Trotzdem starten' },
     jobBusy: {
       start: 'Startet',
       release: 'Gibt frei',
@@ -1276,17 +1292,76 @@ export function refusedReleaseJob(error) {
 
 /**
  * The body of a release (`POST /api/jobs/{id}/release`): the job's `preflight_fingerprint` as the person was shown
- * it – the same job object the card or the details drew – so the bridge releases only what was seen, and
+ * it – the same job object the card or the details drew – so the bridge releases only what was seen,
  * `power_off_after` as the details' switch showed it (`powerOffAfter` a boolean; left out from a card, which keeps
- * the job's value); `undefined` (no body, as before) with neither.
+ * the job's value) and `acknowledge_runout` (`acknowledgeRunout` a boolean: `false` asks the bridge for the
+ * run-out prompt, `true` after the person confirmed it); `undefined` (no body, as before) with none of them.
  */
-export function releaseBody(job, powerOffAfter = undefined) {
+export function releaseBody(job, powerOffAfter = undefined, acknowledgeRunout = undefined) {
   const value = job?.preflight_fingerprint;
   const body = {};
   if (typeof value === 'string' && value.length > 0 && value.length <= 400)
     body.preflight_fingerprint = value;
   if (typeof powerOffAfter === 'boolean') body.power_off_after = powerOffAfter;
+  if (typeof acknowledgeRunout === 'boolean') body.acknowledge_runout = acknowledgeRunout;
   return Object.keys(body).length > 0 ? body : undefined;
+}
+
+/** Whether a value is one of the bridge's run-out forecasts (`RunoutForecast`). */
+function isRunoutForecast(entry) {
+  const target = entry?.target;
+  const grams = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  return (
+    entry !== null &&
+    typeof entry === 'object' &&
+    (target?.kind === 'external' ||
+      (target?.kind === 'ams' && Number.isInteger(target.unit) && Number.isInteger(target.slot))) &&
+    grams(entry.remaining_grams) &&
+    grams(entry.needed_grams) &&
+    grams(entry.ahead_grams)
+  );
+}
+
+/**
+ * The forecast of a release refused for the run-out prompt (409, `ReleaseConflict.runout`, to-do
+ * `release-runout-prompt`): the spools the job is expected to empty, or `null` for any other answer.
+ */
+export function runoutRefusal(error) {
+  if (error?.status !== 409 || !Array.isArray(error.runout)) return null;
+  const runout = error.runout.filter(isRunoutForecast);
+  return runout.length > 0 ? runout : null;
+}
+
+/**
+ * The lines of the run-out prompt, one per spool: the slot (`A1`, `Ext`), the filament there (the name the slot
+ * reports in `snapshot`, else the material the pre-flight read there, else the file's), what is left on it and what
+ * the queue up to this job needs from it (`queue` wording when jobs before it take from it too, else the job's own);
+ * a Bambu estimate is marked.
+ */
+export function runoutLines(runout, job, t, lang, snapshot = null) {
+  const entries = Array.isArray(job?.preflight_result?.filaments) ? job.preflight_result.filaments : [];
+  const sameTarget = (a, b) =>
+    a?.kind === b?.kind && (a?.kind === 'external' || (a?.unit === b?.unit && a?.slot === b?.slot));
+  return (Array.isArray(runout) ? runout : []).filter(isRunoutForecast).map((forecast) => {
+    const { target } = forecast;
+    const slot = target.kind === 'external' ? t.externalShort : slotLabel(target.unit, target.slot);
+    const entry = entries.find((e) => e && sameTarget(e.target, target));
+    const tray =
+      target.kind === 'external'
+        ? snapshot?.external_spool
+        : (Array.isArray(snapshot?.ams) ? snapshot.ams : [])
+            .find((unit) => unit?.id === target.unit)
+            ?.trays?.find((candidate) => candidate?.slot === target.slot);
+    const material =
+      (typeof tray?.name === 'string' && tray.name) ||
+      (typeof entry?.target_material === 'string' && entry.target_material) ||
+      (typeof entry?.type === 'string' && entry.type) ||
+      t.unknownValue;
+    const left = formatGrams(forecast.remaining_grams, lang);
+    const needed = formatGrams(forecast.needed_grams + forecast.ahead_grams, lang);
+    const line = t.runoutLine(slot, material, left, needed, forecast.ahead_grams > 0);
+    return forecast.estimated === true ? `${line} (${t.runoutEstimated})` : line;
+  });
 }
 
 /**
@@ -1339,13 +1414,21 @@ export function releaseInert(untilMs, nowMs) {
  * What the button of a job's work view sends: for the error view the failed run's action with the job as the person
  * saw it when they started that run (`work.shownJob`) – never the job drawn since, whose fingerprint a re-check may
  * have changed meanwhile, so that a changed mapping or a new warning comes back as a refusal with the job instead of
- * a release nobody saw; for the delete confirm `delete`. `{ action, shownJob }`, or `null` without such a view.
+ * a release nobody saw; for the delete confirm `delete`; for the run-out prompt (`confirm-runout`) its release with
+ * `acknowledgeRunout: true`. `{ action, shownJob, acknowledgeRunout? }`, or `null` without such a view.
  */
 export function jobRetry(work) {
   if (!work || typeof work !== 'object') return null;
   if (work.kind === 'confirm-delete') return { action: 'delete', shownJob: null };
+  // The run-out prompt confirmed: the same release, with the job as it was shown, acknowledged.
+  if (work.kind === 'confirm-runout' && (work.action === 'release' || work.action === 'start')) {
+    return { action: work.action, shownJob: work.shownJob ?? null, acknowledgeRunout: true };
+  }
   if (work.kind === 'error' && typeof work.action === 'string' && work.action) {
-    return { action: work.action, shownJob: work.shownJob ?? null };
+    // A confirmed release that failed is tried again as confirmed: the prompt was seen.
+    return work.acknowledgeRunout === true
+      ? { action: work.action, shownJob: work.shownJob ?? null, acknowledgeRunout: true }
+      : { action: work.action, shownJob: work.shownJob ?? null };
   }
   return null;
 }

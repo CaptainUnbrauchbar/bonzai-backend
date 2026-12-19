@@ -158,7 +158,23 @@ export function refusedReleaseJob(error: unknown): PanelJob | null;
 export function releaseBody(
   job: unknown,
   powerOffAfter?: boolean,
-): { preflight_fingerprint?: string; power_off_after?: boolean } | undefined;
+  acknowledgeRunout?: boolean,
+): { preflight_fingerprint?: string; power_off_after?: boolean; acknowledge_runout?: boolean } | undefined;
+export type PanelRunoutForecast = {
+  target: { kind: 'ams'; unit: number; slot: number } | { kind: 'external' };
+  remaining_grams: number;
+  needed_grams: number;
+  ahead_grams: number;
+  estimated: boolean;
+};
+export function runoutRefusal(error: unknown): PanelRunoutForecast[] | null;
+export function runoutLines(
+  runout: unknown,
+  job: unknown,
+  t: Record<string, unknown>,
+  lang: string,
+  snapshot?: unknown,
+): string[];
 export function powerOffAfterView(
   job: unknown,
   plug: unknown,
@@ -168,7 +184,9 @@ export function powerOffAfterView(
 export function canRequeue(job: unknown): boolean;
 export const RELEASE_REFUSED_INERT_MS: number;
 export function releaseInert(untilMs: number | null | undefined, nowMs: number): boolean;
-export function jobRetry(work: unknown): { action: string; shownJob: Record<string, unknown> | null } | null;
+export function jobRetry(
+  work: unknown,
+): { action: string; shownJob: Record<string, unknown> | null; acknowledgeRunout?: true } | null;
 export function withJob<Q>(queue: Q, job: unknown): Q;
 export function stageWord(snapshot: unknown, lang: string): string | null;
 export function firmwareWord(snapshot: unknown, t: Record<string, unknown>): string | null;

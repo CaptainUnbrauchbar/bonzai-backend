@@ -15,7 +15,7 @@ import { PRINT_OUTCOMES } from '../services/queue/store.ts';
 import { JobPrintOptionsSchema } from './control.ts';
 import { PlateTypeSchema } from './plate.ts';
 import { HmsCodeSchema } from './printer.ts';
-import { JobPreflightResultSchema, ManualFilamentMappingSchema } from './preflight.ts';
+import { FilamentTargetSchema, JobPreflightResultSchema, ManualFilamentMappingSchema } from './preflight.ts';
 import { ErrorResponseSchema } from './schemas.ts';
 import { ParsedFilamentSchema, ParsedObjectSchema } from './threemf.ts';
 
@@ -279,9 +279,49 @@ export const ReleaseJobRequestSchema = z
           "Power off after the print (the job's `power_off_after`), set with the release; left out: unchanged. " +
           'Kept only when the job is released',
       }),
+    acknowledge_runout: z
+      .boolean()
+      .optional()
+      .meta({
+        description:
+          'The run-out prompt (to-do `release-runout-prompt`). `false`: the client shows the prompt – a release ' +
+          'whose job is expected to empty a spool (`runout`) is refused with 409 and the forecast, nothing ' +
+          'released. `true`: the person saw the prompt and releases anyway. Left out (a client before the ' +
+          'prompt): released as before, never refused for a forecast. A forecast never blocks a job',
+      }),
   })
   .meta({ id: 'ReleaseJobRequest' });
 export type ReleaseJobRequest = z.infer<typeof ReleaseJobRequestSchema>;
+
+/**
+ * A spool a job is expected to empty (to-do `release-runout-prompt`): what is known to be left on it against the
+ * grams the queue takes from its slot up to and with this job. Never a blocker.
+ */
+export const RunoutForecastSchema = z
+  .object({
+    target: FilamentTargetSchema,
+    remaining_grams: z.number().min(0).meta({
+      description:
+        "What is left on the slot's spool: the copy of the app's spools, else a Bambu spool's own estimate",
+    }),
+    needed_grams: z.number().min(0).meta({
+      description: 'What this job takes from the slot, all its filaments mapped there together',
+    }),
+    ahead_grams: z
+      .number()
+      .min(0)
+      .meta({
+        description:
+          'What the jobs before it take from the same slot: the active job (its whole grams against the copy, ' +
+          'which books a print only when it ends; its unprinted part against the Bambu estimate) and every queued ' +
+          'job ahead of it in the queue, released or on hold',
+      }),
+    estimated: z.boolean().meta({
+      description: "`true` when `remaining_grams` is a Bambu spool's own estimate, not the copy's weight",
+    }),
+  })
+  .meta({ id: 'RunoutForecast' });
+export type RunoutForecast = z.infer<typeof RunoutForecastSchema>;
 
 /** The 409 of a release whose pre-flight no longer stands for what was shown: the error and the job as it is now. */
 export const ReleaseConflictSchema = ErrorResponseSchema.extend({
@@ -290,6 +330,15 @@ export const ReleaseConflictSchema = ErrorResponseSchema.extend({
       'With a release refused because the fresh pre-flight maps the filaments differently, or has a new ' +
       'warning: the job with that result and its new `preflight_fingerprint`, so that the client shows it at once',
   }),
+  runout: z
+    .array(RunoutForecastSchema)
+    .optional()
+    .meta({
+      description:
+        'With a release refused for the run-out prompt (`acknowledge_runout: false`, `details` path ' +
+        '`queue.runout_unacknowledged`): each spool the job is expected to empty. Release again with ' +
+        '`acknowledge_runout: true` once the person confirmed',
+    }),
 }).meta({ id: 'ReleaseConflict' });
 export type ReleaseConflict = z.infer<typeof ReleaseConflictSchema>;
 

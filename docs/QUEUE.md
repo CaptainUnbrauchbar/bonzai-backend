@@ -118,6 +118,42 @@ released and starts; on a job on hold, a warning that appears after the person l
 (`new_warning`), while grams that drift with a booking or a weighing do not, since a warning counts by its slot,
 not its grams.
 
+**The run-out prompt** (to-do `release-runout-prompt`, owner 2026-12-19): a release whose job is expected to empty
+the spool in one of its slots – counting the jobs before it – asks the person once more; they may still release, as
+an empty spool is swapped during the print and is no critical error. The forecast (`src/services/queue/runout.ts`,
+`forecastRunout`) runs inside the release's transaction, after the pre-flight passed and still stands for what was
+seen, and per slot the job maps a filament to adds up:
+
+- **the job's own grams** from the slot, all its filaments mapped there together – the same sum as its
+  `low_filament` warning;
+- **the grams ahead of it** on the same slot: the active job (uploading, starting, printing, paused) – its whole
+  grams against the copy's weight, which a print's usage booking changes only when it ends, and only its unprinted
+  part (grams × (1 − progress)) against a Bambu spool's own estimate, which falls while it prints; with the progress
+  unknown its whole grams – and every queued job ahead of it in the queue (a smaller `queue_position`), released
+  or on hold (a job on hold ahead may be released before this one starts), by the slots of its last release
+  pre-flight; a job never checked, or a filament not mapped, counts nothing. Jobs behind it and other slots never
+  count;
+
+against what is known to be left on the spool (the copy's `quantity_g`, else the Bambu estimate,
+`docs/ARCHITECTURE.md`, pre-flight "Remaining weight"). More needed than left → a forecast
+`{ target, remaining_grams, needed_grams, ahead_grams, estimated }` (`RunoutForecast`); an unknown weight gives none.
+The forecast is **never a blocker**: it changes no state of the machine, puts no job on hold, is not kept with the
+job and is no part of `preflight_fingerprint` (so no re-check refuses a release because of it). `low_filament` stays
+in the pre-flight result as it is: it is the per-job case of the same sum (nothing ahead), so a job with it always
+brings a forecast for that slot too.
+
+The release body carries `acknowledge_runout`: `false` from a client that shows the prompt – a job with a forecast is
+refused with 409 `conflict` (one detail `queue.runout_unacknowledged`, the forecast as `runout`), nothing is
+released, the job keeps the fresh pre-flight result it got and stays on hold; `true` once the person confirmed –
+released as any other job. Without the field (a client before the prompt: the app until it ships its own prompt,
+scripts) the release goes through as before. Every release with a forecast is logged (`Released a job expected to
+empty a spool`: job id, slot, the grams, whether it was acknowledged; no names). A blocked pre-flight and a release
+that no longer stands for what was seen are refused first; the prompt comes last, so what the person confirms is
+what is released. The panel sends `false` with every release and shows the prompt as a confirm sheet in the job's
+details ("Eine Spule geht wahrscheinlich aus" / "A spool will likely run out": per spool the slot, the material, what
+is left and what the queue needs, that the spool can be swapped during the print; "Trotzdem freigeben" / "Release
+anyway" on the left, away from where Release stood, and "Abbrechen" / "Cancel").
+
 **Editing a job on hold** (to-do `bridge-job-edit-api`, 2026-12-18): a person may change three things on a job that
 is `QUEUED` and on hold – a released job is put on hold first, an active or ended one cannot be changed (409, with a
 text that says so). `PATCH /api/jobs/{id}` (admin and panel):
@@ -197,7 +233,7 @@ again (the release runs the pre-flight again), and a start that timed out and a 
 
 | Action | Allowed when |
 | --- | --- |
-| Release | The job is `QUEUED` and the pre-flight that the release runs first passes – with the value the person saw (`preflight_fingerprint`): the same mapping and no new warning; without it: the mapping kept before (or the job had none) |
+| Release | The job is `QUEUED` and the pre-flight that the release runs first passes – with the value the person saw (`preflight_fingerprint`): the same mapping and no new warning; without it: the mapping kept before (or the job had none). With `acknowledge_runout: false` a job expected to empty a spool waits for the person's confirmation ("The run-out prompt" above); it never blocks |
 | Run the pre-flight again | The job is `QUEUED` |
 | Choose slots by hand, change the print options, link a print request | The job is `QUEUED` and on hold ("Editing a job on hold" above); a released job is put on hold first |
 | Put on hold | The job is `QUEUED` |
@@ -465,14 +501,15 @@ with its one row. The service changes them in transactions: a step that fails ha
     `GET /api/jobs/{id}/thumbnail` (PNG), `POST /api/jobs/{id}/cancel` (sends `stop` for a printing job, see "The
     queue runner"; 503/504 when the stop fails), `POST /api/jobs/{id}/preflight` (runs the
     release pre-flight again and keeps the result; 409 for a job that is not `QUEUED`; never releases), and the
-    queue management: `POST /api/jobs/{id}/release` (optional body `{ preflight_fingerprint?, power_off_after? }`, strict, at most
+    queue management: `POST /api/jobs/{id}/release` (optional body `{ preflight_fingerprint?, power_off_after?, acknowledge_runout? }`, strict, at most
     1 KiB and read only for a token that may release; an empty or blank body is no body whatever its Content-Type;
     runs the release pre-flight first and keeps its result; 409 `conflict` with the blockers in `details` as
     `preflight.<code>` when it is blocked; 409 when it passes but no longer stands for the value given – another
     mapping, another spool in a mapped slot, a new warning, or a job not checked when it was shown – or, without a
     value, with another mapping than the one kept before: the job stays on hold, the answer carries it as `job`
-    with the new result and value, and a release with that value releases it; 409 for a job that is not
-    `QUEUED`), `PATCH /api/jobs/{id}` (`{ filament_overrides?, print_options? }`, strict; for a job on hold
+    with the new result and value, and a release with that value releases it; with `acknowledge_runout: false`
+    409 for a job expected to empty a spool, the forecast as `runout` and the detail `queue.runout_unacknowledged`
+    ("The run-out prompt" above); 409 for a job that is not `QUEUED`), `PATCH /api/jobs/{id}` (`{ filament_overrides?, print_options? }`, strict; for a job on hold
     only, 409 otherwise; runs the release pre-flight and keeps the result, never releases; see "Editing a job on
     hold"), `PUT /api/jobs/{id}/power-off-after` (`{ value: boolean }`, strict; until the job ends, also while it
     prints, 409 for an ended job; the off itself is the plug's, docs/ARCHITECTURE.md "Smart plug"),

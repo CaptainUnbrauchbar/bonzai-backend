@@ -41,6 +41,8 @@ export const en = {
     spoolChanged:
       'Another spool now sits in a slot this job prints from than the pre-flight check showed. Check the job and release it again.',
     notChecked: 'This job has not been checked yet. Look at its pre-flight check first, then release it.',
+    runoutUnacknowledged:
+      'A spool will probably run out during this job. Confirm the release to start it anyway: the spool can be swapped during the print.',
     optionsChanged:
       'The print options of this job were changed since it was shown. Check the job and release it again.',
     editNeedsHold:
