@@ -604,6 +604,35 @@ describe('automatic release pre-flight re-check', () => {
     expect(queue.job(first.id).preflightResult?.checked_at).toBe(firstCheckedAt);
   });
 
+  it('reads no ended job row: a re-check with 300 ended jobs fetches only the open ones', () => {
+    setup();
+    db.run(
+      `INSERT INTO jobs (filename, file_path, plate, status, created_at, updated_at, finished_at)
+       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+       SELECT 'old.gcode.3mf', 'files/old.gcode.3mf', 1, 'COMPLETED', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z',
+              '2026-12-01T10:00:00Z' FROM n`,
+    );
+    queue.setPlateType('textured_plate');
+    connect();
+    send(P2S_VERSION);
+    send(statusReport());
+    advance(200);
+
+    const all = db.all.bind(db);
+    let fetched = 0;
+    db.all = ((sql: string, ...params: never[]) => {
+      const rows = all(sql, ...params);
+      fetched += rows.length;
+      return rows;
+    }) as Database['all'];
+    const job = addJob('fresh');
+    advance(200);
+
+    expect(queue.job(job.id)).toMatchObject({ preflight: 'passed' });
+    // The queued job a few times over (the check, the lists, the decision) – never the 300 ended ones.
+    expect(fetched).toBeLessThan(50);
+  });
+
   it('checks every queued job when the inputs changed unheard while a run for pending jobs waited', () => {
     const { log } = setup({ startRechecker: false });
     // Without the store the re-checker hears only the queue, like the simulation.
